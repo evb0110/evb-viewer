@@ -456,6 +456,7 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
     pdfjsAssetRoot: string;
     increment: Uint8Array;
     pageNumbers: readonly number[];
+    onPage?: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean | void;
     signal?: AbortSignal;
 }): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
     const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
@@ -535,7 +536,13 @@ export async function extractPdfjsAppendedPageTextBoxes(input: {
             try {
                 const probe = await raceFailure(probePdfjsPageTextAndBoxes(page, ''));
                 if (probe.boxes !== undefined) {
-                    boxesByPage.set(pageNumber, probe.boxes);
+                    if (input.onPage) {
+                        if (input.onPage(pageNumber, probe.boxes) === false) {
+                            break;
+                        }
+                    } else {
+                        boxesByPage.set(pageNumber, probe.boxes);
+                    }
                 }
             } finally {
                 page.cleanup();

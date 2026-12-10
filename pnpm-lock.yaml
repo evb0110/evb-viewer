@@ -143,7 +143,7 @@ patchedDependencies:
     hash: eac6cb8c4625e8257fe52c770c1fd16809765e6f2d297f37680ec42c34b01dbf
     path: patches/@eslint__eslintrc@3.3.7.patch
   app-builder-lib@26.15.3:
-    hash: c47f9456895dd5f67bdf29ef2f3137e74741fafe84bf97d18a259d2e6a1a200e
+    hash: ab157a5617c2915e569b7cbaf30e568e8625607f2e8dc26db5c0f65ad2169893
     path: patches/app-builder-lib@26.15.3.patch
   dir-compare@4.2.0:
     hash: e7105815fed68ac9909670f4742dc1939a40e4acfa6927cb332f029ad492bd01
@@ -14498,7 +14498,7 @@ snapshots:
 
   app-builder-bin@4.2.0: {}
 
-  app-builder-lib@26.15.3(patch_hash=c47f9456895dd5f67bdf29ef2f3137e74741fafe84bf97d18a259d2e6a1a200e)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3):
+  app-builder-lib@26.15.3(patch_hash=ab157a5617c2915e569b7cbaf30e568e8625607f2e8dc26db5c0f65ad2169893)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3):
     dependencies:
       '@electron/asar': 3.4.1(patch_hash=f8e19f073eba63bc25a6b761e1beb7904415a96cc5d7f4f140bfd9a449fc79f3)
       '@electron/fuses': 1.8.0
@@ -15123,7 +15123,7 @@ snapshots:
 
   dmg-builder@26.15.3(electron-builder-squirrel-windows@26.15.3):
     dependencies:
-      app-builder-lib: 26.15.3(patch_hash=c47f9456895dd5f67bdf29ef2f3137e74741fafe84bf97d18a259d2e6a1a200e)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
+      app-builder-lib: 26.15.3(patch_hash=ab157a5617c2915e569b7cbaf30e568e8625607f2e8dc26db5c0f65ad2169893)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
       builder-util: 26.15.3
       fs-extra: 10.1.0
       js-yaml: 4.3.2
@@ -15192,7 +15192,7 @@ snapshots:
 
   electron-builder-squirrel-windows@26.15.3(dmg-builder@26.15.3):
     dependencies:
-      app-builder-lib: 26.15.3(patch_hash=c47f9456895dd5f67bdf29ef2f3137e74741fafe84bf97d18a259d2e6a1a200e)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
+      app-builder-lib: 26.15.3(patch_hash=ab157a5617c2915e569b7cbaf30e568e8625607f2e8dc26db5c0f65ad2169893)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
       builder-util: 26.15.3
       electron-winstaller: 5.4.0
     transitivePeerDependencies:
@@ -15201,7 +15201,7 @@ snapshots:
 
   electron-builder@26.15.3(electron-builder-squirrel-windows@26.15.3):
     dependencies:
-      app-builder-lib: 26.15.3(patch_hash=c47f9456895dd5f67bdf29ef2f3137e74741fafe84bf97d18a259d2e6a1a200e)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
+      app-builder-lib: 26.15.3(patch_hash=ab157a5617c2915e569b7cbaf30e568e8625607f2e8dc26db5c0f65ad2169893)(dmg-builder@26.15.3)(electron-builder-squirrel-windows@26.15.3)
       builder-util: 26.15.3
       builder-util-runtime: 9.7.0
       chalk: 4.1.2

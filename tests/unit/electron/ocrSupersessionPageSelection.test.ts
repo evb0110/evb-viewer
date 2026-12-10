@@ -1,13 +1,17 @@
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import {EventEmitter} from 'node:events';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
-import {createPdfTextBatchWriter, type TPdfTextOcrProbeBatchRecord} from '@electron/features/search/pdfTextWorkerProtocol';
+import {
+    createPdfTextBatchWriter,
+    type TPdfTextAppendedBoxesBatchRecord,
+    type TPdfTextOcrProbeBatchRecord,
+} from '@electron/features/search/pdfTextWorkerProtocol';
 import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
 import {getErrorMessage} from '@electron/utils/error';
 import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
@@ -168,7 +172,7 @@ vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
     };
 });
 const {setPdfTextLaneFactoryForTests} = await import('@electron/features/search/pdfPageTexts');
-const {probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
+const {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
 const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
 
@@ -182,9 +186,11 @@ function installNodePdfTextProbeLane() {
             pdfPath?: string;
             pdfjsAssetRoot?: string;
             outputPath?: string;
+            incrementPath?: string;
             maxResultBytes?: number;
             firstPage?: number;
             lastPage?: number;
+            pageNumbers?: number[];
             maxOutputBytes?: number;
         };
         probe.state.workerTaskCalls.push({
@@ -219,15 +225,53 @@ function installNodePdfTextProbeLane() {
                     return;
                 }
                 try {
-                    if (wd.op !== 'probe-ocr-batch') {
-                        throw new Error(`Unexpected worker op: ${String(wd.op)}`);
-                    }
                     // The bundled worker cannot locate PDF.js on its own; main must pass the snapshot root.
                     if (typeof wd.pdfjsAssetRoot !== 'string' || wd.pdfjsAssetRoot.length === 0) {
                         throw new Error('PDF text worker payload has no pdfjsAssetRoot');
                     }
                     if (typeof wd.outputPath !== 'string' || wd.outputPath.length === 0) {
                         throw new Error('PDF text worker payload has no outputPath');
+                    }
+                    if (wd.op === 'extract-appended-text-boxes') {
+                        const increment = wd.incrementPath ? new Uint8Array(await readFile(wd.incrementPath)) : new Uint8Array(0);
+                        const boxesByPage = await extractPdfjsAppendedPageTextBoxes({
+                            pdfPath: wd.pdfPath!,
+                            pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                            increment,
+                            pageNumbers: wd.pageNumbers ?? [],
+                            ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                        });
+                        if (exited || options?.signal?.aborted) {
+                            return;
+                        }
+                        const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes ?? 32 * 1024 * 1024);
+                        try {
+                            for (const [pageNumber, boxes] of boxesByPage) {
+                                const record: TPdfTextAppendedBoxesBatchRecord = {
+                                    pageNumber,
+                                    boxes,
+                                };
+                                writer.writeRecord(record);
+                            }
+                            const witness = writer.closeAndWitness();
+                            emitter.emit('message', {
+                                type: 'result',
+                                ok: true,
+                                data: {
+                                    resultPath: witness.resultPath,
+                                    resultBytes: witness.resultBytes,
+                                    resultIdentity: witness.resultIdentity,
+                                    pageCount: witness.recordCount,
+                                },
+                            });
+                        } catch (writeError) {
+                            writer.abortAndCleanup();
+                            throw writeError;
+                        }
+                        return;
+                    }
+                    if (wd.op !== 'probe-ocr-batch') {
+                        throw new Error(`Unexpected worker op: ${String(wd.op)}`);
                     }
                     const data = await probePdfjsOcrPageBatchInWorker({
                         pdfPath: wd.pdfPath!,

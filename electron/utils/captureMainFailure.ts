@@ -23,27 +23,11 @@ export type TMainFailureCaptureSender = (
 
 let preference: 'unknown' | 'denied' | 'granted' = 'unknown';
 let pendingLoad: Promise<void> | null = null;
-let managedBySdk = false;
 let captureSender: TMainFailureCaptureSender | null = null;
-let fallbackSenderLoad: Promise<TMainFailureCaptureSender | null> | null = null;
 let pendingCaptures: Array<{
     input: IMainFailureInput;
     eventId: string;
 }> = [];
-
-function loadFallbackCaptureSender() {
-    fallbackSenderLoad ??= import('@sentry/core').then(
-        (core) => {
-            captureSender ??= core.captureException;
-            return captureSender;
-        },
-        () => {
-            fallbackSenderLoad = null;
-            return null;
-        },
-    );
-    return fallbackSenderLoad;
-}
 
 export function registerMainFailureCaptureSender(sender: TMainFailureCaptureSender | null) {
     captureSender = sender;
@@ -65,16 +49,7 @@ function dispatchCapture(sender: TMainFailureCaptureSender, input: IMainFailureI
 function send(input: IMainFailureInput, eventId: string) {
     if (captureSender !== null) {
         dispatchCapture(captureSender, input, eventId);
-        return;
     }
-    if (managedBySdk) {
-        return;
-    }
-    void loadFallbackCaptureSender().then((sender) => {
-        if (sender !== null && preference === 'granted') {
-            dispatchCapture(sender, input, eventId);
-        }
-    });
 }
 
 function flushPendingCaptures() {
@@ -85,24 +60,16 @@ function flushPendingCaptures() {
     }
 }
 
-export function setMainFailureCaptureState(
-    value: 'unknown' | 'denied' | 'granted',
-    load: Promise<void> | null,
-    options?: {managedBySdk?: boolean},
-) {
+export function setMainFailureCaptureState(value: 'unknown' | 'denied' | 'granted', load: Promise<void> | null) {
     preference = value;
     pendingLoad = load;
-    managedBySdk = options?.managedBySdk === true;
     if (value !== 'granted') {
         pendingCaptures = [];
         return;
     }
-    if (!managedBySdk && captureSender === null) {
-        void loadFallbackCaptureSender();
-    }
     if (load === null) {
         if (pendingCaptures.length > 0) {
-            if (managedBySdk && captureSender === null) {
+            if (captureSender === null) {
                 pendingCaptures = [];
             } else {
                 flushPendingCaptures();

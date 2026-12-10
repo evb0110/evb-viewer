@@ -2,7 +2,6 @@ import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IOcrPdfPageRequest, TWorkerLog} from '@electron/features/ocr/pipeline/types';
 import {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatches, type IPdfjsOcrProbeBatch} from '@electron/features/search/public';
-import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {inspectPdfPageTextVisibility, readEvbOcrStripIncrement} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
 import {isAbortError} from '@electron/utils/abort';
@@ -76,9 +75,9 @@ async function extractPaintedTextBoxesForHybridPages(input: {
     try {
         return await extractPdfjsAppendedPageTextBoxes({
             pdfPath: input.sourcePdfPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             increment: new Uint8Array(0),
             pageNumbers: input.pageNumbers,
+            timeoutMs: TEXT_PROBE_TIMEOUT_MS,
             signal: input.signal,
         });
     } catch (err) {
@@ -118,9 +117,9 @@ async function extractPaintedTextBoxesForRepeatHybridPages(input: {
     try {
         return await extractPdfjsAppendedPageTextBoxes({
             pdfPath: input.sourcePdfPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             increment,
             pageNumbers: input.pageNumbers,
+            timeoutMs: TEXT_PROBE_TIMEOUT_MS,
             signal: input.signal,
         });
     } catch (err) {

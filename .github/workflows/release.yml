@@ -459,6 +459,9 @@ jobs:
         if: runner.os == 'Linux'
         env:
           USE_SYSTEM_FPM: "true"
+          # Ubuntu 22.04's xz 5.2.5 supports --x86 BCJ on amd64, but rejects
+          # --arm64 (added in xz 5.4.0); keep arm64 on plain -9e.
+          XZ_OPT: ${{ matrix.arch == 'x64' && '--x86 --lzma2=preset=9e' || '-9e' }}
         run: pnpm exec electron-builder --publish never --linux "--$EVB_RELEASE_TARGET_ARCH"
 
       - name: Configure optional Windows signing

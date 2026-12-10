@@ -59,7 +59,8 @@ describe('assert-packaged-app-contents', () => {
             const modules = {
                 '@electron/asar': asarFixture,
                 'node:path': "import path from 'node:path'; export default {...path, normalize: path.win32.normalize};",
-                '../desktopWasmManifest.mjs': 'export function assertPackagedDesktopWasm() {} export function readDesktopWasmManifest() {}',
+                '../desktopWasmManifest.mjs':
+                    'export function assertPackagedBrowserWasmAliases() {} export function assertPackagedDesktopWasm() {} export function readDesktopWasmManifest() {}',
             };
             const preload = `
                 import {registerHooks} from 'node:module';
@@ -170,6 +171,32 @@ describe('assert-packaged-app-contents', () => {
                 sourceFiles,
             ),
         ).toEqual(['Redundant PDF.js entry: /nuxt-output/public/pdf/standard_fonts/FoxitSans.pfb']);
+        // QuickJS sandbox files exist in the hosted snapshot but must be omitted on desktop.
+        expect(
+            collectPdfjsSnapshotEntryViolations(complete, activePdf, [
+                ...sourceFiles,
+                join('wasm', 'quickjs-eval.wasm'),
+                join('wasm', 'quickjs-eval.js'),
+            ]),
+        ).toEqual([]);
+        expect(
+            collectPdfjsSnapshotEntryViolations(
+                [...complete, `${snapshot}/wasm/quickjs-eval.wasm`, `${snapshot}/wasm/quickjs-eval.js`],
+                activePdf,
+                sourceFiles,
+            ),
+        ).toEqual([
+            `Excluded desktop PDF.js entry should not ship: ${snapshot}/wasm/quickjs-eval.wasm`,
+            `Excluded desktop PDF.js entry should not ship: ${snapshot}/wasm/quickjs-eval.js`,
+        ]);
+    });
+
+    it('rejects duplicate browser wasm/by-content entries from desktop app.asar', async () => {
+        const {collectEntryViolations} = await loadPackagedContentsModule();
+
+        expect(collectEntryViolations([`/nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`])).toContain(
+            `forbidden entry present: /nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`,
+        );
     });
 
     it('rejects source maps and bundle metafiles', async () => {

@@ -70,8 +70,8 @@ export function buildContentSecurityPolicy(isDev: boolean, options: IBuildConten
         ? ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"]
         : ["'self'", ...normalizeCspHashSources(options.inlineScriptHashes), "'wasm-unsafe-eval'"];
     // 'wasm-unsafe-eval' is required in production too: pdf.js's renderer WebWorker compiles
-    // bundled WASM (jbig2, openjpeg, qcms, quickjs-eval) on demand for PDFs containing
-    // JBIG2/JPEG2000-encoded images, ICC color profiles, or JS actions. Without this directive
+    // bundled WASM (jbig2, openjpeg, qcms) on demand for PDFs containing
+    // JBIG2/JPEG2000-encoded images or ICC color profiles. Without this directive
     // those PDFs silently fail to render those streams.
     const scriptSrc = `script-src ${scriptSrcSources.join(' ')}`;
     // Vue/PDF.js render geometry through inline style attributes and Electron preload injects a small style tag.

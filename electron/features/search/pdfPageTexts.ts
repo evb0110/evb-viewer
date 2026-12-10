@@ -1,4 +1,4 @@
-import {mkdtemp, rm, stat} from 'node:fs/promises';
+import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'path';
 import {range} from 'es-toolkit/math';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
@@ -8,7 +8,7 @@ import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
 import {openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
@@ -25,9 +25,11 @@ import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundl
 import {
     createAuthorizedPdfTextExtractReader,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
+    PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA,
     PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA,
     PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA,
     PDF_TEXT_WORKER_PROGRESS_MESSAGE_SCHEMA,
+    readAuthorizedPdfTextAppendedBoxesBatch,
     readAuthorizedPdfTextOcrProbeBatch,
     type IAuthorizedPdfTextExtractReader,
 } from '@electron/features/search/pdfTextWorkerProtocol';
@@ -1266,4 +1268,105 @@ export async function probePdfjsOcrPageBatches(input: {
     }
 
     return probeResults;
+}
+
+const APPENDED_TEXT_BOXES_DEFAULT_TIMEOUT_MS = 2 * 60 * 1000;
+const APPENDED_TEXT_BOXES_MAX_RESULT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Extracts normalized painted-text boxes for `pageNumbers` inside the hosted
+ * `pdf-text` worker lane so Node PDF.js stays out of the Electron main bundle
+ * and main process event loop.
+ */
+export async function extractPdfjsAppendedPageTextBoxes(input: {
+    pdfPath: string;
+    increment: Uint8Array;
+    pageNumbers: readonly number[];
+    timeoutMs?: number;
+    maxResultBytes?: number;
+    signal?: AbortSignal;
+}): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
+    const orderedPages = Array.from(new Set(input.pageNumbers)).sort((left, right) => left - right);
+    if (orderedPages.length === 0) {
+        return boxesByPage;
+    }
+
+    const pdfjsAssetRoot = getBundledPdfjsSnapshot().assetRoot;
+    const timeoutMs = input.timeoutMs ?? APPENDED_TEXT_BOXES_DEFAULT_TIMEOUT_MS;
+    const maxResultBytes = input.maxResultBytes ?? APPENDED_TEXT_BOXES_MAX_RESULT_BYTES;
+
+    let pendingPages = orderedPages;
+    while (pendingPages.length > 0) {
+        if (input.signal?.aborted) {
+            throw abortErrorFromSignal(input.signal);
+        }
+        const batchPages = pendingPages.slice(0, VISIBILITY_PAGE_WINDOW_SIZE);
+        const batchDir = await mkdtemp(join(getAppTempDir(), 'evb-pdf-text-boxes-'));
+        const outputPath = join(batchDir, 'boxes.bin');
+        let lane: IDesktopEngineLane | null = null;
+        try {
+            let incrementPath: string | undefined;
+            if (input.increment.byteLength > 0) {
+                incrementPath = join(batchDir, 'increment.bin');
+                await writeFile(incrementPath, input.increment, {mode: 0o600});
+            }
+            lane = openPdfTextLane(
+                {
+                    kind: 'pdf-text',
+                    resourceLimits: PDFJS_WORKER_RESOURCE_LIMITS,
+                    workerData: {
+                        op: 'extract-appended-text-boxes',
+                        pdfPath: input.pdfPath,
+                        pdfjsAssetRoot,
+                        outputPath,
+                        maxResultBytes,
+                        pageNumbers: batchPages,
+                        ...(incrementPath === undefined ? {} : {incrementPath}),
+                    },
+                },
+                {
+                    ...(input.signal === undefined ? {} : {signal: input.signal}),
+                    startupTimeoutMs: timeoutMs,
+                },
+            );
+            const batchMeta = await runResultWorkerTask({
+                workerPath: PDF_TEXT_WORKER_FILENAME,
+                endpoint: lane,
+                timeoutMs,
+                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                invalidPayloadMessage: 'PDF text worker returned an invalid appended text-box payload',
+                invalidResultMessage: 'PDF text worker returned an invalid appended text-box result',
+                createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
+                decodeResult(data) {
+                    const parsed = v.safeParse(PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA, data, {abortEarly: true});
+                    return parsed.success ? parsed.output : null;
+                },
+            });
+            const batchBoxes = await readAuthorizedPdfTextAppendedBoxesBatch(outputPath, maxResultBytes, batchMeta, new Set(batchPages));
+            for (const [pageNumber, boxes] of batchBoxes) {
+                boxesByPage.set(pageNumber, boxes);
+            }
+            if (batchMeta.nextPage !== undefined) {
+                const resumeIndex = batchPages.indexOf(batchMeta.nextPage);
+                if (resumeIndex <= 0 || batchBoxes.size === 0 || batchBoxes.has(batchMeta.nextPage)) {
+                    throw new DesktopEngineHostProtocolError(
+                        'search',
+                        `PDF appended text-box worker returned an invalid continuation page (${batchMeta.nextPage})`,
+                    );
+                }
+                pendingPages = pendingPages.slice(resumeIndex);
+            } else {
+                pendingPages = pendingPages.slice(batchPages.length);
+            }
+        } finally {
+            await cleanupBatchDirAfterLaneExit(batchDir, lane);
+        }
+    }
+
+    if (input.signal?.aborted) {
+        throw abortErrorFromSignal(input.signal);
+    }
+
+    return boxesByPage;
 }

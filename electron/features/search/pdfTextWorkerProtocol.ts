@@ -1,5 +1,6 @@
 import {closeSync, lstatSync, openSync, unlinkSync, writeSync} from 'node:fs';
 import {lstat, open, type FileHandle} from 'node:fs/promises';
+import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IPageText} from '@electron/features/search/pageText';
 import {DesktopEngineHostProtocolError} from '@electron/utils/desktopEngineHostProtocol';
 import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
@@ -46,6 +47,25 @@ export const PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA = v.object({
 });
 
 export type IPdfTextWorkerOcrProbeResult = v.InferOutput<typeof PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA>;
+
+export const PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA = v.object({
+    resultPath: v.pipe(v.string(), v.minLength(1)),
+    resultBytes: nonNegativeSafeInt,
+    resultIdentity: strictFileIdentitySchema,
+    pageCount: nonNegativeSafeInt,
+    nextPage: v.optional(positiveSafeInt),
+});
+
+export type IPdfTextWorkerAppendedBoxesResult = v.InferOutput<typeof PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA>;
+
+const finiteNumber = v.pipe(v.number(), v.finite());
+
+const PDF_TEXT_APPENDED_BOXES_BATCH_RECORD_SCHEMA = v.object({
+    pageNumber: positiveSafeInt,
+    boxes: v.array(v.tuple([finiteNumber, finiteNumber, finiteNumber, finiteNumber])),
+});
+
+export type TPdfTextAppendedBoxesBatchRecord = v.InferOutput<typeof PDF_TEXT_APPENDED_BOXES_BATCH_RECORD_SCHEMA>;
 
 const PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA = v.object({
     pageNumber: positiveSafeInt,
@@ -114,6 +134,13 @@ export function createPdfTextBatchWriter(outputPath: string, maxBytes: number) {
     let recordCount = 0;
     const lengthHeader = Buffer.allocUnsafe(4);
 
+    const writePayload = (payload: Buffer) => {
+        lengthHeader.writeUInt32LE(payload.byteLength, 0);
+        bytesWritten = writeBufferSyncAt(fd!, lengthHeader, bytesWritten);
+        bytesWritten = writeBufferSyncAt(fd!, payload, bytesWritten);
+        recordCount += 1;
+    };
+
     return {
         writeRecord(record: unknown) {
             if (fd === null) {
@@ -124,10 +151,18 @@ export function createPdfTextBatchWriter(outputPath: string, maxBytes: number) {
             if (bytesWritten + needed > maxBytes) {
                 throw new RangeError(`PDF text batch output (${bytesWritten + needed} bytes) exceeds the ${maxBytes}-byte limit`);
             }
-            lengthHeader.writeUInt32LE(payload.byteLength, 0);
-            bytesWritten = writeBufferSyncAt(fd, lengthHeader, bytesWritten);
-            bytesWritten = writeBufferSyncAt(fd, payload, bytesWritten);
-            recordCount += 1;
+            writePayload(payload);
+        },
+        tryWriteRecord(record: unknown): boolean {
+            if (fd === null) {
+                throw new Error('PDF text batch writer is already closed');
+            }
+            const payload = Buffer.from(JSON.stringify(record), 'utf8');
+            if (bytesWritten + 4 + payload.byteLength > maxBytes) {
+                return false;
+            }
+            writePayload(payload);
+            return true;
         },
         getBytesWritten(): number {
             return bytesWritten;
@@ -650,4 +685,77 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
     }
 
     return {entries, warnings};
+}
+
+export async function readAuthorizedPdfTextAppendedBoxesBatch(
+    expectedPath: string,
+    maxResultBytes: number,
+    result: IPdfTextWorkerAppendedBoxesResult,
+    allowedPages: ReadonlySet<number>,
+): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
+    if (result.pageCount > allowedPages.size) {
+        throw new DesktopEngineHostProtocolError(
+            'search',
+            `PDF appended text-box page count (${result.pageCount}) exceeds requested page count (${allowedPages.size})`,
+        );
+    }
+    const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();
+    await readAuthorizedBatchRecords(
+        expectedPath,
+        maxResultBytes,
+        result.resultPath,
+        result.resultBytes,
+        result.resultIdentity,
+        result.pageCount,
+        (rawRecord) => {
+            const parsed = v.safeParse(PDF_TEXT_APPENDED_BOXES_BATCH_RECORD_SCHEMA, rawRecord, {abortEarly: true});
+            if (!parsed.success) {
+                throw new DesktopEngineHostProtocolError('search', 'PDF appended text-box batch contained an invalid record');
+            }
+            const {pageNumber, boxes} = parsed.output;
+            if (!allowedPages.has(pageNumber) || boxesByPage.has(pageNumber)) {
+                throw new DesktopEngineHostProtocolError('search', `PDF appended text-box page ${pageNumber} is unexpected or duplicate`);
+            }
+            boxesByPage.set(pageNumber, boxes);
+        },
+    );
+    if (boxesByPage.size !== result.pageCount) {
+        throw new DesktopEngineHostProtocolError('search', 'PDF appended text-box batch record count mismatch');
+    }
+    return boxesByPage;
+}
+
+/**
+ * Streams appended-page text-box records into a bounded batch file, stopping
+ * with `nextPage` once the byte cap is reached after at least one written
+ * record (or skipping only a single oversized page).
+ */
+export async function writePdfTextAppendedBoxesBatch(
+    outputPath: string,
+    maxResultBytes: number,
+    extract: (onPage: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean) => Promise<void>,
+): Promise<{witness: IPdfTextBatchWitness; nextPage?: number}> {
+    const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
+    let nextPage: number | undefined;
+    try {
+        await extract((pageNumber, boxes) => {
+            const record: TPdfTextAppendedBoxesBatchRecord = {pageNumber, boxes};
+            if (writer.tryWriteRecord(record)) {
+                return true;
+            }
+            if (writer.getBytesWritten() > 0) {
+                nextPage = pageNumber;
+                return false;
+            }
+            return true;
+        });
+        const witness = writer.closeAndWitness();
+        return {
+            witness,
+            ...(nextPage === undefined ? {} : {nextPage}),
+        };
+    } catch (writeError) {
+        writer.abortAndCleanup();
+        throw writeError;
+    }
 }
