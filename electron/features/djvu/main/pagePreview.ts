@@ -232,7 +232,14 @@ export async function getDjvuPageSourceInfoForViewing(
                 {
                     ...(options.signal ? {signal: options.signal} : {}),
                     ...(onTerminationProof ? {onTerminationProof} : {}),
-                    ...(options.brokerRun ? {brokerRun: options.brokerRun} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                    ...(options.brokerRun
+                        ? {
+                              brokerRun: options.brokerRun,
+                              ...(options.memoryAdmissionTimeoutMs === undefined
+                                  ? {}
+                                  : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                          }
+                        : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                     timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
                 },
             );
@@ -289,7 +296,14 @@ export async function getDjvuPageSizesForViewing(
         {
             ...(options.signal ? {signal: options.signal} : {}),
             ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+            ...(options.brokerRun
+                ? {
+                      brokerRun: options.brokerRun,
+                      ...(options.memoryAdmissionTimeoutMs === undefined
+                          ? {}
+                          : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                  }
+                : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
             timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
         },
     );
@@ -336,7 +350,14 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
             {
                 ...(options.signal ? {signal: options.signal} : {}),
                 ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                ...(options.brokerRun
+                    ? {
+                          brokerRun: options.brokerRun,
+                          ...(options.memoryAdmissionTimeoutMs === undefined
+                              ? {}
+                              : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                      }
+                    : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                 timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
             },
         );
@@ -403,7 +424,12 @@ export async function renderDjvuPagePreview(
                   }
                 : {}),
             ...(lifecycleOptions.brokerRun
-                ? {brokerRun: lifecycleOptions.brokerRun}
+                ? {
+                      brokerRun: lifecycleOptions.brokerRun,
+                      ...(lifecycleOptions.memoryAdmissionTimeoutMs === undefined
+                          ? {}
+                          : {memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs}),
+                  }
                 : {memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs}),
             ...(lifecycleOptions.signal ? {signal: lifecycleOptions.signal} : {}),
             ...(lifecycleOptions.onTerminationProof ? {onTerminationProof: lifecycleOptions.onTerminationProof} : {}),

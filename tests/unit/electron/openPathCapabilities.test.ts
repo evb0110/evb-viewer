@@ -190,6 +190,8 @@ describe('open path capabilities', () => {
         expect(() => requireOpenPath(secondPath, owner as never)).toThrow('Path not allowed');
         expect(() => requireRevealPath(filePath, owner as never)).toThrow('Path not allowed');
         expect(() => requireRevealPath(secondPath, owner as never)).toThrow('Path not allowed');
+        expect(() => requireOpenPath(filePath, 46)).toThrow('Path not allowed');
+        expect(() => requireRevealPath(filePath, 46)).toThrow('Path not allowed');
     });
 
     it('refuses open and reveal grants for reserved pinned-revisions files across case spellings and symlinks', async () => {

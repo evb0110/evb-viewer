@@ -229,7 +229,14 @@ export async function renderDjvuPageToImage(
             {
                 signal,
                 timeoutMs: DJVU_IMAGE_PROCESS_TIMEOUT_MS,
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                ...(options.brokerRun
+                    ? {
+                          brokerRun: options.brokerRun,
+                          ...(options.memoryAdmissionTimeoutMs === undefined
+                              ? {}
+                              : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                      }
+                    : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
                 ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
                 ...(options.sourcePageSize ? {sourcePageSize: options.sourcePageSize} : {}),
             },

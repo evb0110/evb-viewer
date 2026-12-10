@@ -68,6 +68,9 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
     // @ts-expect-error detectDjvuHasText requires explicit memoryAdmissionTimeoutMs option
     void detectDjvuHasText('/tmp/sample.djvu');
 
+    // @ts-expect-error the options object requires memoryAdmissionTimeoutMs
+    void detectDjvuHasText('/tmp/sample.djvu', undefined, undefined, {});
+
     return {
         docInfo,
         hasText,
