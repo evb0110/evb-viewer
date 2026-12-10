@@ -7,14 +7,14 @@ import {
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
 
-function makeHocr(word: string, bbox: readonly [number, number, number, number]) {
+function makeHocr(word: string, bbox: readonly [number, number, number, number], conf = 95) {
     const [x1, y1, x2, y2] = bbox;
     return new TextEncoder().encode(`<!DOCTYPE html><html><body>
 <div class="ocr_page" title="bbox 0 0 2000 2000">
   <div class="ocr_carea" title="bbox ${x1} ${y1} ${x2} ${y2}">
     <p class="ocr_par" title="bbox ${x1} ${y1} ${x2} ${y2}">
       <span class="ocr_line" title="bbox ${x1} ${y1} ${x2} ${y2}; baseline 0 -4">
-        <span class="ocrx_word" title="bbox ${x1} ${y1} ${x2} ${y2}; x_wconf 95">${word}</span>
+        <span class="ocrx_word" title="bbox ${x1} ${y1} ${x2} ${y2}; x_wconf ${conf}">${word}</span>
       </span>
     </p>
   </div>
@@ -55,7 +55,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
             rotateRaster: rotateSpy,
             runEngine: async (request) => {
                 seenImages.push(request.image);
-                return {passes: [{stderr: '', outputs: [makeHocr('Upright', [100, 200, 300, 240])]}]};
+                return {passes: [{stderr: '', outputs: [makeHocr('UprightRecognizedText', [100, 200, 300, 240], 95)]}]};
             },
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
@@ -134,5 +134,85 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         expect(accepted[0]!.layer.rasterHeightPx).toBe(1500);
         expect(accepted[0]!.layer.renderedWidthPx).toBeUndefined();
         expect(accepted[0]!.layer.preprocessInverse).toBeUndefined();
+    });
+
+    it('reverts a false-positive rotation when unrotated OCR reads higher-confidence text', async () => {
+        const accepted: IOcrRecognizedPage[] = [];
+        const releasedRotated = vi.fn();
+        const seenImages: string[] = [];
+
+        await recognizeOcrPages<string>({
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async () => ({image: 'rendered-pnm', width: 1000, height: 1500}),
+            detectOrientation: async (): Promise<IOcrOrientationPrediction> => ({
+                detectedDegrees: 180,
+                confidence: 0.98,
+                hasText: 0.95,
+                probabilities: [0.01, 0.005, 0.98, 0.005],
+            }),
+            rotateRaster: async () => ({image: 'rotated-pnm', width: 1000, height: 1500, release: releasedRotated}),
+            runEngine: async (request) => {
+                seenImages.push(request.image);
+                if (request.image === 'rotated-pnm') {
+                    return {passes: [{stderr: '', outputs: [makeHocr('61|oul|abed|joqgieh', [100, 200, 300, 240], 38)]}]};
+                }
+                return {passes: [{stderr: '', outputs: [makeHocr('harborlanternsignal', [100, 200, 300, 240], 95)]}]};
+            },
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(seenImages).toEqual(['rotated-pnm', 'rendered-pnm']);
+        expect(releasedRotated).toHaveBeenCalledTimes(1);
+        expect(accepted[0]!.layer.renderedWidthPx).toBeUndefined();
+        expect(accepted[0]!.layer.preprocessInverse).toBeUndefined();
+        expect(accepted[0]!.layer.blocks[0]!.lines[0]!.words[0]!.text).toBe('harborlanternsignal');
+    });
+
+    it('keeps a genuine degraded-scan rotation when rotated OCR clearly beats unrotated OCR', async () => {
+        const accepted: IOcrRecognizedPage[] = [];
+        const seenImages: string[] = [];
+
+        await recognizeOcrPages<string>({
+            pages: [{pageNumber: 1, languages: ['eng']}],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            signal: new AbortController().signal,
+            renderPage: async () => ({image: 'rendered-pnm', width: 1000, height: 1500}),
+            detectOrientation: async (): Promise<IOcrOrientationPrediction> => ({
+                detectedDegrees: 270,
+                confidence: 0.97,
+                hasText: 0.9,
+                probabilities: [0.01, 0.01, 0.01, 0.97],
+            }),
+            rotateRaster: async () => ({image: 'rotated-pnm', width: 1500, height: 1000}),
+            runEngine: async (request) => {
+                seenImages.push(request.image);
+                if (request.image === 'rotated-pnm') {
+                    return {passes: [{stderr: '', outputs: [makeHocr('HistoricalTextLine', [100, 200, 300, 240], 68)]}]};
+                }
+                return {passes: [{stderr: '', outputs: [makeHocr('l|x', [100, 200, 300, 240], 24)]}]};
+            },
+            prepareEarlyPrintModels: async () => undefined,
+            readModel: async () => new Uint8Array(),
+            acceptPage: async (page) => {
+                accepted.push(page);
+            },
+        });
+
+        expect(seenImages).toEqual(['rotated-pnm', 'rendered-pnm']);
+        expect(accepted[0]!.layer.rasterWidthPx).toBe(1500);
+        expect(accepted[0]!.layer.renderedWidthPx).toBe(1000);
+        expect(accepted[0]!.layer.blocks[0]!.lines[0]!.words[0]!.text).toBe('HistoricalTextLine');
     });
 });
