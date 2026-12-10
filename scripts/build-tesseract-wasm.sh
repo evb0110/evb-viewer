@@ -39,6 +39,8 @@ patch -p0 -d "$BUILD_DIR/tesseract-$TESSERACT_VERSION" \
   < "$SCRIPT_DIR/patches/tesseract-$TESSERACT_VERSION-simddetect-emscripten.patch"
 patch -p0 -d "$BUILD_DIR/tesseract-$TESSERACT_VERSION" \
   < "$SCRIPT_DIR/patches/tesseract-$TESSERACT_VERSION-reuse-wasm-engine.patch"
+patch -p0 -d "$BUILD_DIR/tesseract-$TESSERACT_VERSION" \
+  < "$SCRIPT_DIR/patches/tesseract-$TESSERACT_VERSION-float32-weights.patch"
 
 # Deterministic paths in the binary, whatever the temporary directory is.
 prefix_map="-ffile-prefix-map=$BUILD_DIR=/build"

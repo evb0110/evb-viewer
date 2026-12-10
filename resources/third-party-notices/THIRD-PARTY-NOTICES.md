@@ -14,6 +14,7 @@ texts are included in the `licenses/` directory alongside this file.
 ## Tesseract language models (tessdata_best)
 
 - Upstream: https://github.com/tesseract-ocr/tessdata_best
+- Modified: LSTM weights stored as float32; distributed from https://github.com/evb0110/evb-ocr-models
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
 - Bundled as: `tesseract/tessdata/*.traineddata`.
 

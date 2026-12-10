@@ -356,6 +356,78 @@ describe('browser OCR model cache self-heal', () => {
         // The damaged entry is gone, so the next run downloads it again.
         expect(entries.has('model')).toBe(false);
     });
+
+    it('prunes unpinned cached models on first cache open while preserving pinned entries', async () => {
+        const {getOcrModelDownloadUrl} = await import('@contracts/ocrLanguages');
+        const pinnedUrl = getOcrModelDownloadUrl(code);
+        const staleUrl = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/oldref/eng.traineddata';
+        const cacheStore = new Map<string, Uint8Array>([
+            [pinnedUrl, pinned.slice()],
+            [staleUrl, new Uint8Array([1, 2, 3])],
+        ]);
+        const keysFn = vi.fn(async () => [...cacheStore.keys()].map((url) => ({url}) as Request));
+        const deleteFn = vi.fn(async (request: Request | string) => {
+            const key = typeof request === 'string' ? request : request.url;
+            return cacheStore.delete(key);
+        });
+        vi.stubGlobal('navigator', {});
+        vi.stubGlobal('caches', {
+            open: async () => ({
+                keys: keysFn,
+                match: async (url: string) => {
+                    const bytes = cacheStore.get(url);
+                    return bytes === undefined ? undefined : new Response(bytes.slice() as Uint8Array<ArrayBuffer>);
+                },
+                put: async (url: string, response: Response) => {
+                    cacheStore.set(url, new Uint8Array(await response.arrayBuffer()));
+                },
+                delete: deleteFn,
+            }),
+        });
+        vi.doMock('@app/platform/browser/browserStagedArtifact', () => ({
+            sha256Hex: async (bytes: Uint8Array) =>
+                bytes.byteLength === pinned.byteLength && bytes.every((byte) => byte === 0) ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
+        }));
+
+        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        const bytes = await readCachedOcrModel(code);
+
+        expect(bytes.byteLength).toBe(pinned.byteLength);
+        expect(cacheStore.has(staleUrl)).toBe(false);
+        expect(cacheStore.has(pinnedUrl)).toBe(true);
+        // Memoized once per JS context: a second read does not re-scan keys().
+        await readCachedOcrModel(code);
+        expect(keysFn).toHaveBeenCalledOnce();
+    });
+
+    it('does not fail model reads when pruning unpinned cache entries rejects', async () => {
+        const {getOcrModelDownloadUrl} = await import('@contracts/ocrLanguages');
+        const pinnedUrl = getOcrModelDownloadUrl(code);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.stubGlobal('navigator', {});
+        vi.stubGlobal('caches', {
+            open: async () => ({
+                keys: async () => {
+                    throw new Error('cache keys unavailable');
+                },
+                match: async (url: string) => (url === pinnedUrl ? new Response(pinned.slice() as Uint8Array<ArrayBuffer>) : undefined),
+                put: async () => {},
+                delete: async () => false,
+            }),
+        });
+        vi.doMock('@app/platform/browser/browserStagedArtifact', () => ({
+            sha256Hex: async () => OCR_LANGUAGE_MODEL_SHA256[code],
+        }));
+
+        try {
+            const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+            const bytes = await readCachedOcrModel(code);
+            expect(bytes.byteLength).toBe(pinned.byteLength);
+            expect(warnSpy).toHaveBeenCalledOnce();
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
 });
 
 describe('browser document text catalog requests', () => {

@@ -91,7 +91,6 @@ export const OCR_LANGUAGE_NAME_KEYS = {
     vie: 'ocr.languagePicker.names.vie',
     ita_old: 'ocr.languagePicker.names.ita',
     lat_dictionary: 'ocr.languagePicker.names.lat',
-    spa_old: 'ocr.languagePicker.names.spa',
 } as const satisfies Record<TOcrModelCode, TTranslationKey>;
 
 function createLanguageDisplayNames(locale: TLocale) {

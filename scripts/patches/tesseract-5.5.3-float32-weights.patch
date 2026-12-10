@@ -1,0 +1,19 @@
+--- src/lstm/weightmatrix.cpp
++++ src/lstm/weightmatrix.cpp
+@@ -346,9 +346,13 @@
+ bool WeightMatrix::DeSerializeOld([[maybe_unused]] bool training,
+                                   [[maybe_unused]] TFile *fp) {
+ #ifdef FAST_FLOAT
+-  // Not implemented.
+-  ASSERT_HOST(!"not implemented");
+-  return false;
++  // EVB Viewer's models store float recognition weights as native float32:
++  // exactly the values this float build narrows double weights to. Int8 or
++  // training matrices in this layout are refused rather than asserted.
++  if (int_mode_ || training) {
++    return false;
++  }
++  return wf_.DeSerialize(fp);
+ #else
+   if (int_mode_) {
+     if (!wi_.DeSerialize(fp)) {
