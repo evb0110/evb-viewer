@@ -416,6 +416,7 @@ jobs:
           rm -rf "$notarize_dir"
           mkdir -p "$notarize_dir"
 
+          # shellcheck disable=SC2016
           nohup bash -c '
             set +e
             if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID_ENV:-}" ] && [ -n "${APPLE_API_ISSUER_ENV:-}" ]; then

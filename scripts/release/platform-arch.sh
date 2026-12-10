@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck shell=bash disable=SC2034
 
 release_target_usage() {
   echo "Usage: $1 <platform: mac|win|linux> <arch: x64|arm64>"

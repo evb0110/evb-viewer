@@ -39,5 +39,17 @@ describe('native error envelopes', () => {
         cyclicSuppressed.suppressed = cyclicSuppressed;
         cyclicSuppressed.error = cyclicSuppressed;
         expect(getUnprovenNativeTerminationDetail(cyclicSuppressed)).toBeUndefined();
+
+        expect(getUnprovenNativeTerminationDetail(new Error('wrapped', {cause: markedPrimary}))).toBe('primary child alive');
+        expect(getUnprovenNativeTerminationDetail(new Error('outer', {cause: new Error('inner', {cause: markedDisposer})}))).toBe(
+            'disposer child alive',
+        );
+        expect(getUnprovenNativeTerminationDetail(new Error('outer', {cause: new AggregateError([plain, markedPrimary], 'joined')}))).toBe(
+            'primary child alive',
+        );
+
+        const cyclicCause = new Error('cyclic cause');
+        cyclicCause.cause = cyclicCause;
+        expect(getUnprovenNativeTerminationDetail(cyclicCause)).toBeUndefined();
     });
 });

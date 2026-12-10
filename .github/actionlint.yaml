@@ -1,4 +1,5 @@
 self-hosted-runner:
   labels:
-    # GitHub-hosted labels newer than actionlint 1.7.7's static catalog.
+    # GitHub-hosted labels newer than actionlint's static catalog.
+    - ubuntu-26.04
     - windows-11-arm

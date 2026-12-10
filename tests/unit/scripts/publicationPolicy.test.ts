@@ -213,11 +213,15 @@ describe('added check and flake tolerance detection', () => {
 
     it.each([
         ['tests/unit/a.test.ts', 'await new Promise(resolve => setTimeout(resolve, 500));', 'wall-clock sleep in a test'],
+        ['tests/unit/a.test.ts', 'await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));', 'wall-clock sleep in a test'],
+        ['tests/unit/a.test.ts', 'await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, 20));', 'wall-clock sleep in a test'],
         ['tests/unit/a.test.ts', '    await sleep(250);', 'wall-clock sleep in a test'],
         ['tests/unit/a.test.ts', "it('x', {retry: 3}, async () => {", 'test retry'],
         ['tests/e2e/electron/b.e2e.test.ts', '    }, 120_000);', 'test timeout override'],
         ['tests/unit/a.test.ts', "describe('x', {retry: 0, timeout: 20_000}, () => {});", 'test timeout override'],
         ['tests/unit/a.test.ts', "it('x', {retry: {count: 0}, timeout: 20_000}, () => {});", 'test timeout override'],
+        ['tests/unit/a.test.ts', "it.runIf(hasModels('eng'))('x', {timeout: 120_000}, async () => {});", 'test timeout override'],
+        ['tests/unit/a.test.ts', "it.each([1, 2])('x %d', {timeout: 60_000}, async () => {});", 'test timeout override'],
         ['tests/helpers/session.ts', "throw new Error('[INFRA] session boot failed');", 'infrastructure retry marker'],
         ['vitest.shared.config.ts', '            retry: 2,', 'test retry'],
         ['vitest.shared.config.ts', '            testTimeout: 180_000,', 'test timeout raised'],
@@ -301,6 +305,31 @@ describe('added check and flake tolerance detection', () => {
             const sameTimeout = await commit(repository, 'Change an unrelated option', {
                 [timeoutPath]: `${multilineTest('60_000')}\nvi.waitFor(run, {timeout: 500});\n`,
             });
+            const multilineCurriedPath = 'tests/unit/curried.test.ts';
+            const multilineCurriedBase = [
+                'it.each([',
+                "    ['first', 1],",
+                "    ['second', 2],",
+                "])('runs %s', {",
+                '    retry: 0,',
+                '    timeout: defaultTimeout,',
+                '}, () => {});',
+            ].join('\n');
+            await commit(repository, 'Add multiline curried base', {
+                [multilineCurriedPath]: `${multilineCurriedBase}\n`,
+            });
+            const multilineCurriedTimeout = await commit(repository, 'Raise multiline curried timeout', {
+                [multilineCurriedPath]: `${multilineCurriedBase.replace('defaultTimeout', '60_000')}\n`,
+            });
+            const multilineSleep = await commit(repository, 'Add multiline typed Promise sleep', {
+                'tests/unit/sleep.test.ts': [
+                    'it("sleeps", async () => {',
+                    '    await new Promise<void>((resolveDelay) => {',
+                    '        setTimeout(resolveDelay, 20);',
+                    '    });',
+                    '});',
+                ].join('\n'),
+            });
             const forcedGc = await commit(repository, 'Force garbage collection', {
                 [gcPath]: "await cdp.send('HeapProfiler.collectGarbage');\n",
             });
@@ -312,14 +341,35 @@ describe('added check and flake tolerance detection', () => {
             });
 
             const violations = checker.findPushPolicyViolations(
-                [waits, itTimeout, testTimeout, multilineTimeout, sameTimeout, forcedGc, authorized],
+                [
+                    waits,
+                    itTimeout,
+                    testTimeout,
+                    multilineTimeout,
+                    sameTimeout,
+                    multilineCurriedTimeout,
+                    multilineSleep,
+                    forcedGc,
+                    authorized,
+                ],
                 repository,
             );
-            expect(violationSubjects(violations)).toEqual([itTimeout, testTimeout, multilineTimeout, forcedGc]);
+            expect(violationSubjects(violations)).toEqual([
+                itTimeout,
+                testTimeout,
+                multilineTimeout,
+                multilineCurriedTimeout,
+                multilineSleep,
+                forcedGc,
+            ]);
             expect(violations[0]?.matches.join('\n')).toContain('test timeout override: tests/unit/it.test.ts');
             expect(violations[1]?.matches.join('\n')).toContain('test timeout override: tests/unit/test.test.ts');
             expect(violations[2]?.matches.join('\n')).toContain(`test timeout override: ${timeoutPath} (60_000,)`);
-            expect(violations[3]?.matches.join('\n')).toContain(`forced garbage collection in an E2E test: ${gcPath}`);
+            expect(violations[3]?.matches.join('\n')).toContain(`test timeout override: ${multilineCurriedPath} (timeout: 60_000,)`);
+            expect(violations[4]?.matches.join('\n')).toContain(
+                'wall-clock sleep in a test: tests/unit/sleep.test.ts (setTimeout(resolveDelay, 20);)',
+            );
+            expect(violations[5]?.matches.join('\n')).toContain(`forced garbage collection in an E2E test: ${gcPath}`);
         } finally {
             await removeRepository(repository);
         }
@@ -991,5 +1041,32 @@ describe('fix chains', () => {
         } finally {
             await removeRepository(repository);
         }
+    });
+});
+
+describe('fuzz corpus gitattributes protection', () => {
+    it('disables text line-ending conversion for every tracked fuzz corpus seed', () => {
+        const listed = spawnSync('git', ['ls-files', '-z', 'native/*/fuzz/corpus/**'], {encoding: 'utf8'});
+        expect(listed.status).toBe(0);
+        const corpusFiles = listed.stdout.split('\0').filter(Boolean);
+        expect(corpusFiles.length).toBeGreaterThan(0);
+
+        const checked = spawnSync('git', ['check-attr', '--stdin', '-z', 'text'], {
+            encoding: 'utf8',
+            input: `${corpusFiles.join('\0')}\0`,
+        });
+        expect(checked.status).toBe(0);
+
+        const fields = checked.stdout.split('\0');
+        const nonBinarySeeds: string[] = [];
+        for (let index = 0; index + 2 < fields.length; index += 3) {
+            const filePath = fields[index];
+            const attribute = fields[index + 1];
+            const value = fields[index + 2];
+            if (attribute === 'text' && value !== 'unset') {
+                nonBinarySeeds.push(`${filePath}: text=${value}`);
+            }
+        }
+        expect(nonBinarySeeds).toEqual([]);
     });
 });

@@ -331,7 +331,9 @@ export class ScanCleanupEnginePublicationTransaction {
                 if (error instanceof Error && error.message.startsWith('publication recovery journal already exists:')) {
                     throw error;
                 }
-                throw new Error(`unable to inspect publication recovery journal ${transaction.journalPath}: ${formatError(error)}`);
+                throw new Error(`unable to inspect publication recovery journal ${transaction.journalPath}: ${formatError(error)}`, {
+                    cause: error,
+                });
             }
         }
 
@@ -358,7 +360,7 @@ export class ScanCleanupEnginePublicationTransaction {
                         });
                         continue;
                     }
-                    throw new Error(`Unable to inspect output destination ${destPath}: ${formatError(error)}`);
+                    throw new Error(`Unable to inspect output destination ${destPath}: ${formatError(error)}`, {cause: error});
                 }
                 hasPreExistingTarget = true;
                 if (stats.isFile()) {
@@ -407,7 +409,9 @@ export class ScanCleanupEnginePublicationTransaction {
                     });
                 } catch (error) {
                     await unlink(snapshot.backup).catch(() => undefined);
-                    throw new Error(`Unable to snapshot existing output destination ${snapshot.original}: ${formatError(error)}`);
+                    throw new Error(`Unable to snapshot existing output destination ${snapshot.original}: ${formatError(error)}`, {
+                        cause: error,
+                    });
                 }
             }
             return transaction;
@@ -416,16 +420,18 @@ export class ScanCleanupEnginePublicationTransaction {
             const reason = formatError(error);
             const restoreError = await transaction.restoreBackups().catch((err: unknown) => formatError(err));
             if (typeof restoreError === 'string') {
-                throw new Error(`${reason}; restoring prior snapshots was incomplete: ${restoreError}`);
+                throw new Error(`${reason}; restoring prior snapshots was incomplete: ${restoreError}`, {cause: error});
             }
             if (!transaction.journalElided) {
                 try {
                     await removePublicationJournal(transaction.journalPath);
                 } catch (journalError) {
-                    throw new Error(`${reason}; removing publication recovery journal was incomplete: ${formatError(journalError)}`);
+                    throw new Error(`${reason}; removing publication recovery journal was incomplete: ${formatError(journalError)}`, {
+                        cause: journalError,
+                    });
                 }
             }
-            throw new Error(reason);
+            throw new Error(reason, {cause: error});
         }
     }
 
@@ -475,7 +481,9 @@ export class ScanCleanupEnginePublicationTransaction {
                     } catch (linkError) {
                         const code = (linkError as NodeJS.ErrnoException | null)?.code;
                         if (code === 'EEXIST') {
-                            throw new Error(`Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`);
+                            throw new Error(`Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`, {
+                                cause: linkError,
+                            });
                         }
                         if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS' || code === 'EXDEV') {
                             let targetExists = true;
@@ -491,6 +499,7 @@ export class ScanCleanupEnginePublicationTransaction {
                             if (targetExists) {
                                 throw new Error(
                                     `Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`,
+                                    {cause: linkError},
                                 );
                             }
                             await rename(file.stagedPath, file.destinationPath);
@@ -547,9 +556,10 @@ export class ScanCleanupEnginePublicationTransaction {
             } catch (rollbackError) {
                 throw new Error(
                     `marking publication recovery journal committed failed: ${commitError}; rollback was incomplete: ${formatError(rollbackError)}`,
+                    {cause: rollbackError},
                 );
             }
-            throw new Error(`marking publication recovery journal committed failed: ${commitError}`);
+            throw new Error(`marking publication recovery journal committed failed: ${commitError}`, {cause: error});
         }
         const failures: string[] = [];
         while (this.backups.length > 0) {
@@ -568,7 +578,7 @@ export class ScanCleanupEnginePublicationTransaction {
         try {
             await removePublicationJournal(this.journalPath);
         } catch (error) {
-            throw new Error(`removing publication recovery journal failed: ${formatError(error)}`);
+            throw new Error(`removing publication recovery journal failed: ${formatError(error)}`, {cause: error});
         }
     }
 

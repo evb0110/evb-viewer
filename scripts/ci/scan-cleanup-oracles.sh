@@ -60,7 +60,7 @@ supports_type_stripping() {
 }
 
 run_export_oracles() {
-  local rgb_output="$output_root/rgb-camera"
+  rgb_output="$output_root/rgb-camera"
   mkdir -p "$rgb_output"
   node scripts/diagnostics/generate-scan-cleanup-rgb-fixture.mjs \
     --out "$rgb_output/source.pdf"
@@ -95,7 +95,7 @@ run_export_oracles() {
     --out "$rgb_output/word-loss.json" \
     --fail-on any
 
-  local release_output="$output_root/release-grayscale"
+  release_output="$output_root/release-grayscale"
   mkdir -p "$release_output"
   node scripts/diagnostics/scan-cleanup-preview-harness.mjs \
     --source tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf \

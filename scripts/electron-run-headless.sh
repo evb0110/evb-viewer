@@ -3,7 +3,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-SESSION_ROOT="$PROJECT_ROOT/.devkit/sessions"
 XVFB_ROOT="$PROJECT_ROOT/.devkit/headless-xvfb"
 SCREEN_SPEC="${EVB_XVFB_SCREEN:-1440x1000x24}"
 

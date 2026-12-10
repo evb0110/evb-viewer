@@ -608,7 +608,9 @@ export function assertSafePdfSearchRegex(query: string, options: Pick<IResolvedS
         const unicodeQuery = toUnicodeSearchRegex(query);
         new RegExp(options.wholeWord ? applyWholeWordBoundary(unicodeQuery) : unicodeQuery, options.matchCase ? 'gu' : 'giu');
     } catch (error) {
-        throw new Error(`Invalid search regex: ${error instanceof Error ? getErrorMessage(error) : 'pattern could not be compiled'}`);
+        throw new Error(`Invalid search regex: ${error instanceof Error ? getErrorMessage(error) : 'pattern could not be compiled'}`, {
+            cause: error,
+        });
     }
 
     if (isUnsafeSearchRegexPattern(query)) {

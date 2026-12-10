@@ -500,7 +500,9 @@ async function renderDjvuImagePages(
                 await rollbackStagedFilePublications(publicationLedger);
             } catch (rollbackError) {
                 // The managed scratch owner keeps a native writer's files only for a marked error.
-                throw new AggregateError([error, rollbackError], 'DjVu PNG export failed and rollback was incomplete');
+                throw new AggregateError([error, rollbackError], 'DjVu PNG export failed and rollback was incomplete', {
+                    cause: rollbackError,
+                });
             }
             throw error;
         } finally {

@@ -257,7 +257,7 @@ async function shouldUseNativeDesktopDjvuPreview(path: TDocumentRef, signal?: Ab
         return info.pageCount > DESKTOP_DJVUJS_PREVIEW_MAX_PAGES ? nativeDjvu : null;
     } catch (error) {
         if (signal?.aborted) {
-            throw new Error('DjVu conversion canceled');
+            throw new Error('DjVu conversion canceled', {cause: error});
         }
         if (error instanceof PdfCombineCapabilityError) {
             throw error;

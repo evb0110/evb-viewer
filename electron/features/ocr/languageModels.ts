@@ -469,13 +469,13 @@ async function ensureTessdataInventoryReadable(runtimeDir: string) {
         if (getErrorCode(error) === 'ENOENT') {
             return;
         }
-        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`);
+        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, {cause: error});
     }
 
     try {
         await readdir(runtimeDir);
     } catch (error) {
-        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`);
+        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, {cause: error});
     }
 }
 

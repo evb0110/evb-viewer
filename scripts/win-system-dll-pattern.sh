@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck shell=bash disable=SC2034
 # Shared Windows system DLL allowlist pattern.
 # Sourced by verify-packaged-native-tools.sh for packaged PE dependency checks.
 # Single source of truth — edit HERE when adding new system DLLs.

@@ -160,12 +160,12 @@ async function replayScanCleanupPublicationJournalInternal(manifestPath: string)
             try {
                 const originalStats = await lstat(entry.original);
                 if (originalStats.isDirectory()) {
-                    throw new Error(`cannot restore ${entry.original} over a directory`);
+                    throw new Error(`cannot restore ${entry.original} over a directory`, {cause: error});
                 }
                 continue;
             } catch (originalError) {
                 if (isNotFound(originalError)) {
-                    throw new Error(`publication backup is missing: ${backup}`);
+                    throw new Error(`publication backup is missing: ${backup}`, {cause: originalError});
                 }
                 throw originalError;
             }

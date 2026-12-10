@@ -58,12 +58,22 @@ const BOUNDARY_NAME_PATTERN = /^\s*(?:\{\s*)?name:\s*['"]([^'"]+)['"]/u;
 
 const STRING_LITERAL = String.raw`'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|\x60(?:\\[\s\S]|[^\x60\\])*\x60`;
 const OPTION_VALUE = String.raw`(?:${STRING_LITERAL}|\{[^{}]*\}|\[[^\[\]]*\]|[^,{}\[\]'"\x60])+`;
-// Vitest takes literal options immediately after the title. Capture only the
-// timeout property so changes to other options do not renew the override.
+// Vitest takes literal options immediately after the title (including curried
+// forms such as `it.runIf(cond)(title, {timeout: ...})` and multiline
+// `it.each([...])(title, {timeout: ...})`). Capture only the timeout property
+// so changes to other options do not renew the override.
 const VITEST_OBJECT_TIMEOUT_PATTERN = new RegExp(
-    String.raw`^\s*(?:it|test|describe)(?:\.[\w$]+)*\s*\(\s*(?:${STRING_LITERAL})\s*,\s*\{\s*` +
+    String.raw`^\s*(?:it|test|describe)(?:\.[\w$]+)*(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?\s*\(\s*(?:${STRING_LITERAL})\s*,\s*\{\s*` +
         String.raw`(?:[\w$]+\s*:\s*${OPTION_VALUE},\s*)*(timeout\s*:\s*\d[\d_]*)`,
     'dgmu',
+);
+
+// Matches `new Promise<void>((anyName) => { setTimeout(anyName, ...) })` and
+// `setTimeout(() => anyName(), ...)` across lines, attributing the match to
+// the added `setTimeout` line.
+const PROMISE_TIMEOUT_SLEEP_PATTERN = new RegExp(
+    String.raw`\bnew\s+Promise(?:<[^>\n]+>)?\s*\(\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:\{\s*)?(?:(?:window|globalThis)\.)?(?<target>setTimeout\s*\(\s*(?:\(\s*\)\s*=>\s*(?:\{\s*)?)?\1\b)`,
+    'dgu',
 );
 
 // Lines that make a check tolerate its own failures instead of catching a
@@ -74,6 +84,12 @@ const FLAKE_TOLERANCE_LINE_PATTERNS = [
         file: TEST_FILE_PATTERN,
         label: 'wall-clock sleep in a test',
         pattern: /\bsetTimeout\(\s*(?:resolve|res|r|done)\b|\bawait\s+(?:sleep|delay|wait|pause)\(\s*\d/u,
+    },
+    {
+        file: TEST_FILE_PATTERN,
+        label: 'wall-clock sleep in a test',
+        pattern: /\bsetTimeout\s*\(/u,
+        sourcePattern: PROMISE_TIMEOUT_SLEEP_PATTERN,
     },
     {
         file: TEST_FILE_PATTERN,
@@ -194,11 +210,11 @@ export function readAddsChecksTrailer(message) {
 /** @param {string} source @param {RegExp} pattern @param {Map<number, string>} addedLines @returns {string | undefined} */
 function findAddedSourceMatch(source, pattern, addedLines) {
     for (const match of source.matchAll(pattern)) {
-        const timeout = match.indices?.[1];
-        if (!timeout) {
+        const target = match.indices?.groups?.target ?? match.indices?.[1];
+        if (!target) {
             continue;
         }
-        const [start, end] = timeout;
+        const [start, end] = target;
         const firstLine = source.slice(0, start).split('\n').length;
         const lastLine = firstLine + source.slice(start, end).split('\n').length - 1;
         for (let lineNumber = firstLine; lineNumber <= lastLine; lineNumber += 1) {
@@ -237,7 +253,10 @@ export function findAddedChecks(entries, readAddedLines, readSource) {
             }
             const matchedLine = rule.sourcePattern ? findAddedSourceMatch(readSource(path), rule.sourcePattern, addedLines) : candidate;
             if (matchedLine !== undefined) {
-                found.push(`${rule.label}: ${path} (${matchedLine.trim()})`);
+                const entry = `${rule.label}: ${path} (${matchedLine.trim()})`;
+                if (!found.includes(entry)) {
+                    found.push(entry);
+                }
             }
         }
     }

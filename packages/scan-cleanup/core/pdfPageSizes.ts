@@ -158,7 +158,7 @@ function parseJsonLine(line: Buffer, label: string) {
     try {
         return JSON.parse(withoutCarriageReturn.toString('utf8')) as unknown;
     } catch (error) {
-        throw new Error(`evb-pdf-page-ops returned invalid ${label} JSON: ${getErrorMessage(error)}`);
+        throw new Error(`evb-pdf-page-ops returned invalid ${label} JSON: ${getErrorMessage(error)}`, {cause: error});
     }
 }
 

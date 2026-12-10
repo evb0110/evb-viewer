@@ -98,7 +98,7 @@ function parseRecordLine<TRecord>(line: Buffer) {
     try {
         return JSON.parse(line.toString('utf8')) as TRecord;
     } catch (error) {
-        throw new Error(`Scan cleanup result store contains invalid JSON: ${String(error)}`);
+        throw new Error(`Scan cleanup result store contains invalid JSON: ${String(error)}`, {cause: error});
     }
 }
 

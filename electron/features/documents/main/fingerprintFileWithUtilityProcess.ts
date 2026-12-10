@@ -166,7 +166,7 @@ export async function validateDocumentSaveStagingFile(
             } else {
                 const exitCode: unknown = (error as {code?: unknown}).code;
                 if (exitCode !== 3 && exitCode !== '3') {
-                    throw new Error(`PDF save staging file failed qpdf validation: ${getErrorMessage(error)}`);
+                    throw new Error(`PDF save staging file failed qpdf validation: ${getErrorMessage(error)}`, {cause: error});
                 }
             }
         }

@@ -23,3 +23,7 @@
 *.so binary
 *.wasm binary
 *.traineddata binary
+
+# Fuzz corpus seeds contain exact byte sequences (including CRLF) that must
+# never be line-ending normalized by `* text=auto eol=lf`.
+native/*/fuzz/corpus/** -text
