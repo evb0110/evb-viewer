@@ -17,8 +17,42 @@ pub struct DeskewResult {
 }
 
 pub fn detect_skew(source: &GrayImage, dpi: f64) -> DeskewResult {
+    detect_skew_excluding(source, dpi, None)
+}
+
+/// Detects page skew while ignoring pixels inside `exclude` (such as detected
+/// photographs and outer acquisition borders whose internal edges or framing
+/// should not rotate the page).
+pub(crate) fn detect_skew_excluding(
+    source: &GrayImage,
+    dpi: f64,
+    exclude: Option<&BinaryImage>,
+) -> DeskewResult {
     let working = build_analysis_level(source, dpi, 150.0).image;
-    let binary = threshold_global(&working, otsu_threshold(&working));
+    let mut binary = threshold_global(&working, otsu_threshold(&working));
+    if let Some(mask) = exclude {
+        let excluded = if mask.width() == binary.width() && mask.height() == binary.height() {
+            scan_primitives::morphology::dilate(mask, 2, 2)
+        } else {
+            let (bw, bh) = (binary.width(), binary.height());
+            let (mw, mh) = (mask.width(), mask.height());
+            let scaled = BinaryImage::from_fn_parallel(bw, bh, |x, y| {
+                let sx = (x * mw / bw.max(1)).min(mw.saturating_sub(1));
+                let sy = (y * mh / bh.max(1)).min(mh.saturating_sub(1));
+                mask.get(sx, sy)
+            });
+            scan_primitives::morphology::dilate(&scaled, 2, 2)
+        };
+        let excluded_area = excluded.count_black();
+        let total_area = binary.width().saturating_mul(binary.height()).max(1);
+        binary = binary.subtract(&excluded);
+        // When photographs/borders dominate the page and very little non-picture
+        // ink remains, abstain rather than rotating the photo to fit sparse
+        // captions or dust specks.
+        if excluded_area * 4 >= total_area && binary.count_black() * 400 < total_area {
+            return DeskewResult::default();
+        }
+    }
     let shadow_seed = open(&binary, 75, 5);
     let without_shadows = binary.subtract(&reconstruct_binary(&shadow_seed, &binary));
     score_skew(&without_shadows)
@@ -226,5 +260,28 @@ mod tests {
         assert!(!result.accepted);
         assert_eq!(result.confidence, 0.0);
         assert_eq!(result.angle_degrees, 0.0);
+    }
+
+    #[test]
+    fn detect_skew_excluding_ignores_tilted_photograph_region() {
+        let tilted = rotate(&text_page(220, 220), 3.25);
+        let mut gray = GrayImage::new(220, 220, 235);
+        let mut picture_mask = BinaryImage::new(220, 220);
+        for y in 0..220 {
+            for x in 0..220 {
+                if tilted.get(x, y) {
+                    gray.set(x, y, 40);
+                }
+                if (10..210).contains(&x) && (10..210).contains(&y) {
+                    picture_mask.set(x, y, true);
+                }
+            }
+        }
+        let unmasked = detect_skew(&gray, 150.0);
+        assert!(unmasked.accepted && (unmasked.angle_degrees - 3.25).abs() <= 0.3);
+
+        let masked = detect_skew_excluding(&gray, 150.0, Some(&picture_mask));
+        assert!(!masked.accepted);
+        assert_eq!(masked.angle_degrees, 0.0);
     }
 }

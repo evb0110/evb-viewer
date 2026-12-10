@@ -32,9 +32,11 @@ const BINDING_CORRIDOR_MM: f64 = 8.0;
 const BINDING_CORRIDOR_FRACTION: f64 = 0.035;
 const OUTER_CORRIDOR_MM: f64 = 8.0;
 /// A solid bilevel binding band, or a bundle of parallel leaf-edge strokes,
-/// runs past the 3 mm starting value along its whole height; 5 mm keeps such
-/// a band one track.
+/// runs past the 3 mm starting value along its whole height; 5 mm keeps outer
+/// edge bundles one track, while a certified book-binding gutter shadow can
+/// span up to 10 mm.
 const MAX_TRUNK_RUN_MM: f64 = 5.0;
+const MAX_BINDING_RUN_MM: f64 = 10.0;
 /// Parallel strokes of one acquisition edge closer than this are one bundle.
 const BUNDLE_GAP_MM: f64 = 1.0;
 const LINK_RESIDUAL_MM: f64 = 0.6;
@@ -72,6 +74,7 @@ pub(crate) struct PaperField {
     columns: usize,
     rows: usize,
     values: Vec<f64>,
+    sheet_paper: f64,
 }
 
 impl PaperField {
@@ -104,11 +107,15 @@ impl PaperField {
                 values.push(level as f64);
             }
         }
+        let mut sorted = values.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let sheet_paper = sorted[sorted.len() / 2];
         Self {
             tile,
             columns,
             rows,
             values,
+            sheet_paper,
         }
     }
 
@@ -143,14 +150,55 @@ pub(crate) struct LocalInk {
 pub(crate) fn local_ink(raw: &GrayImage, dpi: f64) -> LocalInk {
     let paper = PaperField::measure(raw, dpi);
     let (width, height) = (raw.width(), raw.height());
-    let grow = BinaryImage::from_fn_parallel(width, height, |x, y| {
-        f64::from(raw.get(x, y)) <= paper.at(x, y) - GROW_CONTRAST
+    let mut x_lut = Vec::with_capacity(width);
+    for x in 0..width {
+        let centre = (x as f64 + 0.5) / paper.tile as f64 - 0.5;
+        let clamped = centre.clamp(0.0, (paper.columns - 1) as f64);
+        let low = clamped.floor() as usize;
+        let high = (low + 1).min(paper.columns - 1);
+        x_lut.push((low, high, clamped - low as f64));
+    }
+    let wpl = width.div_ceil(32);
+    let mut seed_buf = vec![0u32; height * wpl];
+    let sheet_paper = paper.sheet_paper;
+    let grow = BinaryImage::from_row_words(width, height, |y, g_row| {
+        let centre_y = (y as f64 + 0.5) / paper.tile as f64 - 0.5;
+        let clamped_y = centre_y.clamp(0.0, (paper.rows - 1) as f64);
+        let y0 = clamped_y.floor() as usize;
+        let y1 = (y0 + 1).min(paper.rows - 1);
+        let fy = clamped_y - y0 as f64;
+        let row0 = &paper.values[y0 * paper.columns..(y0 + 1) * paper.columns];
+        let row1 = &paper.values[y1 * paper.columns..(y1 + 1) * paper.columns];
+        let src_row = raw.row(y);
+        let s_row = &mut seed_buf[y * wpl..(y + 1) * wpl];
+        for wx in 0..wpl {
+            let x_base = wx * 32;
+            let x_end = (x_base + 32).min(width);
+            let mut gw = 0u32;
+            let mut sw = 0u32;
+            for x in x_base..x_end {
+                let (x0, x1, fx) = x_lut[x];
+                let top = row0[x0] * (1.0 - fx) + row0[x1] * fx;
+                let bot = row1[x0] * (1.0 - fx) + row1[x1] * fx;
+                let p = (top * (1.0 - fy) + bot * fy).min(sheet_paper);
+                let value = src_row[x];
+                let v = f64::from(value);
+                if v <= p - GROW_CONTRAST {
+                    let bit = 1u32 << (31 - (x - x_base));
+                    gw |= bit;
+                    if value <= HARD_INK_SEED || v <= p - SEED_CONTRAST {
+                        sw |= bit;
+                    }
+                }
+            }
+            g_row[wx] = gw;
+            s_row[wx] = sw;
+        }
     });
-    let seed = BinaryImage::from_fn_parallel(width, height, |x, y| {
-        let value = raw.get(x, y);
-        value <= HARD_INK_SEED || f64::from(value) <= paper.at(x, y) - SEED_CONTRAST
+    let seed = BinaryImage::from_row_words(width, height, |y, s_row| {
+        s_row.copy_from_slice(&seed_buf[y * wpl..(y + 1) * wpl]);
     });
-    let ink = reconstruct_binary(&seed.and(&grow), &grow);
+    let ink = reconstruct_binary(&seed, &grow);
     let radius = ((BUNDLE_GAP_MM * dpi / 25.4) / 2.0).round().max(1.0) as usize;
     let bundled = close(&ink, radius, 0);
     LocalInk {
@@ -505,7 +553,11 @@ fn link_tracks(
     kind: TrackKind,
 ) -> Vec<Track> {
     let ink = &search.ink.bundled;
-    let max_run = scale.px(MAX_TRUNK_RUN_MM);
+    let max_run = scale.px(if kind == TrackKind::Binding && search.seam_supported {
+        MAX_BINDING_RUN_MM
+    } else {
+        MAX_TRUNK_RUN_MM
+    });
     let max_gap = scale.px(MAX_GAP_MM);
     let residual = scale.mm(LINK_RESIDUAL_MM);
     let keep_floor = scale.px(MIN_RIBBON_MM);
@@ -662,8 +714,12 @@ fn toned_strip(search: &TrackSearch<'_>, y: usize, from: isize, to: isize) -> bo
     if from >= to {
         return false;
     }
+    let sheet_paper = search.ink.paper.sheet_paper;
     let toned = (from..to)
-        .filter(|&x| f64::from(search.raw.get(x, y)) <= search.ink.paper.at(x, y) - GROW_CONTRAST)
+        .filter(|&x| {
+            let reference = search.ink.paper.at(x, y).min(sheet_paper);
+            f64::from(search.raw.get(x, y)) <= reference - GROW_CONTRAST
+        })
         .count();
     toned as f64 >= (to - from) as f64 * TONE_STRIP_SHARE
 }
@@ -742,23 +798,24 @@ fn qualify(
     if has_endpoint_branch(search, scale, &track) || has_junction_rule(search, scale, &track) {
         return None;
     }
-    let (mut top_flare, mut top_contact) = trace_flare(search, scale, &track, true);
-    let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &track, false);
+    let sheet = sheet_vertical_bounds(search.raw);
+    let (mut top_flare, mut top_contact) = trace_flare(search, scale, &track, true, sheet);
+    let (mut bottom_flare, mut bottom_contact) = trace_flare(search, scale, &track, false, sheet);
     if !top_contact {
-        if let Some(cap) = detached_cap(search, scale, components, &track, true) {
+        if let Some(cap) = detached_cap(scale, components, &track, true, sheet) {
             top_flare.extend(cap);
             top_contact = true;
         }
     }
     if !bottom_contact {
-        if let Some(cap) = detached_cap(search, scale, components, &track, false) {
+        if let Some(cap) = detached_cap(scale, components, &track, false, sheet) {
             bottom_flare.extend(cap);
             bottom_contact = true;
         }
     }
     let contact = scale.px(CONTACT_MM);
-    let touches_head = top_contact || track.top() <= contact;
-    let touches_tail = bottom_contact || track.bottom() + contact + 1 >= height;
+    let touches_head = top_contact || track.top() <= sheet.0 + contact;
+    let touches_tail = bottom_contact || track.bottom() + contact >= sheet.1;
     let corroborated = match track.kind {
         TrackKind::Binding => {
             touches_head
@@ -771,12 +828,12 @@ fn qualify(
     if !corroborated {
         return None;
     }
-    if paired_border(components, &track, scale) {
+    if paired_border(search, components, &track, scale) {
         return None;
     }
     let mut flare = top_flare;
     flare.extend(bottom_flare);
-    flare.extend(zone_gap_flare(search, scale, &track));
+    flare.extend(zone_gap_flare(search, scale, &track, sheet));
     let priority = span
         * track.hit_share()
         * if track.kind == TrackKind::Binding {
@@ -892,6 +949,8 @@ fn toned_rows(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> Vec<usi
 fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> bool {
     let ink = &search.ink.ink;
     let height = ink.height();
+    let (sheet_top, sheet_bottom) = sheet_vertical_bounds(search.raw);
+    let sheet_height = (sheet_bottom + 1 - sheet_top) as f64;
     let contact = scale.px(CONTACT_MM);
     let reach = scale.px(CORNER_GAP_MM) + 1;
     let branch = scale.mm(BRANCH_MM);
@@ -901,15 +960,15 @@ fn has_endpoint_branch(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -
     ];
     for (run, upward) in ends {
         let at_edge = if upward {
-            run.y <= contact
+            run.y <= sheet_top + contact
         } else {
-            run.y + contact + 1 >= height
+            run.y + contact >= sheet_bottom
         };
         // Flares toward the edge are traced separately.
         let in_flare_zone = if upward {
-            (run.y as f64) <= height as f64 * FLARE_ZONE_FRACTION
+            (run.y as f64) <= sheet_top as f64 + sheet_height * FLARE_ZONE_FRACTION
         } else {
-            (run.y as f64) >= height as f64 * (1.0 - FLARE_ZONE_FRACTION)
+            (run.y as f64) >= sheet_top as f64 + sheet_height * (1.0 - FLARE_ZONE_FRACTION)
         };
         if at_edge || in_flare_zone {
             continue;
@@ -946,12 +1005,15 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     let ink = &search.ink.ink;
     let branch = scale.mm(BRANCH_MM);
     let thin = scale.mm(1.0);
-    let height = ink.height();
-    let zone = (height as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let (sheet_top, sheet_bottom) = sheet_vertical_bounds(search.raw);
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     for pair in track.runs.windows(2) {
         // Widening inside the head or tail zone is a flare's, traced and
         // bounded separately.
-        if pair[1].y <= pair[0].y + 1 || pair[1].y <= zone || pair[0].y + zone >= height {
+        if pair[1].y <= pair[0].y + 1
+            || pair[1].y <= sheet_top + zone
+            || pair[0].y + zone >= sheet_bottom + 1
+        {
             continue;
         }
         let mut wide_rows = 0usize;
@@ -977,7 +1039,7 @@ fn has_junction_rule(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> 
     let envelope = trunk_envelope(track, scale);
     let mut wide = Vec::new();
     for (run, (left, right)) in track.runs.iter().zip(envelope) {
-        if run.y <= zone || run.y + zone >= height {
+        if run.y <= sheet_top + zone || run.y + zone >= sheet_bottom + 1 {
             continue;
         }
         let centre = ((left + right) * 0.5).round() as usize;
@@ -1040,9 +1102,22 @@ fn row_groups(rows: &[usize], gap: usize) -> Vec<(usize, usize)> {
 /// Two parallel vertical strokes joined into one component: a box, frame or
 /// plate outline. A flare widens a trunk only near the head and tail, so a
 /// parallel stroke must accompany at least half the trunk's sampled rows.
-fn paired_border(components: &ComponentMap, track: &Track, scale: &Scale) -> bool {
+///
+/// On a certified spread (`TrackKind::Binding` with `seam_supported`), the
+/// physical spine crease often joins the book's outer scanner-bed perimeter at
+/// the head or tail edge; ignore far strokes that belong only to that outer
+/// sheet perimeter.
+fn paired_border(
+    search: &TrackSearch<'_>,
+    components: &ComponentMap,
+    track: &Track,
+    scale: &Scale,
+) -> bool {
     let separation = scale.mm(10.0);
     let step = scale.px(FIT_BIN_MM);
+    let width = search.raw.width();
+    let height = search.raw.height();
+    let outer_edge_band = (width / 8).max(scale.px(OUTER_CORRIDOR_MM));
     let mut sampled = 0usize;
     let mut paired = 0usize;
     for run in track.runs.iter().step_by(step.max(1)) {
@@ -1053,8 +1128,17 @@ fn paired_border(components: &ComponentMap, track: &Track, scale: &Scale) -> boo
         sampled += 1;
         let component = &components.components()[label as usize - 1];
         let centre = run.center();
+        let binding_perimeter = track.kind == TrackKind::Binding
+            && search.seam_supported
+            && (component.bottom + 1 - component.top) as f64 >= 0.80 * height as f64;
         let far = (component.left..=component.right).any(|x| {
-            (x as f64 - centre).abs() >= separation && components.label_at(x, run.y) == label
+            if (x as f64 - centre).abs() < separation || components.label_at(x, run.y) != label {
+                return false;
+            }
+            if binding_perimeter && (x < outer_edge_band || x + outer_edge_band >= width) {
+                return false;
+            }
+            true
         });
         paired += usize::from(far);
     }
@@ -1068,10 +1152,12 @@ fn trace_flare(
     scale: &Scale,
     track: &Track,
     upward: bool,
+    sheet: (usize, usize),
 ) -> (Vec<RowRun>, bool) {
     let ink = &search.ink.ink;
     let height = ink.height();
-    let zone = (height as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let (sheet_top, sheet_bottom) = sheet;
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     let contact = scale.px(CONTACT_MM);
     let lateral = scale.mm(FLARE_LATERAL_MM);
     let mut previous = if upward {
@@ -1080,9 +1166,9 @@ fn trace_flare(
         *track.runs.last().expect("tracks have runs")
     };
     let starts_in_zone = if upward {
-        previous.y <= zone
+        previous.y <= sheet_top + zone
     } else {
-        previous.y + zone >= height
+        previous.y + zone >= sheet_bottom + 1
     };
     if !starts_in_zone {
         return (Vec::new(), false);
@@ -1090,9 +1176,9 @@ fn trace_flare(
     let mut rows = Vec::new();
     loop {
         let reached = if upward {
-            previous.y <= contact
+            previous.y <= sheet_top + contact
         } else {
-            previous.y + contact + 1 >= height
+            previous.y + contact >= sheet_bottom
         };
         let next_y = if upward {
             match previous.y.checked_sub(1) {
@@ -1144,14 +1230,19 @@ fn trace_flare(
 /// The widening runs inside the head and tail zones that interrupt the
 /// trunk itself, such as a wedge too wide for a trunk run: each must connect
 /// to the previous row's run and stay inside the flare's lateral bound.
-fn zone_gap_flare(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> Vec<RowRun> {
+fn zone_gap_flare(
+    search: &TrackSearch<'_>,
+    scale: &Scale,
+    track: &Track,
+    sheet: (usize, usize),
+) -> Vec<RowRun> {
     let ink = &search.ink.ink;
-    let height = ink.height();
-    let zone = (height as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let (sheet_top, sheet_bottom) = sheet;
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     let lateral = scale.mm(FLARE_LATERAL_MM);
     let mut rows = Vec::new();
     for pair in track.runs.windows(2) {
-        let in_zone = pair[1].y <= zone || pair[0].y + zone >= height;
+        let in_zone = pair[1].y <= sheet_top + zone || pair[0].y + zone >= sheet_bottom + 1;
         if !in_zone || pair[1].y <= pair[0].y + 1 {
             continue;
         }
@@ -1190,26 +1281,27 @@ fn zone_gap_flare(search: &TrackSearch<'_>, scale: &Scale, track: &Track) -> Vec
 /// trunk's predicted centre within the collinear tolerance. Its measured rows
 /// join the track; nothing else in its corridor does.
 fn detached_cap(
-    search: &TrackSearch<'_>,
     scale: &Scale,
     components: &ComponentMap,
     track: &Track,
     upward: bool,
+    sheet: (usize, usize),
 ) -> Option<Vec<RowRun>> {
-    let ink = &search.ink.ink;
-    let height = ink.height();
-    let zone = (height as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let (sheet_top, sheet_bottom) = sheet;
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     let contact = scale.px(CONTACT_MM);
     let lateral = scale.mm(FLARE_LATERAL_MM);
     let tolerance = scale.mm(COLLINEAR_MM);
     let end = if upward { track.top() } else { track.bottom() };
     let candidate = components.components().iter().find(|component| {
         let at_edge = if upward {
-            component.top <= contact && component.bottom < end && component.bottom <= zone
+            component.top <= sheet_top + contact
+                && component.bottom < end
+                && component.bottom <= sheet_top + zone
         } else {
-            component.bottom + contact + 1 >= height
+            component.bottom + contact >= sheet_bottom
                 && component.top > end
-                && component.top + zone >= height
+                && component.top + zone >= sheet_bottom + 1
         };
         if !at_edge {
             return false;
@@ -1347,7 +1439,8 @@ fn protect_rows(
     // A trunk row wider than the trunk is a glyph joined to it, and so is a
     // wide run in a gap the ribbon would otherwise bridge. The wedge a flare
     // widens through toward its physical edge is the flare itself.
-    let wedge = edge_wedge_rows(&runs, height, scale.px(CONTACT_MM), typical + joined_excess);
+    let sheet = sheet_vertical_bounds(search.raw);
+    let wedge = edge_wedge_rows(&runs, sheet, scale.px(CONTACT_MM), typical + joined_excess);
     // A one-pixel appendage can share the trunk's original 8-connected
     // label even when its own row contains no other part of the trunk.
     // Require a stable trunk on both sides of the junction. Raster stair
@@ -1545,23 +1638,63 @@ fn protect_rows(
     }
 }
 
+/// Vertical bounds `(top, bottom)` (inclusive) of the scanned sheet inside
+/// `raw`, excluding uniform pure-white PDF canvas padding when a grayscale or
+/// color scan is mounted inside a larger page box. For bilevel or edge-to-edge
+/// scans, returns `(0, height - 1)`.
+fn sheet_vertical_bounds(raw: &GrayImage) -> (usize, usize) {
+    let height = raw.height();
+    let width = raw.width();
+    if height == 0 || width == 0 {
+        return (0, 0);
+    }
+    let max_pad = (height / 10).max(1);
+    let canvas_min = (width * 98) / 100;
+    let sheet_min = width / 2;
+    let is_canvas_row = |y: usize| raw.row(y).iter().filter(|&&v| v >= 252).count() >= canvas_min;
+    let is_sheet_row = |y: usize| raw.row(y).iter().filter(|&&v| v < 250).count() >= sheet_min;
+
+    let mut top = 0usize;
+    while top < max_pad && is_canvas_row(top) {
+        top += 1;
+    }
+    if top > 0 && (top >= height || !is_sheet_row(top)) {
+        top = 0;
+    }
+    let mut bottom = height - 1;
+    let min_bottom = height.saturating_sub(1 + max_pad);
+    while bottom > min_bottom && is_canvas_row(bottom) {
+        bottom -= 1;
+    }
+    if bottom < height - 1 && (bottom <= top || !is_sheet_row(bottom)) {
+        bottom = height - 1;
+    }
+    (top, bottom)
+}
+
 /// Rows of a head or tail wedge: the contiguous, overlapping rows that run
 /// inward from a physical edge contact while they stay wider than the trunk.
 /// That is the connected widening run a flare traces back to its trunk.
-fn edge_wedge_rows(runs: &[RowRun], height: usize, contact: usize, trunk: usize) -> Vec<usize> {
+fn edge_wedge_rows(
+    runs: &[RowRun],
+    sheet: (usize, usize),
+    contact: usize,
+    trunk: usize,
+) -> Vec<usize> {
     let mut rows = Vec::new();
-    let zone = (height as f64 * FLARE_ZONE_FRACTION).round() as usize;
+    let (sheet_top, sheet_bottom) = sheet;
+    let zone = ((sheet_bottom + 1 - sheet_top) as f64 * FLARE_ZONE_FRACTION).round() as usize;
     let mut walk = |ordered: &mut dyn Iterator<Item = &RowRun>| {
         let mut previous: Option<RowRun> = None;
         let mut started = false;
         for run in ordered {
             match previous {
-                None if run.y > contact && run.y + contact + 1 < height => return,
+                None if run.y > sheet_top + contact && run.y + contact < sheet_bottom => return,
                 Some(last)
                     if last.y.abs_diff(run.y) != 1
                         || run.left > last.right + 1
                         || last.left > run.right + 1
-                        || (run.y > zone && run.y + zone < height) =>
+                        || (run.y > sheet_top + zone && run.y + zone < sheet_bottom + 1) =>
                 {
                     return
                 }
@@ -1570,7 +1703,7 @@ fn edge_wedge_rows(runs: &[RowRun], height: usize, contact: usize, trunk: usize)
             previous = Some(*run);
             if run.width() <= trunk {
                 // A faint tip at the very edge may precede the wedge.
-                let at_edge = run.y <= contact || run.y + contact + 1 >= height;
+                let at_edge = run.y <= sheet_top + contact || run.y + contact >= sheet_bottom;
                 if started || !at_edge {
                     return;
                 }
@@ -1580,8 +1713,13 @@ fn edge_wedge_rows(runs: &[RowRun], height: usize, contact: usize, trunk: usize)
             rows.push(run.y);
         }
     };
-    walk(&mut runs.iter().filter(|run| run.y <= zone));
-    walk(&mut runs.iter().rev().filter(|run| run.y + zone >= height));
+    walk(&mut runs.iter().filter(|run| run.y <= sheet_top + zone));
+    walk(
+        &mut runs
+            .iter()
+            .rev()
+            .filter(|run| run.y + zone >= sheet_bottom + 1),
+    );
     rows
 }
 

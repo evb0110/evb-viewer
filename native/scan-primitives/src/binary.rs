@@ -56,6 +56,32 @@ impl BinaryImage {
         output
     }
 
+    /// Builds a binary image by filling each row's packed MSB-first `u32` words.
+    /// Unused trailing padding bits in the final word of each row are masked to zero.
+    pub fn from_row_words(
+        width: usize,
+        height: usize,
+        mut fill_row: impl FnMut(usize, &mut [u32]),
+    ) -> Self {
+        let mut output = Self::new(width, height);
+        if width == 0 || height == 0 {
+            return output;
+        }
+        let wpl = output.words_per_line;
+        let rem = width % 32;
+        let last_mask = if rem == 0 {
+            u32::MAX
+        } else {
+            u32::MAX << (32 - rem)
+        };
+        for y in 0..height {
+            let row = &mut output.words[y * wpl..(y + 1) * wpl];
+            fill_row(y, row);
+            row[wpl - 1] &= last_mask;
+        }
+        output
+    }
+
     pub fn width(&self) -> usize {
         self.width
     }

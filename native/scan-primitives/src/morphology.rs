@@ -1,5 +1,6 @@
 use crate::parallel::{self, prelude::*};
 use crate::{BinaryImage, GrayImage};
+#[cfg(test)]
 use std::collections::VecDeque;
 
 /// Rectangular grayscale erosion (the local maximum) with black outside.
@@ -926,37 +927,184 @@ fn rectangular_binary_scalar(
     output
 }
 
+#[inline(always)]
+fn propagate_bits_right(mut o: u32, m: u32) -> u32 {
+    if o == 0 || o == m {
+        return o;
+    }
+    let mut p = m;
+    o |= (o >> 1) & p;
+    p &= p >> 1;
+    o |= (o >> 2) & p;
+    p &= p >> 2;
+    o |= (o >> 4) & p;
+    p &= p >> 4;
+    o |= (o >> 8) & p;
+    p &= p >> 8;
+    o |= (o >> 16) & p;
+    o
+}
+
+#[inline(always)]
+fn propagate_bits_left(mut o: u32, m: u32) -> u32 {
+    if o == 0 || o == m {
+        return o;
+    }
+    let mut p = m;
+    o |= (o << 1) & p;
+    p &= p << 1;
+    o |= (o << 2) & p;
+    p &= p << 2;
+    o |= (o << 4) & p;
+    p &= p << 4;
+    o |= (o << 8) & p;
+    p &= p << 8;
+    o |= (o << 16) & p;
+    o
+}
+
 /// Reconstructs the marker by geodesic dilation constrained by the mask.
 pub fn reconstruct_binary(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage {
     assert_eq!(
         (marker.width(), marker.height()),
         (mask.width(), mask.height())
     );
+    let width = marker.width();
+    let height = marker.height();
     let mut output = marker.and(mask);
-    let mut queue = VecDeque::new();
-    let mut queued = vec![false; output.width().saturating_mul(output.height())];
-    for y in 0..output.height() {
-        for x in 0..output.width() {
-            if output.get(x, y)
-                && neighbors4(x, y, output.width(), output.height())
-                    .any(|(nx, ny)| mask.get(nx, ny) && !output.get(nx, ny))
-            {
-                queued[y * output.width() + x] = true;
-                queue.push_back((x, y));
+    if width == 0 || height == 0 {
+        return output;
+    }
+    let wpl = output.words_per_line();
+    let mask_words = mask.words();
+
+    // Two word-parallel causal + anti-causal sweeps settle almost all connected
+    // geometry in ~0.3 ms without touching a pixel queue.
+    for _ in 0..2 {
+        let mut changed = false;
+        {
+            let out_words = output.words_mut();
+            for y in 0..height {
+                let row_off = y * wpl;
+                let mut carry_right = 0u32;
+                for wx in 0..wpl {
+                    let idx = row_off + wx;
+                    let m = mask_words[idx];
+                    let prev = out_words[idx];
+                    if m == 0 {
+                        carry_right = 0;
+                        continue;
+                    }
+                    let up = if y > 0 { out_words[idx - wpl] } else { 0 };
+                    let seeded = prev | ((up | carry_right) & m);
+                    let next = propagate_bits_right(seeded, m);
+                    if next != prev {
+                        out_words[idx] = next;
+                        changed = true;
+                    }
+                    carry_right = (next & 1) << 31;
+                }
+            }
+            for y in (0..height).rev() {
+                let row_off = y * wpl;
+                let mut carry_left = 0u32;
+                for wx in (0..wpl).rev() {
+                    let idx = row_off + wx;
+                    let m = mask_words[idx];
+                    let prev = out_words[idx];
+                    if m == 0 {
+                        carry_left = 0;
+                        continue;
+                    }
+                    let down = if y + 1 < height {
+                        out_words[idx + wpl]
+                    } else {
+                        0
+                    };
+                    let seeded = prev | ((down | carry_left) & m);
+                    let next = propagate_bits_left(seeded, m);
+                    if next != prev {
+                        out_words[idx] = next;
+                        changed = true;
+                    }
+                    carry_left = next >> 31;
+                }
+            }
+        }
+        if !changed {
+            return output;
+        }
+    }
+
+    // Seed remaining non-causal frontier bits word-by-word and finish via DFS.
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    {
+        let out_words = output.words_mut();
+        for y in 0..height {
+            let row_off = y * wpl;
+            for wx in 0..wpl {
+                let idx = row_off + wx;
+                let m = mask_words[idx];
+                let o = out_words[idx];
+                let remaining = m & !o;
+                if remaining == 0 {
+                    continue;
+                }
+                let from_left = (o >> 1)
+                    | if wx > 0 {
+                        (out_words[idx - 1] & 1) << 31
+                    } else {
+                        0
+                    };
+                let from_right = (o << 1)
+                    | if wx + 1 < wpl {
+                        out_words[idx + 1] >> 31
+                    } else {
+                        0
+                    };
+                let from_up = if y > 0 { out_words[idx - wpl] } else { 0 };
+                let from_down = if y + 1 < height {
+                    out_words[idx + wpl]
+                } else {
+                    0
+                };
+                let mut seeds = remaining & (from_left | from_right | from_up | from_down);
+                if seeds != 0 {
+                    out_words[idx] = o | seeds;
+                    let base_x = wx * 32;
+                    while seeds != 0 {
+                        let bit = seeds.leading_zeros() as usize;
+                        seeds &= !(1u32 << (31 - bit));
+                        stack.push(((base_x + bit) as u32, y as u32));
+                    }
+                }
             }
         }
     }
-    while let Some((x, y)) = queue.pop_front() {
-        queued[y * output.width() + x] = false;
-        for (nx, ny) in neighbors4(x, y, output.width(), output.height()) {
-            if mask.get(nx, ny) && !output.get(nx, ny) {
-                output.set(nx, ny, true);
-                let index = ny * output.width() + nx;
-                if !queued[index] {
-                    queued[index] = true;
-                    queue.push_back((nx, ny));
-                }
+
+    let out_words = output.words_mut();
+    while let Some((xu, yu)) = stack.pop() {
+        let x = xu as usize;
+        let y = yu as usize;
+        let mut try_visit = |nx: usize, ny: usize| {
+            let idx = ny * wpl + (nx >> 5);
+            let bit = 1u32 << (31 - (nx & 31));
+            if (mask_words[idx] & bit) != 0 && (out_words[idx] & bit) == 0 {
+                out_words[idx] |= bit;
+                stack.push((nx as u32, ny as u32));
             }
+        };
+        if x > 0 {
+            try_visit(x - 1, y);
+        }
+        if x + 1 < width {
+            try_visit(x + 1, y);
+        }
+        if y > 0 {
+            try_visit(x, y - 1);
+        }
+        if y + 1 < height {
+            try_visit(x, y + 1);
         }
     }
     output
@@ -992,85 +1140,145 @@ fn reconstruct_gray_in_place<const EROSION: bool>(output: &mut GrayImage, mask: 
     if width == 0 || height == 0 {
         return;
     }
-    let clamp = |value: u8, bound: u8| {
+    let stride = width + 2;
+    let padded_len = (height + 2) * stride;
+    let sentinel = if EROSION { 255u8 } else { 0u8 };
+    let mut out = vec![sentinel; padded_len];
+    let mut msk = vec![sentinel; padded_len];
+
+    for y in 0..height {
+        let dst_off = (y + 1) * stride + 1;
+        let src_out = output.row(y);
+        let src_msk = mask.row(y);
+        let dst_out = &mut out[dst_off..dst_off + width];
+        let dst_msk = &mut msk[dst_off..dst_off + width];
+        dst_msk.copy_from_slice(src_msk);
         if EROSION {
-            value.max(bound)
+            for ((d, &o), &m) in dst_out.iter_mut().zip(src_out).zip(src_msk) {
+                *d = o.max(m);
+            }
         } else {
-            value.min(bound)
-        }
-    };
-    let propagate = |a: u8, b: u8| if EROSION { a.min(b) } else { a.max(b) };
-    let improves = |candidate: u8, current: u8| {
-        if EROSION {
-            candidate < current
-        } else {
-            candidate > current
-        }
-    };
-
-    for y in 0..height {
-        for (target, &mask_val) in output.row_mut(y).iter_mut().zip(mask.row(y)) {
-            *target = clamp(*target, mask_val);
+            for ((d, &o), &m) in dst_out.iter_mut().zip(src_out).zip(src_msk) {
+                *d = o.min(m);
+            }
         }
     }
 
-    // Vincent's raster and anti-raster passes propagate values along the two
-    // causal half-neighborhoods before the FIFO handles the remaining fronts.
-    for y in 0..height {
-        for x in 0..width {
-            let mut value = output.get(x, y);
-            if x > 0 {
-                value = propagate(value, output.get(x - 1, y));
-            }
-            if y > 0 {
-                value = propagate(value, output.get(x, y - 1));
-            }
-            output.set(x, y, clamp(value, mask.get(x, y)));
-        }
-    }
-    for y in (0..height).rev() {
-        for x in (0..width).rev() {
-            let mut value = output.get(x, y);
-            if x + 1 < width {
-                value = propagate(value, output.get(x + 1, y));
-            }
-            if y + 1 < height {
-                value = propagate(value, output.get(x, y + 1));
-            }
-            output.set(x, y, clamp(value, mask.get(x, y)));
-        }
-    }
-
-    let mut queue = VecDeque::new();
-    let mut queued = vec![false; width * height];
-    for y in 0..height {
-        for x in 0..width {
-            let value = output.get(x, y);
-            if neighbors4(x, y, width, height)
-                .any(|(nx, ny)| improves(clamp(value, mask.get(nx, ny)), output.get(nx, ny)))
-            {
-                let index = y * width + x;
-                queued[index] = true;
-                queue.push_back(index);
-            }
-        }
-    }
-    while let Some(index) = queue.pop_front() {
-        queued[index] = false;
-        let x = index % width;
-        let y = index / width;
-        let value = output.get(x, y);
-        for (nx, ny) in neighbors4(x, y, width, height) {
-            let candidate = clamp(value, mask.get(nx, ny));
-            if improves(candidate, output.get(nx, ny)) {
-                output.set(nx, ny, candidate);
-                let neighbor_index = ny * width + nx;
-                if !queued[neighbor_index] {
-                    queued[neighbor_index] = true;
-                    queue.push_back(neighbor_index);
+    // Two causal + anti-causal sweeps on the 1-pixel sentinel-bordered buffer
+    // settle the vast majority of pixels without touching the hierarchical queue.
+    for _ in 0..2 {
+        let mut changed = false;
+        for y in 1..=height {
+            let row = y * stride;
+            let up_row = (y - 1) * stride;
+            for x in 1..=width {
+                let idx = row + x;
+                let cur = out[idx];
+                let next = if EROSION {
+                    cur.min(out[idx - 1]).min(out[up_row + x]).max(msk[idx])
+                } else {
+                    cur.max(out[idx - 1]).max(out[up_row + x]).min(msk[idx])
+                };
+                if next != cur {
+                    out[idx] = next;
+                    changed = true;
                 }
             }
         }
+        for y in (1..=height).rev() {
+            let row = y * stride;
+            let dn_row = (y + 1) * stride;
+            for x in (1..=width).rev() {
+                let idx = row + x;
+                let cur = out[idx];
+                let next = if EROSION {
+                    cur.min(out[idx + 1]).min(out[dn_row + x]).max(msk[idx])
+                } else {
+                    cur.max(out[idx + 1]).max(out[dn_row + x]).min(msk[idx])
+                };
+                if next != cur {
+                    out[idx] = next;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            for y in 0..height {
+                let src_off = (y + 1) * stride + 1;
+                output
+                    .row_mut(y)
+                    .copy_from_slice(&out[src_off..src_off + width]);
+            }
+            return;
+        }
+    }
+
+    // Vincent's 256-bucket hierarchical queue: monotonic level order guarantees
+    // every remaining pixel settles on its first pop (O(N), bit-exact).
+    let mut buckets: [Vec<u32>; 256] = std::array::from_fn(|_| Vec::new());
+    for y in 1..=height {
+        let row = y * stride;
+        for x in 1..=width {
+            let idx = row + x;
+            let v = out[idx];
+            let can_improve = if EROSION {
+                (v.max(msk[idx - 1]) < out[idx - 1])
+                    || (v.max(msk[idx + 1]) < out[idx + 1])
+                    || (v.max(msk[idx - stride]) < out[idx - stride])
+                    || (v.max(msk[idx + stride]) < out[idx + stride])
+            } else {
+                (v.min(msk[idx - 1]) > out[idx - 1])
+                    || (v.min(msk[idx + 1]) > out[idx + 1])
+                    || (v.min(msk[idx - stride]) > out[idx - stride])
+                    || (v.min(msk[idx + stride]) > out[idx + stride])
+            };
+            if can_improve {
+                buckets[usize::from(v)].push(idx as u32);
+            }
+        }
+    }
+
+    if EROSION {
+        for level in 0..256usize {
+            let v = level as u8;
+            while let Some(idx_u32) = buckets[level].pop() {
+                let idx = idx_u32 as usize;
+                if out[idx] != v {
+                    continue;
+                }
+                for nidx in [idx - 1, idx + 1, idx - stride, idx + stride] {
+                    let cand = v.max(msk[nidx]);
+                    if cand < out[nidx] {
+                        out[nidx] = cand;
+                        buckets[usize::from(cand)].push(nidx as u32);
+                    }
+                }
+            }
+        }
+    } else {
+        for level in (0..256usize).rev() {
+            let v = level as u8;
+            while let Some(idx_u32) = buckets[level].pop() {
+                let idx = idx_u32 as usize;
+                if out[idx] != v {
+                    continue;
+                }
+                for nidx in [idx - 1, idx + 1, idx - stride, idx + stride] {
+                    let cand = v.min(msk[nidx]);
+                    if cand > out[nidx] {
+                        out[nidx] = cand;
+                        buckets[usize::from(cand)].push(nidx as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    for y in 0..height {
+        let src_off = (y + 1) * stride + 1;
+        output
+            .row_mut(y)
+            .copy_from_slice(&out[src_off..src_off + width]);
     }
 }
 
@@ -1092,6 +1300,7 @@ pub fn fill_gray_holes(source: &GrayImage) -> GrayImage {
     marker
 }
 
+#[cfg(test)]
 pub(crate) fn neighbors4(
     x: usize,
     y: usize,

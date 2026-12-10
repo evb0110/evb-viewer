@@ -2200,3 +2200,39 @@ fn intrinsic_ink_anchor_needs_ink_a_horizontal_anchor_and_a_projection() {
     let vertical = ink_anchor_options(Some(crate::PlacementAnchor::vertical(0.2)));
     assert_eq!(intrinsic_ink_anchor(&vertical, half, Some(42.0)), None);
 }
+
+#[test]
+fn letterboxed_uncut_landscape_sheet_centers_vertically_under_ink_alignment() {
+    let mut options = CleanupOptions {
+        dpi: 150.0,
+        crop_content: true,
+        match_page_size: true,
+        page_alignment: crate::PageAlignment::Ink,
+        margins_pixels: Some([30.0, 30.0, 30.0, 30.0]),
+        ..CleanupOptions::default()
+    };
+    options.placement_anchors.full = Some(crate::PlacementAnchor::vertical(0.0));
+    let canvas = DocumentCanvas {
+        width_px: 918,
+        height_px: 1258,
+        width_points: 918.0 * 72.0 / 150.0,
+        height_points: 1258.0 * 72.0 / 150.0,
+    };
+    let placement = plan_canvas_placement_for(
+        1600,
+        1120,
+        1754.0,
+        1240.0,
+        true,
+        &options,
+        crate::engine::render::PageHalf::Full,
+        &canvas,
+    );
+    assert!(placement.overflow);
+    let facts = canvas_metadata_facts(placement, &canvas);
+    assert!(
+        facts.soft_margins_pixels[1].abs_diff(facts.soft_margins_pixels[3]) <= 1,
+        "expected symmetric top/bottom margins, got {:?}",
+        facts.soft_margins_pixels
+    );
+}

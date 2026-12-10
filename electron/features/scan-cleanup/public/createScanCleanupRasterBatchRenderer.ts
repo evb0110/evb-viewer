@@ -218,6 +218,18 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
         );
         const directProofSink =
             scopedBrokerRun === undefined ? mergeTerminationProofSinks(input.onTerminationProof, recordLocalProof) : undefined;
+        let ownedBatchHostPool:
+            | import('@electron/features/scan-cleanup/scanCleanupSharedHostJobPool').IScanCleanupSharedHostJobPool
+            | undefined;
+        if (
+            options.renderHostPage === undefined &&
+            options.hostOptions?.sharedHostJob === undefined &&
+            options.hostOptions?.openRasterJob === undefined &&
+            input.targets.length > 1
+        ) {
+            const poolModule = await import('@electron/features/scan-cleanup/scanCleanupSharedHostJobPool');
+            ownedBatchHostPool = poolModule.createScanCleanupSharedHostJobPool({signal: input.signal});
+        }
 
         const rollbackPublished = () =>
             Promise.all(
@@ -228,6 +240,9 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                 ),
             );
 
+        let disposeError: unknown;
+        let hasDisposeError = false;
+        let completed = false;
         try {
             for (const target of input.targets) {
                 input.signal.throwIfAborted();
@@ -282,6 +297,7 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                         },
                         {
                             ...options.hostOptions,
+                            ...(ownedBatchHostPool === undefined ? {} : {openRasterJob: ownedBatchHostPool.openRasterJob}),
                             ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
                             ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
                         },
@@ -314,7 +330,7 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                     );
                 }
             }
-            return results;
+            completed = true;
         } catch (error) {
             failure = error;
             if (getUnprovenNativeTerminationDetail(failure) === undefined) {
@@ -325,9 +341,31 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                     getUnprovenNativeTerminationDetail(failure) ?? 'host raster termination unproven',
                 );
                 void terminationProof?.then((proven) => (proven ? rollbackPublished() : undefined)).catch(() => undefined);
-                throw marked;
+                failure = marked;
             }
-            throw error;
+        } finally {
+            if (ownedBatchHostPool !== undefined) {
+                try {
+                    await ownedBatchHostPool.dispose('Scan cleanup host raster batch completed');
+                } catch (error) {
+                    disposeError = error;
+                    hasDisposeError = true;
+                }
+            }
         }
+        if (!completed) {
+            if (
+                hasDisposeError &&
+                getUnprovenNativeTerminationDetail(disposeError) !== undefined &&
+                getUnprovenNativeTerminationDetail(failure) === undefined
+            ) {
+                throw disposeError;
+            }
+            throw failure;
+        }
+        if (hasDisposeError) {
+            throw disposeError;
+        }
+        return results;
     };
 }

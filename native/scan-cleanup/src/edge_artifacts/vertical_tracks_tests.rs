@@ -354,3 +354,45 @@ fn an_aligned_column_of_glyphs_near_the_outer_edge_is_text() {
     let (ownership, _) = sheet.ownership(&[600.0]);
     assert!(ownership.is_empty());
 }
+
+#[test]
+fn binding_track_connected_to_outer_spread_perimeter_is_still_owned() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Outer book perimeter on a padded scanner canvas, joined across top and
+    // bottom edges to a tilted center binding crease.
+    sheet.fill(20, 12, 6, HEIGHT - 24, 0);
+    sheet.fill(WIDTH - 26, 12, 6, HEIGHT - 24, 0);
+    sheet.fill(20, 12, WIDTH - 40, 5, 0);
+    sheet.fill(20, HEIGHT - 17, WIDTH - 40, 5, 0);
+    sheet = sheet.trunk(606.0, 594.0, 14..HEIGHT - 14);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(owns_rail_row(&mask, 606.0, 594.0, 400));
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn certified_wide_binding_gutter_bar_is_owned() {
+    let mut sheet = Sheet::new().text_blocks();
+    // A 7 mm wide dark book-binding gutter bar (~41 px at 150 DPI).
+    sheet.fill(580, 0, 41, HEIGHT, 0);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(mask.get(600, 400));
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+}
+
+#[test]
+fn padded_pdf_canvas_binding_tail_wedge_is_owned() {
+    let mut sheet = Sheet::new();
+    // Grayscale scanned paper (230) mounted inside a 24 px pure-white (255)
+    // PDF canvas border, exceeding the 3 mm (18 px) edge-contact tolerance.
+    sheet.fill(24, 24, WIDTH - 48, HEIGHT - 48, 230);
+    sheet = sheet.text_blocks().trunk(602.0, 598.0, 24..HEIGHT - 24);
+    // Widened tail flare at the physical bottom edge of the scanned sheet,
+    // with a bright scanner glare strip (254) on the right side of the spine.
+    sheet.fill(594, HEIGHT - 96, 10, 72, 120);
+    sheet.fill(605, HEIGHT - 140, 20, 116, 254);
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(mask.get(599, HEIGHT - 50));
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+}

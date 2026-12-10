@@ -71,6 +71,7 @@ import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/creat
 import {createScanCleanupPlacementAnchorCalibrations} from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
 import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
 import {createScanCleanupHostRenderers} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import {createScanCleanupSharedHostJobPool} from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
 
 const logger = createLogger('scan-cleanup-detection');
 function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
@@ -461,11 +462,15 @@ export function scanCleanupDetectionOwner(
                                         return undefined;
                                     }
                                 };
+                                const sharedHostJobPool = usesHostRaster
+                                    ? createScanCleanupSharedHostJobPool({signal: job.signal})
+                                    : undefined;
                                 const hostDetectionRenderers = usesHostRaster
                                     ? createScanCleanupHostRenderers({
                                           getBrokerRun: () => brokerRun,
                                           resolvePageGeometry,
                                           legacyPositionalDpiIncludesUserUnit: true,
+                                          ...(sharedHostJobPool === undefined ? {} : {openRasterJob: sharedHostJobPool.openRasterJob}),
                                       })
                                     : null;
                                 const hostDetectionBatchRenderer =
@@ -474,6 +479,9 @@ export function scanCleanupDetectionOwner(
                                               fileSystem,
                                               resolvePageGeometry,
                                               legacyDpiIncludesUserUnit: true,
+                                              ...(sharedHostJobPool === undefined
+                                                  ? {}
+                                                  : {hostOptions: {openRasterJob: sharedHostJobPool.openRasterJob}}),
                                           })
                                         : dependencies.renderPageBatch;
                                 const detectionDependencies: IScanCleanupDetectionDependencies = bindScanCleanupTerminationProof(
@@ -532,47 +540,82 @@ export function scanCleanupDetectionOwner(
                                         rawRasterRetention.evictRaster(document, pageNumber, dpi, ownerId),
                                     release: (document) => rawRasterRetention.release(document, ownerId),
                                 };
-                                const detection = await runWithOwnedDecryptScope(
-                                    detectDecryptScope,
-                                    () =>
-                                        runScanCleanupDetection(
-                                            materializedRequest,
-                                            job.signal,
-                                            detectionRetention,
-                                            {
-                                                ...detectionDependencies,
-                                                onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
-                                            },
-                                            {
-                                                rasterConcurrency: rasterPolicy.rasterConcurrency,
-                                                ...(rasterPolicy.sidecarThreads === undefined
-                                                    ? {}
-                                                    : {sidecarThreads: rasterPolicy.sidecarThreads}),
-                                                ...(rasterPolicy.cpuTokens === undefined ? {} : {cpuTokens: rasterPolicy.cpuTokens}),
-                                                ...(rasterPolicy.serializeStages === undefined
-                                                    ? {}
-                                                    : {serializeStages: rasterPolicy.serializeStages}),
-                                                ...(rasterPolicy.rasterMaxPixels === undefined
-                                                    ? {}
-                                                    : {rasterMaxPixels: rasterPolicy.rasterMaxPixels}),
-                                                ...(rasterPolicy.totalRamBytes === undefined
-                                                    ? {}
-                                                    : {totalRamBytes: rasterPolicy.totalRamBytes}),
-                                            },
-                                            (nextResults, progress, documentCanvasSignature) => {
-                                                job.publish(
-                                                    runningScanCleanupDetectionJobState(
-                                                        jobId,
-                                                        nextResults,
-                                                        progress,
-                                                        documentCanvasSignature,
-                                                    ),
-                                                );
-                                            },
-                                            logScanCleanupMessage,
-                                        ),
-                                    'Scan cleanup detection decrypt derived view disposal reported unproven termination',
-                                );
+                                let detection: Awaited<ReturnType<typeof runScanCleanupDetection>> | undefined;
+                                let detectionError: unknown;
+                                let hasDetectionError = false;
+                                let disposeError: unknown;
+                                let hasDisposeError = false;
+                                try {
+                                    detection = await runWithOwnedDecryptScope(
+                                        detectDecryptScope,
+                                        () =>
+                                            runScanCleanupDetection(
+                                                materializedRequest,
+                                                job.signal,
+                                                detectionRetention,
+                                                {
+                                                    ...detectionDependencies,
+                                                    onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
+                                                },
+                                                {
+                                                    rasterConcurrency: rasterPolicy.rasterConcurrency,
+                                                    ...(rasterPolicy.sidecarThreads === undefined
+                                                        ? {}
+                                                        : {sidecarThreads: rasterPolicy.sidecarThreads}),
+                                                    ...(rasterPolicy.cpuTokens === undefined ? {} : {cpuTokens: rasterPolicy.cpuTokens}),
+                                                    ...(rasterPolicy.serializeStages === undefined
+                                                        ? {}
+                                                        : {serializeStages: rasterPolicy.serializeStages}),
+                                                    ...(rasterPolicy.rasterMaxPixels === undefined
+                                                        ? {}
+                                                        : {rasterMaxPixels: rasterPolicy.rasterMaxPixels}),
+                                                    ...(rasterPolicy.totalRamBytes === undefined
+                                                        ? {}
+                                                        : {totalRamBytes: rasterPolicy.totalRamBytes}),
+                                                },
+                                                (nextResults, progress, documentCanvasSignature) => {
+                                                    job.publish(
+                                                        runningScanCleanupDetectionJobState(
+                                                            jobId,
+                                                            nextResults,
+                                                            progress,
+                                                            documentCanvasSignature,
+                                                        ),
+                                                    );
+                                                },
+                                                logScanCleanupMessage,
+                                            ),
+                                        'Scan cleanup detection decrypt derived view disposal reported unproven termination',
+                                    );
+                                } catch (error) {
+                                    detectionError = error;
+                                    hasDetectionError = true;
+                                } finally {
+                                    if (sharedHostJobPool !== undefined) {
+                                        try {
+                                            await sharedHostJobPool.dispose('Scan cleanup detection finished');
+                                        } catch (error) {
+                                            disposeError = error;
+                                            hasDisposeError = true;
+                                        }
+                                    }
+                                }
+                                if (hasDetectionError) {
+                                    if (
+                                        hasDisposeError &&
+                                        getUnprovenNativeTerminationDetail(disposeError) !== undefined &&
+                                        getUnprovenNativeTerminationDetail(detectionError) === undefined
+                                    ) {
+                                        throw disposeError;
+                                    }
+                                    throw detectionError;
+                                }
+                                if (hasDisposeError) {
+                                    throw disposeError;
+                                }
+                                if (detection === undefined) {
+                                    throw new Error('Scan cleanup detection completed without a result');
+                                }
                                 if (detection.resultStore.pageCount > SCAN_CLEANUP_STREAMING_BATCH_PAGES) {
                                     if (job.signal.aborted || detectionLifecycle.activeJob(ownerId)?.jobId !== jobId) {
                                         await detection.resultStore.close().catch(() => undefined);

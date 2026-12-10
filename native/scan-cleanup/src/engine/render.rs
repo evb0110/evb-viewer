@@ -10,7 +10,7 @@ use crate::engine::render_plan::{
     admit_bilevel_enlargement, bilevel_enlargement_route, content_result_for_dimensions,
     output_regions, BilevelEnlargement, ComposedRenderPlan,
 };
-use crate::engine::text_axis::{detect_text_axis, TextAxisHint};
+use crate::engine::text_axis::TextAxisHint;
 use crate::mode_select::{
     has_pale_tonal_structure, independent_chroma_mask, is_blank_scan_candidate,
     is_line_art_picture, join_leaf_recommendations, protect_bilevel_text_fidelity,
@@ -42,7 +42,7 @@ use crate::{
         analyze_content_evidence_calibrated,
         detect_content_and_margins_calibrated_with_crop_authority,
     },
-    deskew::{detect_skew, DeskewResult},
+    deskew::DeskewResult,
     dewarp::{
         rasterize_inverse_area_rgb_with, rasterize_inverse_area_with, DewarpModel, DEWARP_GRID_SIZE,
     },
@@ -1254,6 +1254,7 @@ struct PreparedPage<'a> {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
 }
 
 struct PreparedAnalysis {
@@ -1291,6 +1292,7 @@ struct PreparedAnalysis {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
 }
 
 struct AnalysisArtifact {
@@ -1325,6 +1327,7 @@ struct AnalysisArtifact {
     preserve_confirmed_photo_tones: bool,
     use_soft_alpha_foreground: bool,
     resolved_output_mode: ResolvedOutputMode,
+    leaf_resolved_output_modes: Vec<ResolvedOutputMode>,
     text_axis: Option<TextAxisHint>,
     /// The split whose output leaves the semantic evidence was read from.
     split: SplitResult,
@@ -2418,6 +2421,7 @@ fn prepare_page<'a>(
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         resolved_output_mode,
+        leaf_resolved_output_modes,
         ..
     } = prepared_analysis;
     // Auto Color is an explicit semantic abstention from paper cleanup: the
@@ -2425,8 +2429,14 @@ fn prepare_page<'a>(
     // illumination normalization enabled here made preview invent a visual
     // change while the compact PDF assembler correctly wanted to preserve the
     // source objects. Explicit Color remains user-controlled and may normalize.
-    let auto_resolved_color = options.output_mode == OutputMode::Auto
-        && resolved_output_mode == ResolvedOutputMode::Color;
+    let all_leaves_color = if leaf_resolved_output_modes.is_empty() {
+        resolved_output_mode == ResolvedOutputMode::Color
+    } else {
+        leaf_resolved_output_modes
+            .iter()
+            .all(|mode| *mode == ResolvedOutputMode::Color)
+    };
+    let auto_resolved_color = options.output_mode == OutputMode::Auto && all_leaves_color;
     let mut resolved_options;
     let options =
         if resolved_output_mode.as_output_mode() == options.output_mode && !auto_resolved_color {
@@ -2503,6 +2513,7 @@ fn prepare_page<'a>(
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         resolved_output_mode,
+        leaf_resolved_output_modes,
     })
 }
 

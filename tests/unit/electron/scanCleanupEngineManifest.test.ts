@@ -897,4 +897,59 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         expect(existsSync(getScanCleanupPublicationJournalPath(join(durableOutputRoot, 'manifest.json')))).toBe(true);
         await durableTx.rollback();
     });
+
+    it('dispatches multi-page analyze manifests across multiple parallel Host A workers under a multi-token lease', async () => {
+        const dir = await createTempDir('evb-p211-parallel-');
+        const inputPath = join(dir, 'page.ppm');
+        await writeFile(inputPath, createSyntheticSpreadPpm(240, 140));
+
+        const pages = [0, 1, 2, 3].map((i) => ({
+            inputPath,
+            sourcePageIndex: i,
+            pageMetadataPath: join(dir, `page-${String(i)}.json`),
+            options: {
+                dpi: 150,
+                despeckle: false,
+                cropContent: false,
+                matchPageSize: false,
+                pageAlignment: 'top-center',
+                outputMode: 'bw',
+                layout: 'auto',
+            },
+            outputs: [],
+        }));
+        const manifestPath = join(dir, 'analyze-parallel.json');
+        await writeFile(
+            manifestPath,
+            JSON.stringify({
+                version: 3,
+                operation: 'analyze',
+                renderMode: 'preview',
+                canvasScope: 'page',
+                pages,
+            }),
+        );
+
+        resetScanCleanupEngineStatsForTests();
+        const broker = createTestBroker(4);
+        await broker.run(
+            {
+                ownerId: 'test:parallel-analyze',
+                kind: 'scan-cleanup',
+                priority: 'user',
+                resources: {cpuTokens: 4, estimatedResidentBytes: 1024 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
+            },
+            async (brokerRun) => {
+                await runScanCleanupEngineManifest(
+                    'ignored-binary-path',
+                    manifestPath,
+                    new AbortController().signal,
+                    () => undefined,
+                    () => undefined,
+                    {allowedPathRoot: dir, brokerRun, maxThreads: 4},
+                );
+            },
+        );
+        expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBeGreaterThanOrEqual(2);
+    });
 });

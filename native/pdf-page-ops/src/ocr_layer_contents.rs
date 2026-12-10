@@ -301,10 +301,16 @@ impl PageTextScan {
         // Uncovered text stays the page's own unless a later stream's scan covers it.
         self.painted = self.painted_uncoverable || !self.uncovered.is_empty();
         hidden.sort_unstable();
+        // lopdf 0.47 decodes unfiltered inline images as `BI` with a single
+        // `Object::Stream` operand and `Content::encode` round-trips them via
+        // `encode_inline_image`. Filtered or unrecognized inline images decode
+        // with empty operands (their dictionary and payload were skipped), so
+        // rewriting a stream that carries one would corrupt the image.
         if !hidden.is_empty()
-            && operations
-                .iter()
-                .any(|operation| operation.operator == "BI")
+            && operations.iter().any(|operation| {
+                operation.operator == "BI"
+                    && !matches!(operation.operands.as_slice(), [Object::Stream(_)])
+            })
         {
             self.refuse("hidden text shares a content stream with an inline image");
         }
@@ -593,86 +599,5 @@ pub(crate) fn replace_page_ocr_text(
 pub(crate) use crate::ocr_layer::visibility::form_text_omission;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_on_a_page_without_scans_is_painted_without_waiting_for_a_cover() {
-        let mut scan = PageTextScan::default();
-        let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
-        let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
-        assert!(scan
-            .scan_stream(&first.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(scan
-            .scan_stream(&second.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(scan.painted && !scan.hidden && scan.unsupported.is_none());
-        // No later scan can cover the text, so none of it waits for one.
-        assert!(scan.uncovered.is_empty());
-    }
-
-    #[test]
-    fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quote_state() {
-        // Fractional and out-of-range Tr values are refused as malformed and never become mode 3.
-        for stream_bytes in [
-            b"BT /F1 12 Tf 3.5 Tr (old) Tj ET".as_slice(),
-            b"BT /F1 12 Tf 8 Tr (old) Tj ET".as_slice(),
-        ] {
-            let mut scan = PageTextScan::default();
-            let content = Content::decode(stream_bytes).unwrap();
-            let hidden = scan.scan_stream(&content.operations, |_, _, _, _, _| false);
-            assert!(hidden.is_empty());
-            assert!(scan.painted && !scan.hidden);
-            assert_eq!(scan.unsupported, Some("a Tr operator is malformed"));
-        }
-
-        // Malformed 3-operand `re` does not panic and leaves clip unset.
-        let mut bad_re = PageTextScan::default();
-        let bad_re_ops = Content::decode(b"0 0 100 re W n").unwrap();
-        assert!(bad_re
-            .scan_stream(&bad_re_ops.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(bad_re.clip.is_none());
-
-        // An opaque cover in a later content stream refuses replacement of text from an earlier stream.
-        let mut multi = PageTextScan::with_cover(true);
-        let s0 = Content::decode(b"BT /F1 12 Tf (old) Tj ET").unwrap();
-        let s1 = Content::decode(b"/Im0 Do").unwrap();
-        assert!(multi
-            .scan_stream(&s0.operations, |_, _, _, _, _| false)
-            .is_empty());
-        assert!(multi
-            .scan_stream(&s1.operations, |_, _, _, _, _| true)
-            .is_empty());
-        assert_eq!(
-            multi.unsupported,
-            Some("an opaque scan covers text an earlier content stream shows")
-        );
-
-        // An inline image with no hidden text must not trigger the inline-image refusal.
-        let mut bi_scan = PageTextScan::default();
-        let bi_ops = vec![
-            ContentOperation::new("BI", Vec::new()),
-            ContentOperation::new("EI", Vec::new()),
-        ];
-        assert!(bi_scan
-            .scan_stream(&bi_ops, |_, _, _, _, _| false)
-            .is_empty());
-        assert_eq!(bi_scan.unsupported, None);
-
-        // Removing a hidden `"` operator preserves Tw and Tc; removing `Tj` leaves no spacing ops.
-        let quote_left = state_left_by_show(ContentOperation::new(
-            "\"",
-            vec![1.into(), 2.into(), Object::string_literal("old")],
-        ));
-        assert_eq!(quote_left.len(), 2);
-        assert_eq!(quote_left[0].operator, "Tw");
-        assert_eq!(quote_left[1].operator, "Tc");
-        assert!(state_left_by_show(ContentOperation::new(
-            "Tj",
-            vec![Object::string_literal("old")],
-        ))
-        .is_empty());
-    }
-}
+#[path = "ocr_layer_contents_tests.rs"]
+mod tests;

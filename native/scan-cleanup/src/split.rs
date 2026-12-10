@@ -1595,14 +1595,16 @@ fn offcut_decision(
         return None;
     }
 
+    let adjacent_whitespace = fold_has_adjacent_whitespace(&analysis.cleaned, fold.x);
     let whitespace_score = edge_whitespace
         .filter(|candidate| {
             (candidate.x - fold.x).abs() <= analysis.gray.width() as f64 * MAX_EVIDENCE_DISAGREEMENT
         })
-        .map_or(0.0, |candidate| candidate.score);
+        .map_or(0.0, |candidate| candidate.score)
+        .max(if adjacent_whitespace { 0.85 } else { 0.0 });
     let whitespace_anchored_fold = whitespace_fold.is_some_and(|candidate| {
         (candidate.x - fold.x).abs() <= analysis.gray.width() as f64 * MAX_EVIDENCE_DISAGREEMENT
-    }) || fold_has_adjacent_whitespace(&analysis.cleaned, fold.x);
+    }) || adjacent_whitespace;
     let boundary_score = fold.score * (0.7 + 0.3 * whitespace_score);
     let empty_score = smaller_side_empty_score(&analysis.cleaned, fold.x, analysis.dpi);
     let populated_score = smaller_side_sparse_score(&analysis.cleaned, fold.x);
@@ -1615,8 +1617,8 @@ fn offcut_decision(
     let no_text_rows_score = 1.0 - aligned_text_rows_score(&analysis.binary, fold.x);
     let evidence_product = boundary_score * discardable_score * width_score * no_text_rows_score;
 
-    let decision_x = gutter_shadow_band(&analysis.gray, fold.x)
-        .map_or(fold.x, |(left, right)| (left + right) * 0.5);
+    let gutter_band = gutter_shadow_band(&analysis.gray, fold.x);
+    let decision_x = gutter_band.map_or(fold.x, |(left, right)| (left + right) * 0.5);
 
     diagnostics.offcut_boundary_score = boundary_score;
     diagnostics.offcut_empty_score = empty_score;
@@ -3665,9 +3667,11 @@ fn gutter_shadow_band_unprotected(gray: &GrayImage, cutter_x: f64) -> Option<(f6
             profiles[(profiles.len() - 1) * 3 / 4]
         })
     };
-    let left_reference = shoulder_reference(lower.saturating_sub(legacy_cap), lower)?;
+    let left_reference = shoulder_reference(lower.saturating_sub(legacy_cap), lower)
+        .or_else(|| shoulder_reference(0, lower.min(legacy_cap.max(1))))?;
     let right_reference =
-        shoulder_reference((upper + 1).min(width), (upper + legacy_cap + 1).min(width))?;
+        shoulder_reference((upper + 1).min(width), (upper + legacy_cap + 1).min(width))
+            .or_else(|| shoulder_reference(width.saturating_sub(legacy_cap.max(1)), width))?;
     let columns = gutter_column_profiles(gray, lower..upper + 1);
     // A shadowed column is dark over nearly its whole height and has no ink in
     // it: paper still shows through wherever glyphs are, and ink is far darker

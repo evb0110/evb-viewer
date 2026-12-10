@@ -15,7 +15,7 @@ import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/ele
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import {resolveScanCleanupPageLayout, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {resolveScanCleanupSheetPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
 import {
     buildScanCleanupPdfPageGeometry,
@@ -675,7 +675,25 @@ export async function planScanCleanupFinalPages(
     };
     const requiresBilevelQuality = (pageNumber: number) => {
         const mode = resolvePageOutputMode(pageNumber);
-        return mode === 'bw' || mode === 'mixed';
+        if (mode === 'bw' || mode === 'mixed') {
+            return true;
+        }
+        // In Auto mode on a two-page spread, one leaf may resolve to B&W while
+        // the facing leaf resolves to grayscale or color.
+        const pageOverride = getScanCleanupPageOverride(
+            request.options.pageOverrides,
+            requirePageNumber(pageNumber),
+            request.options.pageOverrideDefaults,
+            request.options.marginsMm,
+        );
+        if (request.options.outputMode === 'auto' && pageOverride.outputModeOverride === undefined) {
+            const configuredLayout = resolveScanCleanupPageLayout(request.options.layoutMode, pageOverride.layoutOverride);
+            const observedLayout = request.layoutByPage?.[String(pageNumber)];
+            if (configuredLayout === 'force-two-page' || (configuredLayout === 'auto' && observedLayout === 'two-page-spread')) {
+                return true;
+            }
+        }
+        return false;
     };
     // A detected source raster is the most exact guardrail; otherwise the PDF
     // page view is the same CropBox rectangle the renderer will materialize.

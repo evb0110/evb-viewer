@@ -246,6 +246,23 @@ describe('effective scan cleanup options', () => {
                 qualityPath: 'raster',
             }).outputMode,
         ).toBe('grayscale');
+
+        // On an Auto two-page spread with no per-page override, keep outputMode 'auto'
+        // even when a page-level summary recommendation exists, so facing leaves resolve
+        // independently (e.g. grayscale photo facing B&W text).
+        expect(
+            resolveEffectiveScanCleanupOptions({
+                options: {
+                    ...options,
+                    outputMode: 'auto',
+                },
+                pageOverride: createScanCleanupPageOverride(),
+                observedLayout: 'two-page-spread',
+                resolvedOutputMode: 'grayscale',
+                dpi: 152,
+                qualityPath: 'raster',
+            }).outputMode,
+        ).toBe('auto');
     });
 
     it('keeps preserve-original-quality analysis free of raster normalization', () => {

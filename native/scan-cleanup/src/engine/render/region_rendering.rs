@@ -152,6 +152,7 @@ pub(crate) fn render_detail_page(
     // implementation, but skip the layout analysis the replayed geometry
     // already answers.
     let mut tile_options = options.clone();
+    tile_options.output_mode = base_metadata.output_mode;
     tile_options.render_crop = None;
     tile_options.rotation = OrthogonalRotation::None;
     tile_options.layout = crate::LayoutMode::Single;
@@ -434,8 +435,17 @@ pub(crate) fn render_page(
         timings,
     )?;
     render_policy.check_canceled()?;
-    let auto_resolved_color = options.output_mode == OutputMode::Auto
-        && prepared.resolved_output_mode == ResolvedOutputMode::Color;
+    let requested_output_mode = options.output_mode;
+    let requested_normalize_illumination = options.normalize_illumination;
+    let all_leaves_color = if prepared.leaf_resolved_output_modes.is_empty() {
+        prepared.resolved_output_mode == ResolvedOutputMode::Color
+    } else {
+        prepared
+            .leaf_resolved_output_modes
+            .iter()
+            .all(|mode| *mode == ResolvedOutputMode::Color)
+    };
+    let auto_resolved_color = requested_output_mode == OutputMode::Auto && all_leaves_color;
     let resolved_output_mode = prepared.resolved_output_mode;
     let mut resolved_options;
     let options =
@@ -483,6 +493,7 @@ pub(crate) fn render_page(
         preserve_confirmed_photo_tones,
         use_soft_alpha_foreground,
         resolved_output_mode,
+        leaf_resolved_output_modes,
     } = prepared;
     // Keep analysis on its canonical pixels, and clean the source taps once
     // for both leaves before deskew, dewarp, or any output resampling.
@@ -530,7 +541,13 @@ pub(crate) fn render_page(
     let vertical_geometry = source_cleanup_geometry
         .as_ref()
         .filter(|g| !g.vertical_ownership.is_empty());
-    let source_ownership_mask = (resolved_output_mode != ResolvedOutputMode::Bw)
+    let any_non_bw_leaf = resolved_output_mode != ResolvedOutputMode::Bw
+        || leaf_resolved_output_modes
+            .iter()
+            .any(|mode| *mode != ResolvedOutputMode::Bw);
+    let any_mixed_leaf = resolved_output_mode == ResolvedOutputMode::Mixed
+        || leaf_resolved_output_modes.contains(&ResolvedOutputMode::Mixed);
+    let source_ownership_mask = any_non_bw_leaf
         .then(|| {
             let geometry = vertical_geometry?;
             let mask =
@@ -540,7 +557,7 @@ pub(crate) fn render_page(
                 rotated_color.as_mut(),
                 &mask,
             );
-            if resolved_output_mode == ResolvedOutputMode::Mixed {
+            if any_mixed_leaf {
                 if let Some(raw) = rotated_source.as_mut() {
                     super::paper_cleanup::paint_owned_as_paper(raw.to_mut(), None, &mask);
                 }
@@ -625,22 +642,29 @@ pub(crate) fn render_page(
     // now on the fixed canonical plane. Leaf routes remain raw-canonical;
     // full canonical leaves own intensity anchors, while established
     // working-leaf units remain authoritative for radius/faint-ink drift.
+    let all_bilevel_leaves = if leaf_resolved_output_modes.is_empty() {
+        matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed)
+    } else {
+        leaf_resolved_output_modes
+            .iter()
+            .all(|mode| matches!(mode, ResolvedOutputMode::Bw | ResolvedOutputMode::Mixed))
+    };
     let joint_routing_input = (split.classification == LayoutClassification::TwoPageSpread
         && regions.len() == 2
-        && matches!(options.output_mode, OutputMode::Bw | OutputMode::Mixed))
-    .then(|| {
-        crop_canonical_routing_input(
-            analysis_gray,
-            Rect::new(
-                0.0,
-                0.0,
-                analysis_gray.width() as f64,
-                analysis_gray.height() as f64,
-            ),
-            picture_mask.as_deref(),
-            canonical_routing_dpi,
-        )
-    });
+        && all_bilevel_leaves)
+        .then(|| {
+            crop_canonical_routing_input(
+                analysis_gray,
+                Rect::new(
+                    0.0,
+                    0.0,
+                    analysis_gray.width() as f64,
+                    analysis_gray.height() as f64,
+                ),
+                picture_mask.as_deref(),
+                canonical_routing_dpi,
+            )
+        });
     let resolve_spread_plans = |plan_options: &CleanupOptions| {
         joint_routing_input.as_ref().map(|joint_routing_input| {
             resolve_spread_binarization_plans(
@@ -683,9 +707,34 @@ pub(crate) fn render_page(
                        canonical_routing_input,
                        canonical_leaf_source: &GrayImage,
                        half_timings: &mut PageStageTimings| {
+        let half_resolved_output_mode = if leaf_resolved_output_modes.len() == 2 {
+            leaf_resolved_output_modes[usize::from(half == PageHalf::Right)]
+        } else {
+            leaf_resolved_output_modes
+                .first()
+                .copied()
+                .unwrap_or(resolved_output_mode)
+        };
+        let half_auto_color = requested_output_mode == OutputMode::Auto
+            && half_resolved_output_mode == ResolvedOutputMode::Color;
+        let mut half_options_owned;
+        let half_options = if half_resolved_output_mode.as_output_mode() == options.output_mode
+            && half_auto_color == auto_resolved_color
+        {
+            options
+        } else {
+            half_options_owned = options.clone();
+            half_options_owned.output_mode = half_resolved_output_mode.as_output_mode();
+            half_options_owned.normalize_illumination = if half_auto_color {
+                false
+            } else {
+                requested_normalize_illumination
+            };
+            &half_options_owned
+        };
         let spread_plan = spread_plans.as_ref().map(|plans| plans.for_half(half));
         let spread_plan_at_dpi = |dpi: f64| {
-            let mut plan_options = options.clone();
+            let mut plan_options = half_options.clone();
             plan_options.dpi = dpi;
             resolve_spread_plans(&plan_options).map(|plans| plans.for_half(half))
         };
@@ -717,8 +766,8 @@ pub(crate) fn render_page(
             text_mask: text_mask.as_deref(),
             text_vicinity_mask: text_vicinity_mask.as_deref(),
             trusted_foreground_mask: trusted_foreground_mask.as_ref(),
-            options,
-            resolved_output_mode,
+            options: half_options,
+            resolved_output_mode: half_resolved_output_mode,
             source_page_index,
             split: &split,
             spread_plan: spread_plan.as_ref(),
@@ -1085,6 +1134,7 @@ struct OutputProcessingInput<'a> {
     normalized_width: usize,
     normalized_height: usize,
     base_dpi: f64,
+    analyze_layout: bool,
     rendered_source_ownership: Option<&'a BinaryImage>,
 }
 
@@ -1126,6 +1176,7 @@ struct OutputModeProcessingInput<'a> {
     normalized_height: usize,
     output_width: usize,
     output_height: usize,
+    analyze_layout: bool,
     timings: &'a mut PageStageTimings,
     rendered_source_ownership: Option<&'a BinaryImage>,
 }
@@ -1182,6 +1233,7 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
         normalized_height,
         output_width,
         output_height,
+        analyze_layout,
         timings,
         rendered_source_ownership,
     } = input;
@@ -1328,7 +1380,11 @@ fn process_output_mode(input: OutputModeProcessingInput<'_>) -> OutputModeProces
             }
             ResolvedOutputMode::Grayscale | ResolvedOutputMode::Color => {
                 let mut rendered_gray = rendered_gray;
-                if resolved_output_mode == ResolvedOutputMode::Grayscale {
+                // Detail tiles skip layout/picture detection (`analyze_layout == false`)
+                // and already replay base-page whitening via `replay_canonical_detail_transfer`.
+                // Running `whiten_unmarked_paper` without a picture mask punches pure-white
+                // holes into bright photo highlights (sky, clouds, sunlit surfaces).
+                if resolved_output_mode == ResolvedOutputMode::Grayscale && analyze_layout {
                     super::paper_cleanup::whiten_unmarked_paper(
                         &mut rendered_gray,
                         rendered_picture_mask.as_ref(),
@@ -1422,6 +1478,7 @@ fn process_region_output(
         normalized_width,
         normalized_height,
         base_dpi,
+        analyze_layout,
         rendered_source_ownership,
     } = input;
     let output_processing_started = Instant::now();
@@ -1501,6 +1558,7 @@ fn process_region_output(
         normalized_height,
         output_width,
         output_height,
+        analyze_layout,
         timings,
     });
     if let (CleanupRaster::Bilevel(binary), Some(strokes)) = (&mut image, faint_strokes) {
@@ -1647,7 +1705,20 @@ fn prepare_region_transforms(
             .and_then(|(cache, key)| cache.shared.lock().ok()?.get::<DeskewResult>(key))
             .map_or_else(
                 || {
-                    let result = detect_skew(&analysis_working, calibration.effective_dpi);
+                    let deskew_exclusion = match (
+                        analysis_picture_working.as_ref(),
+                        analysis_acquisition_working.as_ref(),
+                    ) {
+                        (Some(pic), Some(acq)) => Some(std::borrow::Cow::Owned(pic.or(acq))),
+                        (Some(pic), None) => Some(std::borrow::Cow::Borrowed(pic)),
+                        (None, Some(acq)) => Some(std::borrow::Cow::Borrowed(acq)),
+                        (None, None) => None,
+                    };
+                    let result = crate::deskew::detect_skew_excluding(
+                        &analysis_working,
+                        calibration.effective_dpi,
+                        deskew_exclusion.as_deref(),
+                    );
                     if let (Some(cache), Some(key)) = (cache, deskew_key.clone()) {
                         if let Ok(mut shared) = cache.shared.lock() {
                             shared.insert(
@@ -4408,6 +4479,7 @@ fn render_leaf_output(
         normalized_width: normalized.width(),
         normalized_height: normalized.height(),
         base_dpi,
+        analyze_layout: render_policy.analyze_layout,
     });
     render_policy.check_canceled()?;
     output.map(|mut output| {

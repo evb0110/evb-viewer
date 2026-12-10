@@ -233,23 +233,71 @@ fn letterbox_input(gray: &GrayImage, color: Option<&RgbImage>) -> (Vec<f32>, Let
     (buf, LetterboxSpec { nw, nh, x0, y0 })
 }
 
-#[inline]
-fn sample_bilinear_128(grid: &[f32], gx: f32, gy: f32) -> f32 {
-    let sx = (gx - 0.5).clamp(0.0, 127.0);
-    let sy = (gy - 0.5).clamp(0.0, 127.0);
-    let x0 = sx.floor() as usize;
-    let y0 = sy.floor() as usize;
-    let x1 = (x0 + 1).min(127);
-    let y1 = (y0 + 1).min(127);
-    let wx = sx - x0 as f32;
-    let wy = sy - y0 as f32;
-    let v00 = grid[y0 * 128 + x0];
-    let v10 = grid[y0 * 128 + x1];
-    let v01 = grid[y1 * 128 + x0];
-    let v11 = grid[y1 * 128 + x1];
-    let top = v00 * (1.0 - wx) + v10 * wx;
-    let bot = v01 * (1.0 - wx) + v11 * wx;
-    top * (1.0 - wy) + bot * wy
+/// Fast word-packed bilinear unletterboxing of a `128x128` probability grid into a `(w, h)` mask.
+fn unletterbox_mask_128(
+    grid: &[f32],
+    w: usize,
+    h: usize,
+    lb: LetterboxSpec,
+    threshold: f32,
+) -> BinaryImage {
+    if w == 0 || h == 0 {
+        return BinaryImage::new(w, h);
+    }
+    let sx_scale = lb.nw as f32 / w as f32;
+    let sy_scale = lb.nh as f32 / h as f32;
+    let mut x0_lut = Vec::with_capacity(w);
+    let mut x1_lut = Vec::with_capacity(w);
+    let mut wx_lut = Vec::with_capacity(w);
+    for x in 0..w {
+        let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;
+        let sx = (gx - 0.5).clamp(0.0, 127.0);
+        let x0 = sx.floor() as usize;
+        let x1 = (x0 + 1).min(127);
+        x0_lut.push(x0);
+        x1_lut.push(x1);
+        wx_lut.push(sx - x0 as f32);
+    }
+    BinaryImage::from_row_words(w, h, |y, dst_row| {
+        let gy = (lb.y0 as f32 + (y as f32 + 0.5) * sy_scale) * 0.25;
+        let sy = (gy - 0.5).clamp(0.0, 127.0);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(127);
+        let wy = sy - y0 as f32;
+        let wy0 = 1.0 - wy;
+        let r0 = &grid[y0 * 128..(y0 + 1) * 128];
+        let r1 = &grid[y1 * 128..(y1 + 1) * 128];
+        // Blend the two 128-wide rows once per output row (128 FMAs instead of 4 * w!).
+        let mut blended = [0.0f32; 128];
+        for c in 0..128 {
+            blended[c] = r0[c] * wy0 + r1[c] * wy;
+        }
+        let full_words = w / 32;
+        for (wx_i, target) in dst_row.iter_mut().enumerate().take(full_words) {
+            let base = wx_i * 32;
+            let mut word = 0u32;
+            for bit in 0..32 {
+                let x = base + bit;
+                let v0 = blended[x0_lut[x]];
+                let v1 = blended[x1_lut[x]];
+                let val = v0 + (v1 - v0) * wx_lut[x];
+                word |= u32::from(val >= threshold) << (31 - bit);
+            }
+            *target = word;
+        }
+        let rem_base = full_words * 32;
+        if rem_base < w {
+            let mut word = 0u32;
+            for bit in 0..(w - rem_base) {
+                let x = rem_base + bit;
+                let v0 = blended[x0_lut[x]];
+                let v1 = blended[x1_lut[x]];
+                let val = v0 + (v1 - v0) * wx_lut[x];
+                word |= u32::from(val >= threshold) << (31 - bit);
+            }
+            dst_row[full_words] = word;
+        }
+    })
 }
 
 #[inline]
@@ -264,8 +312,20 @@ fn sample_linear_128(line: &[f32], gx: f32) -> f32 {
 /// Border-connected exact-white PDF canvas mask (e.g. pure 255 surround around light-gray paper).
 fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
     let (w, h) = (gray.width(), gray.height());
-    let mut empty = BinaryImage::new(w, h);
+    let empty = BinaryImage::new(w, h);
     if w < 32 || h < 32 {
+        return empty;
+    }
+    // Fast exit: if no pixel on the 4 image borders is >= 253, no edge component can exist.
+    let top_row = gray.row(0);
+    let bot_row = gray.row(h - 1);
+    let has_border_white = top_row.iter().any(|&v| v >= 253)
+        || bot_row.iter().any(|&v| v >= 253)
+        || (1..h - 1).any(|y| {
+            let row = gray.row(y);
+            row[0] >= 253 || row[w - 1] >= 253
+        });
+    if !has_border_white {
         return empty;
     }
     // Check interior paper p75; only strip pure-white 251+ surround when physical paper is dimmer.
@@ -292,17 +352,10 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
         return empty;
     }
 
-    let mut cand = BinaryImage::new(w, h);
-    for y in 0..h {
-        let row = gray.row(y);
-        for (x, &px) in row.iter().enumerate().take(w) {
-            if px >= 253 {
-                cand.set(x, y, true);
-            }
-        }
-    }
+    let cand = BinaryImage::from_fn_parallel(w, h, |x, y| gray.get(x, y) >= 253);
     let comps = ComponentMap::from_binary(&cand);
-    let mut is_edge = vec![false; comps.components().len() + 1];
+    let num_labels = comps.components().len() + 1;
+    let mut is_edge = vec![false; num_labels];
     for x in 0..w {
         is_edge[comps.label_at(x, 0) as usize] = true;
         is_edge[comps.label_at(x, h - 1) as usize] = true;
@@ -312,48 +365,41 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
         is_edge[comps.label_at(w - 1, y) as usize] = true;
     }
     is_edge[0] = false;
+    if !is_edge.iter().any(|&v| v) {
+        return empty;
+    }
 
     // Validate flatness (>= 80% pixels >= 254) and sharp boundary drop (>= 10 levels
     // immediately outside the component) per edge-connected component so a valid white
     // strip on one side cannot smuggle a smooth scanner overexposure highlight elsewhere.
-    let num_labels = comps.components().len() + 1;
-    let mut comp_total = vec![0usize; num_labels];
-    let mut comp_flat254 = vec![0usize; num_labels];
-    for y in 0..h {
-        let row = gray.row(y);
-        for (x, &px) in row.iter().enumerate().take(w) {
-            let lab = comps.label_at(x, y) as usize;
-            if is_edge[lab] {
-                comp_total[lab] += 1;
-                if px >= 254 {
-                    comp_flat254[lab] += 1;
-                }
-            }
-        }
-    }
+    let flat254_mask = BinaryImage::from_fn_parallel(w, h, |x, y| gray.get(x, y) >= 254);
+    let comp_flat254 = comps.mask_counts_by_component(&flat254_mask);
+
     let mut valid_comp = vec![false; num_labels];
-    for (lab, &edge) in is_edge.iter().enumerate().take(num_labels) {
-        if !edge || comp_total[lab] == 0 || comp_flat254[lab] * 100 < comp_total[lab] * 80 {
+    for comp in comps.components() {
+        let lab = comp.label as usize;
+        if !is_edge[lab] || comp.area == 0 || comp_flat254[lab] * 100 < comp.area * 80 {
             continue;
         }
-        // Check median intensity in the 2px exterior ring around this component.
-        let mut comp_mask = BinaryImage::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                if comps.label_at(x, y) as usize == lab {
-                    comp_mask.set(x, y, true);
-                }
-            }
-        }
-        let border_band =
-            scan_primitives::morphology::dilate(&comp_mask, 2, 2).subtract(&comp_mask);
+        // Check median intensity in the 2px exterior ring around this component,
+        // scoped strictly to its padded bounding box.
+        let comp_mask = comps.retain(|c| c.label == comp.label);
+        let x0 = comp.left.saturating_sub(2);
+        let y0 = comp.top.saturating_sub(2);
+        let x1 = (comp.right + 2).min(w - 1);
+        let y1 = (comp.bottom + 2).min(h - 1);
+        let sub_w = x1 - x0 + 1;
+        let sub_h = y1 - y0 + 1;
+        let sub_comp =
+            BinaryImage::from_fn_parallel(sub_w, sub_h, |sx, sy| comp_mask.get(x0 + sx, y0 + sy));
+        let border_band = scan_primitives::morphology::dilate(&sub_comp, 2, 2).subtract(&sub_comp);
         let mut band_hist = [0u32; 256];
         let mut band_count = 0u64;
-        for y in 0..h {
-            let row = gray.row(y);
-            for (x, &px) in row.iter().enumerate().take(w) {
-                if border_band.get(x, y) {
-                    band_hist[usize::from(px)] += 1;
+        for sy in 0..sub_h {
+            let row = gray.row(y0 + sy);
+            for sx in 0..sub_w {
+                if border_band.get(sx, sy) {
+                    band_hist[usize::from(row[x0 + sx])] += 1;
                     band_count += 1;
                 }
             }
@@ -376,19 +422,16 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
         }
     }
 
-    let mut white_count = 0usize;
-    for y in 0..h {
-        for x in 0..w {
-            if valid_comp[comps.label_at(x, y) as usize] {
-                empty.set(x, y, true);
-                white_count += 1;
-            }
-        }
-    }
+    let white_count: usize = comps
+        .components()
+        .iter()
+        .filter(|c| valid_comp[c.label as usize])
+        .map(|c| c.area)
+        .sum();
     if white_count == 0 || white_count * 100 > w * h * 45 {
-        return BinaryImage::new(w, h);
+        return empty;
     }
-    empty
+    comps.retain(|c| valid_comp[c.label as usize])
 }
 
 /// Run `ScanPerceptionNet` on an upright analysis-grid page image.
@@ -408,35 +451,14 @@ pub(crate) fn run_page_perception(
     let white_canvas = detect_white_canvas_border(gray);
 
     // Map sheet mask back to `(w, h)` and combine with exact white-canvas exclusion.
-    let mut raw_sheet = BinaryImage::new(w, h);
-    let sx_scale = lb.nw as f32 / w as f32;
-    let sy_scale = lb.nh as f32 / h as f32;
-    for y in 0..h {
-        let gy = (lb.y0 as f32 + (y as f32 + 0.5) * sy_scale) * 0.25;
-        for x in 0..w {
-            if white_canvas.get(x, y) {
-                continue;
-            }
-            let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;
-            if sample_bilinear_128(&sheet_128, gx, gy) >= 0.45 {
-                raw_sheet.set(x, y, true);
-            }
-        }
-    }
+    let raw_sheet = unletterbox_mask_128(&sheet_128, w, h, lb, 0.45).subtract(&white_canvas);
 
     // Keep largest connected sheet component (if >= 20% of image), and fill interior holes
     // so only border-connected outside regions become `outside_mask`.
     let comps = ComponentMap::from_binary(&raw_sheet);
     let best = comps.components().iter().max_by_key(|c| c.area);
     let sheet_mask = if let Some(main_comp) = best.filter(|c| c.area * 5 >= w * h) {
-        let mut main_only = BinaryImage::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                if comps.label_at(x, y) == main_comp.label {
-                    main_only.set(x, y, true);
-                }
-            }
-        }
+        let main_only = comps.retain(|c| c.label == main_comp.label);
         // Only border-connected inverted regions are outside_sheet (never punch interior holes!)
         let inv = main_only.invert();
         let inv_comps = ComponentMap::from_binary(&inv);
@@ -450,15 +472,7 @@ pub(crate) fn run_page_perception(
             edge_out[inv_comps.label_at(w - 1, y) as usize] = true;
         }
         edge_out[0] = false;
-        let mut filled = BinaryImage::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                if !edge_out[inv_comps.label_at(x, y) as usize] {
-                    filled.set(x, y, true);
-                }
-            }
-        }
-        filled
+        inv_comps.retain(|c| edge_out[c.label as usize]).invert()
     } else {
         // Fallback: entire page is sheet minus exact white canvas
         white_canvas.invert()
@@ -510,25 +524,18 @@ pub(crate) fn run_page_perception(
             235
         };
         let dark_bed_ceiling = paper_p80.saturating_sub(45).min(110);
-        let mut physical_dark = BinaryImage::new(w, h);
-        for y in 0..h {
-            let row = gray.row(y);
-            for (x, &px) in row.iter().enumerate().take(w) {
-                if !base_outside.get(x, y) || px > dark_bed_ceiling {
-                    continue;
-                }
-                if let Some(rgb) = color {
-                    if rgb.width() == w && rgb.height() == h {
-                        let [r, g, b] = rgb.get(x, y);
-                        let chroma = r.max(g).max(b) - r.min(g).min(b);
-                        if chroma > 28 {
-                            continue;
-                        }
-                    }
-                }
-                physical_dark.set(x, y, true);
+        let physical_dark = BinaryImage::from_fn_parallel(w, h, |x, y| {
+            if !base_outside.get(x, y) || gray.get(x, y) > dark_bed_ceiling {
+                return false;
             }
-        }
+            if let Some(rgb) = color.filter(|rgb| rgb.width() == w && rgb.height() == h) {
+                let [r, g, b] = rgb.get(x, y);
+                if r.max(g).max(b) - r.min(g).min(b) > 28 {
+                    return false;
+                }
+            }
+            true
+        });
         // Keep only border-connected components of physically verified dark beds.
         let p_comps = ComponentMap::from_binary(&physical_dark);
         let mut edge_dark = vec![false; p_comps.components().len() + 1];
@@ -541,18 +548,14 @@ pub(crate) fn run_page_perception(
             edge_dark[p_comps.label_at(w - 1, y) as usize] = true;
         }
         edge_dark[0] = false;
-        let mut refined = BinaryImage::new(w, h);
-        let mut refined_cnt = 0u64;
-        for y in 0..h {
-            for x in 0..w {
-                if edge_dark[p_comps.label_at(x, y) as usize] {
-                    refined.set(x, y, true);
-                    refined_cnt += 1;
-                }
-            }
-        }
+        let refined_cnt: u64 = p_comps
+            .components()
+            .iter()
+            .filter(|c| edge_dark[c.label as usize])
+            .map(|c| c.area as u64)
+            .sum();
         if (refined_cnt * 1000) >= ((w * h) as u64) * 45 {
-            refined
+            p_comps.retain(|c| edge_dark[c.label as usize])
         } else {
             BinaryImage::new(w, h)
         }
@@ -609,21 +612,10 @@ pub(crate) fn run_page_perception(
     let final_sheet = outside_mask.invert();
 
     // Unletterbox tone mask
-    let mut tone_mask = BinaryImage::new(w, h);
-    for y in 0..h {
-        let gy = (lb.y0 as f32 + (y as f32 + 0.5) * sy_scale) * 0.25;
-        for x in 0..w {
-            if !final_sheet.get(x, y) {
-                continue;
-            }
-            let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;
-            if sample_bilinear_128(&tone_128, gx, gy) >= 0.45 {
-                tone_mask.set(x, y, true);
-            }
-        }
-    }
+    let tone_mask = unletterbox_mask_128(&tone_128, w, h, lb, 0.45).and(&final_sheet);
 
     // Unletterbox 1D gutter profile
+    let sx_scale = lb.nw as f32 / w as f32;
     let mut gutter_profile = Vec::with_capacity(w);
     for x in 0..w {
         let gx = (lb.x0 as f32 + (x as f32 + 0.5) * sx_scale) * 0.25;

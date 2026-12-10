@@ -877,10 +877,8 @@ fn local_threshold_in_strips<const N: usize>(
                 let mut maxima = [1.0f64; N];
                 for y in strip * strip_rows..((strip + 1) * strip_rows).min(height) {
                     windows.advance_to(y);
-                    for x in 0..width {
-                        for (index, maximum) in maxima.iter_mut().enumerate() {
-                            *maximum = maximum.max(windows.variance(index, x).unwrap_or(0.0));
-                        }
+                    for (index, maximum) in maxima.iter_mut().enumerate() {
+                        *maximum = maximum.max(windows.row_max_variance(index));
                     }
                 }
                 maxima
@@ -900,6 +898,12 @@ fn local_threshold_in_strips<const N: usize>(
                 ..
             } if !floor_local_wolf_deviation && max_deviations[index] <= deviation_floor
         )
+    });
+    let wolf_can_fast_reject_above_mean: [bool; N] = std::array::from_fn(|index| match method {
+        LocalThreshold::Wolf {
+            k, deviation_floor, ..
+        } => k >= 0.0 && bias <= 0 && max_deviations[index] >= deviation_floor,
+        LocalThreshold::Sauvola { .. } => false,
     });
     let mut output = BinaryImage::new(width, height);
     let words_per_line = output.words_per_line();
@@ -930,6 +934,14 @@ fn local_threshold_in_strips<const N: usize>(
                                 continue;
                             }
                             LocalThreshold::Wolf { .. } if low_variance[index] => {
+                                continue;
+                            }
+                            LocalThreshold::Wolf { .. }
+                                if wolf_can_fast_reject_above_mean[index]
+                                    && windows.is_at_or_above_mean_and_global_min(
+                                        index, x, value, global_min,
+                                    ) =>
+                            {
                                 continue;
                             }
                             _ => {}
@@ -1021,13 +1033,41 @@ impl<'a, const N: usize> RowWindows<'a, N> {
         }
     }
 
-    fn variance(&self, index: usize, x: usize) -> Option<f64> {
+    fn row_max_variance(&self, index: usize) -> f64 {
         match self {
-            Self::Streamed(windows) => windows.mean_and_variance(index, x).map(|(_, v)| v),
-            Self::Table { table, radii, y } => Some(table.mean_and_variance(x, *y, radii[index]).1),
-            Self::MaskedTable { table, radii, y } => {
-                table.mean_and_variance(x, *y, radii[index]).map(|(_, v)| v)
+            Self::Streamed(windows) => windows.row_max_variance(index),
+            Self::Table { table, radii, y } => {
+                let mut best = 0.0f64;
+                for x in 0..table.width() {
+                    best = best.max(table.mean_and_variance(x, *y, radii[index]).1);
+                }
+                best
             }
+            Self::MaskedTable { table, radii, y } => {
+                let mut best = 0.0f64;
+                for x in 0..table.width() {
+                    if let Some((_, v)) = table.mean_and_variance(x, *y, radii[index]) {
+                        best = best.max(v);
+                    }
+                }
+                best
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn is_at_or_above_mean_and_global_min(
+        &self,
+        index: usize,
+        x: usize,
+        value: u8,
+        global_min: u8,
+    ) -> bool {
+        match self {
+            Self::Streamed(windows) => {
+                windows.is_at_or_above_mean_and_global_min(index, x, value, global_min)
+            }
+            Self::Table { .. } | Self::MaskedTable { .. } => false,
         }
     }
 
@@ -1182,6 +1222,98 @@ impl<'a, const N: usize> StreamingWindows<'a, N> {
         let mean = sum as f64 / count;
         let variance = (squared_sum as f64 / count - mean * mean).max(0.0);
         Some((mean, variance))
+    }
+
+    /// Exact maximum window variance across the current row.
+    /// For unmasked interior windows where `count` is constant, finds the exact
+    /// maximizing column with pure `u64` integer arithmetic (zero float divisions)
+    /// and evaluates the exact `f64` formula only once at that column.
+    fn row_max_variance(&self, index: usize) -> f64 {
+        let width = self.image.width();
+        let window = &self.windows[index];
+        if self.excluded.is_some() || width == 0 {
+            let mut best = 0.0f64;
+            for x in 0..width {
+                if let Some((_, v)) = self.mean_and_variance(index, x) {
+                    best = best.max(v);
+                }
+            }
+            return best;
+        }
+        let radius = window.radius;
+        let row_span = window.end - window.first;
+        let interior_start = radius;
+        let interior_end = width.saturating_sub(radius);
+        let interior_count = if interior_start < interior_end {
+            ((2 * radius + 1) as u64).saturating_mul(row_span as u64)
+        } else {
+            0
+        };
+        if interior_start >= interior_end || interior_count == 0 || interior_count > 16_000_000 {
+            let mut best = 0.0f64;
+            for x in 0..width {
+                if let Some((_, v)) = self.mean_and_variance(index, x) {
+                    best = best.max(v);
+                }
+            }
+            return best;
+        }
+        let mut best = 0.0f64;
+        for x in 0..interior_start {
+            if let Some((_, v)) = self.mean_and_variance(index, x) {
+                best = best.max(v);
+            }
+        }
+        let sums = &window.prefix.sums;
+        let squares = &window.prefix.squares;
+        let span_x = 2 * radius + 1;
+        let mut best_num = 0u64;
+        let mut best_x = interior_start;
+        for x in interior_start..interior_end {
+            let x0 = x - radius;
+            let x1 = x0 + span_x;
+            let s = sums[x1] - sums[x0];
+            let sq = squares[x1] - squares[x0];
+            let num = sq.saturating_mul(interior_count).saturating_sub(s * s);
+            if num > best_num {
+                best_num = num;
+                best_x = x;
+            }
+        }
+        if best_num > 0 {
+            if let Some((_, v)) = self.mean_and_variance(index, best_x) {
+                best = best.max(v);
+            }
+        }
+        for x in interior_end..width {
+            if let Some((_, v)) = self.mean_and_variance(index, x) {
+                best = best.max(v);
+            }
+        }
+        best
+    }
+
+    /// Returns `true` when `value >= local_mean` AND `local_mean >= global_min`,
+    /// which mathematically guarantees `value >= wolf_threshold` without computing
+    /// variance or `sqrt`.
+    #[inline(always)]
+    fn is_at_or_above_mean_and_global_min(
+        &self,
+        index: usize,
+        x: usize,
+        value: u8,
+        global_min: u8,
+    ) -> bool {
+        if self.excluded.is_some() || value < global_min {
+            return false;
+        }
+        let window = &self.windows[index];
+        let x0 = x.saturating_sub(window.radius);
+        let x1 = x.saturating_add(window.radius).min(self.image.width() - 1) + 1;
+        let sum = window.prefix.sums[x1] - window.prefix.sums[x0];
+        let count = ((x1 - x0) * (window.end - window.first)) as u64;
+        // Strict `>` avoids any 1-ULP boundary ambiguity when `value == mean`.
+        u64::from(value) * count > sum && sum >= u64::from(global_min) * count
     }
 
     fn has_included_samples(&self, index: usize, x: usize) -> bool {
