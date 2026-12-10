@@ -1,7 +1,15 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
+import {
+    decodeOcrLayoutRoleGrid,
+    OCR_ORIENTATION_CONFIDENCE_THRESHOLD,
+    OCR_ORIENTATION_HAS_TEXT_THRESHOLD,
+    type IOcrOrientationPrediction,
+    type IOcrPageLayoutAnalysis,
+    type IOcrTableGridAnalysis,
+    type IOcrTableWordBox,
+} from '@contracts/ocrPageLayout';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
@@ -13,13 +21,13 @@ import {
     replaceBridgedGutterLines,
     sampleLayoutRoleScores,
 } from '@ocr-core/applyPageLayout';
-import {decodeOcrLayoutRoleGrid} from '@contracts/ocrPageLayout';
 import {applyTableGridsToStructuredLayer, type ITableRegionAssignment} from '@ocr-core/applyTableGrid';
 import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
 import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
+import {composeOcrAffines, quarterTurnInverseAffine, type TQuarterTurnDegrees} from '@ocr-core/ppmRaster';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
@@ -37,9 +45,16 @@ const TESSERACT_MAX_HOCR_BYTES = 256 * 1024 * 1024;
 /** The raster Tesseract reads and how its pixels map back to the rendered page. */
 export interface IOcrPageRaster<TImage> {
     image: TImage;
-    /** The rendered page's size, which the raster Tesseract reads keeps. */
+    /** The recognition raster's size (`width x height`). */
     width: number;
     height: number;
+    /**
+     * Pre-turn rendered page dimensions when orientation correction turned the
+     * recognition raster by 90°/270° and `preprocessInverse` maps back into
+     * rendered pixels.
+     */
+    renderedWidthPx?: number;
+    renderedHeightPx?: number;
     /** Maps the pixels Tesseract read back to the rendered raster's, when preprocessing moved them. */
     preprocessInverse?: TOcrAffine;
     /** Why the page is recognized from its render rather than the cleaned page. */
@@ -77,6 +92,19 @@ export interface IRecognizeOcrPagesInput<TImage> {
     renderPage: (pageNumber: number, dpi: number, signal: AbortSignal) => Promise<IOcrPageRaster<TImage>>;
     /** Releases a page's raster once the page has settled, recognized, failed or canceled. */
     releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => unknown;
+    /** Optional `OrientationNet` 4-way page orientation detector run before Tesseract passes. */
+    detectOrientation?: (
+        pageNumber: number,
+        raster: IOcrPageRaster<TImage>,
+        signal: AbortSignal,
+    ) => Promise<IOcrOrientationPrediction | null>;
+    /** Optional raster quarter-turn rotator used when `detectOrientation` triggers with calibrated confidence. */
+    rotateRaster?: (
+        pageNumber: number,
+        raster: IOcrPageRaster<TImage>,
+        clockwiseDegrees: TQuarterTurnDegrees,
+        signal: AbortSignal,
+    ) => Promise<{image: TImage; width: number; height: number; release?: () => unknown} | null>;
     /** Optional Option B semantic layout analysis (`PageLayoutNet`) on the page raster. */
     analyzeLayout?: (pageNumber: number, raster: IOcrPageRaster<TImage>, signal: AbortSignal) => Promise<IOcrPageLayoutAnalysis | null>;
     /** Optional `TableGridNet` structure analysis on detected table regions. */
@@ -467,9 +495,21 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         const pageNumber = requirePageNumber(request.pageNumber);
         const plan = planMultilingualScriptPasses(request.languages as readonly TOcrLanguageCode[]);
         const pageDiagnostics: IOcrDiagnostic[] = [];
+        let renderedRaster: IOcrPageRaster<TImage> | null = null;
         let raster: IOcrPageRaster<TImage> | null = null;
+        let rotatedRelease: (() => unknown) | null = null;
         const releaseCurrentRaster = async () => {
-            const current = raster;
+            const releaseRotated = rotatedRelease;
+            rotatedRelease = null;
+            if (releaseRotated) {
+                try {
+                    await releaseRotated();
+                } catch {
+                    // Cleanup failures must not turn a recognized page into an OCR error.
+                }
+            }
+            const current = renderedRaster;
+            renderedRaster = null;
             raster = null;
             if (!current) {
                 return;
@@ -480,9 +520,53 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 // Cleanup failures must not turn a recognized page into an OCR error.
             }
         };
+        const applyDetectedRotation = async (
+            source: IOcrPageRaster<TImage>,
+            detectedDegrees: TQuarterTurnDegrees,
+        ): Promise<IOcrPageRaster<TImage>> => {
+            if (input.rotateRaster === undefined) {
+                return source;
+            }
+            const correctionClockwise = ((360 - detectedDegrees) % 360) as TQuarterTurnDegrees;
+            const rotated = await input.rotateRaster(pageNumber, source, correctionClockwise, laneSignal);
+            if (rotated === null) {
+                return source;
+            }
+            rotatedRelease = rotated.release ?? null;
+            const rotInverse = quarterTurnInverseAffine(source.width, source.height, detectedDegrees);
+            const combinedInverse = source.preprocessInverse ? composeOcrAffines(source.preprocessInverse, rotInverse) : rotInverse;
+            return {
+                image: rotated.image,
+                width: rotated.width,
+                height: rotated.height,
+                renderedWidthPx: source.renderedWidthPx ?? source.width,
+                renderedHeightPx: source.renderedHeightPx ?? source.height,
+                preprocessInverse: combinedInverse,
+                ...(source.diagnostic ? {diagnostic: source.diagnostic} : {}),
+            };
+        };
         try {
             let dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
-            raster = await input.renderPage(pageNumber, dpi, laneSignal);
+            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal);
+            raster = renderedRaster;
+            let detectedRotation: TQuarterTurnDegrees | null = null;
+            if (input.detectOrientation !== undefined && input.rotateRaster !== undefined) {
+                try {
+                    const orientation = await input.detectOrientation(pageNumber, renderedRaster, laneSignal);
+                    if (
+                        orientation !== null &&
+                        orientation.detectedDegrees !== 0 &&
+                        orientation.confidence >= OCR_ORIENTATION_CONFIDENCE_THRESHOLD &&
+                        orientation.hasText >= OCR_ORIENTATION_HAS_TEXT_THRESHOLD
+                    ) {
+                        detectedRotation = orientation.detectedDegrees;
+                        raster = await applyDetectedRotation(renderedRaster, detectedRotation);
+                    }
+                } catch (error) {
+                    rethrowIfJobFatal(error);
+                    throwIfAborted(laneSignal);
+                }
+            }
             let pages: IHocrPage[] = [];
             let edits: ReadonlyMap<number, string> = new Map();
             for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -503,7 +587,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         if (liftedDpi !== null) {
                             await releaseCurrentRaster();
                             dpi = liftedDpi;
-                            raster = await input.renderPage(pageNumber, dpi, laneSignal);
+                            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal);
+                            raster =
+                                detectedRotation !== null ? await applyDetectedRotation(renderedRaster, detectedRotation) : renderedRaster;
                             upsampled = true;
                             break;
                         }

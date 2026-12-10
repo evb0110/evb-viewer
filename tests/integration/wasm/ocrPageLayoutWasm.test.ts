@@ -1,7 +1,11 @@
 import {expect, it, onTestFinished} from 'vitest';
-import {analyzeBrowserOcrPageLayout, analyzeBrowserOcrTableGrid} from '@app/platform/browser-api/browserScanCleanupWasm';
+import {
+    analyzeBrowserOcrPageLayout,
+    analyzeBrowserOcrTableGrid,
+    detectBrowserOcrOrientation,
+} from '@app/platform/browser-api/browserScanCleanupWasm';
 import {BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {decodeOcrLayoutRoleGrid, OCR_PAGE_LAYOUT_GRID_CHANNELS} from '@contracts/ocrPageLayout';
+import {decodeOcrLayoutRoleGrid, OCR_ORIENTATION_HAS_TEXT_THRESHOLD, OCR_PAGE_LAYOUT_GRID_CHANNELS} from '@contracts/ocrPageLayout';
 import type {IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {applyPageLayoutToStructuredLayer} from '@ocr-core/applyPageLayout';
 import {applyTableGridsToStructuredLayer} from '@ocr-core/applyTableGrid';
@@ -146,4 +150,29 @@ it('runs TableGridNet via evb-scan-cleanup WASM op 7 and assigns spanned table c
         'CellB',
         'SpanTitle',
     ]);
+});
+
+it('runs OrientationNet via evb-scan-cleanup WASM op 8 on P5/P6 rasters and abstains on blank pages', async () => {
+    loadStagedWasmFixture('public/wasm/evb-scan-cleanup.wasm');
+    const browser = installBrowserWasmHostShim(() => '.', [BROWSER_SCAN_CLEANUP_WASM_PATH]);
+    onTestFinished(() => browser.dispose());
+
+    // Blank white page abstains immediately via contrast guard.
+    const blankPgm = encodePnm(320, 480, 1, new Uint8Array(320 * 480).fill(245));
+    const blankOutcome = await detectBrowserOcrOrientation(blankPgm, 0);
+    if (blankOutcome.status !== 'succeeded') {
+        throw new Error(`${blankOutcome.error.code}: ${blankOutcome.error.message}`);
+    }
+    expect(blankOutcome.result.detectedDegrees).toBe(0);
+    expect(blankOutcome.result.hasText).toBeLessThan(OCR_ORIENTATION_HAS_TEXT_THRESHOLD);
+
+    // P5 and P6 representations of the same page produce identical orientation probabilities.
+    const pgmOutcome = await detectBrowserOcrOrientation(makeTwoColumnPagePnm(1), 0);
+    const ppmOutcome = await detectBrowserOcrOrientation(makeTwoColumnPagePnm(3), 0);
+    if (pgmOutcome.status !== 'succeeded' || ppmOutcome.status !== 'succeeded') {
+        throw new Error('Orientation detection failed on synthetic two-column PNM');
+    }
+    expect(ppmOutcome.result).toEqual(pgmOutcome.result);
+    expect([0, 90, 180, 270]).toContain(pgmOutcome.result.detectedDegrees);
+    expect(pgmOutcome.result.probabilities.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 4);
 });

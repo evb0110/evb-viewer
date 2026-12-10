@@ -119,9 +119,25 @@ pub(crate) enum OcrTextDirection {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct OcrStructuredPageLayer {
-    /// The raster recognition read, which is the size of the rendered page.
+    /// The raster recognition read, which is the size of the rendered page
+    /// unless `rendered_width_px`/`rendered_height_px` record a different
+    /// pre-turn rendered raster (e.g. after a 90°/270° orientation turn).
     pub(crate) raster_width_px: f64,
     pub(crate) raster_height_px: f64,
+    /// Size of the rendered PDF page raster when `preprocess_inverse` maps the
+    /// recognition raster into a different pixel geometry (e.g. 90°/270° turn).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) rendered_width_px: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) rendered_height_px: Option<f64>,
     /// `[a, b, c, d, e, f]` mapping the raster's pixels back to the rendered
     /// page's (`x' = a x + c y + e`, `y' = b x + d y + f`, y down), present
     /// when preprocessing moved them.
@@ -332,6 +348,30 @@ impl OcrStructuredPageLayer {
             {
                 return Err(invalid(
                     "preprocessing inverse must be a finite, in-range invertible affine matrix",
+                ));
+            }
+        }
+        match (self.rendered_width_px, self.rendered_height_px) {
+            (None, None) => {}
+            (Some(rendered_w), Some(rendered_h)) => {
+                if !(crate::split_pages::is_instruction_number(rendered_w)
+                    && crate::split_pages::is_instruction_number(rendered_h)
+                    && rendered_w >= 1.0
+                    && rendered_h >= 1.0)
+                {
+                    return Err(invalid(
+                        "rendered raster dimensions must be at least one pixel and in range",
+                    ));
+                }
+                if self.preprocess_inverse.is_none() {
+                    return Err(invalid(
+                        "rendered raster dimensions require a preprocessing inverse",
+                    ));
+                }
+            }
+            _ => {
+                return Err(invalid(
+                    "rendered raster dimensions must be declared together",
                 ));
             }
         }
@@ -1083,8 +1123,23 @@ pub(crate) fn ocr_layer_matrix(
     source: PdfRect,
     inverse: Option<[f64; 6]>,
 ) -> Result<[f64; 6]> {
+    ocr_layer_matrix_in_space(view, rotation, source, source.height(), inverse)
+}
+
+fn ocr_layer_matrix_in_space(
+    view: PdfRect,
+    rotation: i64,
+    source: PdfRect,
+    text_height: f64,
+    inverse: Option<[f64; 6]>,
+) -> Result<[f64; 6]> {
     let (source_width, source_height) = (source.width(), source.height());
-    if !(source_width > 0.0 && source_height > 0.0 && view.width() > 0.0 && view.height() > 0.0) {
+    if !(source_width > 0.0
+        && source_height > 0.0
+        && text_height > 0.0
+        && view.width() > 0.0
+        && view.height() > 0.0)
+    {
         return Err("ocr-text-layer page boxes must have positive extents".into());
     }
     let quarter_turn = rotation == 90 || rotation == 270;
@@ -1110,12 +1165,17 @@ pub(crate) fn ocr_layer_matrix(
     let composed = match inverse {
         None => multiply(page, origin),
         Some(inverse) => {
-            // Text space (y up) -> recognized raster pixels (y down), through
-            // the preprocessing inverse to rendered pixels, and back up.
-            let flip = [[1.0, 0.0, 0.0], [0.0, -1.0, source_height], [0.0, 0.0, 1.0]];
+            // Text space (y up, height `text_height`) -> recognized raster space (y down),
+            // through the preprocessing inverse to rendered display space (y down), and
+            // back up in displayed-page height (`source_height`).
+            let flip_in = [[1.0, 0.0, 0.0], [0.0, -1.0, text_height], [0.0, 0.0, 1.0]];
+            let flip_out = [[1.0, 0.0, 0.0], [0.0, -1.0, source_height], [0.0, 0.0, 1.0]];
             multiply(
                 page,
-                multiply(flip, multiply(affine(inverse), multiply(flip, origin))),
+                multiply(
+                    flip_out,
+                    multiply(affine(inverse), multiply(flip_in, origin)),
+                ),
             )
         }
     };
@@ -1960,23 +2020,41 @@ fn apply_ocr_text_layer_with_resolver<S>(
         } else {
             (view.width(), view.height())
         };
-        let scale = (
-            displayed_width / layer.raster_width_px,
-            displayed_height / layer.raster_height_px,
+        let rendered_width_px = layer.rendered_width_px.unwrap_or(layer.raster_width_px);
+        let rendered_height_px = layer.rendered_height_px.unwrap_or(layer.raster_height_px);
+        let rendered_scale = (
+            displayed_width / rendered_width_px,
+            displayed_height / rendered_height_px,
         );
+        let scale = match (layer.rendered_width_px, layer.preprocess_inverse) {
+            (Some(_), Some([a, b, c, d, _, _])) => (
+                (a * rendered_scale.0).hypot(b * rendered_scale.1).max(1e-9),
+                (c * rendered_scale.0).hypot(d * rendered_scale.1).max(1e-9),
+            ),
+            _ => rendered_scale,
+        };
+        let text_height = layer.raster_height_px * scale.1;
         let displayed = PdfRect {
             x1: 0.0,
             y1: 0.0,
             x2: displayed_width,
             y2: displayed_height,
         };
-        // The inverse maps raster pixels; in points (y down) it is conjugated
-        // by the raster's scale.
+        // The inverse maps recognition raster pixels into rendered raster pixels;
+        // convert from text-space points `(sx, sy)` into displayed-page points `(rx, ry)`.
         let inverse = layer.preprocess_inverse.map(|[a, b, c, d, e, f]| {
             let (sx, sy) = scale;
-            [a, b * sy / sx, c * sx / sy, d, e * sx, f * sy]
+            let (rx, ry) = rendered_scale;
+            [
+                a * rx / sx,
+                b * ry / sx,
+                c * rx / sy,
+                d * ry / sy,
+                e * rx,
+                f * ry,
+            ]
         });
-        let matrix = ocr_layer_matrix(view, rotation, displayed, inverse)?;
+        let matrix = ocr_layer_matrix_in_space(view, rotation, displayed, text_height, inverse)?;
         if !incremental.new_document.has_object(page_id) {
             prepare_incremental_overlay_page(incremental, page_id)?;
         }
@@ -2266,6 +2344,92 @@ mod tests {
         // 10 px of a 1000 px raster over a 100 pt page is 1 pt; the raster's
         // y goes down, so 20 px up the raster is 2 pt up the page.
         assert_point(apply(matrix, 500.0, 500.0), (49.0, 52.0));
+    }
+
+    #[test]
+    fn maps_quarter_turned_recognition_rasters_without_aspect_distortion() {
+        // Portrait PDF page 612 x 792 pt rendered at 2x (1224 x 1584 px).
+        let view = rect(0.0, 0.0, 612.0, 792.0);
+        let displayed = rect(0.0, 0.0, 612.0, 792.0);
+        let (w_rend, h_rend): (f64, f64) = (1224.0, 1584.0);
+        let (rx, ry): (f64, f64) = (612.0 / w_rend, 792.0 / h_rend);
+
+        // 90° CW scanned page -> rotated 90° CCW to (1584 x 1224) for OCR:
+        // x_rend = w_rend - y_ocr, y_rend = x_ocr => [0, 1, -1, 0, w_rend, 0]
+        let inv_90 = [0.0, 1.0, -1.0, 0.0, w_rend, 0.0];
+        let (w_ocr, h_ocr) = (h_rend, w_rend);
+        let sx = (inv_90[0] * rx).hypot(inv_90[1] * ry);
+        let sy = (inv_90[2] * rx).hypot(inv_90[3] * ry);
+        let text_height = h_ocr * sy;
+        let inv_pts = [
+            inv_90[0] * rx / sx,
+            inv_90[1] * ry / sx,
+            inv_90[2] * rx / sy,
+            inv_90[3] * ry / sy,
+            inv_90[4] * rx,
+            inv_90[5] * ry,
+        ];
+        let matrix_90 =
+            ocr_layer_matrix_in_space(view, 0, displayed, text_height, Some(inv_pts)).unwrap();
+        // Verify determinant is +1 (pure rotation, zero scaling or reflection).
+        let det_90 = matrix_90[0] * matrix_90[3] - matrix_90[1] * matrix_90[2];
+        assert!((det_90 - 1.0).abs() < 1e-9, "det_90={det_90}");
+        // Word corner at OCR (100, 200) -> rendered (1024, 100) -> PDF (512, 742).
+        assert_point(
+            apply(matrix_90, 100.0 * sx, (h_ocr - 200.0) * sy),
+            (512.0, 742.0),
+        );
+        // Word corner at OCR (300, 240) -> rendered (984, 300) -> PDF (492, 642).
+        assert_point(
+            apply(matrix_90, 300.0 * sx, (h_ocr - 240.0) * sy),
+            (492.0, 642.0),
+        );
+
+        // 270° CW scanned page -> rotated 90° CW to (1584 x 1224) for OCR:
+        // x_rend = y_ocr, y_rend = h_rend - x_ocr => [0, -1, 1, 0, 0, h_rend]
+        let inv_270 = [0.0, -1.0, 1.0, 0.0, 0.0, h_rend];
+        let inv_pts_270 = [
+            inv_270[0] * rx / sx,
+            inv_270[1] * ry / sx,
+            inv_270[2] * rx / sy,
+            inv_270[3] * ry / sy,
+            inv_270[4] * rx,
+            inv_270[5] * ry,
+        ];
+        let matrix_270 =
+            ocr_layer_matrix_in_space(view, 0, displayed, text_height, Some(inv_pts_270)).unwrap();
+        let det_270 = matrix_270[0] * matrix_270[3] - matrix_270[1] * matrix_270[2];
+        assert!((det_270 - 1.0).abs() < 1e-9, "det_270={det_270}");
+        // OCR (100, 200) -> rendered (200, 1484) -> PDF (100, 50).
+        assert_point(
+            apply(matrix_270, 100.0 * sx, (h_ocr - 200.0) * sy),
+            (100.0, 50.0),
+        );
+
+        // Also validate full layer serialization + PDF round-trip for a 90° turned raster.
+        let mut layer = serde_json::from_value::<OcrStructuredPageLayer>(serde_json::json!({
+            "rasterWidthPx": w_ocr,
+            "rasterHeightPx": h_ocr,
+            "renderedWidthPx": w_rend,
+            "renderedHeightPx": h_rend,
+            "preprocessInverse": inv_90,
+            "blocks": [{
+                "lines": [{
+                    "bbox": [100, 200, 300, 240],
+                    "direction": "ltr",
+                    "words": [{
+                        "text": "Rotated",
+                        "bbox": [100, 200, 300, 240],
+                        "direction": "ltr",
+                        "spaceAfter": false,
+                    }],
+                }],
+            }],
+        }))
+        .unwrap();
+        layer.validate().unwrap();
+        assert_eq!(layer.rendered_width_px, Some(w_rend));
+        assert_eq!(layer.rendered_height_px, Some(h_rend));
     }
 
     /// A one-block layer on a 600 x 400 raster: each line is
@@ -5147,6 +5311,8 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let overflow_layer = OcrStructuredPageLayer {
             raster_width_px: 612.0,
             raster_height_px: 792.0,
+            rendered_width_px: None,
+            rendered_height_px: None,
             preprocess_inverse: None,
             blocks: vec![OcrStructuredBlock {
                 role: None,

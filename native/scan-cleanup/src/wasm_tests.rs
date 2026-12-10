@@ -1019,6 +1019,7 @@ fn generated() -> String {
         ("OP_REDUCE_INK_PRIOR", OP_REDUCE_INK_PRIOR as usize),
         ("OP_ANALYZE_OCR_LAYOUT", OP_ANALYZE_OCR_LAYOUT as usize),
         ("OP_ANALYZE_TABLE_GRID", OP_ANALYZE_TABLE_GRID as usize),
+        ("OP_DETECT_ORIENTATION", OP_DETECT_ORIENTATION as usize),
         ("PLANES_RAW", PLANES_RAW as usize),
         ("PLANES_ENCODED", PLANES_ENCODED as usize),
         ("ATTACHMENT_INPUT", ATTACHMENT_INPUT as usize),
@@ -1803,6 +1804,50 @@ fn analyze_table_grid_crops_zero_copy_and_decodes_spanned_cells() {
             OP_ANALYZE_TABLE_GRID,
             PLANES_RAW,
             &serde_json::json!({"tableBbox": [0.8, 0.2, 0.3, 0.9]}),
+            &[(ATTACHMENT_INPUT, &pgm)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn detect_orientation_accepts_p5_p6_and_png() {
+    let w = 240usize;
+    let h = 320usize;
+    let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+    pgm.resize(pgm.len() + w * h, 240);
+    let pgm_res = run(&frame(
+        OP_DETECT_ORIENTATION,
+        PLANES_RAW,
+        &serde_json::json!({"sourcePageIndex": 0}),
+        &[(ATTACHMENT_INPUT, &pgm)],
+    ));
+    assert!(pgm_res.page.is_empty());
+    assert!(pgm_res.outputs.is_empty());
+    let pred: evb_ml::orientation::OrientationPrediction =
+        serde_json::from_slice(&pgm_res.details).unwrap();
+    assert_eq!(pred.detected_degrees, 0);
+    assert!(pred.has_text < evb_ml::orientation::ORIENTATION_HAS_TEXT_THRESHOLD);
+
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.resize(ppm.len() + w * h * 3, 240);
+    let ppm_res = run(&frame(
+        OP_DETECT_ORIENTATION,
+        PLANES_RAW,
+        &serde_json::json!({"sourcePageIndex": 1}),
+        &[(ATTACHMENT_INPUT, &ppm)],
+    ));
+    let ppm_pred: evb_ml::orientation::OrientationPrediction =
+        serde_json::from_slice(&ppm_res.details).unwrap();
+    assert_eq!(ppm_pred.detected_degrees, 0);
+
+    // Reject unknown JSON fields.
+    assert_eq!(
+        error_of(&frame(
+            OP_DETECT_ORIENTATION,
+            PLANES_RAW,
+            &serde_json::json!({"unexpected": true}),
             &[(ATTACHMENT_INPUT, &pgm)],
         ))
         .code,

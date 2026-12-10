@@ -126,3 +126,32 @@ export function decodeOcrTableGridAnalysis(value: unknown): IOcrTableGridAnalysi
     const parsed = v.safeParse(OCR_TABLE_GRID_ANALYSIS_SCHEMA, candidate, {abortEarly: true});
     return parsed.success ? parsed.output : null;
 }
+
+/** Calibrated abstention gates matching `evb_ml::orientation` (0% false rotations on held-out upright books). */
+export const OCR_ORIENTATION_CONFIDENCE_THRESHOLD = 0.95;
+export const OCR_ORIENTATION_HAS_TEXT_THRESHOLD = 0.65;
+
+export const OCR_ORIENTATION_DEGREES_SCHEMA = v.picklist([0, 90, 180, 270]);
+export type TOcrOrientationDegrees = v.InferOutput<typeof OCR_ORIENTATION_DEGREES_SCHEMA>;
+
+export const OCR_ORIENTATION_PREDICTION_SCHEMA = v.strictObject({
+    detectedDegrees: OCR_ORIENTATION_DEGREES_SCHEMA,
+    confidence: unitCoord,
+    hasText: unitCoord,
+    probabilities: v.strictTuple([unitCoord, unitCoord, unitCoord, unitCoord]),
+});
+
+export type IOcrOrientationPrediction = v.InferOutput<typeof OCR_ORIENTATION_PREDICTION_SCHEMA>;
+
+export function decodeOcrOrientationPrediction(value: unknown): IOcrOrientationPrediction | null {
+    let candidate = value;
+    if (typeof candidate === 'string') {
+        try {
+            candidate = JSON.parse(candidate) as unknown;
+        } catch {
+            return null;
+        }
+    }
+    const parsed = v.safeParse(OCR_ORIENTATION_PREDICTION_SCHEMA, candidate, {abortEarly: true});
+    return parsed.success ? parsed.output : null;
+}

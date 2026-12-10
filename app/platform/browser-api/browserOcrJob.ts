@@ -4,11 +4,12 @@ import {limitAsync} from 'es-toolkit/promise';
 import {
     analyzeBrowserOcrLayout,
     analyzeBrowserOcrTableGridInWorker,
+    detectBrowserOcrOrientationInWorker,
     preprocessBrowserOcrRaster,
     resolveBrowserOcrLanes,
     runBrowserOcrEngine,
 } from '@app/platform/browser-api/browserOcrEngineClient';
-import {cropPnmBytes} from '@ocr-core/ppmRaster';
+import {cropPnmBytes, rotatePnmQuarterTurns} from '@ocr-core/ppmRaster';
 import {createBrowserOcrCheckpointStore} from '@app/platform/browser-api/browserOcrCheckpoints';
 import {ensureBrowserOcrModel, isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
 import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi, renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';
@@ -685,6 +686,22 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 lanes,
                 signal,
                 renderPage,
+                detectOrientation: async (pageNumber, raster, orientationSignal) => {
+                    const imageCopy = await copyBrowserOcrImage(raster.image);
+                    const orientationResult = await detectBrowserOcrOrientationInWorker(
+                        {image: imageCopy, sourcePageIndex: Math.max(0, pageNumber - 1)},
+                        orientationSignal,
+                        pagesInFlight,
+                    );
+                    return orientationResult.prediction;
+                },
+                rotateRaster: async (_pageNumber, raster, clockwiseDegrees) => {
+                    if (!(raster.image instanceof Uint8Array)) {
+                        return null;
+                    }
+                    const rotated = rotatePnmQuarterTurns(raster.image, clockwiseDegrees);
+                    return rotated === null ? null : {image: rotated.bytes, width: rotated.width, height: rotated.height};
+                },
                 analyzeLayout: async (pageNumber, raster, layoutSignal) => {
                     const imageCopy = await copyBrowserOcrImage(raster.image);
                     const layoutResult = await analyzeBrowserOcrLayout(

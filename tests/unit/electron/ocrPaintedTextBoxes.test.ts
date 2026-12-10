@@ -120,6 +120,31 @@ describe('hybrid OCR painted text box filtering', () => {
         expect(filterOcrLayerPaintedWords({...layer, preprocessInverse}, [paintedBox]).blocks).toEqual([]);
     });
 
+    it('uses renderedWidthPx and renderedHeightPx after a quarter-turn preprocessInverse', () => {
+        // Rendered page 1000x2000 rotated 90° CCW to 2000x1000 for OCR:
+        // inv = [0, 1, -1, 0, 1000, 0]: OCR [200, 100, 400, 200] -> rendered [800, 200, 900, 400] -> norm [0.8, 0.1, 0.9, 0.2]
+        const layer: IOcrStructuredPageLayer = {
+            rasterWidthPx: 2000,
+            rasterHeightPx: 1000,
+            renderedWidthPx: 1000,
+            renderedHeightPx: 2000,
+            preprocessInverse: [0, 1, -1, 0, 1000, 0],
+            blocks: [
+                {
+                    lines: [
+                        {
+                            bbox: [200, 100, 400, 200],
+                            direction: 'ltr',
+                            words: [{text: 'Sideways', bbox: [200, 100, 400, 200], direction: 'ltr', spaceAfter: false}],
+                        },
+                    ],
+                },
+            ],
+        };
+        expect(filterOcrLayerPaintedWords(layer, [[0.8, 0.1, 0.9, 0.2]]).blocks).toEqual([]);
+        expect(filterOcrLayerPaintedWords(layer, [[0.1, 0.8, 0.2, 0.9]]).blocks).toHaveLength(1);
+    });
+
     it('normalizes quarter-turned pdftotext -cropbox -bbox coordinates against displayed crop dimensions', () => {
         // Poppler emits unrotated CropBox dimensions (200x350) even on 90/270-degree pages
         // whose word coordinates lie in displayed 350x200 space.

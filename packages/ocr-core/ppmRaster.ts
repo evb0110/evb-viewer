@@ -233,3 +233,128 @@ export function cropPnmBytes(
     }
     return {bytes: target.image, left, top, width, height};
 }
+
+/** Clockwise quarter-turn rotation angles. */
+export type TQuarterTurnDegrees = 90 | 180 | 270;
+
+/**
+ * Rotates a binary PGM (`P5`) or PPM (`P6`) byte buffer clockwise by `90`, `180`,
+ * or `270` degrees, returning the rotated Netpbm buffer and its new dimensions,
+ * or `null` when the input is not a valid 8-bit binary PNM.
+ */
+export function rotatePnmQuarterTurns(
+    bytes: Uint8Array,
+    clockwiseDegrees: TQuarterTurnDegrees,
+): {bytes: Uint8Array<ArrayBuffer>; width: number; height: number} | null {
+    const header = parsePnmHeader(bytes);
+    if (header === null || bytes.byteLength < header.expectedTotalBytes) {
+        return null;
+    }
+    const {width: srcW, height: srcH, channels, headerBytes: srcOffset} = header;
+    const dstW = clockwiseDegrees === 180 ? srcW : srcH;
+    const dstH = clockwiseDegrees === 180 ? srcH : srcW;
+    const target = createPpmRaster(dstW, dstH, channels);
+    const dst = target.image;
+    const dstOffset = target.offset;
+
+    if (channels === 1) {
+        if (clockwiseDegrees === 90) {
+            // dst(dx, dy) <- src(dy, srcH - 1 - dx)
+            for (let dy = 0; dy < dstH; dy += 1) {
+                const dstRow = dstOffset + dy * dstW;
+                for (let dx = 0; dx < dstW; dx += 1) {
+                    dst[dstRow + dx] = bytes[srcOffset + (srcH - 1 - dx) * srcW + dy]!;
+                }
+            }
+        } else if (clockwiseDegrees === 180) {
+            // dst(dx, dy) <- src(srcW - 1 - dx, srcH - 1 - dy)
+            for (let dy = 0; dy < dstH; dy += 1) {
+                const dstRow = dstOffset + dy * dstW;
+                const srcRow = srcOffset + (srcH - 1 - dy) * srcW;
+                for (let dx = 0; dx < dstW; dx += 1) {
+                    dst[dstRow + dx] = bytes[srcRow + (srcW - 1 - dx)]!;
+                }
+            }
+        } else {
+            // 270° CW (= 90° CCW): dst(dx, dy) <- src(srcW - 1 - dy, dx)
+            for (let dy = 0; dy < dstH; dy += 1) {
+                const dstRow = dstOffset + dy * dstW;
+                const sx = srcW - 1 - dy;
+                for (let dx = 0; dx < dstW; dx += 1) {
+                    dst[dstRow + dx] = bytes[srcOffset + dx * srcW + sx]!;
+                }
+            }
+        }
+    } else if (clockwiseDegrees === 90) {
+        for (let dy = 0; dy < dstH; dy += 1) {
+            const dstRow = dstOffset + dy * dstW * 3;
+            const sx3 = dy * 3;
+            for (let dx = 0; dx < dstW; dx += 1) {
+                const sIdx = srcOffset + (srcH - 1 - dx) * srcW * 3 + sx3;
+                const dIdx = dstRow + dx * 3;
+                dst[dIdx] = bytes[sIdx]!;
+                dst[dIdx + 1] = bytes[sIdx + 1]!;
+                dst[dIdx + 2] = bytes[sIdx + 2]!;
+            }
+        }
+    } else if (clockwiseDegrees === 180) {
+        for (let dy = 0; dy < dstH; dy += 1) {
+            const dstRow = dstOffset + dy * dstW * 3;
+            const srcRow = srcOffset + (srcH - 1 - dy) * srcW * 3;
+            for (let dx = 0; dx < dstW; dx += 1) {
+                const sIdx = srcRow + (srcW - 1 - dx) * 3;
+                const dIdx = dstRow + dx * 3;
+                dst[dIdx] = bytes[sIdx]!;
+                dst[dIdx + 1] = bytes[sIdx + 1]!;
+                dst[dIdx + 2] = bytes[sIdx + 2]!;
+            }
+        }
+    } else {
+        // 270° CW (= 90° CCW): dst(dx, dy) <- src(srcW - 1 - dy, dx)
+        for (let dy = 0; dy < dstH; dy += 1) {
+            const dstRow = dstOffset + dy * dstW * 3;
+            const sx3 = (srcW - 1 - dy) * 3;
+            for (let dx = 0; dx < dstW; dx += 1) {
+                const sIdx = srcOffset + dx * srcW * 3 + sx3;
+                const dIdx = dstRow + dx * 3;
+                dst[dIdx] = bytes[sIdx]!;
+                dst[dIdx + 1] = bytes[sIdx + 1]!;
+                dst[dIdx + 2] = bytes[sIdx + 2]!;
+            }
+        }
+    }
+    return {bytes: dst, width: dstW, height: dstH};
+}
+
+/**
+ * Inverse 2D affine `[a, b, c, d, e, f]` mapping upright OCR coordinates
+ * `(x_ocr, y_ocr)` back into pre-rotation `(srcW, srcH)` pixel coordinates after
+ * correcting a page scanned with clockwise rotation `detectedDegrees`
+ * (by rotating the raster `(360 - detectedDegrees) % 360` degrees clockwise).
+ */
+export function quarterTurnInverseAffine(
+    srcW: number,
+    srcH: number,
+    detectedDegrees: TQuarterTurnDegrees,
+): [number, number, number, number, number, number] {
+    if (detectedDegrees === 90) {
+        // Applied 270° CW (90° CCW): x_src = srcW - y_ocr, y_src = x_ocr.
+        return [0, 1, -1, 0, srcW, 0];
+    }
+    if (detectedDegrees === 180) {
+        // Applied 180° CW: x_src = srcW - x_ocr, y_src = srcH - y_ocr.
+        return [-1, 0, 0, -1, srcW, srcH];
+    }
+    // detectedDegrees === 270 -> applied 90° CW: x_src = y_ocr, y_src = srcH - x_ocr.
+    return [0, -1, 1, 0, 0, srcH];
+}
+
+/** Composes two OCR affines `outer(inner(x, y))` in `[a, b, c, d, e, f]` order. */
+export function composeOcrAffines(
+    outer: readonly [number, number, number, number, number, number],
+    inner: readonly [number, number, number, number, number, number],
+): [number, number, number, number, number, number] {
+    const [a1, b1, c1, d1, e1, f1] = outer;
+    const [a2, b2, c2, d2, e2, f2] = inner;
+    return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
+}

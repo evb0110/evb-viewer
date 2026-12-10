@@ -13,6 +13,7 @@ import {
     SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
     SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE,
     SCAN_CLEANUP_WASM_OP_ANALYZE_TABLE_GRID,
+    SCAN_CLEANUP_WASM_OP_DETECT_ORIENTATION,
     SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
     SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
     SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
@@ -58,8 +59,10 @@ import {
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
 import {
+    decodeOcrOrientationPrediction,
     decodeOcrPageLayoutAnalysis,
     decodeOcrTableGridAnalysis,
+    type IOcrOrientationPrediction,
     type IOcrPageLayoutAnalysis,
     type IOcrTableGridAnalysis,
     type IOcrTableWordBox,
@@ -269,6 +272,12 @@ export interface IScanCleanupWasmAnalyzeTableGridRequest {
     sourcePageIndex?: number;
 }
 
+/** Requests `OrientationNet` 4-way orientation detection on one OCR page raster (engine op 8). */
+export interface IScanCleanupWasmDetectOrientationRequest {
+    input: TScanCleanupEncodedRaster;
+    sourcePageIndex?: number;
+}
+
 /** Result-frame plane codes, shared with the Desktop engine call core. */
 export const SCAN_CLEANUP_WASM_PLANE_ROLES: ReadonlyMap<number, TScanCleanupWasmPlaneRole> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE, 'composite'],
@@ -459,6 +468,15 @@ export function encodeScanCleanupWasmAnalyzeTableGridRequest(request: IScanClean
             tableBbox: request.tableBbox,
             ...(request.words === undefined ? {} : {words: request.words}),
         },
+        [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
+    );
+}
+
+export function encodeScanCleanupWasmDetectOrientationRequest(request: IScanCleanupWasmDetectOrientationRequest) {
+    return encodeFrame(
+        SCAN_CLEANUP_WASM_OP_DETECT_ORIENTATION,
+        SCAN_CLEANUP_WASM_PLANES_RAW,
+        request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
 }
@@ -695,6 +713,18 @@ export function decodeScanCleanupWasmAnalyzeTableGridResult(output: Uint8Array):
     const decoded = decodeOcrTableGridAnalysis(detailsJson);
     if (decoded === null) {
         throw new InvalidScanCleanupWasmResultError('invalid table grid analysis JSON');
+    }
+    return decoded;
+}
+
+export function decodeScanCleanupWasmDetectOrientationResult(output: Uint8Array): IOcrOrientationPrediction {
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    if (pageMetadataJson !== '' || outputs.length !== 0) {
+        throw new InvalidScanCleanupWasmResultError('an orientation prediction carries no page or outputs');
+    }
+    const decoded = decodeOcrOrientationPrediction(detailsJson);
+    if (decoded === null) {
+        throw new InvalidScanCleanupWasmResultError('invalid orientation prediction JSON');
     }
     return decoded;
 }

@@ -34,7 +34,10 @@
     {"label": "an unknown block role", "path": ["blocks", 0, "role"], "value": "sidebar"},
     {"label": "a heading level without a heading role", "path": ["blocks", 0, "headingLevel"], "value": 1},
     {"label": "a table cell without a table role", "path": ["blocks", 0, "tableCell"], "value": {"tableId": 0, "row": 0, "col": 0}},
-    {"label": "a null paragraph break", "path": ["blocks", 0, "lines", 0, "paragraphBreak"], "value": null}
+    {"label": "a null paragraph break", "path": ["blocks", 0, "lines", 0, "paragraphBreak"], "value": null},
+    {"label": "a rendered width without rendered height", "path": ["renderedWidthPx"], "value": 3508},
+    {"label": "a rendered height without rendered width", "path": ["renderedHeightPx"], "value": 2480},
+    {"label": "a null rendered width", "path": ["renderedWidthPx"], "value": null}
   ],
   "accepted": [
     {"label": "no preprocessing inverse", "path": ["preprocessInverse"], "omit": true},

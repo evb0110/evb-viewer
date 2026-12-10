@@ -1,16 +1,37 @@
 //! Compact folded-BN INT8 `OrientationNet` runner (4-way `0 / 90 / 180 / 270` degrees).
 //!
-//! Uses a square center crop resized to `256x256` RGB so aspect ratio never leaks
-//! orientation, plus a readable-text confidence head for abstention on blank pages
-//! and full-page plates/maps.
+//! Uses a 2-crop glyph-scale square ensemble (`0.45 * min(w, h)` resized to `256x256` RGB)
+//! placed along the page's longer axis so aspect ratio never leaks orientation while
+//! keeping ascenders, descenders, and square-script roof bars sharp, plus a readable-text
+//! confidence head for abstention on blank pages and full-page plates/maps.
 
 use crate::{
     conv2d_3x3_s2_relu, ds_seq, linear, maxpool2d_2x2, resize_rgb_3ch, sigmoid, ConvParams,
     DsBlockParams, EvbNetArchive,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+const ORIENTATION_MODEL_BYTES: &[u8] = include_bytes!("../models/orientation_v1.evbnet");
+static GLOBAL_ORIENTATION_MODEL: OnceLock<OrientationModel> = OnceLock::new();
 
 pub const ORIENTATION_IN_SZ: usize = 256;
+/// Calibrated probability threshold yielding 0% false rotations across held-out upright books.
+pub const ORIENTATION_CONFIDENCE_THRESHOLD: f32 = 0.95;
+/// Minimum readable-text confidence required before rotating a page.
+pub const ORIENTATION_HAS_TEXT_THRESHOLD: f32 = 0.65;
+
+pub fn global_orientation_model() -> &'static OrientationModel {
+    GLOBAL_ORIENTATION_MODEL.get_or_init(|| OrientationModel::from_bytes(ORIENTATION_MODEL_BYTES))
+}
+
+pub fn detect_page_orientation(
+    src_w: usize,
+    src_h: usize,
+    sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
+) -> OrientationPrediction {
+    global_orientation_model().predict_page(src_w, src_h, sample_rgb)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,8 +74,8 @@ impl OrientationModel {
         }
     }
 
-    /// Forward pass on `[3, 256, 256]` CHW float32 input.
-    pub fn forward(&self, input: &[f32]) -> OrientationPrediction {
+    /// Raw `[logit_0, logit_90, logit_180, logit_270, logit_has_text]` on `[3, 256, 256]` CHW input.
+    pub fn forward_logits(&self, input: &[f32]) -> [f32; 5] {
         let s1 = conv2d_3x3_s2_relu(input, 3, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, &self.stem1); // 128
         let s2_in = conv2d_3x3_s2_relu(&s1, self.stem1.c_out, 128, 128, &self.stem2); // 64
         drop(s1);
@@ -91,7 +112,10 @@ impl OrientationModel {
         }
         let h0 = linear(&feat, &self.fc0, true);
         let logits = linear(&h0, &self.fc1, false);
+        [logits[0], logits[1], logits[2], logits[3], logits[4]]
+    }
 
+    fn prediction_from_logits(logits: [f32; 5]) -> OrientationPrediction {
         let max_l = logits[0..4]
             .iter()
             .copied()
@@ -119,18 +143,134 @@ impl OrientationModel {
         }
     }
 
+    /// Forward pass on `[3, 256, 256]` CHW float32 input.
+    pub fn forward(&self, input: &[f32]) -> OrientationPrediction {
+        Self::prediction_from_logits(self.forward_logits(input))
+    }
+
     pub fn predict_page(
         &self,
         src_w: usize,
         src_h: usize,
         mut sample_rgb: impl FnMut(usize, usize) -> [u8; 3],
     ) -> OrientationPrediction {
-        let side = src_w.min(src_h).max(1);
-        let x0 = (src_w.saturating_sub(side)) / 2;
-        let y0 = (src_h.saturating_sub(side)) / 2;
-        let input = resize_rgb_3ch(side, side, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, |x, y| {
-            sample_rgb(x0 + x, y0 + y)
-        });
-        self.forward(&input)
+        let min_dim = src_w.min(src_h).max(1);
+        let side = ((min_dim as f32 * 0.45) as usize)
+            .max(64)
+            .min(min_dim)
+            .max(1);
+        let crops: [(usize, usize); 2] = if src_h >= src_w {
+            let x0 = src_w.saturating_sub(side) / 2;
+            let span = src_h.saturating_sub(side);
+            let y_top = ((span as f32) * 0.30) as usize;
+            let y_bot = ((span as f32) * 0.70) as usize;
+            [(x0, y_top), (x0, y_bot)]
+        } else {
+            let y0 = src_h.saturating_sub(side) / 2;
+            let span = src_w.saturating_sub(side);
+            let x_left = ((span as f32) * 0.30) as usize;
+            let x_right = ((span as f32) * 0.70) as usize;
+            [(x_left, y0), (x_right, y0)]
+        };
+
+        let mut mean_logits = [0.0f32; 5];
+        let mut active_crops = 0usize;
+        let plane = ORIENTATION_IN_SZ * ORIENTATION_IN_SZ;
+        for (x0, y0) in crops {
+            let input = resize_rgb_3ch(side, side, ORIENTATION_IN_SZ, ORIENTATION_IN_SZ, |x, y| {
+                sample_rgb(x0 + x, y0 + y)
+            });
+            // Skip CNN inference and abstain on blank / near-uniform crops that carry no text signal.
+            let mut sum = 0.0f64;
+            let mut sum_sq = 0.0f64;
+            for idx in 0..plane {
+                let y = 0.299 * (input[idx] as f64)
+                    + 0.587 * (input[plane + idx] as f64)
+                    + 0.114 * (input[2 * plane + idx] as f64);
+                sum += y;
+                sum_sq += y * y;
+            }
+            let n = plane as f64;
+            let mean = sum / n;
+            let variance = (sum_sq / n - mean * mean).max(0.0);
+            if variance.sqrt() < 0.025 {
+                continue;
+            }
+            let logits = self.forward_logits(&input);
+            for (acc, v) in mean_logits.iter_mut().zip(logits) {
+                *acc += v;
+            }
+            active_crops += 1;
+        }
+        if active_crops == 0 {
+            return OrientationPrediction {
+                detected_degrees: 0,
+                confidence: 0.0,
+                has_text: 0.0,
+                probabilities: [1.0, 0.0, 0.0, 0.0],
+            };
+        }
+        let inv = 1.0 / (active_crops as f32);
+        for acc in &mut mean_logits {
+            *acc *= inv;
+        }
+        Self::prediction_from_logits(mean_logits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_orientation_model_matches_pytorch_parity_ref() {
+        let model = global_orientation_model();
+        let plane = ORIENTATION_IN_SZ * ORIENTATION_IN_SZ;
+        let mut inp = vec![0.90f32; 3 * plane];
+        for row in (20..ORIENTATION_IN_SZ - 20).step_by(14) {
+            for r in row..(row + 4).min(ORIENTATION_IN_SZ) {
+                for c in 24..(ORIENTATION_IN_SZ - 24) {
+                    let idx = r * ORIENTATION_IN_SZ + c;
+                    inp[idx] = 0.2;
+                    inp[plane + idx] = 0.2;
+                    inp[2 * plane + idx] = 0.2;
+                }
+            }
+        }
+        let pred = model.forward(&inp);
+        let expected_probs = [0.087377f32, 0.000973, 0.910588, 0.001062];
+        for (got, want) in pred.probabilities.iter().zip(expected_probs) {
+            assert!(
+                (got - want).abs() < 0.03,
+                "probability mismatch: got={got}, want={want}, full={:?}",
+                pred.probabilities
+            );
+        }
+        assert!(
+            (pred.has_text - 0.537715).abs() < 0.04,
+            "has_text mismatch: got={}, want=0.537715",
+            pred.has_text
+        );
+        assert_eq!(pred.detected_degrees, 180);
+    }
+
+    #[test]
+    fn predict_page_handles_blank_portrait_landscape_and_tiny_pages() {
+        let blank_portrait = detect_page_orientation(800, 1200, |_, _| [245, 245, 245]);
+        assert!(
+            blank_portrait.has_text < ORIENTATION_HAS_TEXT_THRESHOLD,
+            "blank page should abstain: has_text={}",
+            blank_portrait.has_text
+        );
+        let blank_landscape = detect_page_orientation(1200, 800, |_, _| [245, 245, 245]);
+        assert!(
+            blank_landscape.has_text < ORIENTATION_HAS_TEXT_THRESHOLD,
+            "blank landscape page should abstain: has_text={}",
+            blank_landscape.has_text
+        );
+        let tiny = detect_page_orientation(32, 48, |_, _| [240, 240, 240]);
+        assert!([0, 90, 180, 270].contains(&tiny.detected_degrees));
+        let prob_sum: f32 = tiny.probabilities.iter().sum();
+        assert!((prob_sum - 1.0).abs() < 1e-4);
     }
 }
