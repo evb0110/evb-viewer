@@ -29,6 +29,9 @@ pub fn decode_webp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
     assert_pixel_limit(width, height, max_pixels)?;
 
     decoder.set_memory_limit(MAX_WEBP_ICC_PROFILE_BYTES);
+    // SAFETY(bounds): `set_memory_limit(MAX_WEBP_ICC_PROFILE_BYTES)` is applied
+    // immediately above and `MemoryLimitExceeded` is handled without aborting decode.
+    #[allow(clippy::disallowed_methods)]
     let icc_profile = match decoder.icc_profile() {
         Ok(profile) => profile.filter(|profile| !profile.is_empty()),
         Err(image_webp::DecodingError::MemoryLimitExceeded) => None,

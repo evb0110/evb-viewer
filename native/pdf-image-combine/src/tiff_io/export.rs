@@ -503,7 +503,12 @@ fn read_first_tiff_export_page_from_reader<'a, R: Read + Seek>(
         color_type,
         orientation,
         budget,
-        || decoder.read_image().map_err(Into::into),
+        || {
+            // SAFETY(bounds): dimensions, pixel limit, unsigned 8-bit sample type, and
+            // `decode_tiff_export_samples_budgeted`'s `PipelineBudget` reservation guard this call.
+            #[allow(clippy::disallowed_methods)]
+            decoder.read_image().map_err(Into::into)
+        },
     )?;
 
     Ok((
@@ -846,6 +851,8 @@ mod tests {
                 .find_tag_unsigned_vec::<u16>(Tag::SamplesPerPixel)
                 .unwrap()
                 .and_then(|values| values.first().copied());
+            // Test fixture: small synthetic multi-page TIFF generated in this test.
+            #[allow(clippy::disallowed_methods)]
             let pixels = match decoder.read_image().unwrap() {
                 DecodingResult::U8(pixels) => pixels,
                 other => panic!("unexpected sample type: {other:?}"),

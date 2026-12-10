@@ -4,7 +4,7 @@ import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSy
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {SCAN_PRIMITIVES_SIMD_ORACLE_PATH} from './build-scan-primitives-simd-oracle.mjs';
+import {EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH} from './build-scan-primitives-simd-oracle.mjs';
 import {browserWasmCohorts} from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
@@ -38,7 +38,7 @@ const MANIFEST = 'transfer-manifest.json';
 const RECEIPT = '.tmp/wasm-build-ids.json';
 export const VERIFIED_WASM_RECEIPT = '.tmp/verified-wasm-transfer.json';
 const WASM_PATHS = [...BROWSER_WASM_PUBLIC_PATHS, RECEIPT];
-const BROWSER_ONLY_WASM_PATHS = [SCAN_PRIMITIVES_SIMD_ORACLE_PATH];
+const BROWSER_ONLY_WASM_PATHS = [SCAN_PRIMITIVES_SIMD_ORACLE_PATH, EVB_ML_SIMD_ORACLE_PATH];
 
 /** @param {TTransferKind} kind */
 function transferWasmPaths(kind) {

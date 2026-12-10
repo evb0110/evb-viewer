@@ -74,3 +74,42 @@ describe('scan-primitives wasm32+simd128 exact oracle', () => {
         runOracleExport('background', 'evb_scan_simd_background');
     });
 });
+
+describe('evb-ml wasm32+simd128 exact oracle', () => {
+    const evbMlOracleRelativePath = '.tmp/wasm-tests/evb-ml-simd-oracle.wasm';
+    const evbMlOraclePath = resolve(projectRoot, evbMlOracleRelativePath);
+    let mlModule: WebAssembly.Module;
+    let mlExports: WebAssembly.Exports;
+
+    beforeAll(() => {
+        let bytes: Buffer<ArrayBuffer>;
+        try {
+            bytes = readFileSync(evbMlOraclePath);
+        } catch (cause) {
+            throw new Error(
+                `Missing staged evb-ml SIMD oracle at ${evbMlOraclePath}. Run \`node scripts/build-scan-primitives-simd-oracle.mjs\` from the repository root.`,
+                {cause},
+            );
+        }
+        mlModule = new WebAssembly.Module(bytes);
+        expect(WebAssembly.Module.imports(mlModule), `${evbMlOracleRelativePath} must have zero module imports`).toEqual([]);
+        const exportsByName = new Map(WebAssembly.Module.exports(mlModule).map((entry) => [entry.name, entry.kind]));
+        expect(exportsByName.get('evb_ml_simd_parity'), `Expected function export evb_ml_simd_parity in ${evbMlOracleRelativePath}`).toBe(
+            'function',
+        );
+        mlExports = new WebAssembly.Instance(mlModule, {}).exports;
+    });
+
+    it('verifies evb-ml dw_conv2d_3x3_s1_relu, conv2d_1x1, conv2d_3x3_s1_relu, and conv2d_3x3_s2_relu wasm32+simd128 kernels match scalar bit-for-bit', () => {
+        const entry = mlExports.evb_ml_simd_parity;
+        expect(typeof entry).toBe('function');
+        const status = (entry as () => number)();
+        if (status !== 0) {
+            const {caseId, index} = decodeOracleStatus(status);
+            expect.fail(
+                `evb-ml (evb_ml_simd_parity) wasm32+simd128 mismatch at case ${caseId}, index ${index} (status=0x${(status >>> 0).toString(16)})`,
+            );
+        }
+        expect(status).toBe(0);
+    });
+});

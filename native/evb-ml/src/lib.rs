@@ -10,6 +10,12 @@ use std::collections::HashMap;
 pub mod orientation;
 pub mod page_layout;
 pub mod table_grid;
+#[cfg(all(
+    feature = "wasm-simd-oracle",
+    target_arch = "wasm32",
+    target_os = "unknown"
+))]
+mod wasm_simd_oracle;
 
 /// Raw dequantized tensor loaded from an `.evbnet` archive.
 pub struct Tensor {
@@ -186,7 +192,7 @@ fn relu_slice(slice: &mut [f32]) {
             i += 4;
         }
         while i < len {
-            if slice[i] < 0.0 {
+            if slice[i] <= 0.0 {
                 slice[i] = 0.0;
             }
             i += 1;
@@ -195,7 +201,7 @@ fn relu_slice(slice: &mut [f32]) {
     #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
         for v in slice {
-            if *v < 0.0 {
+            if *v <= 0.0 {
                 *v = 0.0;
             }
         }
@@ -859,16 +865,16 @@ fn gemm_4x16(
         }
         if relu {
             for j in 0..16 {
-                if a0[j] < 0.0 {
+                if a0[j] <= 0.0 {
                     a0[j] = 0.0;
                 }
-                if a1[j] < 0.0 {
+                if a1[j] <= 0.0 {
                     a1[j] = 0.0;
                 }
-                if a2[j] < 0.0 {
+                if a2[j] <= 0.0 {
                     a2[j] = 0.0;
                 }
-                if a3[j] < 0.0 {
+                if a3[j] <= 0.0 {
                     a3[j] = 0.0;
                 }
             }
@@ -893,7 +899,7 @@ fn gemm_1x16(w: &[f32], col: &[f32], k_len: usize, bias: f32, relu: bool, o: &mu
     }
     if relu {
         for v in &mut a {
-            if *v < 0.0 {
+            if *v <= 0.0 {
                 *v = 0.0;
             }
         }
@@ -1006,16 +1012,16 @@ fn gemm_4x8(
         }
         if relu {
             for j in 0..8 {
-                if a0[j] < 0.0 {
+                if a0[j] <= 0.0 {
                     a0[j] = 0.0;
                 }
-                if a1[j] < 0.0 {
+                if a1[j] <= 0.0 {
                     a1[j] = 0.0;
                 }
-                if a2[j] < 0.0 {
+                if a2[j] <= 0.0 {
                     a2[j] = 0.0;
                 }
-                if a3[j] < 0.0 {
+                if a3[j] <= 0.0 {
                     a3[j] = 0.0;
                 }
             }
@@ -1040,7 +1046,7 @@ fn gemm_1x8(w: &[f32], col: &[f32], k_len: usize, bias: f32, relu: bool, o: &mut
     }
     if relu {
         for v in &mut a {
-            if *v < 0.0 {
+            if *v <= 0.0 {
                 *v = 0.0;
             }
         }
@@ -1307,16 +1313,16 @@ fn conv1x1_4oc_8px(
         }
         if relu {
             for j in 0..8 {
-                if a0[j] < 0.0 {
+                if a0[j] <= 0.0 {
                     a0[j] = 0.0;
                 }
-                if a1[j] < 0.0 {
+                if a1[j] <= 0.0 {
                     a1[j] = 0.0;
                 }
-                if a2[j] < 0.0 {
+                if a2[j] <= 0.0 {
                     a2[j] = 0.0;
                 }
-                if a3[j] < 0.0 {
+                if a3[j] <= 0.0 {
                     a3[j] = 0.0;
                 }
             }
@@ -1431,7 +1437,7 @@ pub fn ds_block(input: &[f32], h: usize, w: usize, blk: &DsBlockParams) -> Vec<f
         }
     } else {
         for dst in &mut pw {
-            if *dst < 0.0 {
+            if *dst <= 0.0 {
                 *dst = 0.0;
             }
         }
@@ -1596,7 +1602,7 @@ pub fn conv1d_k5_relu(input: &[f32], len: usize, p: &ConvParams) -> Vec<f32> {
             }
         }
         for v in o_slice {
-            if *v < 0.0 {
+            if *v <= 0.0 {
                 *v = 0.0;
             }
         }
@@ -1628,7 +1634,7 @@ pub fn linear(input: &[f32], p: &ConvParams, relu: bool) -> Vec<f32> {
         for (&w, &x) in w_row.iter().zip(input.iter()) {
             acc += w * x;
         }
-        if relu && acc < 0.0 {
+        if relu && acc <= 0.0 {
             acc = 0.0;
         }
         out.push(acc);
@@ -1773,6 +1779,517 @@ pub fn resize_rgb_3ch(
         }
     }
     buf
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "wasm-simd-oracle",
+        target_arch = "wasm32",
+        target_os = "unknown",
+        target_feature = "simd128"
+    )
+))]
+pub(crate) fn verify_simd_oracle() -> Result<(), (usize, usize)> {
+    fn check_f32_bits(
+        case_id: usize,
+        actual: &[f32],
+        expected: &[f32],
+    ) -> Result<(), (usize, usize)> {
+        if actual.len() != expected.len() {
+            return Err((case_id, 0));
+        }
+        if let Some(index) = actual
+            .iter()
+            .zip(expected)
+            .position(|(a, b)| a.to_bits() != b.to_bits())
+        {
+            return Err((case_id, index));
+        }
+        Ok(())
+    }
+
+    fn scalar_relu(v: f32) -> f32 {
+        if v <= 0.0 {
+            0.0
+        } else {
+            v
+        }
+    }
+
+    fn scalar_add_3tap_row(o_row: &mut [f32], in_row: &[f32], w0: f32, w1: f32, w2: f32) {
+        let w = o_row.len();
+        if w == 0 {
+            return;
+        }
+        if w == 1 {
+            o_row[0] += w1 * in_row[0];
+            return;
+        }
+        o_row[0] += w1 * in_row[0] + w2 * in_row[1];
+        for x in 1..w - 1 {
+            o_row[x] += w0 * in_row[x - 1] + w1 * in_row[x] + w2 * in_row[x + 1];
+        }
+        o_row[w - 1] += w0 * in_row[w - 2] + w1 * in_row[w - 1];
+    }
+
+    fn reference_dw_conv2d_3x3_s1_relu(
+        input: &[f32],
+        h: usize,
+        w: usize,
+        p: &ConvParams,
+    ) -> Vec<f32> {
+        let plane = h * w;
+        let mut out = vec![0.0f32; p.c_out * plane];
+        for c in 0..p.c_out {
+            let in_c = &input[c * plane..(c + 1) * plane];
+            let o_slice = &mut out[c * plane..(c + 1) * plane];
+            let wb = c * 9;
+            for y in 0..h {
+                let o_row = &mut o_slice[y * w..(y + 1) * w];
+                o_row.fill(p.b[c]);
+                if y > 0 {
+                    scalar_add_3tap_row(
+                        o_row,
+                        &in_c[(y - 1) * w..y * w],
+                        p.w[wb],
+                        p.w[wb + 1],
+                        p.w[wb + 2],
+                    );
+                }
+                scalar_add_3tap_row(
+                    o_row,
+                    &in_c[y * w..(y + 1) * w],
+                    p.w[wb + 3],
+                    p.w[wb + 4],
+                    p.w[wb + 5],
+                );
+                if y + 1 < h {
+                    scalar_add_3tap_row(
+                        o_row,
+                        &in_c[(y + 1) * w..(y + 2) * w],
+                        p.w[wb + 6],
+                        p.w[wb + 7],
+                        p.w[wb + 8],
+                    );
+                }
+                for v in o_row {
+                    *v = scalar_relu(*v);
+                }
+            }
+        }
+        out
+    }
+
+    fn reference_conv2d_1x1(
+        input: &[f32],
+        h: usize,
+        w: usize,
+        p: &ConvParams,
+        relu: bool,
+    ) -> Vec<f32> {
+        let plane = h * w;
+        let mut out = vec![0.0f32; p.c_out * plane];
+        for oc in 0..p.c_out {
+            let o_slice = &mut out[oc * plane..(oc + 1) * plane];
+            o_slice.fill(p.b[oc]);
+            for ic in 0..p.c_in {
+                let weight = p.w[oc * p.c_in + ic];
+                let in_c = &input[ic * plane..(ic + 1) * plane];
+                for (dst, &src) in o_slice.iter_mut().zip(in_c.iter()) {
+                    *dst += weight * src;
+                }
+            }
+            if relu {
+                for v in o_slice {
+                    *v = scalar_relu(*v);
+                }
+            }
+        }
+        out
+    }
+
+    fn reference_conv2d_3x3_s1_relu(input: &[f32], h: usize, w: usize, p: &ConvParams) -> Vec<f32> {
+        let plane = h * w;
+        if h == 0 || w == 0 || p.c_out == 0 {
+            return vec![0.0f32; p.c_out * plane];
+        }
+        let mut out = vec![0.0f32; p.c_out * plane];
+        if w < 8 {
+            for oc in 0..p.c_out {
+                let o_slice = &mut out[oc * plane..(oc + 1) * plane];
+                for y in 0..h {
+                    let o_row = &mut o_slice[y * w..(y + 1) * w];
+                    o_row.fill(p.b[oc]);
+                    for ic in 0..p.c_in {
+                        let in_c = &input[ic * plane..(ic + 1) * plane];
+                        let wb = (oc * p.c_in + ic) * 9;
+                        if y > 0 {
+                            scalar_add_3tap_row(
+                                o_row,
+                                &in_c[(y - 1) * w..y * w],
+                                p.w[wb],
+                                p.w[wb + 1],
+                                p.w[wb + 2],
+                            );
+                        }
+                        scalar_add_3tap_row(
+                            o_row,
+                            &in_c[y * w..(y + 1) * w],
+                            p.w[wb + 3],
+                            p.w[wb + 4],
+                            p.w[wb + 5],
+                        );
+                        if y + 1 < h {
+                            scalar_add_3tap_row(
+                                o_row,
+                                &in_c[(y + 1) * w..(y + 2) * w],
+                                p.w[wb + 6],
+                                p.w[wb + 7],
+                                p.w[wb + 8],
+                            );
+                        }
+                    }
+                    for v in o_row {
+                        *v = scalar_relu(*v);
+                    }
+                }
+            }
+            return out;
+        }
+        for oc in 0..p.c_out {
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = p.b[oc];
+                    for ic in 0..p.c_in {
+                        let in_c = &input[ic * plane..(ic + 1) * plane];
+                        let wb = (oc * p.c_in + ic) * 9;
+                        for ky in 0..3isize {
+                            let iy = y as isize + ky - 1;
+                            for kx in 0..3isize {
+                                let ix = x as isize + kx - 1;
+                                let sample =
+                                    if iy >= 0 && iy < h as isize && ix >= 0 && ix < w as isize {
+                                        in_c[iy as usize * w + ix as usize]
+                                    } else {
+                                        0.0
+                                    };
+                                let weight = p.w[wb + ky as usize * 3 + kx as usize];
+                                acc += weight * sample;
+                            }
+                        }
+                    }
+                    out[oc * plane + y * w + x] = scalar_relu(acc);
+                }
+            }
+        }
+        out
+    }
+
+    fn reference_conv2d_3x3_s2_relu(
+        input: &[f32],
+        c_in: usize,
+        h: usize,
+        w: usize,
+        p: &ConvParams,
+    ) -> Vec<f32> {
+        let oh = h / 2;
+        let ow = w / 2;
+        let out_plane = oh * ow;
+        let in_plane = h * w;
+        if oh == 0 || ow == 0 || p.c_out == 0 {
+            return vec![0.0f32; p.c_out * out_plane];
+        }
+        let mut out = vec![0.0f32; p.c_out * out_plane];
+        if ow < 8 {
+            for oc in 0..p.c_out {
+                let o_slice = &mut out[oc * out_plane..(oc + 1) * out_plane];
+                o_slice.fill(p.b[oc]);
+                for ic in 0..c_in {
+                    let in_c = &input[ic * in_plane..(ic + 1) * in_plane];
+                    let wb = (oc * c_in + ic) * 9;
+                    for oy in 0..oh {
+                        let iy_c = (oy * 2) as isize;
+                        let o_row = &mut o_slice[oy * ow..(oy + 1) * ow];
+                        for ky in 0..3isize {
+                            let iy = iy_c + ky - 1;
+                            if iy < 0 || iy >= h as isize {
+                                continue;
+                            }
+                            let in_row = &in_c[iy as usize * w..(iy as usize + 1) * w];
+                            let w0 = p.w[wb + ky as usize * 3];
+                            let w1 = p.w[wb + ky as usize * 3 + 1];
+                            let w2 = p.w[wb + ky as usize * 3 + 2];
+                            o_row[0] += w1 * in_row[0] + if w > 1 { w2 * in_row[1] } else { 0.0 };
+                            for (ox, out_px) in o_row
+                                .iter_mut()
+                                .enumerate()
+                                .take(ow.saturating_sub(1))
+                                .skip(1)
+                            {
+                                let ix = ox * 2;
+                                *out_px +=
+                                    w0 * in_row[ix - 1] + w1 * in_row[ix] + w2 * in_row[ix + 1];
+                            }
+                            if ow > 1 {
+                                let ox = ow - 1;
+                                let ix = ox * 2;
+                                let mut acc = w0 * in_row[ix - 1] + w1 * in_row[ix];
+                                if ix + 1 < w {
+                                    acc += w2 * in_row[ix + 1];
+                                }
+                                o_row[ox] += acc;
+                            }
+                        }
+                    }
+                }
+                for v in o_slice {
+                    *v = scalar_relu(*v);
+                }
+            }
+            return out;
+        }
+        for oc in 0..p.c_out {
+            for oy in 0..oh {
+                let iy_c = (oy * 2) as isize;
+                for ox in 0..ow {
+                    let ix_c = (ox * 2) as isize;
+                    let mut acc = p.b[oc];
+                    for ic in 0..c_in {
+                        let in_c = &input[ic * in_plane..(ic + 1) * in_plane];
+                        let wb = (oc * c_in + ic) * 9;
+                        for ky in 0..3isize {
+                            let iy = iy_c + ky - 1;
+                            for kx in 0..3isize {
+                                let ix = ix_c + kx - 1;
+                                let sample =
+                                    if iy >= 0 && iy < h as isize && ix >= 0 && ix < w as isize {
+                                        in_c[iy as usize * w + ix as usize]
+                                    } else {
+                                        0.0
+                                    };
+                                let weight = p.w[wb + ky as usize * 3 + kx as usize];
+                                acc += weight * sample;
+                            }
+                        }
+                    }
+                    out[oc * out_plane + oy * ow + ox] = scalar_relu(acc);
+                }
+            }
+        }
+        out
+    }
+
+    const HALF_ULP: f32 = f32::from_bits(0x3380_0000); // 2^-24
+    const ADVERSARIAL_ROW: [f32; 6] = [1.0, HALF_ULP, HALF_ULP, 0.0, 0.0, 0.0];
+
+    let mut case_id = 0usize;
+
+    // Case 1: adversarial ULP non-associativity on `dw_conv2d_3x3_s1_relu`.
+    // Tests both `bias + ((w0*l + w1*m) + w2*r)` with `[1.0, 2^-24, 2^-24, 0, 0, 0]`
+    // (where `(1.0 + 2^-24) + 2^-24 == 1.0` vs `1.0 + (2^-24 + 2^-24) == 1.0 + 2^-23`)
+    // and `bias = 1.0` with `[0.0, 2^-24, 2^-24, 0, 0, 0]` (where `1.0 + ((2^-24 + 2^-24) + 0) == 1.0 + 2^-23`
+    // vs `((1.0 + 2^-24) + 2^-24) == 1.0`) across SIMD lanes and vector tails.
+    {
+        let p_zero_bias = ConvParams {
+            w: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            b: vec![0.0],
+            c_out: 1,
+            c_in: 1,
+            k: 3,
+        };
+        let p_one_bias = ConvParams {
+            w: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            b: vec![1.0],
+            c_out: 1,
+            c_in: 1,
+            k: 3,
+        };
+
+        case_id += 1;
+        let actual_row6 = dw_conv2d_3x3_s1_relu(&ADVERSARIAL_ROW, 1, 6, &p_zero_bias);
+        let expected_row6 = reference_dw_conv2d_3x3_s1_relu(&ADVERSARIAL_ROW, 1, 6, &p_zero_bias);
+        // At x = 1: `0.0 + ((1.0 + 2^-24) + 2^-24) == 1.0` (left-associative 3-tap sum).
+        if actual_row6[1].to_bits() != 1.0f32.to_bits() {
+            return Err((case_id, 1));
+        }
+        check_f32_bits(case_id, &actual_row6, &expected_row6)?;
+
+        for width in [6usize, 7, 10, 11] {
+            for shift in 0..4usize {
+                case_id += 1;
+                let mut row = vec![0.0f32; width];
+                for (i, &v) in ADVERSARIAL_ROW.iter().enumerate() {
+                    if shift + i < width {
+                        row[shift + i] = v;
+                    }
+                }
+                let actual = dw_conv2d_3x3_s1_relu(&row, 1, width, &p_zero_bias);
+                let expected = reference_dw_conv2d_3x3_s1_relu(&row, 1, width, &p_zero_bias);
+                check_f32_bits(case_id, &actual, &expected)?;
+
+                case_id += 1;
+                let mut row_bias = vec![0.0f32; width];
+                if shift + 1 < width {
+                    row_bias[shift] = HALF_ULP;
+                    row_bias[shift + 1] = HALF_ULP;
+                }
+                let actual_b = dw_conv2d_3x3_s1_relu(&row_bias, 1, width, &p_one_bias);
+                let expected_b = reference_dw_conv2d_3x3_s1_relu(&row_bias, 1, width, &p_one_bias);
+                // At interior pixel `shift + 1` (when `shift + 2 < width`):
+                // `1.0 + ((2^-24 + 2^-24) + 0.0) == 1.0 + 2^-23` (1 ULP above 1.0).
+                if shift + 2 < width && actual_b[shift + 1].to_bits() != 1.0f32.to_bits() + 1 {
+                    return Err((case_id, shift + 1));
+                }
+                check_f32_bits(case_id, &actual_b, &expected_b)?;
+            }
+        }
+    }
+
+    // Deterministic pattern generator with adversarial ULP values, mixed signs, and -0.0.
+    let pattern = |idx: usize| -> f32 {
+        match idx % 13 {
+            0 => 1.0,
+            1 => HALF_ULP,
+            2 => HALF_ULP,
+            3 => 0.0,
+            4 => -0.0,
+            5 => -1.0,
+            6 => -HALF_ULP,
+            7 => 0.375,
+            8 => -0.625,
+            9 => 1.0 + HALF_ULP * 2.0,
+            10 => -0.125,
+            11 => 2.25,
+            _ => -3.5,
+        }
+    };
+
+    // Case 2: `dw_conv2d_3x3_s1_relu` across boundary widths, SIMD chunks, tails, and mixed signs.
+    for &(h, w) in &[(1, 1), (2, 2), (3, 5), (4, 6), (5, 7), (4, 11), (3, 13)] {
+        case_id += 1;
+        let c_out = 3;
+        let input: Vec<f32> = (0..c_out * h * w).map(|i| pattern(i + h * 3 + w)).collect();
+        let weights: Vec<f32> = (0..c_out * 9).map(|i| pattern(i * 3 + 1)).collect();
+        let biases = vec![1.0, -0.0, -0.5];
+        let p = ConvParams {
+            w: weights,
+            b: biases,
+            c_out,
+            c_in: 1,
+            k: 3,
+        };
+        let actual = dw_conv2d_3x3_s1_relu(&input, h, w, &p);
+        let expected = reference_dw_conv2d_3x3_s1_relu(&input, h, w, &p);
+        check_f32_bits(case_id, &actual, &expected)?;
+    }
+
+    // Case 3: `conv2d_1x1` (`conv1x1_4oc_8px`, `add_1x1_4oc`, `relu_slice`) with and without ReLU,
+    // 4-oc + remainder, and spatial tails.
+    for &(h, w, relu) in &[
+        (3, 7, false),
+        (3, 7, true),
+        (1, 13, true),
+        (2, 6, true),
+        (1, 3, true),
+    ] {
+        case_id += 1;
+        let c_in = 4;
+        let c_out = 5;
+        let mut input: Vec<f32> = (0..c_in * h * w).map(|i| pattern(i + w)).collect();
+        for (i, &v) in ADVERSARIAL_ROW.iter().enumerate() {
+            if i < input.len() {
+                input[i] = v;
+            }
+        }
+        let weights: Vec<f32> = (0..c_out * c_in).map(|i| pattern(i * 5 + 2)).collect();
+        let biases = vec![1.0, -0.0, -0.25, 0.0, -1.5];
+        let p = ConvParams {
+            w: weights,
+            b: biases,
+            c_out,
+            c_in,
+            k: 1,
+        };
+        let actual = conv2d_1x1(&input, h, w, &p, relu);
+        let expected = reference_conv2d_1x1(&input, h, w, &p, relu);
+        check_f32_bits(case_id, &actual, &expected)?;
+    }
+
+    // Case 4: `conv2d_3x3_s1_relu` (direct `< 8` path using `add_3tap_row_1oc`,
+    // `8..16` path using `gemm_4x8`, and `>= 16` path using `gemm_4x16`).
+    for &(h, w) in &[(3, 6), (4, 7), (4, 8), (5, 11), (3, 13), (3, 19)] {
+        case_id += 1;
+        let c_in = 2;
+        let c_out = 5;
+        let mut input: Vec<f32> = (0..c_in * h * w).map(|i| pattern(i + w * 2)).collect();
+        for (i, &v) in ADVERSARIAL_ROW.iter().enumerate() {
+            if i < input.len() {
+                input[i] = v;
+            }
+        }
+        let weights: Vec<f32> = (0..c_out * c_in * 9).map(|i| pattern(i * 7 + 1)).collect();
+        let biases = vec![1.0, -0.0, -0.75, 0.125, -2.0];
+        let p = ConvParams {
+            w: weights,
+            b: biases,
+            c_out,
+            c_in,
+            k: 3,
+        };
+        let actual = conv2d_3x3_s1_relu(&input, h, w, &p);
+        let expected = reference_conv2d_3x3_s1_relu(&input, h, w, &p);
+        check_f32_bits(case_id, &actual, &expected)?;
+    }
+
+    // Case 5: `conv2d_3x3_s2_relu` (`ow < 8` scalar + `relu_slice`, `8..16` `gemm_4x8`,
+    // and `ow >= 16` `gemm_4x16` paths).
+    for &(h, w) in &[(6, 10), (6, 16), (6, 22), (6, 36)] {
+        case_id += 1;
+        let c_in = 2;
+        let c_out = 5;
+        let mut input: Vec<f32> = (0..c_in * h * w).map(|i| pattern(i + h)).collect();
+        for (i, &v) in ADVERSARIAL_ROW.iter().enumerate() {
+            if i < input.len() {
+                input[i] = v;
+            }
+        }
+        let weights: Vec<f32> = (0..c_out * c_in * 9).map(|i| pattern(i * 5 + 3)).collect();
+        let biases = vec![1.0, -0.0, -0.5, 0.25, -1.0];
+        let p = ConvParams {
+            w: weights,
+            b: biases,
+            c_out,
+            c_in,
+            k: 3,
+        };
+        let actual = conv2d_3x3_s2_relu(&input, c_in, h, w, &p);
+        let expected = reference_conv2d_3x3_s2_relu(&input, c_in, h, w, &p);
+        check_f32_bits(case_id, &actual, &expected)?;
+    }
+
+    // Case 6: Signed-zero canonicalization (`-0.0` -> `+0.0`) across SIMD lanes and scalar tail.
+    case_id += 1;
+    let mut neg_zero = [-0.0f32; 5];
+    relu_slice(&mut neg_zero);
+    check_f32_bits(case_id, &neg_zero, &[0.0f32; 5])?;
+
+    case_id += 1;
+    let neg_zero_dw = dw_conv2d_3x3_s1_relu(
+        &[-0.0f32; 5],
+        1,
+        5,
+        &ConvParams {
+            w: vec![0.0; 9],
+            b: vec![-0.0],
+            c_out: 1,
+            c_in: 1,
+            k: 3,
+        },
+    );
+    check_f32_bits(case_id, &neg_zero_dw, &[0.0f32; 5])?;
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1962,7 +2479,7 @@ mod tests {
                             }
                         }
                     }
-                    if acc < 0.0 {
+                    if acc <= 0.0 {
                         acc = 0.0;
                     }
                     out[oc * plane + y * w + x] = acc;
@@ -2010,7 +2527,7 @@ mod tests {
                             }
                         }
                     }
-                    if acc < 0.0 {
+                    if acc <= 0.0 {
                         acc = 0.0;
                     }
                     out[oc * out_plane + oy * ow + ox] = acc;
@@ -2035,7 +2552,7 @@ mod tests {
             }
             if relu {
                 for v in o_slice {
-                    if *v < 0.0 {
+                    if *v <= 0.0 {
                         *v = 0.0;
                     }
                 }
@@ -2282,9 +2799,8 @@ mod tests {
         }
 
         // Verify signed-zero (-0.0) behavior: -0.0 input * +0.0 weight = -0.0, so the
-        // accumulator reaches ReLU as -0.0 (preserving -0.0 when relu=false and on the
-        // portable path; SIMD128 f32x4_max turns lanes 0..12 to +0.0 while the scalar
-        // tail lane 12 stays -0.0).
+        // accumulator reaches ReLU as -0.0 (preserving -0.0 when relu=false and
+        // canonicalizing to +0.0 when relu=true across both SIMD128 and scalar/tail paths).
         let p_neg_zero = ConvParams {
             w: vec![0.0; 9 * 4],
             b: vec![-0.0; 9],
@@ -2300,10 +2816,7 @@ mod tests {
             for oc in 0..9 {
                 for x in 0..13 {
                     let v = got[oc * 13 + x];
-                    let expect_pos_zero = relu
-                        && cfg!(all(target_arch = "wasm32", target_feature = "simd128"))
-                        && x < 12;
-                    let expected_bits = if expect_pos_zero {
+                    let expected_bits = if relu {
                         0.0f32.to_bits()
                     } else {
                         (-0.0f32).to_bits()
@@ -2565,5 +3078,10 @@ mod tests {
         assert_f32_bits_eq(&s2_st, &s2, "TableGridNet s2 single vs multi");
         assert_f32_bits_eq(&r1_st, &r1, "TableGridNet r1 single vs multi");
         assert_f32_bits_eq(&c1_st, &c1, "TableGridNet c1 single vs multi");
+    }
+
+    #[test]
+    fn simd_oracle_matches_scalar_reference_bit_for_bit() {
+        assert_eq!(verify_simd_oracle(), Ok(()));
     }
 }

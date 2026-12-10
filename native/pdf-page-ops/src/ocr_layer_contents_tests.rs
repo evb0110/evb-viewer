@@ -3,8 +3,8 @@ use super::*;
 #[test]
 fn text_on_a_page_without_scans_is_painted_without_waiting_for_a_cover() {
     let mut scan = PageTextScan::default();
-    let first = Content::decode(b"BT (a) Tj (b) Tj ET").unwrap();
-    let second = Content::decode(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
+    let first = Content::decode_strict(b"BT (a) Tj (b) Tj ET").unwrap();
+    let second = Content::decode_strict(b"/Im0 Do BT 2 Tr (c) Tj ET").unwrap();
     assert!(scan
         .scan_stream(&first.operations, |_, _, _, _, _| false)
         .is_empty());
@@ -24,7 +24,7 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
         b"BT /F1 12 Tf 8 Tr (old) Tj ET".as_slice(),
     ] {
         let mut scan = PageTextScan::default();
-        let content = Content::decode(stream_bytes).unwrap();
+        let content = Content::decode_strict(stream_bytes).unwrap();
         let hidden = scan.scan_stream(&content.operations, |_, _, _, _, _| false);
         assert!(hidden.is_empty());
         assert!(scan.painted && !scan.hidden);
@@ -33,7 +33,7 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
 
     // Malformed 3-operand `re` does not panic and leaves clip unset.
     let mut bad_re = PageTextScan::default();
-    let bad_re_ops = Content::decode(b"0 0 100 re W n").unwrap();
+    let bad_re_ops = Content::decode_strict(b"0 0 100 re W n").unwrap();
     assert!(bad_re
         .scan_stream(&bad_re_ops.operations, |_, _, _, _, _| false)
         .is_empty());
@@ -41,8 +41,8 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
 
     // An opaque cover in a later content stream refuses replacement of text from an earlier stream.
     let mut multi = PageTextScan::with_cover(true);
-    let s0 = Content::decode(b"BT /F1 12 Tf (old) Tj ET").unwrap();
-    let s1 = Content::decode(b"/Im0 Do").unwrap();
+    let s0 = Content::decode_strict(b"BT /F1 12 Tf (old) Tj ET").unwrap();
+    let s1 = Content::decode_strict(b"/Im0 Do").unwrap();
     assert!(multi
         .scan_stream(&s0.operations, |_, _, _, _, _| false)
         .is_empty());
@@ -70,7 +70,7 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
     // and must remain replaceable, while undecoded/filtered inline images stay refused.
     let decoded_bi_stream =
         b"q 10 0 0 10 0 0 cm BI\n/W 1\n/H 1\n/IM true\n/BPC 1\nID\n\x00\nEI Q BT /F1 12 Tf 3 Tr (old) Tj ET";
-    let decoded_bi = Content::decode(decoded_bi_stream).unwrap();
+    let decoded_bi = Content::decode_strict(decoded_bi_stream).unwrap();
     let mut decoded_bi_scan = PageTextScan::default();
     let decoded_hidden = decoded_bi_scan.scan_stream(&decoded_bi.operations, |_, _, _, _, _| false);
     assert_eq!(decoded_hidden.len(), 1);
@@ -88,7 +88,7 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
     }
     .encode()
     .unwrap();
-    let reparsed = Content::decode(&reencoded).unwrap();
+    let reparsed = Content::decode_strict(&reencoded).unwrap();
     assert!(reparsed.operations.iter().any(|op| {
         op.operator == "BI"
             && matches!(
@@ -103,7 +103,7 @@ fn scan_stream_validates_tr_operands_earlier_stream_cover_inline_images_and_quot
 
     let filtered_bi_stream =
         b"q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI Q BT /F1 12 Tf 3 Tr (old) Tj ET";
-    let filtered_bi = Content::decode(filtered_bi_stream).unwrap();
+    let filtered_bi = parse_content(filtered_bi_stream).unwrap().unwrap();
     let mut filtered_bi_scan = PageTextScan::default();
     let filtered_hidden =
         filtered_bi_scan.scan_stream(&filtered_bi.operations, |_, _, _, _, _| false);

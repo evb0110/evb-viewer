@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 #[cfg(any(test, feature = "wasm"))]
 mod wasm;
 
@@ -1249,8 +1251,18 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
     loop {
         let mut chunk_header = [0u8; 8];
         reader.read_exact(&mut chunk_header)?;
-        let length = u32::from_be_bytes(chunk_header[..4].try_into().unwrap()) as usize;
-        let kind: [u8; 4] = chunk_header[4..].try_into().unwrap();
+        let length = u32::from_be_bytes([
+            chunk_header[0],
+            chunk_header[1],
+            chunk_header[2],
+            chunk_header[3],
+        ]) as usize;
+        let kind = [
+            chunk_header[4],
+            chunk_header[5],
+            chunk_header[6],
+            chunk_header[7],
+        ];
         let mut hasher = Hasher::new();
         hasher.update(&kind);
 
@@ -1459,8 +1471,8 @@ fn parse_transparency_key(
     }
 }
 fn parse_header(data: &[u8; 13], mode: WalkMode) -> Result<PngHeader, RasterError> {
-    let width = u32::from_be_bytes(data[..4].try_into().unwrap());
-    let height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+    let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
     let color_type = match data[9] {
         0 => PngColorType::Gray8,
         2 => PngColorType::Rgb8,
@@ -1660,8 +1672,8 @@ fn max_png_compressed_length(uncompressed: usize) -> Result<usize, RasterError> 
         .ok_or_else(|| RasterError::invalid("Invalid PNG compressed image data limit"))
 }
 fn read_phys_density(data: &[u8; 9]) -> Option<PngDensity> {
-    let x = u32::from_be_bytes(data[..4].try_into().unwrap());
-    let y = u32::from_be_bytes(data[4..8].try_into().unwrap());
+    let x = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+    let y = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
     if data[8] == 1 && x > 0 && y > 0 {
         let x_dpi = (f64::from(x) * METERS_PER_INCH).round();
         let y_dpi = (f64::from(y) * METERS_PER_INCH).round();

@@ -140,7 +140,7 @@ pub(crate) fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, RasterError
     let reserved = u16::from_le_bytes(
         *request[REQUEST_HEADER_RESERVED_OFFSET..]
             .first_chunk()
-            .unwrap(),
+            .ok_or_else(|| RasterError::invalid("Raster I/O WASM request header is truncated"))?,
     );
     if reserved != 0 {
         return Err(RasterError::invalid(
@@ -150,12 +150,12 @@ pub(crate) fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, RasterError
     let width = u32::from_le_bytes(
         *request[REQUEST_HEADER_WIDTH_OFFSET..]
             .first_chunk()
-            .unwrap(),
+            .ok_or_else(|| RasterError::invalid("Raster I/O WASM request header is truncated"))?,
     );
     let height = u32::from_le_bytes(
         *request[REQUEST_HEADER_HEIGHT_OFFSET..]
             .first_chunk()
-            .unwrap(),
+            .ok_or_else(|| RasterError::invalid("Raster I/O WASM request header is truncated"))?,
     );
     let payload = &request[REQUEST_HEADER_BYTES..];
 

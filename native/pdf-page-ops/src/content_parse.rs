@@ -101,7 +101,12 @@ pub(crate) fn parse_content_with_completeness(
     let _ = walk_inline_images(bytes)?;
     match Content::decode_strict(bytes) {
         Ok(content) => Ok(Ok((content, true))),
-        Err(_) => Ok(Content::decode(bytes).map(|content| (content, false))),
+        Err(_) => {
+            // SAFETY(bounds): `walk_inline_images` validated inline-image bounds above;
+            // permissive fallback returns `complete = false` so rewriters refuse truncation.
+            #[allow(clippy::disallowed_methods)]
+            Ok(Content::decode(bytes).map(|content| (content, false)))
+        }
     }
 }
 
@@ -110,6 +115,9 @@ pub(crate) fn parse_content_with_inline_images(
     bytes: &[u8],
 ) -> Result<(lopdf::Result<Content>, Vec<TInlineImageFacts>)> {
     let inline_images = walk_inline_images(bytes)?;
+    // SAFETY(bounds): `walk_inline_images` validated inline-image dimensions and step
+    // budget above before invoking lopdf's permissive content-stream decoder.
+    #[allow(clippy::disallowed_methods)]
     Ok((Content::decode(bytes), inline_images))
 }
 

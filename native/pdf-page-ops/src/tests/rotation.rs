@@ -219,7 +219,7 @@ fn print_layout_keeps_non_multiple_of_90_rotate_page_upright() {
         sheet_geometry.media_box.height()
     );
     let content = doc.get_page_content(sheet_id);
-    let ops = lopdf::content::Content::decode(&content).unwrap().operations;
+    let ops = lopdf::content::Content::decode_strict(&content).unwrap().operations;
     let cm = ops
         .iter()
         .find(|op| op.operator == "cm")

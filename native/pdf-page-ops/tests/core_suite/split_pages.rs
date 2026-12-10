@@ -1856,7 +1856,7 @@ fn split_clip_spread(origin: (i64, i64), rotate: i64, outputs: serde_json::Value
 /// The page's decoded content, one `operands operator` string per operation.
 fn page_operations(document: &Document, page_number: u32) -> Vec<String> {
     let content = document.get_page_content(document.get_pages()[&page_number]);
-    lopdf::content::Content::decode(&content)
+    lopdf::content::Content::decode_strict(&content)
         .unwrap()
         .operations
         .iter()

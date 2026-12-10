@@ -27,6 +27,9 @@ pub fn decode_gif(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
     let (screen_width, screen_height) = read_gif_dimensions(bytes)?;
     assert_pixel_limit(screen_width, screen_height, max_pixels)?;
 
+    // SAFETY(bounds): pixel limit is enforced above; indexed output, frame consistency,
+    // and an explicit byte-capped `MemoryLimit` are configured immediately below.
+    #[allow(clippy::disallowed_methods)]
     let mut options = gif::DecodeOptions::new();
     // Decode indexed indices (1 Bpp) instead of RGBA (4 Bpp + 1 Bpp converter
     // scratch) so peak decode memory stays at 4 Bpp (1 Bpp frame + 3 Bpp RGB).

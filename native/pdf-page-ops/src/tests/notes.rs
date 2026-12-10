@@ -1819,7 +1819,7 @@ fn appends_and_updates_visible_free_text_editor_as_incremental_revision() {
         .unwrap();
     let appearance_text = String::from_utf8_lossy(&appearance.content);
     assert!(appearance_text.contains("0.9608 0.6196 0.0431 rg"));
-    let actual_text: String = lopdf::content::Content::decode(&appearance.content).unwrap().operations
+    let actual_text: String = lopdf::content::Content::decode_strict(&appearance.content).unwrap().operations
         .iter().filter(|operation| operation.operator == "BDC")
         .filter_map(|operation| operation.operands.get(1).and_then(|object| object.as_dict().ok()))
         .filter_map(|properties| properties.get(b"ActualText").ok().and_then(pdf_string_to_text))
