@@ -801,6 +801,7 @@ export default {
         },
         pages: {
             title: 'Source pages',
+            resize: 'Resize page list',
             resetAction: 'Reset',
             count: plural({
                 one: '{count} source page',

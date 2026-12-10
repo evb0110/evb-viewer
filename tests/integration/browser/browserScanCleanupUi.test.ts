@@ -265,6 +265,39 @@ async function exerciseBwThreshold(page: Page) {
         .toBe(true);
 }
 
+// The page list resizes like the reader's sidebar: a pointer drag on its sash
+// widens the rail and its thumbnails, End stops where the preview keeps its
+// minimum width, and Home reaches the narrowest rail. Ends at the default width.
+async function exercisePageListResize(page: Page) {
+    const sash = page.locator('[data-scan-page-list-sash]');
+    const rail = page.locator('.scan-thumbnail-rail');
+    const thumbnail = page.locator('.scan-thumbnail-rail [data-thumbnail-page="1"]');
+    const width = async (locator: typeof rail) => (await locator.boundingBox())!.width;
+    expect(await sash.getAttribute('aria-label')).toBe('Resize page list');
+    expect(await sash.getAttribute('aria-valuenow')).toBe('192');
+    const railBefore = await width(rail);
+    const thumbnailBefore = await width(thumbnail);
+    const box = (await sash.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, {steps: 8});
+    await page.mouse.up();
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('312');
+    await expect.poll(async () => Math.round((await width(rail)) - railBefore)).toBe(120);
+    await expect.poll(() => width(thumbnail)).toBeGreaterThan(thumbnailBefore + 60);
+
+    await sash.press('End');
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe(await sash.getAttribute('aria-valuemax'));
+    expect(await width(page.locator('.scan-cleanup-preview-hero'))).toBeGreaterThanOrEqual(360);
+    await sash.press('Home');
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('128');
+    for (let step = 0; step < 4; step += 1) {
+        await sash.press('ArrowRight');
+    }
+    await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('192');
+    await expect.poll(() => width(rail)).toBeCloseTo(railBefore, 0);
+}
+
 describe('browser Scan Cleanup workspace', () => {
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
         const context = await lifecycle.browser.newContext({viewport: {width: 1440, height: 950}});
@@ -282,6 +315,7 @@ describe('browser Scan Cleanup workspace', () => {
                 .toBe('completed');
 
             await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, {timeout: 30_000});
+            await exercisePageListResize(page);
             const preview = async () =>
                 (await page.evaluate(readScanCleanupFacingPreview)).map(({half, png, dpi}) => ({
                     half,

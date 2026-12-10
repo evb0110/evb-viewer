@@ -814,6 +814,7 @@ export default {
         },
         pages: {
             title: 'Исходные страницы',
+            resize: 'Изменить ширину списка страниц',
             resetAction: 'Сбросить',
             count: plural({
                 one: '{count} исходная страница',

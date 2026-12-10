@@ -301,8 +301,6 @@
     --app-scan-preview-elapsed-width: 4em;
     --app-scan-header-height: 3.5rem;
     --app-scan-settings-affordance-height: var(--app-control-height-xs);
-    --app-scan-page-list-width: 12rem;
-    --app-scan-page-list-collapsed-width: 3rem;
     --app-scan-reset-confirmation-width: 17rem;
     --app-scan-details-width: 22rem;
     --app-scan-toolbar-progress-height: var(--app-search-progress-height);
