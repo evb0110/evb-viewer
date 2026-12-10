@@ -61,5 +61,13 @@ describe('performance profile root plugin', () => {
 
         expect(document.documentElement.classList.contains('app-low-graphics')).toBe(true);
         cleanupLow();
+
+        const softwareMediaQuery = createMediaQueryList();
+        const cleanupSoftware = installPerformanceProfileRootClasses(document.documentElement, softwareMediaQuery, 'high', true);
+        expect(document.documentElement.classList.contains('performance-tier-high')).toBe(true);
+        expect(document.documentElement.classList.contains('app-low-graphics')).toBe(true);
+        softwareMediaQuery.setMatches(false);
+        expect(document.documentElement.classList.contains('app-low-graphics')).toBe(true);
+        cleanupSoftware();
     });
 });

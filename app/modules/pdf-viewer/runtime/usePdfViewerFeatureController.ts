@@ -148,6 +148,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         performancePolicy,
         maxBufferCanvasPixels: performanceProfile.maxBufferCanvasPixels,
         settledMaxCanvasPixels: performanceProfile.settledMaxCanvasPixels,
+        settledMaxCanvasDimension: performanceProfile.settledMaxCanvasDimension,
+        rasterDisplayProfile,
         viewerContainer,
         viewportWritePort,
         zoom,

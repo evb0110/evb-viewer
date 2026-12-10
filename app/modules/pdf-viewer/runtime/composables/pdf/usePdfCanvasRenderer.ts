@@ -126,7 +126,10 @@ interface IRenderCanvasOptions {
      */
     reuseCanvasOf?: IPdfLayerRenderResult | undefined;
     maxCanvasPixels?: number;
+    maxCanvasDimension?: number;
     sourceMaxPixels?: number;
+    /** Optional post-annotation pixel cap so base + native appearance copies stay inside one bounded replacement grant. */
+    resolvePostAnnotationMaxCanvasPixels?: (() => number | undefined) | undefined;
     hiddenAnnotationIds?: MaybeRefOrGetter<Set<string>>;
     onRenderStall?: (payload: IPageRenderStallPayload) => void;
     contentIntent?: TPdfPageRenderContentIntent;
@@ -156,12 +159,13 @@ export const usePdfCanvasRenderer = (deps: {
     outputScale: MaybeRefOrGetter<number>;
     viewRotation?: MaybeRefOrGetter<TPdfViewRotation>;
     defaultMaxCanvasPixels?: number | undefined;
+    defaultMaxCanvasDimension?: number | undefined;
     prepareAnnotations?: (
         page: IPdfPage,
         coordination: IRenderCanvasOptions['pageRenderCoordination'],
     ) => Promise<IPdfAnnotationRenderInput | undefined>;
 }) => {
-    const {outputScale, viewRotation, defaultMaxCanvasPixels} = deps;
+    const {outputScale, viewRotation, defaultMaxCanvasPixels, defaultMaxCanvasDimension} = deps;
     const effectiveViewRotation = viewRotation ?? (() => 0);
 
     function getOutputScale() {
@@ -214,25 +218,27 @@ export const usePdfCanvasRenderer = (deps: {
         return renderMaxPixels === null ? sourceMaxPixels : Math.min(renderMaxPixels, sourceMaxPixels);
     }
 
+    function getMaxCanvasDimension(options?: IRenderCanvasOptions) {
+        return normalizeMaxCanvasPixels(options?.maxCanvasDimension) ?? normalizeMaxCanvasPixels(defaultMaxCanvasDimension);
+    }
+
     function calculateCanvasPixelSize(cssWidth: number, cssHeight: number, options?: IRenderCanvasOptions): ICanvasPixelSize {
         const currentOutputScale = getOutputScale();
-        const requestedPixelWidth = Math.max(1, Math.round(cssWidth * currentOutputScale));
-        const requestedPixelHeight = Math.max(1, Math.round(cssHeight * currentOutputScale));
-        const requestedPixelCount = requestedPixelWidth * requestedPixelHeight;
         const maxCanvasPixels = getMaxCanvasPixels(options);
+        const maxCanvasDimension = getMaxCanvasDimension(options);
         const dimensions = resolveBoundedRasterDimensions({
             width: cssWidth * currentOutputScale,
             height: cssHeight * currentOutputScale,
             maxPixels: maxCanvasPixels ?? Number.POSITIVE_INFINITY,
+            ...(maxCanvasDimension === null ? {} : {maxDimension: maxCanvasDimension}),
         });
-        const grantedPixels = dimensions.width * dimensions.height;
         return {
             pixelWidth: dimensions.width,
             pixelHeight: dimensions.height,
-            requestedPixels: requestedPixelCount,
-            grantedPixels,
+            requestedPixels: dimensions.requestedPixels,
+            grantedPixels: dimensions.pixels,
             pixelScaleFactor: dimensions.scale,
-            wasClamped: dimensions.scale < 1 || grantedPixels < requestedPixelCount,
+            wasClamped: dimensions.wasClamped,
         };
     }
 
@@ -346,8 +352,8 @@ export const usePdfCanvasRenderer = (deps: {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} has invalid viewport size ${cssWidth}x${cssHeight}`);
         }
 
-        const pixelSize = calculateCanvasPixelSize(cssWidth, cssHeight, options);
-        const canvasScale = {
+        let pixelSize = calculateCanvasPixelSize(cssWidth, cssHeight, options);
+        let canvasScale = {
             scaleX: pixelSize.pixelWidth / cssWidth,
             scaleY: pixelSize.pixelHeight / cssHeight,
         };
@@ -423,6 +429,22 @@ export const usePdfCanvasRenderer = (deps: {
         }
         if (!shouldContinueCanvasPreparation(options)) {
             return null;
+        }
+        const postAnnotationMaxPixels = options?.resolvePostAnnotationMaxCanvasPixels?.();
+        if (
+            typeof postAnnotationMaxPixels === 'number' &&
+            Number.isFinite(postAnnotationMaxPixels) &&
+            postAnnotationMaxPixels > 0 &&
+            postAnnotationMaxPixels < pixelSize.grantedPixels
+        ) {
+            pixelSize = calculateCanvasPixelSize(cssWidth, cssHeight, {
+                ...options,
+                maxCanvasPixels: postAnnotationMaxPixels,
+            });
+            canvasScale = {
+                scaleX: pixelSize.pixelWidth / cssWidth,
+                scaleY: pixelSize.pixelHeight / cssHeight,
+            };
         }
         const surfaceReservation = options?.reserveSurface?.(pixelSize.grantedPixels * RGBA_BYTES_PER_PIXEL);
         if (options?.reserveSurface && !surfaceReservation) {

@@ -15,6 +15,7 @@ import {
     type usePdfCanvasRenderer,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import type {TPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
+import {DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
 import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 
@@ -71,6 +72,8 @@ export function resolvePdfDetailArea(input: {
     pageHeight: number;
     outputScale: number;
     budgetPixels: number;
+    maxDimension?: number | undefined;
+    maxUsefulDensity?: number | undefined;
     baseDensity: number;
     current: IPdfPageRegion | null;
 }): IPdfPageRegion | 'current' | null {
@@ -86,11 +89,20 @@ export function resolvePdfDetailArea(input: {
             return 'current';
         }
     }
-    const devicePixelsPerArea = input.pageWidth * input.pageHeight * input.outputScale ** 2;
-    const visiblePixels = (visible.x1 - visible.x0) * (visible.y1 - visible.y0) * devicePixelsPerArea;
+    const visibleWidthFraction = visible.x1 - visible.x0;
+    const visibleHeightFraction = visible.y1 - visible.y0;
+    const visibleDeviceWidth = Math.max(1, visibleWidthFraction * input.pageWidth * input.outputScale);
+    const visibleDeviceHeight = Math.max(1, visibleHeightFraction * input.pageHeight * input.outputScale);
+    const visiblePixels = visibleDeviceWidth * visibleDeviceHeight;
+    const maxDimension =
+        typeof input.maxDimension === 'number' && Number.isFinite(input.maxDimension) && input.maxDimension > 0
+            ? input.maxDimension
+            : DEFAULT_MAX_RASTER_DIMENSION;
     const margin = Math.min(MAX_MARGIN_FRACTION, Math.max(0, (Math.sqrt(input.budgetPixels / visiblePixels) - 1) / 2));
-    const marginX = (visible.x1 - visible.x0) * margin;
-    const marginY = (visible.y1 - visible.y0) * margin;
+    const marginXLimit = Math.max(0, (maxDimension / visibleDeviceWidth - 1) / 2);
+    const marginYLimit = Math.max(0, (maxDimension / visibleDeviceHeight - 1) / 2);
+    const marginX = visibleWidthFraction * Math.min(margin, marginXLimit);
+    const marginY = visibleHeightFraction * Math.min(margin, marginYLimit);
     const quantize = (value: number) => Math.round(value * 10_000) / 10_000;
     const area = {
         x0: quantize(Math.max(0, visible.x0 - marginX)),
@@ -98,8 +110,17 @@ export function resolvePdfDetailArea(input: {
         x1: quantize(Math.min(1, visible.x1 + marginX)),
         y1: quantize(Math.min(1, visible.y1 + marginY)),
     };
-    const areaPixels = (area.x1 - area.x0) * (area.y1 - area.y0) * devicePixelsPerArea;
-    const density = Math.min(1, Math.sqrt(input.budgetPixels / areaPixels));
+    const bounded = resolveBoundedRasterDimensions({
+        width: (area.x1 - area.x0) * input.pageWidth * input.outputScale,
+        height: (area.y1 - area.y0) * input.pageHeight * input.outputScale,
+        maxPixels: input.budgetPixels,
+        maxDimension,
+    });
+    const densityCap =
+        typeof input.maxUsefulDensity === 'number' && Number.isFinite(input.maxUsefulDensity) && input.maxUsefulDensity > 0
+            ? Math.min(1, input.maxUsefulDensity)
+            : 1;
+    const density = Math.min(bounded.scale, densityCap);
     return density > input.baseDensity * MIN_DENSITY_GAIN ? area : null;
 }
 
@@ -114,6 +135,7 @@ export function createPdfDetailRaster(options: {
     sourceId: string;
     budgetPixels: number;
     settledMaxCanvasPixels: number;
+    maxCanvasDimension?: number | undefined;
     canvasRenderer: TCanvasRenderer;
     pageResources: TPdfPageResources;
     viewerContainer: Readonly<Ref<HTMLElement | null>>;
@@ -215,6 +237,7 @@ export function createPdfDetailRaster(options: {
                     base: job.base,
                 },
                 maxCanvasPixels: options.budgetPixels,
+                ...(options.maxCanvasDimension === undefined ? {} : {maxCanvasDimension: options.maxCanvasDimension}),
                 hiddenAnnotationIds: options.getHiddenAnnotationIds,
                 onContextLost: (canvas) => {
                     contextLostKeys.add(job.demand.renderKey);
@@ -402,12 +425,15 @@ export function createPdfDetailRaster(options: {
         const base = committed?.render;
         const quality = committed?.quality;
         const sourceMaxPixels = options.getSourceMaxPixels(pageNumber);
+        // Only skip detail for raster-derived DjVu PDFs when the committed base
+        // canvas already covers the full source image (not when edge- or
+        // area-clamped below source resolution).
         if (
             !base ||
             !quality ||
             quality.intent !== 'settled' ||
             !quality.wasClamped ||
-            (sourceMaxPixels !== null && sourceMaxPixels <= options.settledMaxCanvasPixels)
+            (sourceMaxPixels !== null && quality.grantedPixels >= sourceMaxPixels)
         ) {
             return 'drop';
         }
@@ -419,12 +445,16 @@ export function createPdfDetailRaster(options: {
         const outputScale = options.getOutputScale();
         const rotation = options.getRotation();
         const current = shown.get(pageNumber);
+        const pageDevicePixels = Math.max(1, visible.width * visible.height * outputScale ** 2);
+        const maxUsefulDensity = sourceMaxPixels !== null ? Math.min(1, Math.sqrt(sourceMaxPixels / pageDevicePixels)) : undefined;
         const area = resolvePdfDetailArea({
             visible,
             pageWidth: visible.width,
             pageHeight: visible.height,
             outputScale,
             budgetPixels: options.budgetPixels,
+            maxDimension: options.maxCanvasDimension,
+            maxUsefulDensity,
             baseDensity: quality.pixelScaleFactor,
             current:
                 current &&
@@ -449,6 +479,12 @@ export function createPdfDetailRaster(options: {
         if (pending) {
             return pending;
         }
+        const boundedDetail = resolveBoundedRasterDimensions({
+            width: (area.x1 - area.x0) * visible.width * outputScale,
+            height: (area.y1 - area.y0) * visible.height * outputScale,
+            maxPixels: options.budgetPixels,
+            maxDimension: options.maxCanvasDimension,
+        });
         return {
             pageNumber,
             area,
@@ -462,10 +498,7 @@ export function createPdfDetailRaster(options: {
                 renderKey,
                 lane: 'viewport-detail',
                 ordinal,
-                estimatedPixels: Math.min(
-                    options.budgetPixels,
-                    Math.ceil((area.x1 - area.x0) * (area.y1 - area.y0) * visible.width * visible.height * outputScale ** 2),
-                ),
+                estimatedPixels: boundedDetail.pixels,
                 retention: 'render-cache',
                 documentFence: activeScheduler.documentFence,
                 consumerGeneration: 0,

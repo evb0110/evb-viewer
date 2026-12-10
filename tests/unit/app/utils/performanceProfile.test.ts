@@ -2,19 +2,20 @@ import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT,
     PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY,
-    PDF_BUFFER_MAX_CANVAS_PIXELS_WORKSTATION,
-    PDF_BUFFER_PAGES_WORKSTATION,
     PDF_PAGE_PROXY_CACHE_DEFAULT,
     PDF_PAGE_PROXY_CACHE_LOW_MEMORY,
-    PDF_PAGE_PROXY_CACHE_WORKSTATION,
     PDF_RENDER_CONCURRENCY_DEFAULT,
     PDF_RENDER_CONCURRENCY_LOW_CPU,
+    PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+    PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT,
     PDF_SETTLED_MAX_CANVAS_PIXELS_DEFAULT,
     PDF_SETTLED_MAX_CANVAS_PIXELS_HIGH_MEMORY,
     PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
     PDF_THUMBNAIL_CONCURRENCY_DEFAULT,
     PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE,
     detectBrowserEngine,
+    probeBrowserSoftwareWebGl,
+    resetPerformanceProfileCacheForTests,
     resolveBrowserEstimatedMemoryGiB,
     resolvePerformanceProfile,
 } from '@app/utils/performanceProfile';
@@ -24,6 +25,8 @@ vi.mock('@app/utils/electronPlatformBridge', () => ({getRawElectronPlatformApi: 
 vi.mock('@app/utils/browserSettingsPersistence', () => ({readBrowserPerformanceModeSnapshot: () => 'auto'}));
 
 afterEach(() => {
+    resetPerformanceProfileCacheForTests();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
@@ -202,7 +205,7 @@ describe('resolvePerformanceProfile', () => {
         });
     });
 
-    it('caps the settled canvas for software rendering while keeping workstation prefetch budgets', () => {
+    it('tightens settled, edge, buffer, and cache caps for verified software rendering on workstations', () => {
         const profile = resolvePerformanceProfile({
             hardwareConcurrency: 24,
             totalMemoryBytes: 32 * 1024 ** 3,
@@ -215,16 +218,178 @@ describe('resolvePerformanceProfile', () => {
 
         expect(profile).toMatchObject({
             tier: 'high',
+            softwareGpu: true,
             lowMemory: false,
             lowCpu: true,
-            pdfBufferPages: PDF_BUFFER_PAGES_WORKSTATION,
+            pdfBufferPages: 1,
             concurrentPdfRenders: PDF_RENDER_CONCURRENCY_LOW_CPU,
-            maxCachedPdfPages: PDF_PAGE_PROXY_CACHE_WORKSTATION,
+            maxCachedPdfPages: PDF_PAGE_PROXY_CACHE_LOW_MEMORY,
             thumbnailBaseConcurrency: PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE,
             settledMaxCanvasPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
-            maxBufferCanvasPixels: PDF_BUFFER_MAX_CANVAS_PIXELS_WORKSTATION,
+            settledMaxCanvasDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+            maxBufferCanvasPixels: PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY,
         });
         expect(resolvePdfRenderPerformancePolicy(profile).outputScaleFloor).toBe(1);
+    });
+
+    it.each([
+        {
+            name: 'SwiftShader via WEBGL_debug_renderer_info',
+            unmasked: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)',
+            fallback: 'WebKit WebGL',
+            expected: true,
+        },
+        {
+            name: 'llvmpipe via WEBGL_debug_renderer_info',
+            unmasked: 'llvmpipe (LLVM 17.0.6, 256 bits)',
+            fallback: 'Mozilla',
+            expected: true,
+        },
+        {
+            name: 'Microsoft Basic Render Driver / WARP via gl.RENDERER fallback',
+            unmasked: null,
+            fallback: 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)',
+            expected: true,
+        },
+        {
+            name: 'WARP marker via gl.RENDERER fallback',
+            unmasked: null,
+            fallback: 'Direct3D11 WARP',
+            expected: true,
+        },
+        {
+            name: 'hardware Apple GPU',
+            unmasked: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Max, Unspecified Version)',
+            fallback: 'WebKit WebGL',
+            expected: false,
+        },
+        {
+            name: 'masked generic browser WebGL renderer',
+            unmasked: null,
+            fallback: 'WebKit WebGL',
+            expected: false,
+        },
+    ])('probes detached WebGL once for $name, releases context, and never logs raw strings', ({unmasked, fallback, expected}) => {
+        const loseContext = vi.fn();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const createdCanvases: Array<{width: number; height: number}> = [];
+        const mockDocument = {
+            createElement: vi.fn(() => {
+                const canvas = {
+                    width: 0,
+                    height: 0,
+                    getContext: vi.fn((contextId: string) => {
+                        if (contextId !== 'webgl') {
+                            return null;
+                        }
+                        return {
+                            RENDERER: 0x1f01,
+                            getExtension: (name: string) => {
+                                if (name === 'WEBGL_debug_renderer_info' && unmasked !== null) {
+                                    return {UNMASKED_RENDERER_WEBGL: 0x9246};
+                                }
+                                if (name === 'WEBGL_lose_context') {
+                                    return {loseContext};
+                                }
+                                return null;
+                            },
+                            getParameter: (param: number) => {
+                                if (param === 0x9246) {
+                                    return unmasked;
+                                }
+                                if (param === 0x1f01) {
+                                    return fallback;
+                                }
+                                return null;
+                            },
+                        };
+                    }),
+                };
+                createdCanvases.push(canvas);
+                return canvas as unknown as HTMLCanvasElement;
+            }),
+        };
+
+        expect(probeBrowserSoftwareWebGl(mockDocument)).toBe(expected);
+        expect(loseContext).toHaveBeenCalledOnce();
+        expect(createdCanvases).toHaveLength(1);
+        expect(createdCanvases[0]).toMatchObject({width: 0, height: 0});
+        expect(logSpy).not.toHaveBeenCalled();
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(infoSpy).not.toHaveBeenCalled();
+
+        // Browser Auto mode integrates the probe once and stores only a coarse boolean.
+        resetPerformanceProfileCacheForTests();
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', mockDocument);
+        vi.stubGlobal('navigator', {
+            deviceMemory: 8,
+            hardwareConcurrency: 12,
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+        });
+        const firstProfile = resolvePerformanceProfile();
+        const secondProfile = resolvePerformanceProfile();
+
+        expect(firstProfile.softwareGpu).toBe(expected);
+        expect(secondProfile.softwareGpu).toBe(expected);
+        expect(mockDocument.createElement).toHaveBeenCalledTimes(2); // 1 direct probe + 1 cached Auto probe
+        expect(JSON.stringify(firstProfile)).not.toContain('SwiftShader');
+        expect(JSON.stringify(firstProfile)).not.toContain('llvmpipe');
+        expect(JSON.stringify(firstProfile)).not.toContain('WARP');
+        expect(JSON.stringify(firstProfile)).not.toContain('Apple M2');
+
+        if (expected) {
+            expect(firstProfile.settledMaxCanvasPixels).toBe(PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER);
+            expect(firstProfile.settledMaxCanvasDimension).toBe(PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED);
+            expect(firstProfile.maxBufferCanvasPixels).toBe(PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY);
+            expect(resolvePdfRenderPerformancePolicy(firstProfile).outputScaleFloor).toBe(1);
+        } else {
+            expect(firstProfile.settledMaxCanvasPixels).toBe(PDF_SETTLED_MAX_CANVAS_PIXELS_HIGH_MEMORY);
+            expect(firstProfile.settledMaxCanvasDimension).toBe(PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT);
+            expect(firstProfile.maxBufferCanvasPixels).toBe(PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT);
+            expect(resolvePdfRenderPerformancePolicy(firstProfile).outputScaleFloor).toBe(2);
+        }
+    });
+
+    it('treats blocked or unavailable WebGL as unknown while preserving capable 1x defaults and manual Low override', () => {
+        const blockedDocument = {
+            createElement: vi.fn(() => ({
+                width: 0,
+                height: 0,
+                getContext: vi.fn(() => null),
+            })),
+        };
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('document', blockedDocument);
+        vi.stubGlobal('navigator', {
+            deviceMemory: 8,
+            hardwareConcurrency: 8,
+            userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+        });
+
+        const capableProfile = resolvePerformanceProfile();
+        expect(capableProfile).toMatchObject({
+            tier: 'high',
+            softwareGpu: false,
+            settledMaxCanvasDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT,
+            settledMaxCanvasPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_HIGH_MEMORY,
+        });
+        expect(resolvePdfRenderPerformancePolicy(capableProfile).outputScaleFloor).toBe(2);
+
+        const manualLowProfile = resolvePerformanceProfile({
+            deviceMemory: 8,
+            hardwareConcurrency: 8,
+            performanceMode: 'low',
+        });
+        expect(manualLowProfile).toMatchObject({
+            tier: 'low',
+            softwareGpu: false,
+            settledMaxCanvasDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
+            settledMaxCanvasPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
+        });
+        expect(resolvePdfRenderPerformancePolicy(manualLowProfile).outputScaleFloor).toBe(1);
     });
 
     it('requires both workstation memory and CPU before widening concurrent work', () => {

@@ -13,10 +13,12 @@ import {
     type TPerformanceMode,
 } from '@contracts/hostResourceProfile';
 
-export const PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER = 2 ** 24;
+export const PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER = 2 ** 23;
 export const PDF_SETTLED_MAX_CANVAS_PIXELS_DEFAULT = 2 ** 25;
 export const PDF_SETTLED_MAX_CANVAS_PIXELS_HIGH_MEMORY = 2 ** 26;
 export const PDF_SETTLED_MAX_CANVAS_PIXELS_WORKSTATION = 2 ** 27;
+export const PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT = 16_384;
+export const PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED = 4_096;
 const PDF_BUFFER_PAGES_DEFAULT = 2;
 export const PDF_BUFFER_PAGES_WORKSTATION = 4;
 const PDF_BUFFER_PAGES_LOW_MEMORY = 1;
@@ -30,7 +32,7 @@ export const PDF_THUMBNAIL_CONCURRENCY_DEFAULT = 2;
 export const PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE = 1;
 export const PDF_THUMBNAIL_CONCURRENCY_WORKSTATION = 4;
 export const PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT = 16_777_216;
-export const PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY = 8_388_608;
+export const PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY = 4_194_304;
 export const PDF_BUFFER_MAX_CANVAS_PIXELS_WORKSTATION = 33_554_432;
 // iOS and Android kill a browser tab far below desktop limits (iOS Jetsam), and
 // a mobile browser reports no RAM to scale from.
@@ -38,6 +40,89 @@ export const MOBILE_RASTER_BUDGET_MAX_BYTES = 384 * 1024 ** 2;
 // Required visible rasters are admitted over the budget, so the per-page canvas
 // keeps two side-by-side visible RGBA pages inside the mobile ceiling.
 const MOBILE_MAX_CANVAS_PIXELS = MOBILE_RASTER_BUDGET_MAX_BYTES / (2 * 4);
+const SOFTWARE_WEBGL_RENDERER_PATTERN = /\b(?:SwiftShader|llvmpipe|Microsoft Basic Render Driver|WARP|Software Adapter)\b/iu;
+
+interface IWebGlDebugRendererInfoExtension {
+    readonly UNMASKED_RENDERER_WEBGL: number;
+}
+
+interface IWebGlLoseContextExtension {
+    loseContext(): void;
+}
+
+export function isSoftwareWebGlRendererString(renderer: string | null | undefined): boolean {
+    return typeof renderer === 'string' && SOFTWARE_WEBGL_RENDERER_PATTERN.test(renderer);
+}
+
+export interface IWebGlProbeDocument {
+    createElement(tagName: 'canvas'): HTMLCanvasElement;
+}
+
+/**
+ * One-shot detached 1x1 WebGL probe for browser Auto mode. Recognizes explicit
+ * software renderers, returns only a coarse boolean (never logging, storing, or
+ * emitting raw driver strings), and releases the WebGL context immediately.
+ * Blocked, masked, or unavailable WebGL resolves to `false` (unknown).
+ */
+export function probeBrowserSoftwareWebGl(doc?: IWebGlProbeDocument | null): boolean {
+    const targetDocument: IWebGlProbeDocument | null = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+    if (!targetDocument || typeof targetDocument.createElement !== 'function') {
+        return false;
+    }
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+        canvas = targetDocument.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') {
+            return false;
+        }
+        canvas.width = 1;
+        canvas.height = 1;
+        const contextOptions: WebGLContextAttributes = {
+            antialias: false,
+            depth: false,
+            failIfMajorPerformanceCaveat: false,
+            preserveDrawingBuffer: false,
+            stencil: false,
+        };
+        const gl =
+            (canvas.getContext('webgl', contextOptions) as WebGLRenderingContext | null) ??
+            (canvas.getContext('webgl2', contextOptions) as WebGL2RenderingContext | null);
+        if (!gl) {
+            return false;
+        }
+        try {
+            const debugInfo =
+                typeof gl.getExtension === 'function'
+                    ? (gl.getExtension('WEBGL_debug_renderer_info') as IWebGlDebugRendererInfoExtension | null)
+                    : null;
+            let renderer: unknown;
+            if (debugInfo && typeof debugInfo.UNMASKED_RENDERER_WEBGL === 'number') {
+                renderer = gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
+            }
+            if (typeof renderer !== 'string' || renderer.length === 0) {
+                renderer = typeof gl.RENDERER === 'number' ? gl.getParameter(gl.RENDERER) : null;
+            }
+            return isSoftwareWebGlRendererString(typeof renderer === 'string' ? renderer : null);
+        } finally {
+            try {
+                const loseContext =
+                    typeof gl.getExtension === 'function'
+                        ? (gl.getExtension('WEBGL_lose_context') as IWebGlLoseContextExtension | null)
+                        : null;
+                loseContext?.loseContext();
+            } catch {
+                // Best-effort context release on detached probe canvas.
+            }
+        }
+    } catch {
+        return false;
+    } finally {
+        if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
+    }
+}
 
 interface IPerformanceProfileNavigator extends Navigator {
     deviceMemory?: number;
@@ -58,6 +143,7 @@ export interface IPerformanceProfileEnvironment {
     hardwareConcurrency?: number;
     totalMemoryBytes?: number;
     gpuStatus?: IHostGpuStatusSnapshot;
+    softwareGpu?: boolean;
     tier?: THostResourceTier;
     performanceMode?: TPerformanceMode;
     mobile?: boolean;
@@ -155,24 +241,50 @@ export interface IPerformanceProfile {
     mobile: boolean;
     lowMemory: boolean;
     lowCpu: boolean;
+    softwareGpu: boolean;
     pdfBufferPages: number;
     concurrentPdfRenders: number;
     maxCachedPdfPages: number;
     thumbnailBaseConcurrency: number;
     settledMaxCanvasPixels: number;
+    settledMaxCanvasDimension: number;
     maxBufferCanvasPixels: number;
 }
 
 let cachedPerformanceProfile: IPerformanceProfile | null = null;
+let cachedBrowserSoftwareGpu: boolean | null = null;
+
+function detectBrowserSoftwareGpu(): boolean {
+    if (cachedBrowserSoftwareGpu !== null) {
+        return cachedBrowserSoftwareGpu;
+    }
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        return false;
+    }
+    cachedBrowserSoftwareGpu = probeBrowserSoftwareWebGl(document);
+    return cachedBrowserSoftwareGpu;
+}
+
+export function resetPerformanceProfileCacheForTests() {
+    cachedPerformanceProfile = null;
+    cachedBrowserSoftwareGpu = null;
+}
 
 function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     // Only the desktop host reports hardware; the hosted build reads navigator.
     const resourceProfile = getRawElectronPlatformApi()?.host.getResourceProfile() ?? null;
     if (resourceProfile) {
+        const electronSoftwareGpu =
+            resourceProfile.performanceMode === 'auto' &&
+            !usesSoftwareCanvasRendering(resourceProfile.gpuStatus) &&
+            typeof document !== 'undefined'
+                ? detectBrowserSoftwareGpu()
+                : false;
         return {
             hardwareConcurrency: resourceProfile.logicalCpus,
             totalMemoryBytes: resourceProfile.totalRamBytes,
             ...(resourceProfile.gpuStatus === undefined ? {} : {gpuStatus: resourceProfile.gpuStatus}),
+            ...(electronSoftwareGpu ? {softwareGpu: true} : {}),
             tier: resourceProfile.tier,
             performanceMode: resourceProfile.performanceMode,
         };
@@ -200,6 +312,9 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     const memoryInfo = getRawElectronPlatformApi()?.system.getMemoryInfo() ?? null;
     if (typeof memoryInfo?.totalBytes === 'number') {
         environment.totalMemoryBytes = memoryInfo.totalBytes;
+    }
+    if (performanceMode === 'auto') {
+        environment.softwareGpu = detectBrowserSoftwareGpu();
     }
 
     return environment;
@@ -240,6 +355,7 @@ function resolveCanonicalPerformanceProfile(
         mobile,
         lowMemory: lowTier,
         lowCpu: lowTier,
+        softwareGpu: false,
         pdfBufferPages: workstationProfile
             ? PDF_BUFFER_PAGES_WORKSTATION
             : lowTier
@@ -273,6 +389,8 @@ function resolveCanonicalPerformanceProfile(
                     ? PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER
                     : PDF_SETTLED_MAX_CANVAS_PIXELS_DEFAULT,
         ),
+        settledMaxCanvasDimension:
+            lowTier || mobile ? PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED : PDF_SETTLED_MAX_CANVAS_DIMENSION_DEFAULT,
         maxBufferCanvasPixels: Math.min(
             canvasPixelCeiling,
             workstationProfile
@@ -284,18 +402,28 @@ function resolveCanonicalPerformanceProfile(
     };
 }
 
-function applySoftwareCanvasConstraint(profile: IPerformanceProfile, gpuStatus: IHostGpuStatusSnapshot | undefined): IPerformanceProfile {
-    if (!usesSoftwareCanvasRendering(gpuStatus)) {
+function applySoftwareCanvasConstraint(
+    profile: IPerformanceProfile,
+    gpuStatus: IHostGpuStatusSnapshot | undefined,
+    softwareGpu: boolean | undefined,
+): IPerformanceProfile {
+    const verifiedSoftwareGpu = softwareGpu === true || usesSoftwareCanvasRendering(gpuStatus);
+    if (!verifiedSoftwareGpu) {
         return profile;
     }
     return {
         ...profile,
+        softwareGpu: true,
         lowCpu: true,
+        pdfBufferPages: Math.min(profile.pdfBufferPages, PDF_BUFFER_PAGES_LOW_MEMORY),
         concurrentPdfRenders: PDF_RENDER_CONCURRENCY_LOW_CPU,
+        maxCachedPdfPages: Math.min(profile.maxCachedPdfPages, PDF_PAGE_PROXY_CACHE_LOW_MEMORY),
         thumbnailBaseConcurrency: PDF_THUMBNAIL_CONCURRENCY_LOW_PROFILE,
-        // Software rasterization pays for every deep-zoom pixel on the CPU, so the
-        // settled canvas keeps the low-tier cap regardless of installed RAM.
+        // Software rasterization pays for every pixel on the CPU regardless of
+        // installed RAM, so tighten settled, edge, and buffer caps together.
         settledMaxCanvasPixels: Math.min(profile.settledMaxCanvasPixels, PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER),
+        settledMaxCanvasDimension: Math.min(profile.settledMaxCanvasDimension, PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED),
+        maxBufferCanvasPixels: Math.min(profile.maxBufferCanvasPixels, PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY),
     };
 }
 
@@ -355,6 +483,7 @@ export function resolvePerformanceProfile(
     return applySoftwareCanvasConstraint(
         resolveCanonicalPerformanceProfile(tier, hardwareConcurrency, totalMemoryBytes, reportedDeviceMemoryGiB, performanceMode, mobile),
         environment.gpuStatus,
+        environment.softwareGpu,
     );
 }
 

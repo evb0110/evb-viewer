@@ -185,7 +185,13 @@ export const browserDjvuCapability = {
                 if (!pageSize) {
                     throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
                 }
-                return renderDjvuPagePreviewPng(worker, requestedPageNumber, resolveDjvuPreviewTargetWidth(pageSize, options));
+                return renderDjvuPagePreviewPng(
+                    worker,
+                    requestedPageNumber,
+                    resolveDjvuPreviewTargetWidth(pageSize, options),
+                    undefined,
+                    options?.targetHeightPx,
+                );
             },
             'preview',
         );

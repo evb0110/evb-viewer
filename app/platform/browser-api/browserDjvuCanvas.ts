@@ -1,5 +1,25 @@
 export type TDjvuCanvas = OffscreenCanvas | HTMLCanvasElement;
 
+export class DjvuCanvasAllocationError extends Error {
+    constructor(message: string, options?: {cause?: unknown}) {
+        super(message, options);
+        this.name = 'DjvuCanvasAllocationError';
+    }
+}
+
+function isRecoverableCanvasEncodeError(error: unknown): boolean {
+    if (error instanceof DjvuCanvasAllocationError) {
+        return true;
+    }
+    if (typeof error === 'object' && error !== null && 'name' in error) {
+        const name = String((error as {name?: unknown}).name ?? '');
+        if (name === 'EncodingError' || name === 'InvalidStateError' || name === 'RangeError' || name === 'QuotaExceededError') {
+            return true;
+        }
+    }
+    return false;
+}
+
 export function createDjvuCanvas(width: number, height: number) {
     if (typeof OffscreenCanvas !== 'undefined') {
         return new OffscreenCanvas(width, height);
@@ -29,20 +49,26 @@ export function toOwnedArrayBuffer(bytes: Uint8Array) {
     return bytes.slice().buffer;
 }
 
-export async function encodeDjvuCanvas(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number) {
+export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number): Promise<Blob> {
     if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
         const encodeOptions: ImageEncodeOptions = {type};
         if (quality !== undefined) {
             encodeOptions.quality = quality;
         }
-        const blob = await canvas.convertToBlob(encodeOptions);
-        return new Uint8Array(await blob.arrayBuffer());
+        try {
+            return await canvas.convertToBlob(encodeOptions);
+        } catch (error) {
+            if (isRecoverableCanvasEncodeError(error)) {
+                throw new DjvuCanvasAllocationError(`Failed to encode canvas as ${type}`, {cause: error});
+            }
+            throw error;
+        }
     }
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    return new Promise<Blob>((resolve, reject) => {
         (canvas as HTMLCanvasElement).toBlob(
             (nextBlob: Blob | null) => {
                 if (!nextBlob) {
-                    reject(new Error(`Failed to encode canvas as ${type}`));
+                    reject(new DjvuCanvasAllocationError(`Failed to encode canvas as ${type}`));
                     return;
                 }
                 resolve(nextBlob);
@@ -51,6 +77,10 @@ export async function encodeDjvuCanvas(canvas: TDjvuCanvas, type: 'image/jpeg' |
             quality,
         );
     });
+}
+
+export async function encodeDjvuCanvas(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number) {
+    const blob = await encodeDjvuCanvasBlob(canvas, type, quality);
     return new Uint8Array(await blob.arrayBuffer());
 }
 
@@ -72,7 +102,7 @@ export function putDjvuImageDataOnCanvas(imageData: ImageData) {
     try {
         const canvasContext = getDjvuCanvas2dContext(canvas);
         if (!canvasContext) {
-            throw new Error('Canvas 2D context is unavailable');
+            throw new DjvuCanvasAllocationError('Canvas 2D context is unavailable');
         }
         canvasContext.putImageData(imageData, 0, 0);
         return canvas;
@@ -82,62 +112,58 @@ export function putDjvuImageDataOnCanvas(imageData: ImageData) {
     }
 }
 
-// Every browser allocates a canvas of this size; larger ones are measured.
-const UNIVERSAL_CANVAS_EDGE = 4096;
-// Tiles of a raster too large for one canvas; each is drawn scaled.
+// Static conservative browser canvas bounds (Chrome 128+, Firefox, desktop Safari)
+// so admission never allocates or reads back a full-size probe canvas before decode.
+// Firefox caps each 2D canvas axis at 32,767 (`gfx.canvas.max-size`).
+export const MAX_BROWSER_DJVU_CANVAS_PIXELS = 268_435_456;
+export const MAX_BROWSER_DJVU_CANVAS_EDGE = 32_767;
+// iOS/iPadOS WebKit caps 2D canvas backing stores at 8,192^2 pixels (CanvasBase.cpp).
+export const MAX_IOS_WEBKIT_DJVU_CANVAS_PIXELS = 67_108_864;
+export const MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE = 16_384;
+// Tiles of a raster larger than one 4,096 px tile; each is drawn scaled.
 const DJVU_TILE_EDGE = 4096;
 // Each tile is drawn with this much of its neighbours, so smoothing at a tile
 // edge samples real pixels instead of the transparent canvas border.
 const DJVU_TILE_OVERLAP = 2;
-const canvasAllocationResults = new Map<string, boolean>();
 
-function probeCanvasAllocation(width: number, height: number) {
-    let canvas: TDjvuCanvas | null = null;
-    try {
-        canvas = createDjvuCanvas(width, height);
-        const context = getDjvuCanvas2dContext(canvas);
-        if (!context) {
-            return false;
-        }
-        // A canvas past the browser's limit still constructs, but stays blank.
-        context.fillStyle = '#000000';
-        context.fillRect(width - 1, height - 1, 1, 1);
-        return context.getImageData(width - 1, height - 1, 1, 1).data[3] === 255;
-    } catch {
+function isIosWebKitCanvasRuntime(options?: {userAgent?: string; maxTouchPoints?: number}): boolean {
+    const userAgent =
+        options?.userAgent ?? (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '');
+    if (!userAgent) {
         return false;
-    } finally {
-        if (canvas) {
-            releaseDjvuCanvas(canvas);
-        }
     }
+    if (/iPhone|iPad|iPod/u.test(userAgent)) {
+        return true;
+    }
+    const maxTouchPoints =
+        options?.maxTouchPoints ??
+        (typeof navigator !== 'undefined' && typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0);
+    return /Macintosh/u.test(userAgent) && maxTouchPoints > 1;
 }
 
 /**
- * Whether this browser can allocate and draw a canvas of this size. The
- * answer comes from allocating one, because the limits differ by browser and
- * device; the result is kept per size.
+ * Whether `width x height` fits within supported browser canvas bounds without
+ * allocating or reading back a probe canvas.
  */
-export function canAllocateDjvuCanvas(width: number, height: number) {
-    if (width <= UNIVERSAL_CANVAS_EDGE && height <= UNIVERSAL_CANVAS_EDGE) {
-        return true;
-    }
-    if (typeof OffscreenCanvas === 'undefined' && typeof document === 'undefined') {
-        // No canvas exists here, so nothing this guard protects can run.
-        return true;
-    }
-    const key = `${width}x${height}`;
-    let allowed = canvasAllocationResults.get(key);
-    if (allowed === undefined) {
-        allowed = probeCanvasAllocation(width, height);
-        canvasAllocationResults.set(key, allowed);
-    }
-    return allowed;
+export function canAllocateDjvuCanvas(width: number, height: number, options?: {userAgent?: string; maxTouchPoints?: number}) {
+    const iosWebKit = isIosWebKitCanvasRuntime(options);
+    const maxEdge = iosWebKit ? MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE : MAX_BROWSER_DJVU_CANVAS_EDGE;
+    const maxPixels = iosWebKit ? MAX_IOS_WEBKIT_DJVU_CANVAS_PIXELS : MAX_BROWSER_DJVU_CANVAS_PIXELS;
+    return (
+        Number.isSafeInteger(width) &&
+        Number.isSafeInteger(height) &&
+        width > 0 &&
+        height > 0 &&
+        width <= maxEdge &&
+        height <= maxEdge &&
+        width * height <= maxPixels
+    );
 }
 
 /**
- * Draws a decoded page scaled onto `context`. A page that fits one canvas is
- * drawn through it; a larger one is drawn tile by tile, so the browser's
- * canvas limit binds only the output size, never the source.
+ * Draws a decoded page scaled onto `context`. A page within one tile is drawn
+ * through a single canvas; a larger one is drawn tile by tile so scaling never
+ * allocates an oversized intermediate source canvas.
  */
 export function drawDjvuImageDataScaled(
     context: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
@@ -149,12 +175,12 @@ export function drawDjvuImageDataScaled(
     const scaleY = targetHeight / imageData.height;
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
-    if (canAllocateDjvuCanvas(imageData.width, imageData.height)) {
+    if (imageData.width <= DJVU_TILE_EDGE && imageData.height <= DJVU_TILE_EDGE) {
         const source = createDjvuCanvas(imageData.width, imageData.height);
         try {
             const sourceContext = getDjvuCanvas2dContext(source);
             if (!sourceContext) {
-                throw new Error('Canvas 2D context is unavailable');
+                throw new DjvuCanvasAllocationError('Canvas 2D context is unavailable');
             }
             sourceContext.putImageData(imageData, 0, 0);
             context.drawImage(source, 0, 0, targetWidth, targetHeight);
@@ -168,7 +194,7 @@ export function drawDjvuImageDataScaled(
     try {
         const tileContext = getDjvuCanvas2dContext(tile);
         if (!tileContext) {
-            throw new Error('Canvas 2D context is unavailable');
+            throw new DjvuCanvasAllocationError('Canvas 2D context is unavailable');
         }
         for (let y = 0; y < imageData.height; y += DJVU_TILE_EDGE) {
             for (let x = 0; x < imageData.width; x += DJVU_TILE_EDGE) {

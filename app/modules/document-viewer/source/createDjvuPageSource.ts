@@ -1,3 +1,6 @@
+import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
+import {isAbortError} from '@contracts/isAbortError';
+import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IPagePreviewSource} from '@app/modules/document-viewer/pagePreviewSource';
 import {
@@ -6,6 +9,7 @@ import {
     type IDocumentRenderLease,
     type TDocumentRenderPriority,
 } from '@app/modules/document-viewer/source/documentPageSource';
+import {resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps, type IDjvuPreviewCaps} from '@app/utils/djvuPreviewResolution';
 
 import {resolveDjvuPageSizeInPoints} from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
 
@@ -77,7 +81,50 @@ export interface IDjvuSurfaceBudget {
         setPriority?(priority: number): void;
         release(): void;
     } | null;
+    enforceBudget?(): boolean;
+    getSnapshot?(): {
+        effectiveMaxBytes: number;
+        reservedBytes: number;
+        reclaimableBytes?: number | undefined;
+    };
     releaseScope(scopeId: string): void;
+}
+
+// Account for both the decoded RGBA plane and the live 2D canvas backing store
+// during PNG encoding so constrained admissions never undercount overlap.
+const DJVU_TRANSIENT_OVERLAP_MULTIPLIER = 2;
+const DJVU_MIN_BOUNDED_FALLBACK_BYTES = 4 * 1024 * 1024;
+const DJVU_MAX_ALLOCATION_FALLBACK_ATTEMPTS = 2;
+
+function isDjvuAllocationPressureError(error: unknown): boolean {
+    if (isAbortError(error)) {
+        return false;
+    }
+    const envelope = findSerializableErrorEnvelope(error, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
+    if (envelope?.code === 'djvu-raster-limit') {
+        return true;
+    }
+    if (envelope?.code === 'invalid-djvu') {
+        return false;
+    }
+    const name =
+        error instanceof Error
+            ? error.name
+            : typeof error === 'object' && error !== null && typeof Reflect.get(error, 'name') === 'string'
+              ? String(Reflect.get(error, 'name'))
+              : '';
+    if (name === 'DjvuCanvasAllocationError' || name === 'EncodingError' || name === 'QuotaExceededError') {
+        return true;
+    }
+    const message =
+        error instanceof Error
+            ? error.message
+            : typeof error === 'object' && error !== null && typeof Reflect.get(error, 'message') === 'string'
+              ? String(Reflect.get(error, 'message'))
+              : '';
+    return /out of memory|allocation failed|invalid array length|invalid typed array length|largest canvas|raster surface budget|canvas 2d context is unavailable|failed to encode canvas/iu.test(
+        message,
+    );
 }
 
 const previewPriorityByClass: Record<TDocumentRenderPriority, number> = {
@@ -98,8 +145,9 @@ export async function createDjvuPageSource(
     documentRef: TDocumentRef,
     previewSource: IPagePreviewSource,
     surfaceBudget: IDjvuSurfaceBudget,
-    options: {initialPageNumber?: number} = {},
+    options: {initialPageNumber?: number; previewCaps?: Pick<IDjvuPreviewCaps, 'maxOutputPixels' | 'maxDimension'>} = {},
 ): Promise<IDocumentPageSource> {
+    const previewCaps = options.previewCaps ?? resolveDjvuPreviewCaps();
     const requestedInitialPage = Math.max(1, Math.trunc(options.initialPageNumber ?? 1));
     const pageSizes = new Map<number, IDjvuPointPageSize>();
     let pageCount: number;
@@ -219,69 +267,123 @@ export async function createDjvuPageSource(
         }
     };
 
+    const planEffectivePreviewDimensions = (pageSize: IDjvuPointPageSize, requestedWidthPx: number, budgetMaxPixels?: number) =>
+        resolveDjvuEffectivePreviewDimensions({
+            pageSize,
+            requestedWidthPx,
+            maxOutputPixels: previewCaps.maxOutputPixels,
+            maxDimension: previewCaps.maxDimension,
+            ...(budgetMaxPixels === undefined ? {} : {budgetMaxPixels}),
+        });
+
     const renderSurface = async (request: Parameters<IDocumentPageSource['renderPage']>[0]) => {
         assertDocumentPageNumber(request.pageNumber, pageCount);
         if (disposed) {
             throw createDisposedError();
         }
         request.signal.throwIfAborted();
-        nextRenderRequestId += 1;
-        const previewRequestId = `${scopeId}:${request.pageNumber}:${nextRenderRequestId}`;
         const pageSize = await getPageSize(request.pageNumber);
         if (disposed) {
             throw createDisposedError();
         }
         request.signal.throwIfAborted();
-        const transientWidthPx = previewSource.fullResolutionDecodeBeforeScale
-            ? Math.max(1, pageSize.width)
-            : Math.max(1, Math.min(pageSize.width, request.widthPx));
-        const transientHeightPx = Math.max(1, Math.round((transientWidthPx * Math.max(1, pageSize.height)) / Math.max(1, pageSize.width)));
-        const transientBytes = transientWidthPx * transientHeightPx * 4;
+        const planned = planEffectivePreviewDimensions(pageSize, request.widthPx);
         const transientPriority = previewPriorityByClass[request.priority];
-        const transientReservation = {
-            scopeId,
-            category: 'djvu-preview',
-            bytes: transientBytes,
-            priority: transientPriority,
-            canEvict: () => false,
-        } as const;
-        const transientLease = await reserveWithTransientRetry(transientReservation, request.priority, request.signal);
-        if (!transientLease) {
-            throw new RangeError('DjVu preview exceeds the available raster surface budget');
+        const isRequired = isRequiredVisiblePriority(request.priority);
+        let attemptTarget = planned;
+        if (isRequired && !previewSource.fullResolutionDecodeBeforeScale && typeof surfaceBudget.getSnapshot === 'function') {
+            let snapshot = surfaceBudget.getSnapshot();
+            let nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+            const plannedTransientBytes = Math.ceil(planned.pixels * 4 * DJVU_TRANSIENT_OVERLAP_MULTIPLIER);
+            if (nonReclaimableBytes + plannedTransientBytes > snapshot.effectiveMaxBytes) {
+                surfaceBudget.enforceBudget?.();
+                snapshot = surfaceBudget.getSnapshot();
+                nonReclaimableBytes = Math.max(0, snapshot.reservedBytes - (snapshot.reclaimableBytes ?? 0));
+                const availableBytes = Math.max(0, snapshot.effectiveMaxBytes - nonReclaimableBytes);
+                if (plannedTransientBytes > availableBytes) {
+                    const floorBytes = Math.min(
+                        planned.pixels * 4,
+                        Math.max(4, Math.min(DJVU_MIN_BOUNDED_FALLBACK_BYTES, Math.floor(snapshot.effectiveMaxBytes / 4))),
+                    );
+                    const headroomPixels = Math.floor(availableBytes / (4 * DJVU_TRANSIENT_OVERLAP_MULTIPLIER));
+                    const floorPixels = Math.max(1, Math.floor(floorBytes / 4));
+                    const boundedMaxPixels = Math.min(planned.pixels, Math.max(headroomPixels, floorPixels));
+                    attemptTarget = planEffectivePreviewDimensions(pageSize, planned.width, boundedMaxPixels);
+                }
+            }
         }
-        let transientLeaseReleased = false;
-        const releaseTransientLease = () => {
-            if (transientLeaseReleased) {
-                return;
+        let rendered: Awaited<ReturnType<IPagePreviewSource['renderPageObjectUrl']>> | undefined;
+        let fallbackAttempt = 0;
+        for (;;) {
+            nextRenderRequestId += 1;
+            const previewRequestId = `${scopeId}:${request.pageNumber}:${nextRenderRequestId}`;
+            const transientWidthPx = previewSource.fullResolutionDecodeBeforeScale ? Math.max(1, pageSize.width) : attemptTarget.width;
+            const transientHeightPx = previewSource.fullResolutionDecodeBeforeScale ? Math.max(1, pageSize.height) : attemptTarget.height;
+            const transientBytes = Math.ceil(transientWidthPx * transientHeightPx * 4 * DJVU_TRANSIENT_OVERLAP_MULTIPLIER);
+            const transientReservation = {
+                scopeId,
+                category: 'djvu-preview',
+                bytes: transientBytes,
+                priority: transientPriority,
+                canEvict: () => false,
+            } as const;
+            const transientLease = await reserveWithTransientRetry(transientReservation, request.priority, request.signal);
+            if (!transientLease) {
+                throw new RangeError('DjVu preview exceeds the available raster surface budget');
             }
-            transientLeaseReleased = true;
-            transientLease.release();
-            inFlightTransientCount = Math.max(0, inFlightTransientCount - 1);
-            transientState.activeCount = Math.max(0, transientState.activeCount - 1);
-            if (disposed && inFlightTransientCount === 0) {
-                surfaceBudget.releaseScope(scopeId);
+            let transientLeaseReleased = false;
+            const releaseTransientLease = () => {
+                if (transientLeaseReleased) {
+                    return;
+                }
+                transientLeaseReleased = true;
+                transientLease.release();
+                inFlightTransientCount = Math.max(0, inFlightTransientCount - 1);
+                transientState.activeCount = Math.max(0, transientState.activeCount - 1);
+                if (disposed && inFlightTransientCount === 0) {
+                    surfaceBudget.releaseScope(scopeId);
+                }
+                notifyTransientWaiters(transientState);
+            };
+            const cancelPreview = () => {
+                previewSource.cancelPagePreview?.(request.pageNumber, previewRequestId);
+            };
+            request.signal.addEventListener('abort', cancelPreview, {once: true});
+            try {
+                if (disposed) {
+                    throw createDisposedError();
+                }
+                request.signal.throwIfAborted();
+                rendered = await previewSource.renderPageObjectUrl(request.pageNumber, {
+                    previewPriority: transientPriority,
+                    previewRequestId,
+                    targetWidthPx: attemptTarget.width,
+                    targetHeightPx: attemptTarget.height,
+                    signal: request.signal,
+                });
+                break;
+            } catch (error) {
+                const canRetrySmaller =
+                    isRequired &&
+                    !disposed &&
+                    !request.signal.aborted &&
+                    !previewSource.fullResolutionDecodeBeforeScale &&
+                    fallbackAttempt < DJVU_MAX_ALLOCATION_FALLBACK_ATTEMPTS &&
+                    attemptTarget.width > 1 &&
+                    isDjvuAllocationPressureError(error);
+                if (!canRetrySmaller) {
+                    throw error;
+                }
+                const nextWidth = Math.max(1, Math.floor(attemptTarget.width * Math.SQRT1_2));
+                if (nextWidth >= attemptTarget.width) {
+                    throw error;
+                }
+                fallbackAttempt += 1;
+                attemptTarget = planEffectivePreviewDimensions(pageSize, nextWidth);
+            } finally {
+                request.signal.removeEventListener('abort', cancelPreview);
+                releaseTransientLease();
             }
-            notifyTransientWaiters(transientState);
-        };
-        const cancelPreview = () => {
-            previewSource.cancelPagePreview?.(request.pageNumber, previewRequestId);
-        };
-        request.signal.addEventListener('abort', cancelPreview, {once: true});
-        let rendered;
-        try {
-            if (disposed) {
-                throw createDisposedError();
-            }
-            request.signal.throwIfAborted();
-            rendered = await previewSource.renderPageObjectUrl(request.pageNumber, {
-                previewPriority: transientPriority,
-                previewRequestId,
-                targetWidthPx: request.widthPx,
-                signal: request.signal,
-            });
-        } finally {
-            request.signal.removeEventListener('abort', cancelPreview);
-            releaseTransientLease();
         }
         if (disposed || request.signal.aborted) {
             releaseUrl(rendered.objectUrl);
@@ -290,8 +392,18 @@ export async function createDjvuPageSource(
             }
             throw createDisposedError();
         }
-        const heightPx = Math.max(1, Math.round((rendered.renderedPx * Math.max(1, pageSize.height)) / Math.max(1, pageSize.width)));
-        const bytes = rendered.renderedPx * heightPx * 4;
+        const heightPx =
+            rendered.renderedHeightPx !== undefined && rendered.renderedHeightPx > 0
+                ? rendered.renderedHeightPx
+                : Math.max(1, Math.round((rendered.renderedPx * Math.max(1, pageSize.height)) / Math.max(1, pageSize.width)));
+        const encodedBytes =
+            typeof rendered.encodedBytes === 'number' && Number.isFinite(rendered.encodedBytes) && rendered.encodedBytes > 0
+                ? Math.ceil(rendered.encodedBytes)
+                : 0;
+        // Charge both the decoded RGBA image and the retained encoded PNG blob
+        // until the object URL is revoked.
+        const bytes = rendered.renderedPx * heightPx * 4 + encodedBytes;
+        const downgraded = attemptTarget.width < planned.width || rendered.renderedPx < planned.width;
         const leaseEntry = {
             lease: null as {
                 promotePriority?(priority: number): void;
@@ -346,6 +458,7 @@ export async function createDjvuPageSource(
             heightPx,
             bytes,
             surface: rendered.objectUrl,
+            ...(downgraded ? {downgraded: true} : {}),
             onInvalidated(listener: () => void) {
                 leaseEntry.invalidationListeners.add(listener);
                 return () => leaseEntry.invalidationListeners.delete(listener);
@@ -419,6 +532,13 @@ export async function createDjvuPageSource(
             : {}),
         thumbnailProvider: {renderThumbnail: renderSurface},
         rasterProvider: {renderRaster: renderSurface},
+        resolveEffectiveRenderWidthPx(pageNumber, requestedWidthPx) {
+            const cachedSize = pageSizes.get(pageNumber);
+            if (!cachedSize) {
+                return null;
+            }
+            return planEffectivePreviewDimensions(cachedSize, requestedWidthPx).width;
+        },
         async getPageMetrics(pageNumber, signal) {
             assertDocumentPageNumber(pageNumber, pageCount);
             signal?.throwIfAborted();

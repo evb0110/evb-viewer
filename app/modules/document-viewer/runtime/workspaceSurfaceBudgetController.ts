@@ -22,6 +22,7 @@ export interface IWorkspaceSurfaceBudgetSnapshot {
     leaseCount: number;
     pressureLevel: TMemoryPressureLevel;
     effectiveMaxBytes: number;
+    reclaimableBytes: number;
 }
 
 export interface IWorkspaceSurfaceBudgetController {
@@ -46,6 +47,7 @@ export interface IWorkspaceSurfaceBudgetController {
     getSnapshot: () => IWorkspaceSurfaceBudgetSnapshot;
     setPressureLevel: (level: TMemoryPressureLevel) => void;
     setBudget: (budget: {maxBytes: number; pressureLevel: TMemoryPressureLevel}) => void;
+    subscribeHeadroomChange?: ((listener: () => void) => () => void) | undefined;
 }
 
 const SURFACE_CATEGORIES: readonly TWorkspaceSurfaceCategory[] = [
@@ -79,6 +81,16 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
     let reservedBytes = 0;
     let pressureLevel: TMemoryPressureLevel = 'none';
     let nextSequence = 0;
+    const headroomListeners = new Set<() => void>();
+
+    function notifyHeadroomIncrease() {
+        if (headroomListeners.size === 0) {
+            return;
+        }
+        for (const listener of [...headroomListeners]) {
+            listener();
+        }
+    }
 
     const pressureBudgetScale: Record<TMemoryPressureLevel, number> = {
         none: 1,
@@ -185,6 +197,9 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
                 reservedBytes += increase;
                 entry.bytes = nextBytes;
                 evictToBudget();
+                if (increase < 0) {
+                    notifyHeadroomIncrease();
+                }
                 return scopeLeases.has(entry) && (required || increase <= 0 || reservedBytes <= getEffectiveMaxBytes());
             },
             release() {
@@ -192,11 +207,15 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
                     return;
                 }
                 released = true;
-                if (scopeLeases.delete(entry)) {
-                    reservedBytes -= entry.bytes;
+                const freedBytes = scopeLeases.delete(entry) ? entry.bytes : 0;
+                if (freedBytes > 0) {
+                    reservedBytes -= freedBytes;
                 }
                 if (scopeLeases.size === 0) {
                     leasesByScope.delete(options.scopeId);
+                }
+                if (freedBytes > 0) {
+                    notifyHeadroomIncrease();
                 }
             },
         };
@@ -207,11 +226,16 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
         if (!leases) {
             return;
         }
+        let freedBytes = 0;
         for (const lease of leases) {
+            freedBytes += lease.bytes;
             reservedBytes -= lease.bytes;
         }
         leases.clear();
         leasesByScope.delete(scopeId);
+        if (freedBytes > 0) {
+            notifyHeadroomIncrease();
+        }
     }
 
     function getSnapshot(): IWorkspaceSurfaceBudgetSnapshot {
@@ -226,6 +250,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
                 leaseCount += 1;
             }
         }
+        const reclaimableBytes = getEvictionCandidates().reduce((sum, candidate) => sum + candidate.entry.bytes, 0);
         return {
             maxBytes: getMaxBytes(),
             effectiveMaxBytes: getEffectiveMaxBytes(),
@@ -233,20 +258,36 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
             reservedBytesByCategory,
             leaseCount,
             pressureLevel,
+            reclaimableBytes,
         };
     }
 
     function setPressureLevel(level: TMemoryPressureLevel) {
+        const previousEffectiveMaxBytes = getEffectiveMaxBytes();
         pressureLevel = level;
         evictToBudget();
+        if (getEffectiveMaxBytes() > previousEffectiveMaxBytes) {
+            notifyHeadroomIncrease();
+        }
     }
 
     // One eviction pass against the final cap: applying the cap and the level
     // separately would evict against whichever intermediate product is lower.
     function setBudget(budget: {maxBytes: number; pressureLevel: TMemoryPressureLevel}) {
+        const previousEffectiveMaxBytes = getEffectiveMaxBytes();
         maxBytes = normalizeSurfaceBytes(budget.maxBytes);
         pressureLevel = budget.pressureLevel;
         evictToBudget();
+        if (getEffectiveMaxBytes() > previousEffectiveMaxBytes) {
+            notifyHeadroomIncrease();
+        }
+    }
+
+    function subscribeHeadroomChange(listener: () => void) {
+        headroomListeners.add(listener);
+        return () => {
+            headroomListeners.delete(listener);
+        };
     }
 
     return {
@@ -281,6 +322,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
         getSnapshot,
         setPressureLevel,
         setBudget,
+        subscribeHeadroomChange,
     };
 }
 

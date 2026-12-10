@@ -5,13 +5,18 @@ const PERFORMANCE_TIER_CLASSES = ['performance-tier-low', 'performance-tier-medi
 const LOW_GRAPHICS_CLASS = 'app-low-graphics';
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-export function installPerformanceProfileRootClasses(root: HTMLElement, reducedMotionQuery: MediaQueryList, tier: THostResourceTier) {
+export function installPerformanceProfileRootClasses(
+    root: HTMLElement,
+    reducedMotionQuery: MediaQueryList,
+    tier: THostResourceTier,
+    softwareGpu = false,
+) {
     const tierClass = `performance-tier-${tier}`;
     root.classList.remove(...PERFORMANCE_TIER_CLASSES);
     root.classList.add(tierClass);
 
     function syncLowGraphicsClass() {
-        root.classList.toggle(LOW_GRAPHICS_CLASS, tier === 'low' || reducedMotionQuery.matches);
+        root.classList.toggle(LOW_GRAPHICS_CLASS, tier === 'low' || softwareGpu || reducedMotionQuery.matches);
     }
     function cleanup() {
         reducedMotionQuery.removeEventListener('change', syncLowGraphicsClass);
@@ -25,8 +30,13 @@ export function installPerformanceProfileRootClasses(root: HTMLElement, reducedM
 }
 
 export default defineNuxtPlugin(() => {
-    const tier = getPerformanceProfile().tier;
-    const cleanup = installPerformanceProfileRootClasses(document.documentElement, window.matchMedia(REDUCED_MOTION_QUERY), tier);
+    const profile = getPerformanceProfile();
+    const cleanup = installPerformanceProfileRootClasses(
+        document.documentElement,
+        window.matchMedia(REDUCED_MOTION_QUERY),
+        profile.tier,
+        profile.softwareGpu,
+    );
 
     if (import.meta.hot) {
         import.meta.hot.dispose(cleanup);

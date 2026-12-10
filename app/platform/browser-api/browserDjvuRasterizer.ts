@@ -8,9 +8,11 @@ import {getDjvuWorkerPageSizes} from '@app/platform/browser-api/browserDjvuSourc
 import {
     createDjvuImageData,
     encodeDjvuCanvas as canvasToImageBytes,
+    encodeDjvuCanvasBlob,
     putDjvuImageDataOnCanvas,
     releaseDjvuCanvas as releaseCanvas,
 } from '@app/platform/browser-api/browserDjvuCanvas';
+import {resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps} from '@app/utils/djvuPreviewResolution';
 
 export class DjvuCanceledError extends Error {
     constructor() {
@@ -159,36 +161,79 @@ export async function renderDjvuPage(
 }
 
 /**
- * Renders a page for display at `targetWidth`, never larger than the native
- * page, decoding directly at the target dimensions in DjVuLibre WASM.
+ * Renders a page for display at `targetWidth` (and optional `targetHeight`),
+ * never larger than the native page, decoding directly at the target dimensions
+ * in DjVuLibre WASM and releasing both the RGBA plane and 2D canvas before
+ * returning the encoded PNG blob so callers never overlap raw and encoded copies.
  */
-export async function renderDjvuPagePreviewPng(worker: IDjvuWorker, pageNumber: number, targetWidth: number, signal?: AbortSignal) {
+export async function renderDjvuPagePreviewBlob(
+    worker: IDjvuWorker,
+    pageNumber: number,
+    targetWidth: number,
+    signal?: AbortSignal,
+    targetHeight?: number,
+) {
     throwIfDjvuCanceled(signal);
     const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
     throwIfDjvuCanceled(signal);
     if (!pageSize) {
         throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
     }
-    const width = Math.max(1, Math.min(pageSize.width, Math.round(targetWidth)));
-    const height = Math.max(1, Math.round((width * pageSize.height) / Math.max(1, pageSize.width)));
+    const caps = resolveDjvuPreviewCaps();
+    const effective = resolveDjvuEffectivePreviewDimensions({
+        pageSize,
+        requestedWidthPx: targetWidth,
+        maxOutputPixels: caps.maxOutputPixels,
+        maxDimension: caps.maxDimension,
+    });
+    const width = effective.width;
+    const height =
+        targetHeight !== undefined && Number.isFinite(targetHeight) && targetHeight >= 1
+            ? Math.min(effective.height, Math.floor(targetHeight))
+            : effective.height;
     assertBrowserDjvuRasterDimensions(width, height, `DjVu page ${pageNumber} preview`);
-    const imageData = await decodeDjvuPageImageData(worker, pageNumber, signal, {
+    let imageData: ImageData | null = await decodeDjvuPageImageData(worker, pageNumber, signal, {
         width,
         height,
     });
-    assertBrowserDjvuRasterDimensions(imageData.width, imageData.height, `DjVu page ${pageNumber} preview`);
+    const decodedWidth = imageData.width;
+    const decodedHeight = imageData.height;
+    assertBrowserDjvuRasterDimensions(decodedWidth, decodedHeight, `DjVu page ${pageNumber} preview`);
     const canvas = putDjvuImageDataOnCanvas(imageData);
+    imageData = null;
     try {
-        const bytes = await canvasToImageBytes(canvas, 'image/png');
+        const blob = await encodeDjvuCanvasBlob(canvas, 'image/png');
         throwIfDjvuCanceled(signal);
         return {
-            bytes,
-            width: imageData.width,
-            height: imageData.height,
+            blob,
+            width: decodedWidth,
+            height: decodedHeight,
         };
     } finally {
         releaseCanvas(canvas);
     }
+}
+
+/**
+ * Renders a page for display at `targetWidth` (and optional `targetHeight`),
+ * never larger than the native page, decoding directly at the target dimensions
+ * in DjVuLibre WASM.
+ */
+export async function renderDjvuPagePreviewPng(
+    worker: IDjvuWorker,
+    pageNumber: number,
+    targetWidth: number,
+    signal?: AbortSignal,
+    targetHeight?: number,
+) {
+    const preview = await renderDjvuPagePreviewBlob(worker, pageNumber, targetWidth, signal, targetHeight);
+    const bytes = new Uint8Array(await preview.blob.arrayBuffer());
+    throwIfDjvuCanceled(signal);
+    return {
+        bytes,
+        width: preview.width,
+        height: preview.height,
+    };
 }
 
 /**

@@ -54,8 +54,12 @@ import {
 import {matchBrowserSearchPageWindow} from '@app/platform/browser-api/matchBrowserSearchPageWindow';
 import {createRequestId, parseRequestId, type IOcrWord, type TRequestId} from '@contracts/shared';
 import {createNativeDjvuTextSearchBridge} from '@app/platform/browser-api/createNativeDjvuTextSearchBridge';
-import {resolveDjvuPreviewResolutionPlan} from '@app/utils/djvuPreviewResolution';
-import {renderDjvuPagePreviewPng} from '@app/platform/browser-api/browserDjvuRasterizer';
+import {
+    resolveDjvuEffectivePreviewDimensions,
+    resolveDjvuPreviewCaps,
+    resolveDjvuPreviewResolutionPlan,
+} from '@app/utils/djvuPreviewResolution';
+import {renderDjvuPagePreviewBlob} from '@app/platform/browser-api/browserDjvuRasterizer';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {
     DESKTOP_DJVUJS_PREVIEW_MAX_PAGES,
@@ -145,6 +149,8 @@ function nativeDjvuCapabilityError(operation: string, message: string, cause?: u
 interface IDjvuRenderedPageObjectUrl {
     objectUrl: string;
     renderedPx: number;
+    renderedHeightPx?: number;
+    encodedBytes?: number;
 }
 
 interface IDjvuSourceReader {
@@ -806,11 +812,13 @@ export function resolveDjvuPreviewTargetWidth(
                   headroom: 1,
               }).targetPx
             : Math.max(1, Math.round(pageSize.width / Math.max(1, Math.trunc(options?.subsample ?? 1))));
-    const budgetWidth = Math.max(
-        1,
-        Math.floor(Math.sqrt((DJVU_PREVIEW_MAX_OUTPUT_PIXELS * pageSize.width) / Math.max(1, pageSize.height))),
-    );
-    return Math.min(requestedWidth, budgetWidth);
+    const caps = resolveDjvuPreviewCaps();
+    return resolveDjvuEffectivePreviewDimensions({
+        pageSize,
+        requestedWidthPx: requestedWidth,
+        maxOutputPixels: Math.min(DJVU_PREVIEW_MAX_OUTPUT_PIXELS, caps.maxOutputPixels),
+        maxDimension: caps.maxDimension,
+    }).width;
 }
 
 export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef, openOptions?: {signal?: AbortSignal}) {
@@ -904,6 +912,8 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                 return {
                     objectUrl: createPngObjectUrl(preview.bytes),
                     renderedPx: preview.width,
+                    renderedHeightPx: preview.height,
+                    encodedBytes: preview.bytes.byteLength,
                 };
             },
             revokeObjectURL: (url: string) => URL.revokeObjectURL(url),
@@ -1296,21 +1306,24 @@ export async function createDjvuPagePreviewSourceFromPath(djvuPath: TDocumentRef
                     runWithDesktopLease(requestController.signal, () =>
                         runWithActiveWorker(requestController.signal, (activeWorker) => {
                             throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
-                            return renderDjvuPagePreviewPng(
+                            return renderDjvuPagePreviewBlob(
                                 activeWorker,
                                 pageNumber,
                                 resolveDjvuPreviewTargetWidth(pageSize, options),
                                 requestController.signal,
+                                options?.targetHeightPx,
                             );
                         }),
                     ),
                 );
                 throwIfFallbackRenderCanceled(pageNumber, previewRequestId);
-                const objectUrl = createPngObjectUrl(preview.bytes);
+                const objectUrl = URL.createObjectURL(preview.blob);
                 registerFallbackWindowObjectUrl(objectUrl);
                 return {
                     objectUrl,
                     renderedPx: preview.width,
+                    renderedHeightPx: preview.height,
+                    encodedBytes: preview.blob.size,
                 };
             } finally {
                 options?.signal?.removeEventListener('abort', forwardAbort);

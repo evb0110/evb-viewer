@@ -455,11 +455,13 @@ describe('document page sources', () => {
             renderPageObjectUrl: vi.fn().mockResolvedValue({
                 objectUrl: 'blob:pressure-page',
                 renderedPx: 200,
+                renderedHeightPx: 300,
+                encodedBytes: 10_000,
             }),
             revokeObjectURL: vi.fn(),
             terminate: vi.fn(),
         } satisfies IPagePreviewSource;
-        const budget = createWorkspaceSurfaceBudgetController(400_000);
+        const budget = createWorkspaceSurfaceBudgetController(480_000);
         const source = await createDjvuPageSource(requireDocumentRef('/book.djvu'), previewSource, budget);
         const surface = await source.renderPage({
             pageNumber: 1,
@@ -475,6 +477,85 @@ describe('document page sources', () => {
         expect(onInvalidated).toHaveBeenCalledOnce();
         expect(previewSource.revokeObjectURL).toHaveBeenCalledWith('blob:pressure-page');
         source.dispose();
+    });
+
+    it('bounds overlapping visible DjVu replacement under budget pressure and falls back to a smaller grant on allocation failure', async () => {
+        const requestedWidths: number[] = [];
+        let callIndex = 0;
+        const previewSource = {
+            getPageSizes: vi.fn().mockResolvedValue([
+                {
+                    width: 2_000,
+                    height: 2_000,
+                    dpi: 300,
+                },
+            ]),
+            renderPageObjectUrl: vi.fn(async (_pageNumber: number, options?: {targetWidthPx?: number; targetHeightPx?: number}) => {
+                callIndex += 1;
+                const width = options?.targetWidthPx ?? 2_000;
+                const height = options?.targetHeightPx ?? width;
+                requestedWidths.push(width);
+                if (callIndex === 2) {
+                    throw new DOMException('PNG encoding failed', 'EncodingError');
+                }
+                return {
+                    objectUrl: `blob:page-w${width}-${callIndex}`,
+                    renderedPx: width,
+                    renderedHeightPx: height,
+                    encodedBytes: 12_345,
+                };
+            }),
+            revokeObjectURL: vi.fn(),
+            terminate: vi.fn(),
+        } satisfies IPagePreviewSource;
+
+        // Budget = 4,000,000 bytes (1,000,000 RGBA px).
+        const budget = createWorkspaceSurfaceBudgetController(4_000_000);
+        const source = await createDjvuPageSource(requireDocumentRef('/book.djvu'), previewSource, budget, {
+            previewCaps: {
+                maxOutputPixels: 1_000_000,
+                maxDimension: 1_000,
+            },
+        });
+
+        // Effective render width clamps consecutively higher zoom requests to the exact same 1,000 px ceiling.
+        expect(source.resolveEffectiveRenderWidthPx?.(1, 1_200)).toBe(1_000);
+        expect(source.resolveEffectiveRenderWidthPx?.(1, 2_000)).toBe(1_000);
+        expect(source.resolveEffectiveRenderWidthPx?.(1, 4_000)).toBe(1_000);
+
+        // First visible surface (500x500 = 1,000,000 bytes retained) stays live during replacement.
+        const firstLease = await source.renderPage({
+            pageNumber: 1,
+            widthPx: 500,
+            priority: 'visible',
+            signal: new AbortController().signal,
+        });
+        expect(firstLease.widthPx).toBe(500);
+        expect(firstLease.downgraded).toBeUndefined();
+        expect(budget.getSnapshot().reservedBytes).toBe(1_000_000 + 12_345);
+
+        // Replacement requests 1,000 px (4,000,000 bytes * 2 transient = 8,000,000 > available).
+        // Overlap budgeting first bounds the grant to fit available headroom,
+        // then EncodingError on attempt 1 falls back to a smaller bounded grant
+        // marked downgraded=true while keeping firstLease intact and revoking all blob URLs on release/dispose.
+        const replacementLease = await source.renderPage({
+            pageNumber: 1,
+            widthPx: 1_000,
+            priority: 'navigation',
+            signal: new AbortController().signal,
+        });
+        expect(requestedWidths).toHaveLength(3);
+        expect(requestedWidths[1]!).toBeLessThan(1_000);
+        expect(requestedWidths[2]!).toBeLessThan(requestedWidths[1]!);
+        expect(replacementLease.widthPx).toBe(requestedWidths[2]);
+        expect(replacementLease.downgraded).toBe(true);
+        expect(previewSource.revokeObjectURL).not.toHaveBeenCalled();
+
+        firstLease.release();
+        expect(previewSource.revokeObjectURL).toHaveBeenCalledWith(firstLease.surface);
+        source.dispose();
+        expect(previewSource.revokeObjectURL).toHaveBeenCalledWith(replacementLease.surface);
+        expect(budget.getSnapshot().reservedBytes).toBe(0);
     });
 
     it('atomically swaps a session source after a projection is ready', async () => {

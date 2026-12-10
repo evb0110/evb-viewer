@@ -123,6 +123,7 @@ export const djvuPagePreviewOptionsSchema = v.object(
         previewRequestId: v.optional(requestIdSchema('renderPagePreview.options.previewRequestId')),
         subsample: v.optional(v.pipe(v.number(error), v.integer(error), v.minValue(1, error))),
         targetWidthPx: v.optional(v.pipe(v.number(error), v.integer(error), v.minValue(1, error))),
+        targetHeightPx: v.optional(v.pipe(v.number(error), v.integer(error), v.minValue(1, error))),
     },
     error,
 );
