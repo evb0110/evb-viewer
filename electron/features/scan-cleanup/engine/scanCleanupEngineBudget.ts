@@ -1,6 +1,6 @@
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
 import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {resolveLiveMemoryReserveBytes, type IJobResourceVector} from '@electron/resources/jobBroker';
+import {resolveBatchLeaseCeiling, resolveLiveMemoryReserveBytes, type IJobResourceVector} from '@electron/resources/jobBroker';
 import {ScanCleanupEngineError} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 const MIB = 1024 * 1024;
@@ -330,7 +330,11 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
           );
     const wasmTotalBytes = wasmLanes * wasmPerLaneBytes;
     const combinedBytes = input.serializeStages ? Math.max(rasterProducerBytes, wasmTotalBytes) : rasterProducerBytes + wasmTotalBytes;
-    const maxBulkResidentBytes = Math.max(rasterSlotBytes, input.capacity.estimatedResidentBytes - rasterSlotBytes);
+    const batchCeiling = resolveBatchLeaseCeiling(input.capacity);
+    const maxBulkResidentBytes = Math.max(
+        rasterSlotBytes,
+        Math.min(batchCeiling.estimatedResidentBytes, input.capacity.estimatedResidentBytes - rasterSlotBytes),
+    );
     const staticBounded = Math.min(input.capacity.estimatedResidentBytes, Math.min(maxBulkResidentBytes, combinedBytes));
     if (
         input.liveMemoryHeadroomBytes !== undefined &&

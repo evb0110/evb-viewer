@@ -1558,6 +1558,16 @@ export class JobBroker {
         if (this.canEscapeAsLeaf(candidate.request, memoryInfo, pendingBytes)) {
             return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
         }
+        // When `waiting` cannot fit until a currently active multi-slot batch
+        // lease finishes, holding back a bounded single-job candidate does not
+        // help `waiting` run sooner. Protection resumes immediately once the
+        // blocking batch lease releases, so `waiting` cannot starve.
+        if (
+            this.fitsWithin(candidate.request.resources, MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES)
+            && this.isWaitingBlockedByActiveBatch(waiting.request)
+        ) {
+            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+        }
         const waitingDependsOnLiveHeadroom = memoryInfo !== null && waiting.request.resources.estimatedResidentBytes > 0;
         const waitingIdleLiveHeadroom = waitingDependsOnLiveHeadroom
             ? this.getIdleLiveMemoryHeadroomBytes(memoryInfo)
@@ -1611,6 +1621,62 @@ export class JobBroker {
             }
         }
         return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+    }
+
+    private isMultiSlotBatchLease(lease: Pick<IJobBrokerRequest, 'resources'>) {
+        return (
+            !this.isParkedMemoryLease(lease.resources)
+            && !this.fitsWithin(lease.resources, MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES)
+        );
+    }
+
+    private isWaitingBlockedByActiveBatch(waiting: IJobBrokerRequest) {
+        let hasBatchLease = false;
+        let batchTotal: IJobResourceVector = {...ZERO_RESOURCES};
+        let batchBulk: IJobResourceVector = {...ZERO_RESOURCES};
+        for (const active of this.active.values()) {
+            if (!this.isMultiSlotBatchLease(active)) {
+                continue;
+            }
+            hasBatchLease = true;
+            batchTotal = addResources(batchTotal, active.resources);
+            if (active.admissionClass !== 'interactive') {
+                batchBulk = addResources(batchBulk, active.resources);
+            } else if (this.isHeavyInteractiveRequest(active)) {
+                batchBulk = addResources(batchBulk, {
+                    cpuTokens: 0,
+                    estimatedResidentBytes: active.resources.estimatedResidentBytes,
+                    nativeProcesses: 0,
+                    ioWeight: active.resources.ioWeight,
+                });
+            }
+        }
+        if (!hasBatchLease) {
+            return false;
+        }
+        const totalLimit = addResources(this.capacity, this.interactiveReserve);
+        if (!this.fitsWithin(addResources(batchTotal, waiting.resources), totalLimit)) {
+            return true;
+        }
+        if (
+            this.usesBulkMemoryAndIoBudget(waiting)
+            && (
+                batchBulk.estimatedResidentBytes + waiting.resources.estimatedResidentBytes > this.capacity.estimatedResidentBytes
+                || batchBulk.ioWeight + waiting.resources.ioWeight > this.capacity.ioWeight
+            )
+        ) {
+            return true;
+        }
+        if (
+            waiting.admissionClass !== 'interactive'
+            && (
+                batchBulk.cpuTokens + waiting.resources.cpuTokens > this.capacity.cpuTokens
+                || batchBulk.nativeProcesses + waiting.resources.nativeProcesses > this.capacity.nativeProcesses
+            )
+        ) {
+            return true;
+        }
+        return false;
     }
 
     private fitsNonMemoryStatic(request: IJobBrokerRequest) {
@@ -1880,11 +1946,34 @@ export function resolveMainJobBrokerCapacity(
         // capacity.
         nativeProcesses: tierNativeProcesses,
         // A weight of four is used by supported bulk save and combine jobs.
-        // Each native command weighs one, so I/O admits at least as many
-        // processes as the process budget does.
+        // Medium and high tiers keep a floor of five so a long-lived batch
+        // lease holding one I/O unit still leaves full weight-4 single-job
+        // headroom for saves, opens, crops, and raster-host jobs (OCR/print).
         ioWeight: profile.tier === 'low'
             ? MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight
-            : Math.max(MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight, tierNativeProcesses),
+            : Math.max(MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight + 1, tierNativeProcesses),
+    };
+}
+
+/**
+ * Upper bound on resources a long-lived batch lease may hold so at least one
+ * maximum single job (`MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES`) can still be
+ * admitted concurrently without waiting for the batch to finish.
+ */
+export function resolveBatchLeaseCeiling(
+    capacity: Readonly<IJobResourceVector>,
+): IJobResourceVector {
+    return {
+        cpuTokens: Math.max(1, Math.floor(capacity.cpuTokens) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.cpuTokens),
+        estimatedResidentBytes: Math.max(
+            0,
+            Math.floor(capacity.estimatedResidentBytes) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.estimatedResidentBytes,
+        ),
+        nativeProcesses: Math.max(
+            1,
+            Math.floor(capacity.nativeProcesses) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.nativeProcesses,
+        ),
+        ioWeight: Math.max(1, Math.floor(capacity.ioWeight) - MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.ioWeight),
     };
 }
 

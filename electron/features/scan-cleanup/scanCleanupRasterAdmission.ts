@@ -1,14 +1,13 @@
 import type {IScanCleanupOptions, TScanCleanupOutputModeSetting} from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
-import {mainJobBroker, type IJobResourceVector} from '@electron/resources/jobBroker';
+import {mainJobBroker, resolveBatchLeaseCeiling, type IJobResourceVector} from '@electron/resources/jobBroker';
 import {
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
     resolveScanCleanupMatchedCanvasMaxPixels,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {partitionScanCleanupCpuBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 
-const SCAN_CLEANUP_RASTER_BROKER_PROCESS_RESERVE = 1;
 const SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL = 4;
 const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * 1024 * 1024;
 
@@ -81,16 +80,17 @@ export function resolveScanCleanupRasterAdmissionPolicy(
     const capacityRasterMaxPixels = Math.floor(capacity.estimatedResidentBytes / SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL);
     const rasterMaxPixels = Math.max(1, Math.min(configuredRasterMaxPixels, capacityRasterMaxPixels));
     const rasterSlotResidentBytes = resolveScanCleanupRasterSlotResidentBytes(options, rasterMaxPixels);
-    const brokerCpuBudget = Math.max(1, Math.floor(capacity.cpuTokens) - SCAN_CLEANUP_RASTER_BROKER_PROCESS_RESERVE);
+    const batchCeiling = resolveBatchLeaseCeiling(capacity);
+    const brokerCpuBudget = batchCeiling.cpuTokens;
     const hostCpuLimit =
         logicalCpus !== undefined && Number.isFinite(logicalCpus) && logicalCpus > 0
             ? Math.max(1, Math.floor(logicalCpus) - 1)
             : brokerCpuBudget;
     const cpuBudget = Math.max(1, Math.min(brokerCpuBudget, hostCpuLimit));
-    const brokerProcessBudget = Math.max(1, Math.floor(capacity.nativeProcesses) - SCAN_CLEANUP_RASTER_BROKER_PROCESS_RESERVE);
+    const brokerProcessBudget = batchCeiling.nativeProcesses;
     const brokerResidentBytesBudget = Math.max(rasterSlotResidentBytes, capacity.estimatedResidentBytes - rasterSlotResidentBytes);
     const memoryProducerCap = Math.max(1, Math.floor(brokerResidentBytesBudget / rasterSlotResidentBytes));
-    const ioWeight = Math.max(1, Math.min(4, Math.floor(capacity.ioWeight) - SCAN_CLEANUP_RASTER_BROKER_PROCESS_RESERVE));
+    const ioWeight = Math.min(4, batchCeiling.ioWeight);
     const serializeStages = cpuBudget <= 1 || brokerProcessBudget <= 1;
     if (serializeStages) {
         return {
