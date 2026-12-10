@@ -1,7 +1,7 @@
 import {BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan} from '@contracts/browserOcrEngine';
 import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
 import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import type {IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
@@ -11,7 +11,10 @@ import {
     findBridgedColumnGutter,
     offsetHocrPages,
     replaceBridgedGutterLines,
+    sampleLayoutRoleScores,
 } from '@ocr-core/applyPageLayout';
+import {decodeOcrLayoutRoleGrid} from '@contracts/ocrPageLayout';
+import {applyTableGridsToStructuredLayer, type ITableRegionAssignment} from '@ocr-core/applyTableGrid';
 import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
 import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
 import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
@@ -76,6 +79,14 @@ export interface IRecognizeOcrPagesInput<TImage> {
     releaseRaster?: (pageNumber: number, raster: IOcrPageRaster<TImage>) => unknown;
     /** Optional Option B semantic layout analysis (`PageLayoutNet`) on the page raster. */
     analyzeLayout?: (pageNumber: number, raster: IOcrPageRaster<TImage>, signal: AbortSignal) => Promise<IOcrPageLayoutAnalysis | null>;
+    /** Optional `TableGridNet` structure analysis on detected table regions. */
+    analyzeTableGrid?: (
+        pageNumber: number,
+        raster: IOcrPageRaster<TImage>,
+        tableBbox: readonly [number, number, number, number],
+        words: readonly IOcrTableWordBox[],
+        signal: AbortSignal,
+    ) => Promise<IOcrTableGridAnalysis | null>;
     /** Optional raster cropper for selective re-OCR when full-page `PSM 3` bridges a confident column gutter. */
     cropRaster?: (
         pageNumber: number,
@@ -607,7 +618,88 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 edits = filtered.edits;
             }
             const baseLayer = buildOcrPageLayer(pages, raster, edits, request.paintedTextBoxes);
-            const layer = layoutAnalysis !== null ? applyPageLayoutToStructuredLayer(baseLayer, layoutAnalysis) : baseLayer;
+            let layer = layoutAnalysis !== null ? applyPageLayoutToStructuredLayer(baseLayer, layoutAnalysis) : baseLayer;
+            if (layoutAnalysis !== null && layoutAnalysis.tableBoxes.length > 0 && input.analyzeTableGrid !== undefined) {
+                const roleGrid = decodeOcrLayoutRoleGrid(layoutAnalysis);
+                const candidateTables = layoutAnalysis.tableBoxes
+                    .filter((box) => {
+                        if (box.confidence < 0.55) {
+                            return false;
+                        }
+                        if (roleGrid !== null) {
+                            const scores = sampleLayoutRoleScores(
+                                roleGrid,
+                                layoutAnalysis.gridWidth,
+                                layoutAnalysis.gridHeight,
+                                [box.bbox[0], box.bbox[1], box.bbox[2], box.bbox[3]],
+                                1,
+                                1,
+                            );
+                            // Require table signal to clearly dominate body prose; avoids turning
+                            // two-column prose pages into multi-row grid tables.
+                            if (scores.table < 0.5 || scores.table < scores.body * 1.15) {
+                                return false;
+                            }
+                            const hasSpanningBodyGutter = layoutAnalysis.columnGutters.some(
+                                (gutter) =>
+                                    gutter.confidence >= 0.55 &&
+                                    gutter.x > box.bbox[0] + 0.15 * (box.bbox[2] - box.bbox[0]) &&
+                                    gutter.x < box.bbox[2] - 0.15 * (box.bbox[2] - box.bbox[0]) &&
+                                    Math.min(gutter.yBottom, box.bbox[3]) - Math.max(gutter.yTop, box.bbox[1]) >=
+                                        0.6 * (box.bbox[3] - box.bbox[1]),
+                            );
+                            if (hasSpanningBodyGutter && scores.body >= 0.4 && scores.table < 0.8) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    })
+                    .slice(0, 8);
+                const assignments: ITableRegionAssignment[] = [];
+                const rw = Math.max(1, layer.rasterWidthPx);
+                const rh = Math.max(1, layer.rasterHeightPx);
+                const allLayerWords = ocrPageLayerWords(layer);
+                for (let tableIdx = 0; tableIdx < candidateTables.length; tableIdx += 1) {
+                    const tableBox = candidateTables[tableIdx]!;
+                    const [nx1, ny1, nx2, ny2] = tableBox.bbox;
+                    const tx1 = nx1 * rw;
+                    const ty1 = ny1 * rh;
+                    const tw = Math.max(1, (nx2 - nx1) * rw);
+                    const th = Math.max(1, (ny2 - ny1) * rh);
+                    const tableWords: IOcrTableWordBox[] = [];
+                    for (const word of allLayerWords) {
+                        const [wx1, wy1, wx2, wy2] = word.bbox;
+                        const wArea = Math.max(0, wx2 - wx1) * Math.max(0, wy2 - wy1);
+                        const iw = Math.min(wx2, nx2 * rw) - Math.max(wx1, tx1);
+                        const ih = Math.min(wy2, ny2 * rh) - Math.max(wy1, ty1);
+                        if (wArea > 0 && iw > 0 && ih > 0 && (iw * ih) / wArea >= 0.5) {
+                            const rx1 = Math.max(0, Math.min(1, (wx1 - tx1) / tw));
+                            const ry1 = Math.max(0, Math.min(1, (wy1 - ty1) / th));
+                            const rx2 = Math.max(0, Math.min(1, (wx2 - tx1) / tw));
+                            const ry2 = Math.max(0, Math.min(1, (wy2 - ty1) / th));
+                            if (rx1 < rx2 && ry1 < ry2) {
+                                tableWords.push({bbox: [rx1, ry1, rx2, ry2]});
+                            }
+                        }
+                    }
+                    if (tableWords.length < 2) {
+                        continue;
+                    }
+                    try {
+                        throwIfAborted(laneSignal);
+                        const grid = await input.analyzeTableGrid(pageNumber, raster, tableBox.bbox, tableWords, laneSignal);
+                        if (grid !== null) {
+                            assignments.push({tableId: tableIdx + 1, tableBbox: tableBox.bbox, grid});
+                        }
+                    } catch (error) {
+                        rethrowIfJobFatal(error);
+                        throwIfAborted(laneSignal);
+                    }
+                }
+                if (assignments.length > 0) {
+                    layer = applyTableGridsToStructuredLayer(layer, assignments);
+                }
+            }
             encodeOcrStructuredPageLayer(layer);
             return {pageNumber, layer, diagnostics: pageDiagnostics};
         } catch (error) {

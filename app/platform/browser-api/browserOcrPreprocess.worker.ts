@@ -3,14 +3,20 @@
 import {
     parseBrowserOcrEngineRequest,
     type IBrowserOcrAnalyzeLayoutResult,
+    type IBrowserOcrAnalyzeTableGridResult,
     type IBrowserOcrPreprocessResult,
     type TBrowserOcrAnalyzeLayoutRequest,
+    type TBrowserOcrAnalyzeTableGridRequest,
     type TBrowserOcrPreprocessRequest,
 } from '@contracts/browserOcrEngine';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import type {IScanCleanupWasmPlane} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {analyzeBrowserOcrPageLayout, preprocessBrowserOcrPage} from '@app/platform/browser-api/browserScanCleanupWasm';
+import {
+    analyzeBrowserOcrPageLayout,
+    analyzeBrowserOcrTableGrid,
+    preprocessBrowserOcrPage,
+} from '@app/platform/browser-api/browserScanCleanupWasm';
 import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
@@ -25,7 +31,8 @@ class ThreadedEngineUnavailable extends Error {
         cause: Error,
         public readonly payload:
             | (TBrowserOcrPreprocessRequest['payload'] & {image: Uint8Array})
-            | (TBrowserOcrAnalyzeLayoutRequest['payload'] & {image: Uint8Array}),
+            | (TBrowserOcrAnalyzeLayoutRequest['payload'] & {image: Uint8Array})
+            | (TBrowserOcrAnalyzeTableGridRequest['payload'] & {image: Uint8Array}),
     ) {
         super(cause.message, {cause});
     }
@@ -113,12 +120,31 @@ async function analyzeLayout(payload: TBrowserOcrAnalyzeLayoutRequest['payload']
     };
 }
 
+async function analyzeTableGrid(payload: TBrowserOcrAnalyzeTableGridRequest['payload']): Promise<IBrowserOcrAnalyzeTableGridResult> {
+    const raster = readRaster(payload.image);
+    let outcome: Awaited<ReturnType<typeof analyzeBrowserOcrTableGrid>>;
+    try {
+        outcome = await analyzeBrowserOcrTableGrid(raster, payload.tableBbox, payload.words, payload.sourcePageIndex);
+    } catch (error) {
+        if (error instanceof NativeWasmThreadStartError) {
+            throw new ThreadedEngineUnavailable(error, {
+                ...payload,
+                image: raster,
+            });
+        }
+        throw error;
+    }
+    return {
+        grid: outcome.status === 'succeeded' ? outcome.result : null,
+    };
+}
+
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
     const request = parseBrowserOcrEngineRequest(event.data);
-    if (request === null || (request.type !== 'preprocess' && request.type !== 'analyze-layout')) {
+    if (request === null || (request.type !== 'preprocess' && request.type !== 'analyze-layout' && request.type !== 'analyze-table-grid')) {
         const id = getBrowserPageOpsWorkerRequestId(event.data);
         if (id !== null) {
             self.postMessage({
@@ -132,6 +158,16 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     try {
         if (request.type === 'analyze-layout') {
             const data = await analyzeLayout(request.payload);
+            self.postMessage({
+                id: request.id,
+                ok: true,
+                type: request.type,
+                data,
+            });
+            return;
+        }
+        if (request.type === 'analyze-table-grid') {
+            const data = await analyzeTableGrid(request.payload);
             self.postMessage({
                 id: request.id,
                 ok: true,

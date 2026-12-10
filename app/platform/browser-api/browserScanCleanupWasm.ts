@@ -7,12 +7,13 @@ import {
     SCAN_CLEANUP_ENGINE_MAXIMUM_MEMORY_PAGES,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import type {IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
 import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
 import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
 import {
     decodeScanCleanupWasmAnalyzeOcrLayoutResult,
     decodeScanCleanupWasmAnalyzeResult,
+    decodeScanCleanupWasmAnalyzeTableGridResult,
     decodeScanCleanupWasmPlanAnalysisResult,
     decodeScanCleanupWasmReduceInkPriorResult,
     decodeScanCleanupWasmRenderPageResult,
@@ -21,6 +22,7 @@ import {
     decodeScanCleanupWasmSubPageStage,
     encodeScanCleanupWasmAnalyzeOcrLayoutRequest,
     encodeScanCleanupWasmAnalyzeRequest,
+    encodeScanCleanupWasmAnalyzeTableGridRequest,
     encodeScanCleanupWasmPlanAnalysisRequest,
     encodeScanCleanupWasmReduceInkPriorRequest,
     encodeScanCleanupWasmRenderPageRequest,
@@ -242,6 +244,22 @@ export function analyzeBrowserOcrPageLayout(input: TScanCleanupEncodedRaster, so
         undefined,
         observeIdentity,
     ) satisfies Promise<TBrowserScanCleanupOutcome<IOcrPageLayoutAnalysis>>;
+}
+
+/** Runs `TableGridNet` split-and-merge analysis on one table region of an OCR page raster (engine op 7). */
+export function analyzeBrowserOcrTableGrid(
+    input: TScanCleanupEncodedRaster,
+    tableBbox: readonly [number, number, number, number],
+    words: readonly IOcrTableWordBox[] = [],
+    sourcePageIndex = 0,
+    observeIdentity?: TObserveWasmIdentity,
+) {
+    return run(
+        () => encodeScanCleanupWasmAnalyzeTableGridRequest({input, tableBbox, words, sourcePageIndex}),
+        decodeScanCleanupWasmAnalyzeTableGridResult,
+        undefined,
+        observeIdentity,
+    ) satisfies Promise<TBrowserScanCleanupOutcome<IOcrTableGridAnalysis>>;
 }
 
 export interface IBrowserOcrScanCleanupResult extends IOcrScanCleanupGeometry {

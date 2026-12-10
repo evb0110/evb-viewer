@@ -12,6 +12,7 @@ import {
     SCAN_CLEANUP_WASM_MAX_REQUEST_JSON_BYTES,
     SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
     SCAN_CLEANUP_WASM_OP_ANALYZE_PAGE,
+    SCAN_CLEANUP_WASM_OP_ANALYZE_TABLE_GRID,
     SCAN_CLEANUP_WASM_OP_PLAN_ANALYSIS,
     SCAN_CLEANUP_WASM_OP_REDUCE_INK_PRIOR,
     SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
@@ -56,7 +57,13 @@ import {
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import {NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {decodeOcrPageLayoutAnalysis, type IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import {
+    decodeOcrPageLayoutAnalysis,
+    decodeOcrTableGridAnalysis,
+    type IOcrPageLayoutAnalysis,
+    type IOcrTableGridAnalysis,
+    type IOcrTableWordBox,
+} from '@contracts/ocrPageLayout';
 import type {
     AnalysisJob,
     DetailRenderGeometry,
@@ -254,6 +261,14 @@ export interface IScanCleanupWasmAnalyzeOcrLayoutRequest {
     sourcePageIndex?: number;
 }
 
+/** Requests `TableGridNet` split-and-merge analysis on one normalized table region (engine op 7). */
+export interface IScanCleanupWasmAnalyzeTableGridRequest {
+    input: TScanCleanupEncodedRaster;
+    tableBbox: readonly [number, number, number, number];
+    words?: readonly IOcrTableWordBox[];
+    sourcePageIndex?: number;
+}
+
 /** Result-frame plane codes, shared with the Desktop engine call core. */
 export const SCAN_CLEANUP_WASM_PLANE_ROLES: ReadonlyMap<number, TScanCleanupWasmPlaneRole> = new Map([
     [SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE, 'composite'],
@@ -431,6 +446,19 @@ export function encodeScanCleanupWasmAnalyzeOcrLayoutRequest(request: IScanClean
         SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
         SCAN_CLEANUP_WASM_PLANES_RAW,
         request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
+        [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
+    );
+}
+
+export function encodeScanCleanupWasmAnalyzeTableGridRequest(request: IScanCleanupWasmAnalyzeTableGridRequest) {
+    return encodeFrame(
+        SCAN_CLEANUP_WASM_OP_ANALYZE_TABLE_GRID,
+        SCAN_CLEANUP_WASM_PLANES_RAW,
+        {
+            ...(request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex}),
+            tableBbox: request.tableBbox,
+            ...(request.words === undefined ? {} : {words: request.words}),
+        },
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
 }
@@ -655,6 +683,18 @@ export function decodeScanCleanupWasmAnalyzeOcrLayoutResult(output: Uint8Array):
     const decoded = decodeOcrPageLayoutAnalysis(detailsJson);
     if (decoded === null) {
         throw new InvalidScanCleanupWasmResultError('invalid OCR layout analysis JSON');
+    }
+    return decoded;
+}
+
+export function decodeScanCleanupWasmAnalyzeTableGridResult(output: Uint8Array): IOcrTableGridAnalysis {
+    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    if (pageMetadataJson !== '' || outputs.length !== 0) {
+        throw new InvalidScanCleanupWasmResultError('a table grid analysis carries no page or outputs');
+    }
+    const decoded = decodeOcrTableGridAnalysis(detailsJson);
+    if (decoded === null) {
+        throw new InvalidScanCleanupWasmResultError('invalid table grid analysis JSON');
     }
     return decoded;
 }

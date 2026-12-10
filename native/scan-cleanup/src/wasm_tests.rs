@@ -1018,6 +1018,7 @@ fn generated() -> String {
         ("OP_SAMPLE_INK", OP_SAMPLE_INK as usize),
         ("OP_REDUCE_INK_PRIOR", OP_REDUCE_INK_PRIOR as usize),
         ("OP_ANALYZE_OCR_LAYOUT", OP_ANALYZE_OCR_LAYOUT as usize),
+        ("OP_ANALYZE_TABLE_GRID", OP_ANALYZE_TABLE_GRID as usize),
         ("PLANES_RAW", PLANES_RAW as usize),
         ("PLANES_ENCODED", PLANES_ENCODED as usize),
         ("ATTACHMENT_INPUT", ATTACHMENT_INPUT as usize),
@@ -1755,6 +1756,53 @@ fn analyze_ocr_layout_accepts_png_ppm_and_pgm_rasters() {
             OP_ANALYZE_OCR_LAYOUT,
             PLANES_ENCODED,
             &serde_json::json!({}),
+            &[(ATTACHMENT_INPUT, &pgm)],
+        ))
+        .code,
+        NativeErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn analyze_table_grid_crops_zero_copy_and_decodes_spanned_cells() {
+    let w = 400usize;
+    let h = 400usize;
+    let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+    for y in 0..h {
+        for x in 0..w {
+            let on_h = [100, 200, 300]
+                .iter()
+                .any(|&ry| y.abs_diff(ry) <= 1 && (20..=380).contains(&x));
+            let on_v = [133, 266]
+                .iter()
+                .any(|&cx| x.abs_diff(cx) <= 1 && (100..=380).contains(&y));
+            pgm.push(if on_h || on_v { 20 } else { 242 });
+        }
+    }
+    let result = run(&frame(
+        OP_ANALYZE_TABLE_GRID,
+        PLANES_RAW,
+        &serde_json::json!({
+            "sourcePageIndex": 0,
+            "tableBbox": [0.0, 0.0, 1.0, 1.0],
+            "words": [{"bbox": [0.1, 0.05, 0.6, 0.18]}],
+        }),
+        &[(ATTACHMENT_INPUT, &pgm)],
+    ));
+    assert!(result.page.is_empty());
+    assert!(result.outputs.is_empty());
+    let parsed: evb_ml::table_grid::TableGridAnalysis =
+        serde_json::from_slice(&result.details).unwrap();
+    assert!(parsed.rows >= 3);
+    assert!(parsed.cols >= 2);
+    assert!(parsed.cells.iter().any(|c| c.row == 0 && c.col_span >= 2));
+
+    // Reject invalid tableBbox.
+    assert_eq!(
+        error_of(&frame(
+            OP_ANALYZE_TABLE_GRID,
+            PLANES_RAW,
+            &serde_json::json!({"tableBbox": [0.8, 0.2, 0.3, 0.9]}),
             &[(ATTACHMENT_INPUT, &pgm)],
         ))
         .code,

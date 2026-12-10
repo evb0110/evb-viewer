@@ -1,6 +1,12 @@
 import {open, readFile, rm, stat, writeFile} from 'fs/promises';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {decodeOcrPageLayoutAnalysis, type IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
+import {
+    decodeOcrPageLayoutAnalysis,
+    decodeOcrTableGridAnalysis,
+    type IOcrPageLayoutAnalysis,
+    type IOcrTableGridAnalysis,
+    type IOcrTableWordBox,
+} from '@contracts/ocrPageLayout';
 import {cropPnmBytes} from '@ocr-core/ppmRaster';
 import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
 import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
@@ -573,6 +579,80 @@ export async function tryAnalyzeOcrPageLayout(
             throw error;
         }
         log('debug', 'OCR layout analysis unavailable; continuing with default Tesseract layout', {
+            pageNumber,
+            error: getErrorMessage(error),
+        });
+        return null;
+    }
+}
+
+/**
+ * Runs `TableGridNet` split-and-merge structure analysis on a detected table
+ * region inside a file-backed OCR page raster (engine op 7). Degrades cleanly to
+ * `null` on non-fatal errors so OCR/DOCX falls back to plain lines.
+ */
+export async function tryAnalyzeOcrTableGrid(
+    inputPath: string,
+    pageNumber: number,
+    tableBbox: readonly [number, number, number, number],
+    words: readonly IOcrTableWordBox[],
+    log: TWorkerLog,
+    signal: AbortSignal,
+    brokerOwnerId = 'ocr:table-grid',
+): Promise<IOcrTableGridAnalysis | null> {
+    const identity = await getScanCleanupEngineIdentity();
+    if (identity === null) {
+        return null;
+    }
+    const request: IScanCleanupEngineRequest = {
+        operation: 'analyze-table-grid',
+        planesMode: 'raw',
+        requestJson: JSON.stringify({
+            sourcePageIndex: Math.max(0, pageNumber - 1),
+            tableBbox,
+            words,
+        }),
+        attachments: [{role: 'input', path: inputPath}],
+    };
+    try {
+        const result = await mainJobBroker.run(
+            {
+                ownerId: brokerOwnerId,
+                kind: 'ocr-preprocess',
+                priority: 'user',
+                resources: resolveOcrPreprocessResources({
+                    pixelCount: 0,
+                    mode: 'polarity-only',
+                    cleanupThreads: 1,
+                    capacity: mainJobBroker.getSnapshot().capacity,
+                }),
+                signal,
+            },
+            async (brokerRun) => {
+                try {
+                    return await runScanCleanupEngineCall(request, {
+                        brokerRun,
+                        cpuTokens: 1,
+                        exclusivePage: false,
+                        signal,
+                        timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
+                    });
+                } finally {
+                    await releaseScanCleanupEngineLeaseWorkers(brokerRun);
+                }
+            },
+        );
+        return decodeOcrTableGridAnalysis(result.detailsJson);
+    } catch (error) {
+        if (
+            signal.aborted ||
+            isAbortError(error) ||
+            isWasmIntegrityError(error) ||
+            getUnprovenNativeTerminationDetail(error) !== undefined
+        ) {
+            throw error;
+        }
+        log('debug', 'OCR table grid analysis unavailable; keeping plain table lines', {
             pageNumber,
             error: getErrorMessage(error),
         });
