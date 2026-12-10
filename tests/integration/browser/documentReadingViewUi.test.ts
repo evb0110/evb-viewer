@@ -425,7 +425,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         await settleActiveOpen(page);
 
         const dispatchPinch = async (steps: Array<{span: number; cx: number; cy: number}>) => {
-            await page.evaluate((pinchSteps) => {
+            await page.evaluate(async (pinchSteps) => {
                 const viewport = document.querySelector<HTMLElement>(
                     '.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]',
                 );
@@ -437,6 +437,10 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                     viewport.querySelector<HTMLElement>('.page_container[data-page="1"]') ??
                     viewport.querySelector<HTMLElement>('.page_container') ??
                     viewport;
+                const nextFrame = () =>
+                    new Promise<void>((resolve) => {
+                        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                    });
                 const makeTouches = (step: {span: number; cx: number; cy: number}) => {
                     const x = rect.left + step.cx;
                     const y = rect.top + step.cy;
@@ -467,6 +471,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                             changedTouches: moveTouches,
                         }),
                     );
+                    await nextFrame();
                 }
                 target.dispatchEvent(
                     new TouchEvent('touchend', {
@@ -477,8 +482,8 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                         changedTouches: makeTouches(pinchSteps.at(-1)!),
                     }),
                 );
+                await nextFrame();
             }, steps);
-            await page.waitForTimeout(250);
         };
 
         const measureGeometry = async () =>
@@ -521,13 +526,19 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
             {span: 140, cx: 130, cy: 260},
             {span: 160, cx: 120, cy: 260},
         ]);
-        const fitMeasure = await measureGeometry();
-        expect(fitMeasure.scrollWidth).toBeGreaterThan(fitMeasure.clientWidth);
-        expect(fitMeasure.overflowX).toBe('hidden');
-        expect(fitMeasure.pages[1]).toBeDefined();
-        expect(fitMeasure.pages[2]).toBeDefined();
-        expect(Math.abs(fitMeasure.pages[1]!.centerX - fitMeasure.clientWidth / 2)).toBeLessThanOrEqual(2);
-        expect(Math.abs(fitMeasure.pages[2]!.centerX - fitMeasure.clientWidth / 2)).toBeLessThanOrEqual(2);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.scrollWidth > m.clientWidth &&
+                    m.overflowX === 'hidden' &&
+                    m.pages[1] !== undefined &&
+                    m.pages[2] !== undefined &&
+                    Math.abs(m.pages[1].centerX - m.clientWidth / 2) <= 2 &&
+                    Math.abs(m.pages[2].centerX - m.clientWidth / 2) <= 2
+                );
+            })
+            .toBe(true);
 
         // 2) Pinch further so page 2 overflows 360px while page 1 remains narrower and off-screen page 5 is much wider.
         await dispatchPinch([
@@ -535,14 +546,18 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
             {span: 135, cx: 120, cy: 280},
             {span: 165, cx: 80, cy: 280},
         ]);
-        const overflowMeasure = await measureGeometry();
-        expect(overflowMeasure.pages[1]).toBeDefined();
-        expect(overflowMeasure.pages[2]).toBeDefined();
-        // Page 1 and page 2 must share the exact same horizontal centerline.
-        expect(Math.abs(overflowMeasure.pages[1]!.centerX - overflowMeasure.pages[2]!.centerX)).toBeLessThanOrEqual(2);
-        // Page 2 must never be scrolled off into empty track void from off-screen page 5.
-        expect(overflowMeasure.pages[2]!.left).toBeLessThanOrEqual(22);
-        expect(overflowMeasure.pages[2]!.right).toBeGreaterThanOrEqual(overflowMeasure.clientWidth - 22);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.pages[1] !== undefined &&
+                    m.pages[2] !== undefined &&
+                    Math.abs(m.pages[1].centerX - m.pages[2].centerX) <= 2 &&
+                    m.pages[2].left <= 22 &&
+                    m.pages[2].right >= m.clientWidth - 22
+                );
+            })
+            .toBe(true);
 
         // 3) Scroll to pages 4 & 5 (narrow page 4 directly above wide page 5), zoom out to fit, then pinch in and out.
         await page.evaluate(() => {
@@ -554,7 +569,12 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                 viewport.scrollTop = Math.max(0, page5.offsetTop - 220);
             }
         });
-        await page.waitForTimeout(250);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return m.pages[4] !== undefined && m.pages[5] !== undefined;
+            })
+            .toBe(true);
         // Pinch out back to minimum (25% / fit-width).
         await dispatchPinch([
             {span: 240, cx: 180, cy: 300},
@@ -567,21 +587,29 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
             {span: 115, cx: 180, cy: 300},
             {span: 145, cx: 180, cy: 300},
         ]);
-        const pairZoomIn = await measureGeometry();
-        expect(pairZoomIn.pages[4]).toBeDefined();
-        expect(pairZoomIn.pages[5]).toBeDefined();
-        expect(pairZoomIn.pages[5]!.width).toBeGreaterThan(pairZoomIn.clientWidth);
-        expect(Math.abs(pairZoomIn.pages[4]!.centerX - pairZoomIn.pages[5]!.centerX)).toBeLessThanOrEqual(2);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return (
+                    m.pages[4] !== undefined &&
+                    m.pages[5] !== undefined &&
+                    m.pages[5].width > m.clientWidth &&
+                    Math.abs(m.pages[4].centerX - m.pages[5].centerX) <= 2
+                );
+            })
+            .toBe(true);
 
         // Pinch partway back out and verify page 4 stays centered above page 5 (never stuck on the left edge).
         await dispatchPinch([
             {span: 160, cx: 180, cy: 300},
             {span: 120, cx: 180, cy: 300},
         ]);
-        const pairZoomOut = await measureGeometry();
-        expect(pairZoomOut.pages[4]).toBeDefined();
-        expect(pairZoomOut.pages[5]).toBeDefined();
-        expect(Math.abs(pairZoomOut.pages[4]!.centerX - pairZoomOut.pages[5]!.centerX)).toBeLessThanOrEqual(2);
+        await expect
+            .poll(async () => {
+                const m = await measureGeometry();
+                return m.pages[4] !== undefined && m.pages[5] !== undefined && Math.abs(m.pages[4].centerX - m.pages[5].centerX) <= 2;
+            })
+            .toBe(true);
         expect(problems).toEqual([]);
     } finally {
         await context.close();

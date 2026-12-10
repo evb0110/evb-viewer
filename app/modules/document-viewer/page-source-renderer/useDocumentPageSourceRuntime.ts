@@ -964,6 +964,12 @@ export const useDocumentPageSourceRuntime = (options: {
         },
     );
     function handleWheel(interaction: IDocumentWheelInteraction) {
+        if (interaction.intent === 'zoom' && interaction.panBy && viewerContainer.value) {
+            viewportScrollTop.value = physicalScroll.origin.value + viewerContainer.value.scrollTop;
+            layoutLifecycle.commitReadingPoint();
+            syncCurrentPageFromViewport();
+            scheduleRender.schedule();
+        }
         if (handleWheelZoom(interaction) || interaction.intent === 'platform-scroll') {
             return;
         }

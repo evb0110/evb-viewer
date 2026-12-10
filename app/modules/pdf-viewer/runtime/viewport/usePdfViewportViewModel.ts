@@ -4,7 +4,13 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {onScopeDispose, type ComputedRef, type Ref} from 'vue';
 import {useResizeObserver} from '@vueuse/core';
-import {getLayoutContentWidth, getPageRowBoundsForViewMode, type TPdfLayoutRowScaleMode} from '@app/modules/document-viewer/public';
+import {
+    getLayoutContentWidth,
+    getLayoutRowHeight,
+    getLayoutRowTop,
+    getPageRowBoundsForViewMode,
+    type TPdfLayoutRowScaleMode,
+} from '@app/modules/document-viewer/public';
 import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
 import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {
@@ -172,18 +178,18 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         const layout = virtualization.pageLayout.value;
         const margin = options.scaledMargin.value;
         const trackWidth = virtualScrollWidth.value;
-        let widest = renderedSpreadBounds.value
-            ? {
-                  left: Math.max(margin, (Math.max(container.clientWidth, trackWidth) - renderedSpreadBounds.value.width) / 2),
-                  width: renderedSpreadBounds.value.width,
-                  outerWidth: renderedSpreadBounds.value.width + margin * 2,
-              }
-            : null;
+        // Track visibleRange reactively so computed lock state updates as scrolling settles.
+        const reactiveRange = options.visibleRange.value;
         if (!layout || !options.continuousScroll.value || options.numPages.value <= 0) {
-            return widest;
+            return renderedSpreadBounds.value
+                ? {
+                      left: Math.max(margin, (Math.max(container.clientWidth, trackWidth) - renderedSpreadBounds.value.width) / 2),
+                      width: renderedSpreadBounds.value.width,
+                      outerWidth: renderedSpreadBounds.value.width + margin * 2,
+                  }
+                : null;
         }
-        const rangeStart = Math.max(1, Math.min(options.numPages.value, options.visibleRange.value.start));
-        const rangeEnd = Math.max(rangeStart, Math.min(options.numPages.value, options.visibleRange.value.end));
+        let widest: {left: number; width: number; outerWidth: number} | null = null;
         const visitedRows = new Set<number>();
         const inspectPage = (pageNumber: number) => {
             const normalized = requirePageNumber(pageNumber, options.numPages.value);
@@ -217,7 +223,38 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                 };
             }
         };
+        const rowCount = layout.base.rowStartPages.length;
+        if (container.clientHeight > 0 && rowCount > 0) {
+            // Compute intersecting rows from live scrollTop so scroll-time clamping
+            // reflects rows currently in view before visibleRange is refreshed.
+            const docTop = options.physicalScrollOrigin.value + container.scrollTop;
+            const docBottom = docTop + container.clientHeight;
+            let low = 0;
+            let high = rowCount;
+            while (low < high) {
+                const middle = low + Math.floor((high - low) / 2);
+                if (getLayoutRowTop(layout, middle) + getLayoutRowHeight(layout, middle) < docTop) {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            for (let rowIndex = low; rowIndex < rowCount; rowIndex += 1) {
+                if (getLayoutRowTop(layout, rowIndex) > docBottom) {
+                    break;
+                }
+                const startPage = layout.base.rowStartPages[rowIndex];
+                if (startPage !== undefined) {
+                    inspectPage(startPage);
+                }
+            }
+            if (widest !== null) {
+                return widest;
+            }
+        }
         inspectPage(currentPage);
+        const rangeStart = Math.max(1, Math.min(options.numPages.value, reactiveRange.start));
+        const rangeEnd = Math.max(rangeStart, Math.min(options.numPages.value, reactiveRange.end));
         for (let pageNumber = rangeStart; pageNumber <= rangeEnd; pageNumber += 1) {
             inspectPage(pageNumber);
         }

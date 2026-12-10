@@ -296,4 +296,67 @@ describe('usePdfViewportViewModel', () => {
             scope.stop();
         }
     });
+
+    it('derives continuous horizontal scroll bounds from live scrollTop before visibleRange refreshes', () => {
+        const scope = effectScope();
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        Object.defineProperties(container, {
+            clientWidth: {configurable: true, value: 400},
+            clientHeight: {configurable: true, value: 400},
+            scrollWidth: {configurable: true, value: 1440},
+        });
+        // Row 1 is 600x500 (top 20..520), row 2 is 1400x500 (top 540..1040).
+        // A diagonal scroll brings row 2 into view while visibleRange still holds [1, 1].
+        container.scrollTop = 300;
+        container.scrollLeft = 800;
+
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                numPages: ref(2),
+                currentPage: ref(1),
+                continuousScroll: computed(() => true),
+                basePageWidth: ref(600),
+                basePageHeight: ref(500),
+                pageMetrics: ref([
+                    {width: 600, height: 500},
+                    {width: 1400, height: 500},
+                ]),
+                pageMetricsVersion: ref(0),
+                effectiveScale: ref(1),
+                doesFitHeightSpreadFitWidth: () => false,
+                scaledMargin: ref(20),
+                visibleRange: ref({
+                    start: 1,
+                    end: 1,
+                }),
+                navigationAnchorPage: computed(() => null),
+                physicalScrollOrigin: ref(0),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isAnySaving: computed(() => false),
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'width' as const),
+                    zoomMode: computed(() => 'custom' as const),
+                },
+            }),
+        )!;
+        try {
+            // Row 2 intersects [300, 700], so horizontal bounds are [0, 1040] and 800 stays unclamped.
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            expect(container.scrollLeft).toBe(800);
+        } finally {
+            scope.stop();
+        }
+    });
 });
