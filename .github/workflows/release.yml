@@ -1029,6 +1029,9 @@ jobs:
             fi
             if [ "$existing_sha" != "$TARGET_SHA" ]; then
               cat "$RUNNER_TEMP/tag-create.err" >&2
+              if [ -z "$existing_sha" ] && grep -q 'HTTP 403' "$RUNNER_TEMP/tag-create.err"; then
+                echo "::notice::GitHub can reject tagging a past commit after workflow changes on main. Check the tag and current main before starting a new cut. Never move an existing release tag."
+              fi
               echo "::error::Failed to create tag ${TAG} at ${TARGET_SHA} (existing ref commit: ${existing_sha:-none})."
               exit 1
             fi
@@ -1053,11 +1056,13 @@ jobs:
               exit 1
             fi
           else
-            args=("$TAG" --draft --generate-notes)
+            args=("$TAG" --draft)
             if [ "$DRILL" = true ]; then
-              args+=(--prerelease --target "$TARGET_SHA")
+              # A drill never publishes or tags. GitHub may reject a draft targeting
+              # a branch SHA with workflow changes. Record the tested SHA in the draft.
+              args+=(--prerelease --target main --notes "Isolated release drill for $TARGET_SHA")
             else
-              args+=(--verify-tag)
+              args+=(--verify-tag --generate-notes)
             fi
             gh release create "${args[@]}"
           fi

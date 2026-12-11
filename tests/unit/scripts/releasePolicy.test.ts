@@ -489,6 +489,38 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
+    it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
+        const source = readFileSync('.github/workflows/release.yml', 'utf8');
+        const workflow = cast<{jobs: {finalize: {steps: IWorkflowStep[]}}}>(getStaticYAMLValue(parseYAML(source)));
+        const step = workflow.jobs.finalize.steps.find((item) => item.name?.startsWith('Create or reuse draft release'));
+        const createDraft = (drill: boolean) => {
+            const result = spawnSync(
+                'bash',
+                [
+                    '-c',
+                    `
+                gh() { [[ "$2" != view ]] || return 1; printf '%s\\n' "$@"; }
+                node() { :; }
+                ${step?.run}
+            `,
+                ],
+                {
+                    encoding: 'utf8',
+                    env: {DRILL: String(drill), TAG: drill ? 'v0.0.0-drill.42' : 'v1.2.3', TARGET_SHA: 'tested-commit'},
+                },
+            );
+            expect(result.status, result.stderr).toBe(0);
+            return result.stdout.trim().split('\n');
+        };
+        const drill = createDraft(true);
+        expect(drill).toContain('--prerelease');
+        expect(drill[drill.indexOf('--target') + 1]).toBe('main');
+        expect(drill.join(' ')).toContain('tested-commit');
+        const production = createDraft(false);
+        expect(production).toContain('--verify-tag');
+        expect(production).not.toContain('--target');
+    });
+
     it('fails closed instead of rebuilding when an all-gates receipt is stale', () => {
         expect(() =>
             runLocalReleaseChecks({
