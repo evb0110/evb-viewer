@@ -856,7 +856,7 @@ jobs:
               sha256: process.env.BINDING_SHA256,
               attempt: process.env.BINDING_ATTEMPT,
             };
-            fs.writeFileSync(`release/shared-build-binding-${payload.platform}-${payload.arch}.json`, `${JSON.stringify(payload, null, 2)}\n`);
+            fs.writeFileSync("release/shared-build-binding-" + payload.platform + "-" + payload.arch + ".json", JSON.stringify(payload, null, 2) + "\n");
           '
 
       - name: Upload artifacts
@@ -958,14 +958,14 @@ jobs:
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
             const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
             for (const leg of expectedLegs) {
-              const file = path.join("shared-bindings", `shared-build-binding-${leg}.json`);
+              const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
               if (!fs.existsSync(file)) {
-                throw new Error(`Missing shared build binding for ${leg}: ${file}`);
+                throw new Error("Missing shared build binding for " + leg + ": " + file);
               }
               const binding = JSON.parse(fs.readFileSync(file, "utf8"));
               if (binding.sha256 !== expectedSha || String(binding.attempt) !== expectedAttempt) {
                 throw new Error(
-                  `Package leg ${leg} consumed shared build ${binding.sha256} (attempt ${binding.attempt}), expected ${expectedSha} (attempt ${expectedAttempt}).`,
+                  "Package leg " + leg + " consumed shared build " + binding.sha256 + " (attempt " + binding.attempt + "), expected " + expectedSha + " (attempt " + expectedAttempt + ").",
                 );
               }
             }
