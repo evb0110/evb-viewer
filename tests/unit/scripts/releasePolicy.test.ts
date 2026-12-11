@@ -611,7 +611,11 @@ describe('release policy', () => {
                     steps: Array<IWorkflowStep & {uses?: string; with?: Record<string, string>}>;
                 };
                 gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
-                package: {steps: IWorkflowStep[]};
+                package: {
+                    needs?: string[];
+                    permissions?: Record<string, string>;
+                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                };
             };
         }>(getStaticYAMLValue(parseYAML(releaseSource)));
 
@@ -658,7 +662,57 @@ describe('release policy', () => {
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
         expect(cleanupRun).toContain('refs/heads/$REF');
 
+        expect(releaseWorkflow.jobs.package.needs).toEqual(['gate']);
+        expect(releaseWorkflow.jobs.package.permissions).toEqual({
+            actions: 'read',
+            attestations: 'read',
+            contents: 'read',
+        });
+
         const packageSteps = releaseWorkflow.jobs.package.steps;
+        const expectedPackagePrefix = [
+            'Checkout',
+            'Setup release environment',
+            'Set application version from release tag',
+            'Build macOS PDF print dialog helper',
+            'Build native tools',
+            'Upload strict build log on failure',
+            'Wait for shared build',
+            'Download shared build',
+            'Verify and restore shared build',
+        ];
+        expect(packageSteps.slice(0, expectedPackagePrefix.length).map((step) => step.name)).toEqual(expectedPackagePrefix);
+
+        const configureMacSigningIdx = packageSteps.findIndex((step) => step.name === 'Configure optional macOS signing and notarization');
+        expect(configureMacSigningIdx).toBe(expectedPackagePrefix.length);
+
+        const waitSharedStep = packageSteps.find((step) => step.name === 'Wait for shared build');
+        expect(waitSharedStep?.id).toBe('shared-build');
+        expect(waitSharedStep?.run).toContain('wait-for-shared-build.mjs');
+        expect(waitSharedStep?.env).toMatchObject({
+            GH_TOKEN: '${{ github.token }}',
+            GITHUB_REPOSITORY: '${{ github.repository }}',
+            GITHUB_RUN_ATTEMPT: '${{ github.run_attempt }}',
+            GITHUB_RUN_ID: '${{ github.run_id }}',
+        });
+
+        const downloadSharedStep = packageSteps.find((step) => step.name === 'Download shared build');
+        expect(downloadSharedStep?.with).toEqual({
+            'artifact-ids': '${{ steps.shared-build.outputs.artifact_id }}',
+            'github-token': '${{ github.token }}',
+        });
+
+        const recordBindingStep = packageSteps.find((step) => step.name === 'Record verified shared build binding');
+        expect(recordBindingStep?.env).toMatchObject({
+            BINDING_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
+            BINDING_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
+        });
+        const verifyStoreStep = finalizeSteps.find((step) => step.name === 'Verify shared Store inputs before publication');
+        expect(verifyStoreStep?.env).toMatchObject({
+            PREPARE_SHARED_RESULT: '${{ needs.prepare_shared.result }}',
+        });
+        expect(verifyStoreStep?.run).toContain('shared-build-binding-');
+
         const startNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Start macOS DMG notarization and stapling');
         const appSmokeIdx = packageSteps.findIndex((step) => step.name === 'Verify packaged macOS arm64 core PDF journey');
         const waitNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Wait for macOS DMG notarization');
@@ -688,9 +742,10 @@ describe('release policy', () => {
 
     it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
         type TJob = {
+            needs?: string | string[];
             outputs?: Record<string, string>;
             permissions?: Record<string, string>;
-            steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, string>}>;
+            steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
         };
         const releaseWorkflow = cast<{jobs: Record<string, TJob>}>(
             getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
@@ -699,16 +754,26 @@ describe('release policy', () => {
         expect(prepareShared?.permissions).toEqual({contents: 'read'});
         expect(prepareShared?.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
         expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
+        expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
+            archive: false,
+            name: 'release-shared-build.tar',
+            path: 'release-shared-build.tar',
+        });
 
-        for (const [job, stepName] of [
-            [packageJob, 'Verify and restore shared build'],
-            [finalize, 'Verify shared Store inputs before publication'],
-        ] as const) {
-            expect(job?.steps.find((step) => step.name === stepName)?.env, stepName).toMatchObject({
-                EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
-                EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
-            });
-        }
+        expect(packageJob?.steps.find((step) => step.name === 'Verify and restore shared build')?.env).toMatchObject({
+            EVB_WASM_ARCHIVE_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
+        });
+
+        expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared']);
+        expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
+            name: 'release-shared-build.tar',
+            path: 'artifacts',
+        });
+        expect(finalize?.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.env).toMatchObject({
+            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+        });
 
         const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, {steps}]) =>
             steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({jobName, step})),

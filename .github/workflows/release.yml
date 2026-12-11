@@ -266,16 +266,21 @@ jobs:
       - name: Upload shared build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: release-shared-build
+          name: release-shared-build.tar
           path: release-shared-build.tar
+          archive: false
 
   package:
     name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
-    needs: [gate, prepare_shared]
+    needs: [gate]
     if: ${{ needs.gate.outputs.public_release != 'true' }}
     runs-on: ${{ matrix.os }}
     environment: release
     timeout-minutes: 60
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -322,24 +327,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
 
-      - name: Download shared build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: release-shared-build
-
-      - name: Verify and restore shared build
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.gate.outputs.tag }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
-          EVB_RELEASE_BUNDLED_TESSDATA: '1'
-        run: |
-          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
-          rm release-shared-build.tar
-          pnpm run generate:build-artifacts
-
       - name: Build macOS PDF print dialog helper
         if: runner.os == 'macOS'
         shell: bash
@@ -355,7 +342,7 @@ jobs:
             node scripts/run-build-strict.mjs --steps build:native
           else
             # Older unpublished tags predate --steps; avoid invoking build:desktop
-            # which would overwrite the Sentry-enabled shared bundle unpacked above.
+            # which would overwrite the Sentry-enabled shared bundle unpacked later.
             mkdir -p .tmp
             set -o pipefail
             pnpm run build:native 2>&1 | tee .tmp/build.log
@@ -369,6 +356,35 @@ jobs:
           name: build-log-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: .tmp/build.log
           if-no-files-found: ignore
+
+      - name: Wait for shared build
+        id: shared-build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/release/wait-for-shared-build.mjs
+
+      - name: Download shared build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ steps.shared-build.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and restore shared build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ steps.shared-build.outputs.sha256 }}
+          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+        run: |
+          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
+          rm release-shared-build.tar
+          pnpm run generate:build-artifacts
 
       - name: Configure optional macOS signing and notarization
         if: runner.os == 'macOS'
@@ -824,6 +840,25 @@ jobs:
           rm -f release/latest*.yml
           rm -f release/*.blockmap
 
+      - name: Record verified shared build binding
+        shell: bash
+        env:
+          BINDING_PLATFORM: ${{ matrix.platform }}
+          BINDING_ARCH: ${{ matrix.arch }}
+          BINDING_SHA256: ${{ steps.shared-build.outputs.sha256 }}
+          BINDING_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const payload = {
+              platform: process.env.BINDING_PLATFORM,
+              arch: process.env.BINDING_ARCH,
+              sha256: process.env.BINDING_SHA256,
+              attempt: process.env.BINDING_ATTEMPT,
+            };
+            fs.writeFileSync(`release/shared-build-binding-${payload.platform}-${payload.arch}.json`, `${JSON.stringify(payload, null, 2)}\n`);
+          '
+
       - name: Upload artifacts
         id: upload_artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -837,6 +872,7 @@ jobs:
             release/latest*.yml
             release/*.blockmap
             release/*-provenance.json
+            release/shared-build-binding-*.json
           if-no-files-found: error
 
   finalize:
@@ -880,11 +916,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir final-assets
+          rm -rf final-assets shared-bindings
+          mkdir final-assets shared-bindings
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
-            test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
-            cp "$file" "final-assets/$name"
+            if [[ "$name" == shared-build-binding-*.json ]]; then
+              test ! -e "shared-bindings/$name" || { echo "::error::Duplicate shared build binding $name"; exit 1; }
+              cp "$file" "shared-bindings/$name"
+            else
+              test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
+              cp "$file" "final-assets/$name"
+            fi
           done < <(find artifacts -type f -print0)
           rm -rf artifacts
           mv final-assets artifacts
@@ -892,7 +934,7 @@ jobs:
         if: ${{ needs.package.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: release-shared-build
+          name: release-shared-build.tar
           path: artifacts
       - name: Verify shared Store inputs before publication
         if: ${{ needs.package.result == 'success' }}
@@ -900,9 +942,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
+          PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
-        run: node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+        run: |
+          set -euo pipefail
+          if [ "$PREPARE_SHARED_RESULT" != 'success' ]; then
+            echo "::error::Shared build job must succeed before publication (saw $PREPARE_SHARED_RESULT)."
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
+            const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
+            const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            for (const leg of expectedLegs) {
+              const file = path.join("shared-bindings", `shared-build-binding-${leg}.json`);
+              if (!fs.existsSync(file)) {
+                throw new Error(`Missing shared build binding for ${leg}: ${file}`);
+              }
+              const binding = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (binding.sha256 !== expectedSha || String(binding.attempt) !== expectedAttempt) {
+                throw new Error(
+                  `Package leg ${leg} consumed shared build ${binding.sha256} (attempt ${binding.attempt}), expected ${expectedSha} (attempt ${expectedAttempt}).`,
+                );
+              }
+            }
+          '
+          node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
       - name: Download published release assets
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
