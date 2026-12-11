@@ -589,15 +589,17 @@ describe('documentOpeningPageFrame', () => {
             },
             {
                 ...pdfGeometry,
-                pageCount: 2,
+                pageCount: 4,
                 pageNumber: 1,
                 width: 300,
                 height: 400,
-                widestPageWidth: 600,
-                tallestPageHeight: 800,
+                widestPageWidth: 1_280,
+                tallestPageHeight: 906,
                 pages: [
                     {widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1},
                     {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
+                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
+                    {widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1},
                 ],
             },
             1,
@@ -616,13 +618,14 @@ describe('documentOpeningPageFrame', () => {
             readViewportSize: () => ({width: 1_000, height: 800}),
         });
         expect(tableAuthority.prepareOpeningPageFrame(tableGeneration)).toBe(true);
+        // Median width of [300, 600, 600, 1280] is 600pt (oversized 1280pt scan shrinks instead of hijacking scale).
         // Continuous Fit Width on 1000px viewport fits 600pt into 960px -> box scale 1.6.
         // Equalized page 1 is 600x800 -> 960x1280px at box scale 1.6.
         expect(tableSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
         expect(Number.parseFloat(tableAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
         expect(Number.parseFloat(tableAuthority.shell.value?.style.height ?? '')).toBeCloseTo(1280, 6);
 
-        // Fallback branch without pages table produces the exact same equalized box size and scale.
+        // Fallback branch without pages table equalizes against the opening page's own width rather than an outlier max.
         const fallbackSurface = createDocumentOpenSurfaceSession();
         const fallbackGeneration = fallbackSurface.begin(
             {
@@ -633,10 +636,10 @@ describe('documentOpeningPageFrame', () => {
                 ...pdfGeometry,
                 pageCount: 2,
                 pageNumber: 1,
-                width: 300,
-                height: 400,
-                widestPageWidth: 600,
-                tallestPageHeight: 800,
+                width: 600,
+                height: 800,
+                widestPageWidth: 1_280,
+                tallestPageHeight: 906,
             },
             1,
         );
@@ -648,7 +651,7 @@ describe('documentOpeningPageFrame', () => {
                 viewMode: 'single',
                 zoom: 1,
                 zoomMode: 'fit-width',
-                continuousScroll: false,
+                continuousScroll: true,
                 equalizePageWidths: true,
             }),
             readViewportSize: () => ({width: 1_000, height: 800}),
@@ -657,6 +660,48 @@ describe('documentOpeningPageFrame', () => {
         expect(fallbackSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
         expect(Number.parseFloat(fallbackAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
         expect(Number.parseFloat(fallbackAuthority.shell.value?.style.height ?? '')).toBeCloseTo(1280, 6);
+
+        // Equalized continuous Fit Height uses a single uniform scale (no per-row targetRowHeight),
+        // sized from the upper median of equalized row heights so portrait and landscape share one width.
+        const fitHeightSurface = createDocumentOpenSurfaceSession();
+        const fitHeightGeneration = fitHeightSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 3,
+                pageNumber: 3,
+                width: 1_280,
+                height: 906,
+                pages: [
+                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
+                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
+                    {widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1},
+                ],
+            },
+            3,
+        );
+        const fitHeightAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-equalize-fit-height',
+            openSurface: fitHeightSurface,
+            readPolicy: () => ({
+                fitMode: 'height',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-height',
+                continuousScroll: true,
+                equalizePageWidths: true,
+            }),
+            readViewportSize: () => ({width: 1_000, height: 840}),
+        });
+        expect(fitHeightAuthority.prepareOpeningPageFrame(fitHeightGeneration)).toBe(true);
+        // Available height is 800px; equalized row heights are [424.6875, 800, 800] -> upper median 800 -> scale 1.0.
+        expect(fitHeightSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBeUndefined();
+        expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(1, 6);
+        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(600, 6);
+        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.height ?? '')).toBeCloseTo((906 * 600) / 1_280, 4);
 
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();
