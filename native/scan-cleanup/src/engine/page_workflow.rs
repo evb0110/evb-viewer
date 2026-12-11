@@ -546,12 +546,24 @@ fn render_page_with_fast_path(
     // document-prior reconciliation may replay a page.
     // Unsealed source cleanup needs chroma to distinguish rules from rails, and
     // a shared canonical analysis plane needs chroma for the blank-page veto.
-    let decode_color = matches!(
+    // Keep RGB scoped to canonical analysis when the renderer itself only needs
+    // grayscale or bilevel pixels.
+    let mode_needs_color = matches!(
         options.output_mode,
         OutputMode::Color | OutputMode::Mixed | OutputMode::Auto
-    ) || (options.source_cleanup_geometry.is_none()
-        || (source.has(PageRaster::CanonicalAnalysis) && source.analysis_is_input()))
-        && source.input_may_have_chroma(&options)?;
+    );
+    let shared_canonical_analysis =
+        source.has(PageRaster::CanonicalAnalysis) && source.analysis_is_input();
+    let input_may_have_chroma = if !mode_needs_color
+        && (options.source_cleanup_geometry.is_none() || shared_canonical_analysis)
+    {
+        source.input_may_have_chroma(&options)?
+    } else {
+        false
+    };
+    let renderer_needs_color =
+        mode_needs_color || (options.source_cleanup_geometry.is_none() && input_may_have_chroma);
+    let decode_color = renderer_needs_color || (shared_canonical_analysis && input_may_have_chroma);
     let (color_input, gray_input) =
         decode_page_inputs(source, &options, cache, false, decode_color)?;
     if is_canceled.load(Ordering::Acquire) {
@@ -685,6 +697,9 @@ fn render_page_with_fast_path(
         )));
     }
     let create_mixed_layers = final_render && layer_destinations;
+    let render_color = renderer_needs_color
+        .then(|| color_input.as_ref().map(|input| &input.rgb))
+        .flatten();
     let result = if let Some(detail_plan) = detail_render_plan {
         let DetailSourceRasters {
             base_metadata,
@@ -694,7 +709,7 @@ fn render_page_with_fast_path(
         clean_detail_page_with_color_cancellable(
             DetailRenderSources {
                 source_crop: input_gray,
-                color_source_crop: color_input.as_ref().map(|input| &input.rgb),
+                color_source_crop: render_color,
                 base_source: &base_source.gray,
                 base_color_source: Some(&base_source.rgb),
                 base_cleaned: base_cleaned
@@ -712,7 +727,7 @@ fn render_page_with_fast_path(
     } else {
         clean_page_with_color_and_document_prior_cached(
             input_gray,
-            color_input.as_ref().map(|input| &input.rgb),
+            render_color,
             canonical_analysis,
             trusted_foreground_mask.as_ref(),
             trusted_mrc_background.as_ref(),
