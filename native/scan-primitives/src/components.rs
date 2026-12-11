@@ -545,8 +545,8 @@ mod tests {
             let mut mask = BinaryImage::new(width, height);
             for y in 0..height {
                 for x in 0..width {
-                    image.set(x, y, next_random(&mut state) & 0b11 != 0);
-                    mask.set(x, y, next_random(&mut state) & 1 == 0);
+                    image.set(x, y, next_random(&mut state) >> 62 != 0);
+                    mask.set(x, y, next_random(&mut state) >> 63 == 0);
                 }
             }
             // Also inject targeted runs spanning exact and unaligned word boundaries.
