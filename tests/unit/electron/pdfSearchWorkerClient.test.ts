@@ -548,8 +548,11 @@ describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index pu
             await Promise.resolve();
             expect(existsSync(spoolDir)).toBe(true);
 
-            // Live-PID marker is not swept prematurely by startup sweep.
-            expect(await sweepStaleManagedScratchTempDirs(getAppTempDir(), 0)).toBe(0);
+            // The same sweep must remove a dead reader's spool and preserve the live one.
+            const stale = mkdtempSync(join(getAppTempDir(), 'pdf-page-ops-'));
+            writeFileSync(join(stale, '.evb-managed-scratch.json'), JSON.stringify({...marker, pid: 2_147_483_647}));
+            expect(await sweepStaleManagedScratchTempDirs(getAppTempDir(), 0)).toBe(1);
+            expect(existsSync(stale)).toBe(false);
             expect(existsSync(spoolDir)).toBe(true);
         } finally {
             terminateGate.resolve(0);

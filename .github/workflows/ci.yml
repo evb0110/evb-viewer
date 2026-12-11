@@ -468,7 +468,11 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm run build:electron
 
+      # This job owns the scan-cleanup WASM parity and bounded-window tests.
+      # A reused baseline must prove them before the export oracles can run alone.
       - name: Unit electron and script tests
+        env:
+          EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm exec vitest run --project unit-electron --project unit-scripts
 
@@ -970,16 +974,6 @@ jobs:
           path: ${{ runner.temp }}/scan-cleanup-oracles/stroke-weight/report.json
           retention-days: 30
           if-no-files-found: ignore
-
-      - name: WASM-backed detection, large output, and diagnostics checks
-        env:
-          EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
-          PYTHON: /usr/bin/python3
-        run: >-
-          pnpm exec vitest run --project unit-electron --project unit-scripts
-          tests/unit/scripts/scanCleanupStagedWindowEndToEnd.test.ts
-          tests/unit/electron/scanCleanupPipeline.test.ts
-          tests/unit/scripts/scanCleanupDiagnosticsManifestRoots.test.ts
 
   landing:
     name: Landing

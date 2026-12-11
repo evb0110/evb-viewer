@@ -1063,6 +1063,10 @@ describe('changed-area classifier', () => {
             expect(browserStep.run).toContain('exec node scripts/run-browser-integration.mjs');
             const electronStep = jobs.electron_e2e!.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')!;
             expect(electronStep.run).toContain('exec bash scripts/test-electron-e2e-headless.sh');
+            expect(jobs.unit!.steps.find(({name}) => name === 'Unit electron and script tests')).toMatchObject({
+                env: {EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'},
+                run: 'pnpm exec vitest run --project unit-electron --project unit-scripts',
+            });
             const strokeUpload = jobs.scan_cleanup_oracles!.steps.find(({name}) => name === 'Upload stroke-weight eval report')!;
             expect(strokeUpload.if).toBeUndefined();
             expect(strokeUpload.with).toMatchObject({
@@ -1113,7 +1117,7 @@ describe('changed-area classifier', () => {
                 superseded[job] = {result: 'cancelled'};
             }
             // The gate itself must still reject these results whenever it runs.
-            expect(runGate(superseded).status).toBe(1);
+            expect(() => requireWorkflowGates(superseded, 'pull_request')).toThrow();
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(() => requireWorkflowGates(needs, 'pull_request')).toThrow('changed_areas: cancelled');
