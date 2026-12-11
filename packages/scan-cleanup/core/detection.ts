@@ -58,11 +58,7 @@ import {
     resolveScanCleanupPopplerPageRender,
     type IScanCleanupPopplerPixelSlice,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {
-    collectScanCleanupPageScopeBatch,
-    iterateScanCleanupPageBatches,
-    SCAN_CLEANUP_STREAMING_BATCH_PAGES,
-} from '@evb/scan-cleanup/core/pageBatches';
+import {collectScanCleanupPageScopeBatch, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
 import {resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {splitContiguousPageRuns} from '@evb/scan-cleanup/core/splitContiguousPageRuns';
@@ -411,36 +407,14 @@ async function runBatchedScanCleanupDetection<TDocument>(
         ? Math.min(SCAN_CLEANUP_STREAMING_BATCH_PAGES, SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW)
         : SCAN_CLEANUP_STREAMING_BATCH_PAGES;
 
-    for (const batch of iterateScanCleanupPageBatches(pageScope.length, detectionBatchPages)) {
+    let startOffset = 0;
+    for (let batchIndex = 0; startOffset < pageScope.length; batchIndex += 1) {
+        const batch = {batchIndex, startOffset, endOffsetExclusive: Math.min(pageScope.length, startOffset + detectionBatchPages)};
         signal.throwIfAborted();
         const batchPageNumbers = collectScanCleanupPageScopeBatch(pageScope, batch);
         const batchPageSet = new Set(batchPageNumbers);
-        const batchRecorder = recorder.beginBatch(batch);
         const batchPageRecords = await readDetectionPageSizeBatch(pageSizeStore, batchPageNumbers);
         const batchPageByNumber = new Map(batchPageRecords.map((record) => [record.page.pageNumber, record.page]));
-        const popplerSourcePdfPath =
-            dependencies.runQpdf !== undefined && dependencies.getQpdfBinary !== undefined
-                ? await prepareScanCleanupPopplerRotationPdf({
-                      sourcePdfPath: request.sourcePdfPath,
-                      scratchDir: scratch,
-                      pages: batchPageRecords.map((record) => ({
-                          pageNumber: record.page.pageNumber,
-                          rotation: record.page.rotation,
-                          popplerRotation: record.page.popplerRotation,
-                      })),
-                      qpdfBinary: dependencies.getQpdfBinary(),
-                      runQpdf: dependencies.runQpdf,
-                      signal,
-                      log,
-                  })
-                : request.sourcePdfPath;
-        const batchRasterByNumber = new Map(
-            await Promise.all(
-                batchPageNumbers.map(
-                    async (pageNumber) => [pageNumber, await getPageRaster(resolvedSourceRasterStructure, pageNumber)] as const,
-                ),
-            ),
-        );
         const analysisDpiByPage = new Map(
             batchPageNumbers.map((pageNumber) => [pageNumber, resolveScanCleanupAnalysisDpi(batchPageByNumber.get(pageNumber))]),
         );
@@ -505,6 +479,45 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 ? Math.min(SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW, Math.max(2, Math.max(1, policy.rasterConcurrency) * 2))
                 : SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW;
         const admission = await resolveStagedRasterWindow(stagingPlans, requestedWindowPages, scratch, getAvailableScratchBytes);
+        if (!admission.admitted) {
+            throw new ScanCleanupInsufficientScratchError(admission.availableBytes, admission.requiredBytes);
+        }
+        // A serialized lease cannot refill a staging window during analysis.
+        // Split at the first unstaged page, keeping cached pages in source order.
+        if (serializeStages && rasterScope.length > admission.windowPages) {
+            const split = batchPageNumbers.indexOf(rasterScope[admission.windowPages]!);
+            for (const deferred of batchPageNumbers.splice(split)) {
+                retained.delete(deferred);
+                rasterLimitsByPage.delete(deferred);
+            }
+            rasterScope.length = admission.windowPages;
+            batch.endOffsetExclusive = startOffset + split;
+        }
+        startOffset = batch.endOffsetExclusive;
+        const batchRecorder = recorder.beginBatch(batch);
+        const popplerSourcePdfPath =
+            dependencies.runQpdf !== undefined && dependencies.getQpdfBinary !== undefined
+                ? await prepareScanCleanupPopplerRotationPdf({
+                      sourcePdfPath: request.sourcePdfPath,
+                      scratchDir: scratch,
+                      pages: batchPageRecords.slice(0, batchPageNumbers.length).map((record) => ({
+                          pageNumber: record.page.pageNumber,
+                          rotation: record.page.rotation,
+                          popplerRotation: record.page.popplerRotation,
+                      })),
+                      qpdfBinary: dependencies.getQpdfBinary(),
+                      runQpdf: dependencies.runQpdf,
+                      signal,
+                      log,
+                  })
+                : request.sourcePdfPath;
+        const batchRasterByNumber = new Map(
+            await Promise.all(
+                batchPageNumbers.map(
+                    async (pageNumber) => [pageNumber, await getPageRaster(resolvedSourceRasterStructure, pageNumber)] as const,
+                ),
+            ),
+        );
         let stagedInputPeakPixels = 1;
         for (const limits of rasterLimitsByPage.values()) {
             stagedInputPeakPixels = Math.max(stagedInputPeakPixels, limits.expectedWidthPx * limits.expectedHeightPx);
@@ -527,10 +540,6 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     admitted: admission.admitted,
                 }),
         );
-        if (!admission.admitted) {
-            throw new ScanCleanupInsufficientScratchError(admission.availableBytes, admission.requiredBytes);
-        }
-
         const stagedPathByPage = new Map(
             await Promise.all(
                 batchPageNumbers.map(
@@ -599,12 +608,13 @@ async function runBatchedScanCleanupDetection<TDocument>(
         // bounded batch before launching the sidecar so Poppler and the sidecar
         // never overlap.
         const canPrestageBatch =
-            (batchRenderer !== undefined || serializeStages) &&
-            (totalPages > SCAN_CLEANUP_STREAMING_BATCH_PAGES || serializeStages) &&
             rasterScope.length > 0 &&
-            rasterScope.length <= boundedWindowPages &&
-            admission.wholeDocumentBytes !== null &&
-            admission.wholeDocumentBytes <= admission.budgetBytes;
+            (serializeStages ||
+                (batchRenderer !== undefined &&
+                    totalPages > SCAN_CLEANUP_STREAMING_BATCH_PAGES &&
+                    rasterScope.length <= boundedWindowPages &&
+                    admission.wholeDocumentBytes !== null &&
+                    admission.wholeDocumentBytes <= admission.budgetBytes));
         const preStagePageNumbers = canPrestageBatch ? rasterScope : [];
         const preStagedPages = new Set<number>();
         const releasePreStaged = async (keep: ReadonlySet<number>) => {

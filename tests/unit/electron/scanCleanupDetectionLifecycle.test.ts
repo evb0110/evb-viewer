@@ -1698,7 +1698,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
         await scenario();
     });
 
-    it('scales detection broker tokens and runtime concurrency to live RAM headroom while preserving full-budget width', async () => {
+    it('scales detection broker tokens and runtime concurrency to live RAM headroom while preserving full-budget width', () => {
         const MIB = 1024 ** 2;
         const GIB = 1024 ** 3;
         const capacity = {cpuTokens: 12, estimatedResidentBytes: 12 * GIB, nativeProcesses: 6, ioWeight: 8};
@@ -1739,67 +1739,82 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             nativeProcesses: 1,
             serializeStages: true,
         });
+    });
 
-        const {deps} = await previewDependencies();
-        deps.resolveRasterAdmissionPolicy = () => fullPolicy;
-        deps.runWithDetectionLease = defaultScanCleanupDetectionDependencies.runWithDetectionLease!;
-        let activeRasters = 0;
-        let peakActiveRasters = 0;
-        let rastersCompletedBeforeSidecar = 0;
-        let observedSidecarMaxThreads: number | undefined;
-        deps.renderPageBatch = vi.fn(async ({targets, onPageRendered}) => {
-            activeRasters += 1;
-            peakActiveRasters = Math.max(peakActiveRasters, activeRasters);
-            try {
-                const results = [];
-                for (const target of targets) {
-                    await writeFile(target.outputPath, PNG);
-                    rastersCompletedBeforeSidecar += 1;
-                    onPageRendered?.(target.pageNumber);
-                    results.push({pageNumber: target.pageNumber, width: 1, height: 1});
+    it.each([
+        {scratchMiB: 1024, expectedBatches: [[1, 2, 3]]},
+        // The 512 MiB reserve leaves 16 MiB, enough for one 150-DPI Letter raster and its copy.
+        {scratchMiB: 528, expectedBatches: [[1], [2], [3]]},
+    ])(
+        'finishes each serialized raster batch before analysis with $scratchMiB MiB of free scratch',
+        async ({scratchMiB, expectedBatches}) => {
+            const GIB = 1024 ** 3;
+            const {deps} = await previewDependencies();
+            deps.getAvailableScratchBytes = async () => scratchMiB * 1024 ** 2;
+            const batches: number[][] = [];
+            const rendered: number[] = [];
+            deps.resolveRasterAdmissionPolicy = () => ({rasterConcurrency: 2, sidecarThreads: 10, cpuTokens: 11, nativeProcesses: 3});
+            deps.runWithDetectionLease = defaultScanCleanupDetectionDependencies.runWithDetectionLease!;
+            let activeRasters = 0;
+            let peakActiveRasters = 0;
+            let observedSidecarMaxThreads: number | undefined;
+            deps.renderPageBatch = vi.fn(async ({targets, onPageRendered}) => {
+                activeRasters += 1;
+                peakActiveRasters = Math.max(peakActiveRasters, activeRasters);
+                try {
+                    const results = [];
+                    for (const target of targets) {
+                        await writeFile(target.outputPath, PNG);
+                        rendered.push(target.pageNumber);
+                        onPageRendered?.(target.pageNumber);
+                        results.push({pageNumber: target.pageNumber, width: 1, height: 1});
+                    }
+                    return results;
+                } finally {
+                    activeRasters -= 1;
                 }
-                return results;
-            } finally {
-                activeRasters -= 1;
-            }
-        });
-        deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, options) => {
-            observedSidecarMaxThreads = options?.maxThreads;
-            expect(rastersCompletedBeforeSidecar).toBe(3);
-            await writeDetectionMetadata(manifestPath);
-            for (const pageNumber of [1, 2, 3]) {
-                await onProgress({
-                    stage: 'page-complete',
-                    completedPages: pageNumber,
-                    totalPages: 3,
-                    pageNumber,
-                    classification: 'single-uncut-page',
-                    confidence: 0.9,
-                });
-            }
-        });
-
-        const service = createDetectionScenarioOwner(deps);
-        const owner = sender();
-        const memory = vi.spyOn(systemMemory, 'readSystemMemoryInfo').mockReturnValue({
-            totalBytes: 16 * GIB,
-            availableBytes: GIB,
-            freeBytes: GIB,
-        });
-        try {
-            const started = await service.detectAll(owner, detectionRequest);
-            await vi.waitFor(() => {
-                const state = service.getDetectionJobState(owner, started.jobId, detectionRequest);
-                expect(state?.status, state?.status === 'failed' ? state.error : undefined).toBe('completed');
+            });
+            deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, options) => {
+                observedSidecarMaxThreads = options?.maxThreads;
+                const {pages} = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: unknown[]};
+                expect(rendered).toHaveLength(pages.length);
+                batches.push(rendered.splice(0));
+                await writeDetectionMetadata(manifestPath);
+                for (let pageNumber = 1; pageNumber <= pages.length; pageNumber += 1) {
+                    await onProgress({
+                        stage: 'page-complete',
+                        completedPages: pageNumber,
+                        totalPages: pages.length,
+                        pageNumber,
+                        classification: 'single-uncut-page',
+                        confidence: 0.9,
+                    });
+                }
             });
 
-            expect(peakActiveRasters).toBe(1);
-            expect(observedSidecarMaxThreads).toBe(2);
-        } finally {
-            memory.mockRestore();
-            await service.dispose();
-        }
-    });
+            const service = createDetectionScenarioOwner(deps);
+            const owner = sender();
+            const memory = vi.spyOn(systemMemory, 'readSystemMemoryInfo').mockReturnValue({
+                totalBytes: 16 * GIB,
+                availableBytes: GIB,
+                freeBytes: GIB,
+            });
+            try {
+                const started = await service.detectAll(owner, detectionRequest);
+                await vi.waitFor(() => {
+                    const state = service.getDetectionJobState(owner, started.jobId, detectionRequest);
+                    expect(state?.status, state?.status === 'failed' ? state.error : undefined).toBe('completed');
+                });
+
+                expect(batches).toEqual(expectedBatches);
+                expect(peakActiveRasters).toBe(1);
+                expect(observedSidecarMaxThreads).toBe(2);
+            } finally {
+                memory.mockRestore();
+                await service.dispose();
+            }
+        },
+    );
 
     it('invalidates the CLI detection cache when host raster paint policy changes without invoking pdftoppm -v', async () => {
         const {createScanCleanupDetectionCacheKey, readScanCleanupDetectionCache, writeScanCleanupDetectionCache} =
