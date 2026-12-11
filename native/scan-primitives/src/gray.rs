@@ -1,6 +1,32 @@
 use crate::parallel::prelude::*;
 use std::{borrow::Cow, ops::Range};
 
+const HISTOGRAM_PARALLEL_PIXELS: usize = 65_536;
+
+fn histogram_strip(strip: &[u8], width: usize, stride: usize) -> [u64; 256] {
+    let mut h0 = [0u64; 256];
+    let mut h1 = [0u64; 256];
+    let mut h2 = [0u64; 256];
+    let mut h3 = [0u64; 256];
+    for row_with_pad in strip.chunks_exact(stride) {
+        let row = &row_with_pad[..width];
+        let mut chunks = row.chunks_exact(4);
+        for chunk in &mut chunks {
+            h0[usize::from(chunk[0])] += 1;
+            h1[usize::from(chunk[1])] += 1;
+            h2[usize::from(chunk[2])] += 1;
+            h3[usize::from(chunk[3])] += 1;
+        }
+        for &value in chunks.remainder() {
+            h0[usize::from(value)] += 1;
+        }
+    }
+    for i in 0..256 {
+        h0[i] += h1[i] + h2[i] + h3[i];
+    }
+    h0
+}
+
 /// Owned 8-bit grayscale image with an explicit byte stride.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrayImage {
@@ -93,27 +119,28 @@ impl GrayImage {
     /// 256-bin histogram over visible pixels (ignoring stride padding), unrolled
     /// four ways to break store-to-load forwarding stalls on uniform paper runs.
     pub(crate) fn histogram(&self) -> [u64; 256] {
-        let mut h0 = [0u64; 256];
-        let mut h1 = [0u64; 256];
-        let mut h2 = [0u64; 256];
-        let mut h3 = [0u64; 256];
-        for y in 0..self.height {
-            let row = self.row(y);
-            let mut chunks = row.chunks_exact(4);
-            for chunk in &mut chunks {
-                h0[usize::from(chunk[0])] += 1;
-                h1[usize::from(chunk[1])] += 1;
-                h2[usize::from(chunk[2])] += 1;
-                h3[usize::from(chunk[3])] += 1;
-            }
-            for &value in chunks.remainder() {
-                h0[usize::from(value)] += 1;
-            }
+        if self.width == 0 || self.height == 0 {
+            return [0u64; 256];
         }
-        for i in 0..256 {
-            h0[i] += h1[i] + h2[i] + h3[i];
+        if crate::parallel::current_num_threads() <= 1
+            || self.width.saturating_mul(self.height) < HISTOGRAM_PARALLEL_PIXELS
+        {
+            return histogram_strip(&self.data, self.width, self.stride);
         }
-        h0
+        let strip_rows = (16_384 / self.width).clamp(64, 4096).min(self.height);
+        let strip_bytes = strip_rows * self.stride;
+        self.data
+            .par_chunks(strip_bytes)
+            .map(|strip| histogram_strip(strip, self.width, self.stride))
+            .reduce(
+                || [0u64; 256],
+                |mut left, right| {
+                    for i in 0..256 {
+                        left[i] += right[i];
+                    }
+                    left
+                },
+            )
     }
 
     fn row_range(&self, y: usize) -> Range<usize> {
@@ -440,8 +467,16 @@ mod tests {
 
     #[test]
     fn histogram_ignores_stride_padding_and_matches_scalar_count() {
-        for (width, height, stride_pad) in [(0, 0, 0), (1, 1, 3), (3, 5, 2), (17, 9, 5), (32, 4, 0)]
-        {
+        for (width, height, stride_pad) in [
+            (0, 0, 0),
+            (1, 1, 3),
+            (3, 5, 2),
+            (17, 9, 5),
+            (32, 4, 0),
+            (256, 256, 0),
+            (301, 260, 7),
+            (1, 70_000, 3),
+        ] {
             let mut image = GrayImage::with_stride(width, height, width + stride_pad, 255);
             let mut expected = [0u64; 256];
             for y in 0..height {
@@ -451,7 +486,7 @@ mod tests {
                     expected[usize::from(v)] += 1;
                 }
             }
-            assert_eq!(image.histogram(), expected);
+            assert_eq!(image.histogram(), expected, "{width}x{height}+{stride_pad}");
         }
     }
 }

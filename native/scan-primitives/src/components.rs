@@ -187,11 +187,13 @@ impl ComponentMap {
     pub fn mask_counts_by_component(&self, mask: &BinaryImage) -> Vec<usize> {
         assert_eq!((mask.width(), mask.height()), (self.width, self.height));
         let mut counts = vec![0usize; self.components.len() + 1];
+        let words_per_line = mask.words_per_line();
+        let mask_words = mask.words();
         for y in 0..self.height {
+            let row_words = &mask_words[y * words_per_line..(y + 1) * words_per_line];
             for run in &self.runs[self.row_offsets[y]..self.row_offsets[y + 1]] {
-                counts[run.label as usize] += (run.start as usize..run.end as usize)
-                    .filter(|&x| mask.get(x, y))
-                    .count();
+                counts[run.label as usize] +=
+                    count_black_run(row_words, run.start as usize, run.end as usize);
             }
         }
         counts
@@ -275,6 +277,29 @@ fn union(parents: &mut [u32], left: u32, right: u32) {
         };
         parents[child as usize] = root;
     }
+}
+
+fn count_black_run(row_words: &[u32], start: usize, end: usize) -> usize {
+    if start >= end {
+        return 0;
+    }
+    let first = start / 32;
+    let last = (end - 1) / 32;
+    let left_mask = u32::MAX >> (start % 32);
+    let end_offset = end % 32;
+    let right_mask = if end_offset == 0 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - end_offset)
+    };
+    if first == last {
+        return (row_words[first] & left_mask & right_mask).count_ones() as usize;
+    }
+    let mut count = (row_words[first] & left_mask).count_ones() as usize;
+    for &word in &row_words[first + 1..last] {
+        count += word.count_ones() as usize;
+    }
+    count + (row_words[last] & right_mask).count_ones() as usize
 }
 
 fn set_black_run(image: &mut BinaryImage, y: usize, start: usize, end: usize) {
@@ -497,6 +522,68 @@ mod tests {
         assert_eq!(map.components().len(), 1);
         assert_eq!(map.components()[0].area, 39);
         assert_eq!(map.retain(|_| true), image);
+    }
+
+    #[test]
+    fn mask_counts_by_component_matches_per_pixel_across_word_boundaries() {
+        let mut state = 0x4d41_534b_5f43_4e54_u64;
+        // Exercise empty, single-bit, exact word boundaries, unaligned starts/ends,
+        // multi-word spans, and partial tail words.
+        for (width, height) in [
+            (0, 0),
+            (1, 1),
+            (31, 4),
+            (32, 4),
+            (33, 5),
+            (63, 6),
+            (64, 6),
+            (65, 7),
+            (97, 9),
+            (131, 11),
+        ] {
+            let mut image = BinaryImage::new(width, height);
+            let mut mask = BinaryImage::new(width, height);
+            for y in 0..height {
+                for x in 0..width {
+                    image.set(x, y, next_random(&mut state) >> 62 != 0);
+                    mask.set(x, y, next_random(&mut state) >> 63 == 0);
+                }
+            }
+            // Also inject targeted runs spanning exact and unaligned word boundaries.
+            if width >= 97 && height >= 4 {
+                for x in 0..width {
+                    image.set(x, 0, false);
+                    image.set(x, 1, false);
+                    image.set(x, 2, false);
+                    image.set(x, 3, false);
+                }
+                for (y, range) in [
+                    (0, 0..32),
+                    (0, 33..64),
+                    (1, 31..33),
+                    (1, 63..97),
+                    (2, 5..95),
+                    (3, 96..97),
+                ] {
+                    for x in range {
+                        image.set(x, y, true);
+                    }
+                }
+            }
+
+            let map = ComponentMap::from_binary(&image);
+            let actual = map.mask_counts_by_component(&mask);
+            let mut expected = vec![0usize; map.components().len() + 1];
+            for y in 0..height {
+                for x in 0..width {
+                    let label = map.label_at(x, y) as usize;
+                    if label != 0 && mask.get(x, y) {
+                        expected[label] += 1;
+                    }
+                }
+            }
+            assert_eq!(actual, expected, "width={width} height={height}");
+        }
     }
 
     #[test]

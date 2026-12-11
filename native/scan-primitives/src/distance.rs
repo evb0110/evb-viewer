@@ -369,51 +369,140 @@ fn transform_band<T: Lane>(
 /// 4-connected plateau. Infinite values are not peaks.
 pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize, usize)> {
     assert_eq!(distances.len(), width.saturating_mul(height));
-    let mut maxima = vec![false; distances.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let index = y * width + x;
-            let value = distances[index];
-            if value == 0 || value == u32::MAX {
-                continue;
-            }
-            maxima[index] = (y.saturating_sub(1)..=(y + 1).min(height - 1)).all(|neighbor_y| {
-                (x.saturating_sub(1)..=(x + 1).min(width - 1))
-                    .all(|neighbor_x| distances[neighbor_y * width + neighbor_x] <= value)
-            });
-        }
+    if width == 0 || height == 0 {
+        return Vec::new();
     }
 
-    let mut visited = vec![false; distances.len()];
-    let mut peaks = Vec::new();
-    let mut queue = VecDeque::new();
-    for y in 0..height {
-        for x in 0..width {
-            let index = y * width + x;
-            if !maxima[index] || visited[index] {
-                continue;
-            }
-            let value = distances[index];
-            visited[index] = true;
-            queue.push_back((x, y));
-            let mut representative = (x, y);
-            while let Some((current_x, current_y)) = queue.pop_front() {
-                representative = representative.min((current_x, current_y));
-                for (neighbor_x, neighbor_y) in neighbors4(current_x, current_y, width, height) {
-                    let neighbor_index = neighbor_y * width + neighbor_x;
-                    if maxima[neighbor_index]
-                        && !visited[neighbor_index]
-                        && distances[neighbor_index] == value
-                    {
-                        visited[neighbor_index] = true;
-                        queue.push_back((neighbor_x, neighbor_y));
+    let mut maxima = BinaryImage::new(width, height);
+    let words_per_line = maxima.words_per_line();
+    let strip_words = PARALLEL_BAND_ROWS * words_per_line;
+    let scan_strip = |(strip_index, strip_slice): (usize, &mut [u32])| {
+        let strip_start_y = strip_index * PARALLEL_BAND_ROWS;
+        for (local_y, row_words) in strip_slice.chunks_exact_mut(words_per_line).enumerate() {
+            let y = strip_start_y + local_y;
+            let prev = (y > 0).then(|| &distances[(y - 1) * width..y * width]);
+            let curr = &distances[y * width..(y + 1) * width];
+            let next = (y + 1 < height).then(|| &distances[(y + 1) * width..(y + 2) * width]);
+            if let (Some(prev), Some(next)) = (prev, next) {
+                if width >= 3 {
+                    if is_border_maximum(Some(prev), curr, Some(next), 0, width) {
+                        row_words[0] |= 1u32 << 31;
                     }
+                    for x in 1..width - 1 {
+                        let value = curr[x];
+                        if value != 0
+                            && value != u32::MAX
+                            && curr[x - 1] <= value
+                            && curr[x + 1] <= value
+                            && prev[x - 1] <= value
+                            && prev[x] <= value
+                            && prev[x + 1] <= value
+                            && next[x - 1] <= value
+                            && next[x] <= value
+                            && next[x + 1] <= value
+                        {
+                            row_words[x >> 5] |= 1u32 << (31 - (x & 31));
+                        }
+                    }
+                    let last_x = width - 1;
+                    if is_border_maximum(Some(prev), curr, Some(next), last_x, width) {
+                        row_words[last_x >> 5] |= 1u32 << (31 - (last_x & 31));
+                    }
+                    continue;
                 }
             }
-            peaks.push(representative);
+            for x in 0..width {
+                if is_border_maximum(prev, curr, next, x, width) {
+                    row_words[x >> 5] |= 1u32 << (31 - (x & 31));
+                }
+            }
+        }
+    };
+
+    if width.saturating_mul(height) >= PARALLEL_PIXELS && crate::parallel::current_num_threads() > 1
+    {
+        maxima
+            .words_mut()
+            .par_chunks_mut(strip_words)
+            .enumerate()
+            .for_each(scan_strip);
+    } else {
+        maxima
+            .words_mut()
+            .chunks_mut(strip_words)
+            .enumerate()
+            .for_each(scan_strip);
+    }
+
+    if maxima.words().iter().all(|&word| word == 0) {
+        return Vec::new();
+    }
+
+    let mut visited = BinaryImage::new(width, height);
+    let mut peaks = Vec::new();
+    let mut queue = VecDeque::new();
+    for (y, row_words) in maxima.words().chunks_exact(words_per_line).enumerate() {
+        for (word_index, &word_value) in row_words.iter().enumerate() {
+            let mut word = word_value;
+            while word != 0 {
+                let bit = word.leading_zeros() as usize;
+                word &= !(1u32 << (31 - bit));
+                let x = (word_index << 5) + bit;
+                if visited.get(x, y) {
+                    continue;
+                }
+                let value = distances[y * width + x];
+                visited.set(x, y, true);
+                queue.push_back((x, y));
+                let mut representative = (x, y);
+                while let Some((current_x, current_y)) = queue.pop_front() {
+                    representative = representative.min((current_x, current_y));
+                    for (neighbor_x, neighbor_y) in neighbors4(current_x, current_y, width, height)
+                    {
+                        if maxima.get(neighbor_x, neighbor_y)
+                            && !visited.get(neighbor_x, neighbor_y)
+                            && distances[neighbor_y * width + neighbor_x] == value
+                        {
+                            visited.set(neighbor_x, neighbor_y, true);
+                            queue.push_back((neighbor_x, neighbor_y));
+                        }
+                    }
+                }
+                peaks.push(representative);
+            }
         }
     }
     peaks
+}
+
+#[inline]
+fn is_border_maximum(
+    prev: Option<&[u32]>,
+    curr: &[u32],
+    next: Option<&[u32]>,
+    x: usize,
+    width: usize,
+) -> bool {
+    let value = curr[x];
+    if value == 0 || value == u32::MAX {
+        return false;
+    }
+    let left = x > 0;
+    let right = x + 1 < width;
+    if (left && curr[x - 1] > value) || (right && curr[x + 1] > value) {
+        return false;
+    }
+    if let Some(row) = prev {
+        if row[x] > value || (left && row[x - 1] > value) || (right && row[x + 1] > value) {
+            return false;
+        }
+    }
+    if let Some(row) = next {
+        if row[x] > value || (left && row[x - 1] > value) || (right && row[x + 1] > value) {
+            return false;
+        }
+    }
+    true
 }
 
 fn neighbors4(
@@ -921,5 +1010,120 @@ mod tests {
     #[test]
     fn banded_u16_vertical_pass_matches_reference_across_simd_widths() {
         assert_eq!(verify_simd_oracle(), Ok(()));
+    }
+
+    #[test]
+    fn find_peaks_matches_reference_across_plateaus_borders_and_parallel_strips() {
+        fn reference_find_peaks(
+            distances: &[u32],
+            width: usize,
+            height: usize,
+        ) -> Vec<(usize, usize)> {
+            let mut maxima = vec![false; distances.len()];
+            for y in 0..height {
+                for x in 0..width {
+                    let index = y * width + x;
+                    let value = distances[index];
+                    if value == 0 || value == u32::MAX {
+                        continue;
+                    }
+                    maxima[index] =
+                        (y.saturating_sub(1)..=(y + 1).min(height - 1)).all(|neighbor_y| {
+                            (x.saturating_sub(1)..=(x + 1).min(width - 1)).all(|neighbor_x| {
+                                distances[neighbor_y * width + neighbor_x] <= value
+                            })
+                        });
+                }
+            }
+            let mut visited = vec![false; distances.len()];
+            let mut peaks = Vec::new();
+            let mut queue = VecDeque::new();
+            for y in 0..height {
+                for x in 0..width {
+                    let index = y * width + x;
+                    if !maxima[index] || visited[index] {
+                        continue;
+                    }
+                    let value = distances[index];
+                    visited[index] = true;
+                    queue.push_back((x, y));
+                    let mut representative = (x, y);
+                    while let Some((cx, cy)) = queue.pop_front() {
+                        representative = representative.min((cx, cy));
+                        for (nx, ny) in neighbors4(cx, cy, width, height) {
+                            let ni = ny * width + nx;
+                            if maxima[ni] && !visited[ni] && distances[ni] == value {
+                                visited[ni] = true;
+                                queue.push_back((nx, ny));
+                            }
+                        }
+                    }
+                    peaks.push(representative);
+                }
+            }
+            peaks
+        }
+
+        // Empty and degenerate shapes.
+        for (width, height) in [(0, 0), (0, 5), (5, 0), (1, 1), (1, 7), (7, 1), (2, 2)] {
+            let values = vec![3u32; width * height];
+            assert_eq!(
+                find_peaks(&values, width, height),
+                reference_find_peaks(&values, width, height),
+                "constant {width}x{height}"
+            );
+            let zeros = vec![0u32; width * height];
+            assert!(find_peaks(&zeros, width, height).is_empty());
+            let infs = vec![u32::MAX; width * height];
+            assert!(find_peaks(&infs, width, height).is_empty());
+        }
+
+        // Deterministic randomized fields with borders, zeros, u32::MAX, and small plateaus.
+        let mut state = 0x5045_414b_535f_3233_u64;
+        for (width, height) in [(1, 19), (19, 1), (2, 13), (13, 2), (33, 27), (67, 71)] {
+            let mut field = vec![0u32; width * height];
+            for value in &mut field {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                *value = match (state >> 56) % 10 {
+                    0 => 0,
+                    9 => u32::MAX,
+                    n => n as u32,
+                };
+            }
+            assert_eq!(
+                find_peaks(&field, width, height),
+                reference_find_peaks(&field, width, height),
+                "random {width}x{height}"
+            );
+        }
+
+        // Parallel-threshold field (>= 65_536 pixels) spanning multiple 64-row strips
+        // with plateaus crossing strip boundaries (row 63-64 and row 127-128) and borders.
+        let (width, height) = (301, 260);
+        let binary = random_binary(width, height, 7, &mut state);
+        let mut distances = squared_euclidean_distance(&binary);
+        // Carve a U-shaped plateau crossing the 64-row strip boundary at y = 63..=65
+        // whose leftmost pixel is below its topmost pixel, and a border plateau.
+        for (x, y) in [
+            (100, 62),
+            (100, 63),
+            (100, 64),
+            (99, 64),
+            (98, 64),
+            (98, 63),
+            (0, 127),
+            (0, 128),
+            (1, 128),
+            (300, 258),
+            (300, 259),
+        ] {
+            distances[y * width + x] = 50_000;
+        }
+        assert_eq!(
+            find_peaks(&distances, width, height),
+            reference_find_peaks(&distances, width, height)
+        );
     }
 }
