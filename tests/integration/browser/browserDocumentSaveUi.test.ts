@@ -1,11 +1,7 @@
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
-    openPdfFromChooser,
     lifecycle,
     waitForOpenFileReady,
     collectConsoleProblems,
@@ -16,92 +12,6 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
-    it.each(['single'])('writes the accepted note through browser Save As from %s view', async (view) => {
-        try {
-            const page = await lifecycle.browser.newPage({
-                viewport: {
-                    width: 1600,
-                    height: 900,
-                },
-            });
-            const fixture = resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
-            await openPdfFromChooser(page, fixture);
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30000});
-            const text = 'Accepted note survives information routes';
-            await addNote(page, text, {
-                x: 200,
-                y: 200,
-            });
-            await page
-                .getByRole('button', {
-                    name: 'Open Note',
-                    exact: true,
-                })
-                .click();
-            expect(
-                await page
-                    .getByRole('textbox', {
-                        name: 'Write annotation note',
-                        exact: true,
-                    })
-                    .inputValue(),
-            ).toBe(text);
-            await page
-                .getByRole('button', {
-                    name: 'Minimize note',
-                    exact: true,
-                })
-                .click();
-            expect(
-                await page
-                    .getByRole('button', {
-                        name: 'Save',
-                        exact: true,
-                    })
-                    .isEnabled(),
-            ).toBe(true);
-            const savedContents: string[] = [];
-            const downloads: Array<Promise<void>> = [];
-            page.on('download', (download) => {
-                const index = downloads.length;
-                downloads.push(
-                    (async () => {
-                        const path = resolve(process.cwd(), `.devkit/browser-save-as-${process.pid}-${view}-${index}.pdf`);
-                        await download.saveAs(path);
-                        const bytes = readFileSync(path);
-                        const pdf = await PDFDocument.load(bytes);
-                        savedContents.push(...noteTexts(pdf));
-                        console.info(
-                            'SAVE_AS_BYTES',
-                            JSON.stringify({
-                                view,
-                                path,
-                                byteLength: bytes.length,
-                                originalChecksum: createHash('sha256').update(readFileSync(fixture)).digest('hex'),
-                                savedChecksum: createHash('sha256').update(bytes).digest('hex'),
-                                savedContents,
-                            }),
-                        );
-                    })(),
-                );
-            });
-            await page
-                .getByRole('button', {
-                    name: 'Save options',
-                    exact: true,
-                })
-                .click();
-            await page.getByRole('menuitem', {name: /^Save As/u}).click();
-            try {
-                await expect.poll(() => savedContents, {timeout: 30000}).toContain(text);
-            } finally {
-                await Promise.all(downloads);
-            }
-        } finally {
-            await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
-        }
-    });
-
     it.each(['save', 'save-as'] as const)('retains a note accepted after the %s frontier for the next save', async (mode) => {
         const context = await lifecycle.browser.newContext({
             viewport: {

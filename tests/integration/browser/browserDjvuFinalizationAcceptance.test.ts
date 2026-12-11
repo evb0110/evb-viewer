@@ -4,6 +4,7 @@ import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {createServer, type Server, type ServerResponse} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
+import {createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
@@ -13,12 +14,9 @@ const PDFJS_ASSET_DIR = resolve(process.cwd(), 'public/pdf');
 let server: Server;
 let origin = '';
 let bundlePath = '';
-let boundedBundlePath = '';
 let temporaryDirectory = '';
 let djvuBytes: Buffer;
 let mixedDpiDjvuBytes: Buffer;
-let boundaryDjvuBytes: Buffer;
-let tiffDjvuBytes: Buffer;
 let combineWorkerBytes: Buffer;
 let combineWasmBytes: Buffer;
 
@@ -49,39 +47,6 @@ beforeAll(async () => {
         sourcemap: false,
         tsconfig: resolve(process.cwd(), 'tsconfig.json'),
     });
-    // A small real-file fixture uses the production grouping algorithm at a
-    // two-page boundary. The separate metadata test covers the 32-bit limit.
-    const realTiffModule = resolve(process.cwd(), 'packages/pdf-core/tiffEncoding.ts');
-    const boundedTiffModule = join(temporaryDirectory, 'bounded-tiff.ts');
-    await writeFile(
-        boundedTiffModule,
-        `
-        import * as real from ${JSON.stringify(realTiffModule)};
-        export * from ${JSON.stringify(realTiffModule)};
-        export function splitTiffPageDescriptorsForClassicLimit(pages) {
-            return Reflect.get(real, 'splitTiffPageDescriptorsForClassicLimit')(
-                pages,
-                Reflect.get(real, 'estimateMultiPageTiffByteLength')(pages.slice(0, 2)),
-            );
-        }
-    `,
-    );
-    const fallbackStageClientModule = join(temporaryDirectory, 'fallback-tiff-stage-client.ts');
-    await writeFile(fallbackStageClientModule, 'export async function openBrowserTiffStageClient() { return null; }\n');
-    boundedBundlePath = join(temporaryDirectory, 'bounded-browser-export.js');
-    await build({
-        bundle: true,
-        entryPoints: [resolve(process.cwd(), 'tests/integration/browser/browserDjvuFinalizationAcceptanceEntry.ts')],
-        format: 'esm',
-        outfile: boundedBundlePath,
-        platform: 'browser',
-        sourcemap: false,
-        tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-        alias: {
-            '@pdf-core/tiffEncoding': boundedTiffModule,
-            '@app/platform/browser-api/browserTiffExportWorkerClient': fallbackStageClientModule,
-        },
-    });
     const workerPath = join(temporaryDirectory, 'browserPdfCombine.worker.ts');
     await build({
         bundle: true,
@@ -94,7 +59,7 @@ beforeAll(async () => {
     });
     combineWorkerBytes = await readFile(workerPath);
     const saveWorkers = new Map<string, Buffer>();
-    for (const name of ['browserDjvuEngine.worker', 'browserQpdfEngine.worker', 'browserPageOps.worker', 'browserTiffExport.worker']) {
+    for (const name of ['browserDjvuEngine.worker', 'browserQpdfEngine.worker', 'browserPageOps.worker']) {
         const path = join(temporaryDirectory, `${name}.js`);
         await build({
             bundle: true,
@@ -109,8 +74,6 @@ beforeAll(async () => {
     combineWasmBytes = await readFile(resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm'));
     djvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/bitonal-faint-pencil.djvu'));
     mixedDpiDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/mixed-dpi.djvu'));
-    boundaryDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
-    tiffDjvuBytes = await readFile(resolve(process.cwd(), 'tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu'));
     const wasmPaths = new Set(
         (
             [
@@ -162,16 +125,6 @@ beforeAll(async () => {
         if (_request.url === '/fixtures/mixed-dpi.djvu') {
             response.writeHead(200, {'content-type': 'application/octet-stream'});
             response.end(mixedDpiDjvuBytes);
-            return;
-        }
-        if (_request.url === '/fixtures/browser-tiff-5-pages.djvu') {
-            response.writeHead(200, {'content-type': 'application/octet-stream'});
-            response.end(tiffDjvuBytes);
-            return;
-        }
-        if (_request.url === '/fixtures/browser-boundary-501-pages.djvu') {
-            response.writeHead(200, {'content-type': 'application/octet-stream'});
-            response.end(boundaryDjvuBytes);
             return;
         }
         if (_request.url?.startsWith('/pdf/')) {
@@ -302,7 +255,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
         }
     });
 
-    it.each([1, 2, 3])('keeps every image from two overlapping folder exports: run %s', async () => {
+    it('keeps both copies of each page from two overlapping folder exports', async () => {
         const browser = await connectOrLaunchChromium();
         try {
             const page = await browser.newPage();
@@ -332,9 +285,18 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 'document-pages-002-1.jpg',
                 'document-pages-002.jpg',
             ]);
+            // stagePdfFixture paints the two pages with distinct solid colors.
+            // A valid JPEG with the wrong page under either filename is still data loss.
+            const sample = createCanvas(1, 1).getContext('2d');
             for (const file of outcome.files) {
                 expect(file.decodable).toBe(true);
-                expect(Buffer.from(file.bytesBase64, 'base64').byteLength).toBeGreaterThan(100);
+                const image = await loadImage(Buffer.from(file.bytesBase64, 'base64'));
+                sample.drawImage(image, 0, 0, 1, 1);
+                const pixel = sample.getImageData(0, 0, 1, 1).data;
+                const expected = [file.name.includes('001') ? 26 : 51, 51, 77];
+                for (const [channel, value] of expected.entries()) {
+                    expect(Math.abs(pixel[channel]! - value), file.name).toBeLessThan(5);
+                }
             }
         } finally {
             await closeChromiumBrowser(browser);

@@ -1,5 +1,5 @@
 import type {TestProjectConfiguration} from 'vitest/config';
-import type {ReportedHookContext, Reporter, TestCase, TestModule, TestSuite} from 'vitest/node';
+import type {ReportedHookContext, Reporter, TestCase, TestModule, TestRunEndReason, TestSuite} from 'vitest/node';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
@@ -90,11 +90,18 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
         }
     }
 
-    onTestRunEnd(): void {
+    onTestRunEnd(modules: readonly TestModule[], _errors: readonly unknown[], reason: TestRunEndReason): void {
         this.detachSignalListeners();
         this.activeTests.clear();
         this.activeHooks.clear();
         this.activeModules.clear();
+
+        if (reason === 'passed' && process.env.EVB_REQUIRE_PASS_PER_FILE === '1') {
+            const empty = modules.filter((file) => file.children.allTests('passed').next().done);
+            if (empty.length) {
+                throw new Error(`No passing tests in required files: ${empty.map((file) => file.relativeModuleId).join(', ')}`);
+            }
+        }
     }
 
     onProcessTimeout(): void {

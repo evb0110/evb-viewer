@@ -57,7 +57,7 @@ export function snapshotsMatch(
     );
 }
 
-async function sampleFilePath(originalPath: string, size: bigint) {
+export async function sampleFilePath(originalPath: string, size: bigint) {
     const numericSize = Number(size);
     if (!Number.isSafeInteger(numericSize) || numericSize < 0) {
         throw new OriginalPathSaveConflictError();

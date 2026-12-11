@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {ReportedHookContext, TestCase, TestModule, TestSuite} from 'vitest/node';
 import BrowserIntegrationProgressReporter from '../../../vitest.shared.config.ts';
 
@@ -58,6 +58,30 @@ describe('BrowserIntegrationProgressReporter', () => {
             delete process.env.EVB_PROGRESS_LABEL;
         } else {
             process.env.EVB_PROGRESS_LABEL = originalLabel;
+        }
+    });
+
+    it('fails a green required shard when a whole file was skipped, while allowing targeted local filters', () => {
+        const reporter = new BrowserIntegrationProgressReporter();
+        const file = (name: string, passed: boolean) =>
+            Object.assign(createMockModule(name), {
+                children: {
+                    *allTests(state: string) {
+                        if (passed && state === 'passed') {
+                            yield createMockTestCase(createMockModule(name), 'runs');
+                        }
+                    },
+                },
+            });
+        const modules = [file('selected.test.ts', true), file('skipped.test.ts', false)];
+        try {
+            vi.stubEnv('EVB_REQUIRE_PASS_PER_FILE', undefined);
+            reporter.onTestRunEnd(modules, [], 'passed');
+            vi.stubEnv('EVB_REQUIRE_PASS_PER_FILE', '1');
+            expect(() => reporter.onTestRunEnd(modules, [], 'passed')).toThrow('No passing tests in required files: skipped.test.ts');
+            reporter.onTestRunEnd([modules[0]!], [], 'passed');
+        } finally {
+            vi.unstubAllEnvs();
         }
     });
 
@@ -189,7 +213,7 @@ describe('BrowserIntegrationProgressReporter', () => {
                 'file: tests/e2e/electron/save/save.e2e.test.ts (12.3s)',
         );
 
-        reporter.onTestRunEnd();
+        reporter.onTestRunEnd([], [], 'passed');
         const remainingSigint = process.listeners('SIGINT').filter((listener) => !beforeSigint.has(listener));
         const remainingSigterm = process.listeners('SIGTERM').filter((listener) => !beforeSigterm.has(listener));
         expect(remainingSigint).toHaveLength(0);

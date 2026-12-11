@@ -194,19 +194,6 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             }),
         ).rejects.toThrow(/WASM cache miss in --restore-only mode for:/u);
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(true);
-
-        const {spawnSync} = await import('node:child_process');
-        const scriptPath = path.resolve(process.cwd(), 'scripts/ensure-wasm-artifacts.mjs');
-        const result = spawnSync(process.execPath, [scriptPath, '--restore-only'], {
-            cwd: process.cwd(),
-            encoding: 'utf8',
-            env: {
-                ...process.env,
-                EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir,
-            },
-        });
-        // On a worktree that already has current staged WASM files, --restore-only exits 0 cleanly without building.
-        expect(result.status, result.stderr).toBe(0);
     });
 
     it('clears a stale verified WASM transfer receipt when local staging restores or verifies artifacts', async () => {
@@ -267,7 +254,8 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
                 .digest('hex'),
         ).toBe(expectedSha256ById.get('pdf-page-ops'));
 
-        // Case 2: a leftover transfer receipt on an already-current local checkout is also cleared.
+        // Already-current files must also pass restore-only with an empty cache.
+        rmSync(localCacheDir, {recursive: true});
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
         expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
 

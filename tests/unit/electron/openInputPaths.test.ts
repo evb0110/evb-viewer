@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
     findKeptOriginal: vi.fn(async (..._args: unknown[]) => undefined),
 }));
 
-vi.mock('fs', () => ({
+vi.mock('fs', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('fs')>()),
     existsSync: () => true,
 }));
 vi.mock('fs/promises', () => ({

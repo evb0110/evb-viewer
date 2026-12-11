@@ -1,5 +1,4 @@
 import {existsSync, readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
 import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString} from 'pdf-lib';
 import type {Browser, BrowserContext, Page, FileChooser} from 'playwright';
 import {afterAll, beforeAll, expect, inject} from 'vitest';
@@ -211,16 +210,6 @@ export async function freezeWindow(context: BrowserContext, page: Page) {
 
 beforeAll(async () => {
     browser = await connectOrLaunchChromium();
-    // HTTP readiness precedes the cold client and document-worker graphs.
-    // Complete one real open here so per-document hooks start with a ready app.
-    const page = await browser.newPage();
-    try {
-        await openPdfFromChooser(page, resolve('tests/fixtures/electron/generated-text.pdf'));
-        await page.locator('.page_container--rendered canvas').first().waitFor();
-        await settleActiveOpen(page);
-    } finally {
-        await page.context().close();
-    }
 });
 
 afterAll(async () => {

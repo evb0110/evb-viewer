@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {lstat, open, type FileHandle} from 'node:fs/promises';
 import {
     closeSync,
     constants as fsConstants,
@@ -30,6 +32,7 @@ export interface IExtentWitness {
     size: string;
     mtimeNs: string;
     ctimeNs: string;
+    sampleSha256: string;
 }
 
 export interface IExtentSegment {
@@ -61,15 +64,18 @@ export class AppendExtentUnsupportedError extends Error {
     override name = 'AppendExtentUnsupportedError';
 }
 
-/** The witness of a regular file from its bigint stats. */
-export function toExtentWitness(st: BigIntStats, path: string): IExtentWitness {
-    if (!st.isFile()) {
-        throw new AppendExtentError(`Append extent is not a regular file: ${path}`);
+// Two same-size writes can share ctime even when the filesystem reports nanoseconds.
+// Cover small files in full and sample the header, middle and trailer of large PDFs.
+// Keep checks independent of PDF size, including sparse multi-GiB inputs.
+function sampleRanges(size: number) {
+    const bytes = 64 * 1024;
+    if (size <= 3 * bytes) {
+        return [{position: 0, length: size}];
     }
-    return toWitness(st);
+    return [0, Math.floor((size - bytes) / 2), size - bytes].map((position) => ({position, length: bytes}));
 }
 
-function toWitness(st: BigIntStats): IExtentWitness {
+function metadata(st: BigIntStats) {
     return {
         dev: st.dev.toString(),
         ino: st.ino.toString(),
@@ -79,7 +85,7 @@ function toWitness(st: BigIntStats): IExtentWitness {
     };
 }
 
-export function sameExtentWitness(left: IExtentWitness, right: IExtentWitness) {
+function sameMetadata(left: ReturnType<typeof metadata>, right: IExtentWitness) {
     return (
         left.dev === right.dev &&
         left.ino === right.ino &&
@@ -87,6 +93,10 @@ export function sameExtentWitness(left: IExtentWitness, right: IExtentWitness) {
         left.mtimeNs === right.mtimeNs &&
         left.ctimeNs === right.ctimeNs
     );
+}
+
+export function sameExtentWitness(left: IExtentWitness, right: IExtentWitness) {
+    return sameMetadata(left, right) && left.sampleSha256 === right.sampleSha256;
 }
 
 function checkedLength(value: string, label: string): number {
@@ -105,28 +115,89 @@ function checkedRange(position: number, length: number) {
     }
 }
 
-/** The witness of the regular file at `path`, without following a final symlink. */
-export function readExtentWitness(path: string): IExtentWitness {
-    return toExtentWitness(lstatSync(path, {bigint: true}), path);
+const READ_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+
+function requireRegularFile(st: BigIntStats, path: string) {
+    if (!st.isFile()) {
+        throw new AppendExtentError(`Append extent is not a regular file: ${path}`);
+    }
+    return checkedLength(st.size.toString(), path);
 }
 
-function assertWitness(path: string, actual: BigIntStats, expected: IExtentWitness, label: string) {
-    if (!actual.isFile() || !sameExtentWitness(toWitness(actual), expected)) {
+function readDescriptorWitness(fd: number, st: BigIntStats, path: string) {
+    const hash = createHash('sha256');
+    for (const {position, length} of sampleRanges(requireRegularFile(st, path))) {
+        const bytes = Buffer.allocUnsafe(length);
+        readFully(fd, bytes, 0, length, position, null);
+        hash.update(bytes);
+    }
+    return {...metadata(st), sampleSha256: hash.digest('hex')};
+}
+
+function assertMetadata(path: string, actual: BigIntStats, expected: IExtentWitness, label: string) {
+    if (!actual.isFile() || !sameMetadata(metadata(actual), expected)) {
         throw new AppendExtentError(`${label} changed on disk while Optimize was running: ${path}`);
     }
+}
+
+export function readExtentWitness(path: string): IExtentWitness {
+    const fd = openSync(path, READ_FLAGS);
+    try {
+        const witness = readDescriptorWitness(fd, fstatSync(fd, {bigint: true}), path);
+        assertMetadata(path, lstatSync(path, {bigint: true}), witness, 'Optimize extent');
+        return witness;
+    } finally {
+        closeSync(fd);
+    }
+}
+
+/** Main-process counterpart. Keep file reads off the Electron event loop. */
+export async function readExtentWitnessAsync(path: string, handle?: FileHandle): Promise<IExtentWitness> {
+    const file = handle ?? (await open(path, READ_FLAGS));
+    try {
+        const st = await file.stat({bigint: true});
+        const hash = createHash('sha256');
+        for (const {position, length} of sampleRanges(requireRegularFile(st, path))) {
+            const bytes = Buffer.allocUnsafe(length);
+            let done = 0;
+            while (done < length) {
+                const {bytesRead} = await file.read(bytes, done, length - done, position + done);
+                if (!bytesRead) {
+                    throw new AppendExtentError(`Optimize extent ended early: ${path}`);
+                }
+                done += bytesRead;
+            }
+            hash.update(bytes);
+        }
+        const witness = {...metadata(st), sampleSha256: hash.digest('hex')};
+        assertMetadata(path, await lstat(path, {bigint: true}), witness, 'Optimize extent');
+        return witness;
+    } finally {
+        if (!handle) {
+            await file.close();
+        }
+    }
+}
+
+function assertWitness(fd: number, path: string, expected: IExtentWitness, label: string) {
+    const st = fstatSync(fd, {bigint: true});
+    assertMetadata(path, st, expected, label);
+    if (!sameExtentWitness(readDescriptorWitness(fd, st, path), expected)) {
+        throw new AppendExtentError(`${label} changed on disk while Optimize was running: ${path}`);
+    }
+    assertMetadata(path, lstatSync(path, {bigint: true}), expected, label);
 }
 
 /** Opens `path` read-only without following a symlink and checks both the pathname and the descriptor against `expected`. */
 export function openWitnessedFile(path: string, expected: IExtentWitness, label: string): number {
     let fd: number;
     try {
-        fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+        fd = openSync(path, READ_FLAGS);
     } catch (error) {
         throw new AppendExtentError(`Failed to open ${label}: ${path}`, {cause: error});
     }
     try {
-        assertWitness(path, fstatSync(fd, {bigint: true}), expected, label);
-        assertWitness(path, lstatSync(path, {bigint: true}), expected, label);
+        assertWitness(fd, path, expected, label);
         return fd;
     } catch (error) {
         closeSync(fd);
@@ -249,8 +320,7 @@ export function openAppendExtentChain(manifest: IAppendExtentManifest): IAppendE
         },
         assertUnchanged() {
             for (const segment of opened) {
-                assertWitness(segment.path, fstatSync(segment.fd, {bigint: true}), segment.witness, segment.label);
-                assertWitness(segment.path, lstatSync(segment.path, {bigint: true}), segment.witness, segment.label);
+                assertWitness(segment.fd, segment.path, segment.witness, segment.label);
             }
         },
         close() {
@@ -360,14 +430,14 @@ export class AppendExtentSink {
         if (st.size !== BigInt(this.tailLength) || st.nlink !== 1n) {
             throw new AppendExtentError('Append extent length or link count changed while it was written');
         }
+        const witness = readDescriptorWitness(fd, st, this.tailPath);
         this.fd = null;
         try {
             closeSync(fd);
         } catch (error) {
             throw new AppendExtentError('Append extent close failed', {cause: error});
         }
-        const witness = toWitness(st);
-        assertWitness(this.tailPath, lstatSync(this.tailPath, {bigint: true}), witness, 'Optimize append extent');
+        assertMetadata(this.tailPath, lstatSync(this.tailPath, {bigint: true}), witness, 'Optimize append extent');
         return {path: this.tailPath, witness};
     }
 
