@@ -18,6 +18,7 @@ import {JobBroker} from '@electron/resources/jobBroker';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import type {IOcrHostRasterBatchResult, IRenderOcrPagesWithPdfRasterHostInput} from '@electron/features/ocr/pipeline/popplerStage';
 import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
+import {getScanCleanupEngineHostIdleSnapshot} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 
 const mocks = vi.hoisted(() => ({
     selectOcrPagesForSupersession: vi.fn(),
@@ -979,5 +980,79 @@ describe('runOcrJob', () => {
             policySpy.mockRestore();
             vi.unstubAllEnvs();
         }
+    });
+
+    it('holds the Scan Cleanup engine host keepalive for the job and releases it on success, failure, abort, and unproven termination', async () => {
+        expect(getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount).toBe(0);
+
+        // 1. Success: held during recognition and released once the job completes.
+        let holdDuringSuccess = 0;
+        const successResult = await runOcrJob(
+            createJob({
+                jobId: 'job-keepalive-success',
+                pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+                runEngine: vi.fn(async () => {
+                    holdDuringSuccess = getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount;
+                    return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+                }),
+            }),
+        );
+        expect(successResult.success).toBe(true);
+        expect(holdDuringSuccess).toBe(1);
+        expect(getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount).toBe(0);
+
+        // 2. Failed job: held during execution and released after critical failure.
+        let holdDuringFailure = 0;
+        const failedResult = await runOcrJob(
+            createJob({
+                jobId: 'job-keepalive-failure',
+                pages: [{pageNumber: requirePageNumber(2), languages: ['eng']}],
+                prepareLanguageModels: vi.fn(async () => {
+                    holdDuringFailure = getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount;
+                    throw new Error('model download failed');
+                }),
+            }),
+        );
+        expect(failedResult.success).toBe(false);
+        expect(holdDuringFailure).toBe(1);
+        expect(getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount).toBe(0);
+
+        // 3. Aborted job: held during execution and released after abort.
+        let holdDuringAbort = 0;
+        const abortController = new AbortController();
+        await expect(
+            runOcrJob(
+                createJob({
+                    jobId: 'job-keepalive-abort',
+                    pages: [{pageNumber: requirePageNumber(3), languages: ['eng']}],
+                    signal: abortController.signal,
+                    runEngine: vi.fn(async () => {
+                        holdDuringAbort = getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount;
+                        abortController.abort(new DOMException('aborted mid-job', 'AbortError'));
+                        throw abortController.signal.reason;
+                    }),
+                }),
+            ),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(holdDuringAbort).toBe(1);
+        expect(getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount).toBe(0);
+
+        // 4. Unproven native termination: held during execution and still released in outer finally.
+        let holdDuringUnproven = 0;
+        const unprovenError = markUnprovenNativeTermination(new Error('cleanup worker wedged'), 'pid still alive');
+        mocks.prepareOcrPageRasterFile.mockImplementationOnce(async () => {
+            holdDuringUnproven = getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount;
+            throw unprovenError;
+        });
+        await expect(
+            runOcrJob(
+                createJob({
+                    jobId: 'job-keepalive-unproven',
+                    pages: [{pageNumber: requirePageNumber(4), languages: ['eng']}],
+                }),
+            ),
+        ).rejects.toBe(unprovenError);
+        expect(holdDuringUnproven).toBe(1);
+        expect(getScanCleanupEngineHostIdleSnapshot().keepaliveHoldCount).toBe(0);
     });
 });
