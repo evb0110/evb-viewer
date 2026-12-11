@@ -180,12 +180,9 @@ jobs:
     if: ${{ contains(fromJSON(needs.changed_areas.outputs.selected), 'build_wasm') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
     outputs:
       attempt: ${{ steps.pack.outputs.attempt }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
 
     steps:
       - name: Checkout
@@ -206,11 +203,7 @@ jobs:
         run: |
           node scripts/run-wasm-transfer.mjs pack browser browser-wasm.tar
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-
-      - name: Attest browser WASM transfer
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: browser-wasm.tar
+          echo "sha256=$(sha256sum browser-wasm.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - name: Share browser WASM builds
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -381,6 +374,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.build_wasm.outputs.sha256 }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -432,6 +426,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.build_wasm.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.build_wasm.outputs.sha256 }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -703,6 +698,7 @@ jobs:
           EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
           EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -822,6 +818,7 @@ jobs:
           EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
           EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -901,6 +898,7 @@ jobs:
           EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
           EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -1170,6 +1168,14 @@ jobs:
       - electron_e2e
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    # Attesting here, after every gate passed, keeps Sigstore off the critical
+    # path: same-run consumers pin build_wasm's digest output instead.
+    permissions:
+      actions: read
+      attestations: write
+      contents: read
+      id-token: write
+      pull-requests: read
 
     steps:
       - name: Checkout
@@ -1213,6 +1219,15 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
         run: node scripts/ci/classify-changed-areas.mjs --require-workflow-gates
+
+      # Cross-run consumers (baseline reuse, promotion, nightly) verify this
+      # attestation, so it precedes the receipt that makes the run reusable.
+      - name: Attest browser WASM transfer
+        if: ${{ needs.build_wasm.result == 'success' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: browser-wasm.tar
+          subject-digest: sha256:${{ needs.build_wasm.outputs.sha256 }}
 
       - name: Write exact-head CI receipt
         env:
