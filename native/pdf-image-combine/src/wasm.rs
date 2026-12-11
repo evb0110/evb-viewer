@@ -2,7 +2,7 @@ use evb_native_support::{
     wasm_request_allocation::{WasmRequestAllocation, WASM_REQUEST_ALLOCATION_ABI_VERSION},
     NativeError, NativeErrorCode, NativeErrorEnvelope,
 };
-use std::{cell::RefCell, slice, str};
+use std::{cell::RefCell, collections::HashMap, slice, str};
 
 use crate::{
     is_output_limit_exceeded, write_pdf, FramePolicy, ImageCompression, ImageProcessing, ImageSpec,
@@ -406,21 +406,19 @@ fn parse_v6_page_specs<'a>(
     page_count: usize,
 ) -> Result<Vec<PdfPageSpec<'a>>> {
     let attachment_count = read_usize_le(request, offset, "attachment_count")?;
-    let mut attachments: Vec<(&'a str, &'a [u8])> = Vec::new();
+    let mut attachments: HashMap<&'a str, &'a [u8]> = HashMap::new();
     for _ in 0..attachment_count {
         let InputSource::Bytes { file_name, data } = read_input_source(request, offset)? else {
             unreachable!("WASM inputs are bytes");
         };
-        if attachments.iter().any(|(name, _)| *name == file_name) {
+        if attachments.insert(file_name, data).is_some() {
             return Err(format!("Duplicate image-combine WASM attachment: {file_name}").into());
         }
-        attachments.push((file_name, data));
     }
     let resolve = |name: &str, line_number: usize| -> Result<InputSource<'a>> {
         attachments
-            .iter()
-            .find(|(file_name, _)| *file_name == name)
-            .map(|&(file_name, data)| InputSource::Bytes { file_name, data })
+            .get_key_value(name)
+            .map(|(&file_name, &data)| InputSource::Bytes { file_name, data })
             .ok_or_else(|| {
                 format!("Compact manifest line {line_number} names no attachment: {name}").into()
             })

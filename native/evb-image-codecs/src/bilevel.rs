@@ -5,7 +5,7 @@
 //! Each encoder decodes its own output again and fails unless every pixel
 //! comes back unchanged, so a caller never stores a lossy re-encoding.
 
-use fax::{encoder::Encoder as FaxEncoder, slice_bits, Color, VecWriter};
+use fax::{encoder::Encoder as FaxEncoder, Color, VecWriter};
 
 use crate::Result;
 
@@ -20,6 +20,57 @@ fn validate_rows(rows: &[u8], width: u32, height: u32) -> Result<usize> {
     Ok(stride)
 }
 
+struct PackedRowColors<'a> {
+    bytes: &'a [u8],
+    byte_index: usize,
+    current: u8,
+    bits_in_current: u8,
+    remaining: usize,
+}
+
+impl<'a> PackedRowColors<'a> {
+    #[inline]
+    fn new(row: &'a [u8], width: usize) -> Self {
+        Self {
+            bytes: row,
+            byte_index: 0,
+            current: 0,
+            bits_in_current: 0,
+            remaining: width,
+        }
+    }
+}
+
+impl Iterator for PackedRowColors<'_> {
+    type Item = Color;
+
+    #[inline]
+    fn next(&mut self) -> Option<Color> {
+        if self.remaining == 0 {
+            return None;
+        }
+        if self.bits_in_current == 0 {
+            self.current = self.bytes[self.byte_index];
+            self.byte_index += 1;
+            self.bits_in_current = 8;
+        }
+        let color = if self.current & 0x80 != 0 {
+            Color::Black
+        } else {
+            Color::White
+        };
+        self.current <<= 1;
+        self.bits_in_current -= 1;
+        self.remaining -= 1;
+        Some(color)
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
 /// A Group 4 (`/K -1`) stream of `rows`, with black coded as black, so a PDF
 /// reads it with `/BlackIs1 false` and the default `/Decode [0 1]`.
 pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
@@ -27,15 +78,11 @@ pub fn encode_ccitt_g4(rows: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     let line_width = u16::try_from(width).map_err(|_| "Bilevel width exceeds CCITT limits")?;
     let mut encoder = FaxEncoder::new(VecWriter::with_capacity((rows.len() / 4).max(4096)));
     for row in rows.chunks_exact(stride) {
-        let colors = slice_bits(row).take(width as usize).map(|black| {
-            if black {
-                Color::Black
-            } else {
-                Color::White
-            }
-        });
         encoder
-            .encode_line(colors, u32::from(line_width))
+            .encode_line(
+                PackedRowColors::new(row, width as usize),
+                u32::from(line_width),
+            )
             .map_err(|_| "Failed to encode a CCITT Group 4 line")?;
     }
     let data = encoder

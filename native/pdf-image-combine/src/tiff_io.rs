@@ -525,7 +525,7 @@ fn visit_tiff_pdf_pages_from_reader<R: Read + Seek>(
     mut budget: Option<TiffBudget<'_, '_>>,
     mut on_page: impl FnMut(ImagePage) -> Result<()>,
 ) -> Result<usize> {
-    let mut decoder = Decoder::new(BufReader::new(reader))?;
+    let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;
     let mut page_count = 0;
 
     loop {

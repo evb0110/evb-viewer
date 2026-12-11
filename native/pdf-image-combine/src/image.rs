@@ -35,8 +35,8 @@ use evb_native_support::bounded_io::read_open_file_bounded;
 use evb_native_support::{NativeError, NativeErrorCode};
 use evb_raster_io::{
     decode_png, decode_png_composited_rgb, decode_png_gray, read_png_metadata,
-    read_png_passthrough, CompressedPng, DecodeLimits, PassthroughLimits, PngColorType, PngDensity,
-    PngMetadata,
+    read_png_passthrough_or_metadata, CompressedPng, DecodeLimits, PassthroughLimits, PngColorType,
+    PngDensity, PngMetadata, PngPassthroughOrMetadata,
 };
 
 use crate::{
@@ -1128,35 +1128,27 @@ fn read_png_page_from_bytes(
     max_pixels: u64,
     default_dpi: Option<u32>,
 ) -> Result<ImagePage> {
-    let metadata = read_png_metadata(
+    match read_png_passthrough_or_metadata(
         bytes,
         PassthroughLimits {
             max_pixels,
             max_dimension: u32::MAX,
             max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
         },
-    )?;
-    let color_type = metadata.color_type;
-
-    if metadata.transparency.is_some()
-        || matches!(
-            color_type,
-            PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
-        )
-    {
-        return png_composited_flate_page(bytes, metadata, max_pixels, default_dpi);
-    }
-
-    match read_png_passthrough(
-        bytes,
-        PassthroughLimits {
-            max_pixels,
-            max_dimension: u32::MAX,
-            max_icc_profile_bytes: MAX_PNG_ICC_PROFILE_BYTES,
-        },
-    ) {
-        Ok(png) => Ok(png_flate_page(png, default_dpi)),
-        Err(_) => png_normalized_flate_page(bytes, metadata, max_pixels, default_dpi),
+    )? {
+        PngPassthroughOrMetadata::Passthrough(png) => Ok(png_flate_page(png, default_dpi)),
+        PngPassthroughOrMetadata::Metadata(metadata) => {
+            if metadata.transparency.is_some()
+                || matches!(
+                    metadata.color_type,
+                    PngColorType::Indexed | PngColorType::GrayAlpha8 | PngColorType::Rgba8
+                )
+            {
+                png_composited_flate_page(bytes, metadata, max_pixels, default_dpi)
+            } else {
+                png_normalized_flate_page(bytes, metadata, max_pixels, default_dpi)
+            }
+        }
     }
 }
 
@@ -1258,17 +1250,16 @@ fn png_normalized_flate_page(
     max_pixels: u64,
     default_dpi: Option<u32>,
 ) -> Result<ImagePage> {
-    let decoded = decode_png(
-        bytes,
-        DecodeLimits {
-            max_pixels,
-            max_dimension: png.width.max(png.height),
-            max_compressed_bytes: bytes.len(),
-        },
-    )?;
+    let limits = DecodeLimits {
+        max_pixels,
+        max_dimension: png.width.max(png.height),
+        max_compressed_bytes: bytes.len(),
+    };
     let (pixels, colors, color_space, columns) = if matches!(png.color_type, PngColorType::Gray8) {
-        (decoded.gray.into_data(), 1, "DeviceGray", png.width)
+        let gray = decode_png_gray(bytes, limits)?;
+        (gray.into_data(), 1, "DeviceGray", png.width)
     } else {
+        let decoded = decode_png(bytes, limits)?;
         (decoded.rgb.into_data(), 3, "DeviceRGB", png.width)
     };
     let compressed =
@@ -1482,8 +1473,9 @@ fn read_decoded_raster_jpeg_page(
         preserve_rgb,
     )?;
     if use_flate_fallback {
+        let is_gray = !preserve_rgb && jpeg_color_space == "DeviceGray";
         if let Some(flate) =
-            encode_prepared_netpbm_as_flate_if_smaller(&prepared, preserve_rgb, jpeg_data.len())?
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, jpeg_data.len())?
         {
             let icc_profile = decoded.icc_profile.filter(|profile| {
                 icc_profile_matches_channels(profile, color_space_channels(flate.color_space))
@@ -1617,8 +1609,9 @@ fn read_png_jpeg_page(
         false,
     )?;
     if use_flate_fallback {
+        let is_gray = !preserve_rgb && color_space == "DeviceGray";
         if let Some(flate) =
-            encode_prepared_netpbm_as_flate_if_smaller(&prepared, preserve_rgb, data.len())?
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, data.len())?
         {
             let (dpi_x, dpi_y) = png_dpi(png.density, default_dpi);
             let icc_profile = png.icc_profile.filter(|profile| {
@@ -1719,10 +1712,9 @@ struct FlateCandidate {
 
 fn encode_prepared_netpbm_as_flate_if_smaller(
     prepared: &PreparedNetpbmPixels<'_>,
-    preserve_rgb: bool,
+    is_gray: bool,
     max_bytes: usize,
 ) -> Result<Option<FlateCandidate>> {
-    let total_pixels = prepared.width as usize * prepared.height as usize;
     let height = prepared.height as usize;
     let (colors, color_space, data) = if prepared.channels == 1 {
         (
@@ -1735,7 +1727,7 @@ fn encode_prepared_netpbm_as_flate_if_smaller(
                 max_bytes,
             )?,
         )
-    } else if !preserve_rgb && is_rgb_data_grayscale(prepared.pixels.as_ref(), total_pixels) {
+    } else if is_gray {
         (
             1,
             "DeviceGray",
@@ -1822,8 +1814,9 @@ fn read_netpbm_jpeg_page_data(
         false,
     )?;
     if use_flate_fallback {
+        let is_gray = jpeg_color_space == "DeviceGray";
         if let Some(flate) =
-            encode_prepared_netpbm_as_flate_if_smaller(&prepared, false, jpeg_data.len())?
+            encode_prepared_netpbm_as_flate_if_smaller(&prepared, is_gray, jpeg_data.len())?
         {
             return Ok(ImagePage {
                 width: prepared.width,

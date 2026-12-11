@@ -2,10 +2,7 @@ use crate::{
     arith::{Decoder, Encoder},
     Jbig2Error, OwnedBilevel,
 };
-use fax::{
-    decoder::{decode_g4, pels},
-    Color,
-};
+use fax::decoder::decode_g4;
 
 const CONTEXT_COUNT: usize = 1 << 16;
 const TPGD_CONTEXT: usize = 0x9b25;
@@ -315,13 +312,25 @@ pub(crate) fn decode_mmr(
                 return;
             }
             let row = &mut rows[decoded_rows * stride..(decoded_rows + 1) * stride];
-            for (x, color) in pels(transitions, fax_width)
-                .take(width as usize)
-                .enumerate()
-            {
-                if color == Color::Black {
-                    row[x >> 3] |= 0x80 >> (x & 7);
+            let width_usize = width as usize;
+            let mut pos = 0usize;
+            let mut last = 0u32;
+            let mut black = false;
+            for &p in transitions {
+                let n = p.saturating_sub(last) as usize;
+                last = p;
+                let next = pos.saturating_add(n).min(width_usize);
+                if black && pos < next {
+                    fill_bit_span(row, pos, next);
                 }
+                pos = next;
+                black = !black;
+                if pos >= width_usize {
+                    break;
+                }
+            }
+            if black && pos < width_usize {
+                fill_bit_span(row, pos, width_usize);
             }
             decoded_rows += 1;
         },
@@ -334,6 +343,23 @@ pub(crate) fn decode_mmr(
         height,
         rows,
     })
+}
+
+#[inline]
+fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
+    debug_assert!(start < end);
+    let start_byte = start >> 3;
+    let end_minus_one = end - 1;
+    let end_byte = end_minus_one >> 3;
+    let head_mask = 0xFFu8 >> (start & 7);
+    let tail_mask = 0xFFu8 << (7 - (end_minus_one & 7));
+    if start_byte == end_byte {
+        row[start_byte] |= head_mask & tail_mask;
+    } else {
+        row[start_byte] |= head_mask;
+        row[start_byte + 1..end_byte].fill(0xFF);
+        row[end_byte] |= tail_mask;
+    }
 }
 
 fn allocate_zeroed(stride: usize, height: u32) -> Result<Vec<u8>, Jbig2Error> {

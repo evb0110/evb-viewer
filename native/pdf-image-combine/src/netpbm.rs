@@ -40,6 +40,8 @@ pub struct NetpbmProbe {
     pub dominant_color: [u8; 3],
 }
 
+const NETPBM_READER_BUF_CAPACITY: usize = 256 * 1024;
+
 struct CountingReader<R: Read> {
     inner: BufReader<R>,
     offset: u64,
@@ -48,7 +50,7 @@ struct CountingReader<R: Read> {
 impl<R: Read> CountingReader<R> {
     fn new(reader: R) -> Self {
         Self {
-            inner: BufReader::new(reader),
+            inner: BufReader::with_capacity(NETPBM_READER_BUF_CAPACITY, reader),
             offset: 0,
         }
     }
@@ -736,5 +738,53 @@ mod tests {
         pixels[sparse_color_offset + 1] = 8;
 
         assert!(!is_rgb_data_grayscale(&pixels, total_pixels));
+    }
+
+    #[test]
+    fn wide_rgb_ppm_probe_batches_underlying_reads_with_256k_buffer() {
+        use std::io::Cursor;
+
+        struct ReadCounter<R> {
+            inner: R,
+            read_calls: usize,
+        }
+
+        impl<R: Read> Read for ReadCounter<R> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.read_calls += 1;
+                self.inner.read(buf)
+            }
+        }
+
+        // Width 3000 RGB = 9000 bytes/row (> 8 KiB default BufReader capacity).
+        let width = 3_000u32;
+        let height = 64u32;
+        let header = format!("P6\n{width} {height}\n255\n");
+        let payload_len = width as usize * height as usize * 3;
+        let mut ppm = Vec::with_capacity(header.len() + payload_len);
+        ppm.extend_from_slice(header.as_bytes());
+        ppm.resize(header.len() + payload_len, 240);
+        let total_bytes = ppm.len();
+
+        let mut counter = ReadCounter {
+            inner: Cursor::new(ppm),
+            read_calls: 0,
+        };
+        let probe = probe_netpbm_reader(&mut counter, u64::from(width) * u64::from(height))
+            .expect("probe wide RGB PPM");
+        assert_eq!(probe.width, width);
+        assert_eq!(probe.height, height);
+
+        let expected_max_reads = total_bytes.div_ceil(NETPBM_READER_BUF_CAPACITY) + 1;
+        assert!(
+            counter.read_calls <= expected_max_reads,
+            "expected O(total_bytes / 256 KiB) <= {expected_max_reads} reads, got {} (height={height})",
+            counter.read_calls
+        );
+        assert!(
+            counter.read_calls < height as usize,
+            "expected far fewer reads than height ({height}), got {}",
+            counter.read_calls
+        );
     }
 }

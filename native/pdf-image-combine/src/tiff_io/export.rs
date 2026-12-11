@@ -476,7 +476,7 @@ fn read_first_tiff_export_page_from_reader<'a, R: Read + Seek>(
         return Ok((page, reservation));
     }
 
-    let mut decoder = Decoder::new(BufReader::new(reader))?;
+    let mut decoder = Decoder::new(BufReader::with_capacity(256 * 1024, reader))?;
     let (width, height) = decoder.dimensions()?;
     assert_pixel_limit(width, height, max_pixels)?;
     let orientation = read_tiff_orientation(&mut decoder);
