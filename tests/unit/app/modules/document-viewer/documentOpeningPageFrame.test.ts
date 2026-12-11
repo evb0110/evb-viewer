@@ -678,9 +678,10 @@ describe('documentOpeningPageFrame', () => {
         );
         wheelSurface.commitOpeningPageFrame(wheelGeneration, {
             generation: wheelGeneration,
-            ownerId: 'compat-width-only',
+            ownerId: 'compat-fit-scale',
             pageNumber: 1,
-            intentKey: 'custom:1',
+            intentKey: 'fit-width:1',
+            scale: 1,
             style: {width: '600px', height: '800px'},
         });
         const writtenZoomStates: unknown[] = [];
@@ -691,13 +692,13 @@ describe('documentOpeningPageFrame', () => {
                 fitMode: 'width',
                 viewMode: 'single',
                 zoom: 1,
-                zoomMode: 'custom',
+                zoomMode: 'fit-width',
                 continuousScroll: true,
                 equalizePageWidths: true,
             }),
             readViewportSize: () => ({width: 1_000, height: 800}),
             readZoom: () => ({
-                state: {kind: 'custom', scale: 1},
+                state: {kind: 'fit', axis: 'width'},
                 manualScale: 1,
                 set: (state) => writtenZoomStates.push(state),
             }),
@@ -725,9 +726,8 @@ describe('documentOpeningPageFrame', () => {
             expect(writtenZoomStates).toHaveLength(1);
             const zoomState = writtenZoomStates[0] as {kind: string; scale: number};
             expect(zoomState.kind).toBe('custom');
-            // Starting from box scale 1 (not 2), a zoom-in step lands slightly above 1, well below 2.
-            expect(zoomState.scale).toBeGreaterThan(1);
-            expect(zoomState.scale).toBeLessThan(1.5);
+            // Starting from prepared frame scale 1 (not fallback 600/300 = 2), deltaPx -100 lands near exp(0.16) (~1.17).
+            expect(zoomState.scale).toBeCloseTo(Math.exp(0.16), 2);
         } finally {
             shellEl.remove();
         }

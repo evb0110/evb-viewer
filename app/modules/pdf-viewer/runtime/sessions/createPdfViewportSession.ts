@@ -325,16 +325,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             getMetric,
         );
     }
-    function reconcileHydratedMetrics() {
-        const container = options.viewerContainer.value;
-        if (container && options.continuousScroll.value && options.zoomMode.value === 'fit-width' && !isLoading.value) {
-            const nextScale = scale.resolveContinuousFitWidthScale(container);
-            if (nextScale !== null && Math.abs(nextScale - scale.effectiveScale.value) > 0.0001) {
-                void relayoutRotation(fitToViewport, 0);
-            }
-        }
-        setupPagePlaceholders();
-    }
     function getProtectedVisibleRange(): IPageRange {
         return resolvePdfProtectedVisibleRange({
             visibleRange: visibleRange.value,
@@ -1104,8 +1094,19 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 pageMetricsVersion.value,
             ] as const,
         (next, previous) => {
-            const isEqualizeChange = previous !== undefined && next[8] !== previous[8];
-            if (!isEqualizeChange) {
+            const nextScale =
+                previous &&
+                next[10] !== previous[10] &&
+                next[3] &&
+                next[1] === 'fit-width' &&
+                !isLoading.value &&
+                !shouldPreserveOpeningLayout()
+                    ? scale.resolveContinuousFitWidthScale(options.viewerContainer.value)
+                    : null;
+            if (nextScale !== null && Math.abs(nextScale - scale.effectiveScale.value) > 0.0001) {
+                void relayoutRotation(fitToViewport, 0);
+            }
+            if (!previous || next[8] === previous[8]) {
                 snapCustomZoomToFitWidth();
             }
             void nextTick(viewModel.syncHorizontalScrollForZoomMode);
@@ -1614,7 +1615,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         summarizeViewerMetricsForLog: summarizeViewerMetrics,
         getProtectedVisibleRange,
         setupPagePlaceholders,
-        reconcileHydratedMetrics,
         markUserViewportInteraction,
         markZoomGestureActivity,
         endZoomGesture,

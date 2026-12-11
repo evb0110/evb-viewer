@@ -3046,12 +3046,12 @@ describe('PdfViewportSession layout placement receipt', () => {
 
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
 
-            // Hydrating a 600pt final singleton expands every equalized leaf to 600pt -> facing rows become 1200pt.
-            // Continuous fit-width must recompute from 1.0 to 1000/1200 (~0.8333) so the track does not overflow.
+            // Hydrating a 600pt final singleton in any peer view increments shared pageMetricsVersion
+            // and expands every equalized leaf to 600pt -> facing rows become 1200pt.
+            // Continuous fit-width must recompute from 1.0 to 1000/1200 (~0.8333) via the shared metric watcher.
             sparseMetrics[21_000] = {width: 600, height: 700};
             fixture.documentSession.basePageWidth.value = 600;
             fixture.documentSession.pageMetricsVersion.value += 1;
-            fixture.viewport.reconcileHydratedMetrics();
             await nextTick();
 
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1000 / 1200, 6);

@@ -915,7 +915,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         if (didHydrateMetrics) {
-            viewport.reconcileHydratedMetrics();
+            viewport.setupPagePlaceholders();
         }
         if (abortIfStretchActive && isStretchAndSettleActive()) {
             return;
@@ -1632,7 +1632,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return;
         }
         if (didHydrateMetrics) {
-            viewport.reconcileHydratedMetrics();
+            viewport.setupPagePlaceholders();
         }
         const scheduler = documentSession.rasterScheduler;
         if (!scheduler || document !== documentSession.pdfDocument.value) {
