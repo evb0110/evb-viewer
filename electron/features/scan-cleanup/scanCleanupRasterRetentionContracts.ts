@@ -278,7 +278,7 @@ export interface IScanCleanupNativeDependencies {
         signal: AbortSignal,
         rasterPolicy: IScanCleanupRasterAdmissionPolicy,
         options: IScanCleanupOptions | undefined,
-        work: (brokerRun?: IJobBrokerRunContext) => Promise<T>,
+        work: (brokerRun?: IJobBrokerRunContext, effectiveRasterPolicy?: IScanCleanupRasterAdmissionPolicy) => Promise<T>,
     ) => Promise<T>;
     getSourceStatIdentity?: (sourcePdfPath: string) => Promise<string>;
     materializeWorkingCopy: typeof ensureWorkingCopyMaterialized;

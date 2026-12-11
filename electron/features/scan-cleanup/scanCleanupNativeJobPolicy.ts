@@ -1,4 +1,5 @@
 import type {IScanCleanupErrorEnvelope, TScanCleanupErrorCode} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import {isJobBrokerLowMemoryAdmissionError} from '@electron/resources/jobBroker';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {isRecord} from '@contracts/runtimeGuards';
 import {SCAN_CLEANUP_ERROR_CODES, SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA} from '@contracts/scan-cleanup/ipc';
@@ -18,6 +19,9 @@ export function resolveScanCleanupEnginePath() {
 export function classifyScanCleanupNativeError(error: unknown, aborted: boolean): TScanCleanupErrorCode {
     if (aborted) {
         return 'canceled';
+    }
+    if (isJobBrokerLowMemoryAdmissionError(error)) {
+        return 'timeout';
     }
     if (isScanCleanupEngineError(error)) {
         if (error.nativeErrorCode !== undefined) {

@@ -21,6 +21,7 @@ import {
 } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     chainJobBrokerRunContext,
+    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
     mainJobBroker,
     mergeTerminationProofSinks,
@@ -193,31 +194,34 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
     input: {
         broker: JobBroker;
         ownerId: string;
-        conversionResources: IJobResourceVector;
+        resolveConversionResources: (liveMemoryHeadroomBytes: number | undefined) => IJobResourceVector;
         logicalCpus: number;
         signal: AbortSignal;
     },
     work: (phaseBroker: IScanCleanupConversionPhaseBroker) => Promise<T>,
 ): Promise<T> {
-    const {broker, ownerId, conversionResources, logicalCpus, signal} = input;
+    const {broker, ownerId, resolveConversionResources, logicalCpus, signal} = input;
     const brokerCapacityBytes = broker.getSnapshot().capacity.estimatedResidentBytes;
-    const effectiveConversionResources: IJobResourceVector = {
-        ...conversionResources,
-        estimatedResidentBytes: Math.min(
-            brokerCapacityBytes,
-            Math.max(conversionResources.estimatedResidentBytes, SCAN_CLEANUP_HOST_RASTER_MIN_CONVERSION_BYTES),
-        ),
+    // A long combine may outlive the memory sample used to start conversion.
+    const acquireConversionPhase = () => {
+        const resources = resolveConversionResources(resolveScanCleanupLiveBulkHeadroomBytes(readSystemMemoryInfo()));
+        return acquireBrokerPhase(broker, {
+            ownerId,
+            kind: 'scan-cleanup',
+            priority: 'user',
+            memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+            resources: {
+                ...resources,
+                estimatedResidentBytes: Math.min(
+                    brokerCapacityBytes,
+                    Math.max(resources.estimatedResidentBytes, SCAN_CLEANUP_HOST_RASTER_MIN_CONVERSION_BYTES),
+                ),
+            },
+            perOwnerLimit: 1,
+            signal,
+        });
     };
-    const conversionRequest: IJobBrokerRequest = {
-        ownerId,
-        kind: 'scan-cleanup',
-        priority: 'user',
-        memoryAdmissionTimeoutMs: null,
-        resources: effectiveConversionResources,
-        perOwnerLimit: 1,
-        signal,
-    };
-    let activeConversionPhase: IHeldBrokerPhase | null = await acquireBrokerPhase(broker, conversionRequest);
+    let activeConversionPhase: IHeldBrokerPhase | null = await acquireConversionPhase();
     const phaseBroker: IScanCleanupConversionPhaseBroker = {
         getCurrentBrokerRun: () => activeConversionPhase?.brokerRun,
         runWithCombineLease: async (outputPageCount, combineSignal, combineWork) => {
@@ -249,7 +253,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
                 ownerId,
                 kind: 'scan-cleanup',
                 priority: 'user',
-                memoryAdmissionTimeoutMs: null,
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
                 resources: resolveScanCleanupCombineLeaseResources(
                     broker.getSnapshot().capacity,
                     outputPageCount,
@@ -273,7 +277,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
                 );
             }
             effectiveSignal.throwIfAborted();
-            activeConversionPhase = await acquireBrokerPhase(broker, conversionRequest);
+            activeConversionPhase = await acquireConversionPhase();
             return result;
         },
     };
