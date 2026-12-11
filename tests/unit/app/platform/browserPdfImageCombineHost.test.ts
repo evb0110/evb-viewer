@@ -622,4 +622,26 @@ describe('browser file-backed image combine through its client', () => {
         await expect(timedOut).rejects.toThrow(/timed out/u);
         expect(workers.at(-1)!.terminated).toBe(true);
     });
+
+    it('includes imagePageWidthPoints in host build-pdf requests only when provided and applies matched widths in store output', async () => {
+        const {buildImageCombineHostPdfRequest} = await import('@app/platform/browser-api/browserPdfImageCombineHost');
+        const defaultRequest = buildImageCombineHostPdfRequest([{fileName: 'a.png', rotationDegrees: 0}]);
+        expect(defaultRequest.operation).not.toHaveProperty('imagePageWidthPoints');
+
+        const matchedRequest = buildImageCombineHostPdfRequest([{fileName: 'a.png', rotationDegrees: 0}], {imagePageWidthPoints: 595.276});
+        expect(matchedRequest.operation).toMatchObject({kind: 'build-pdf', imagePageWidthPoints: 595.276});
+
+        const {client, files} = await startClient();
+        const result = await client.combineBrowserImageFilesIntoStoreFile(
+            [fileInput('a.png', createPng(16, 8, '#111')), fileInput('b.jpg', createJpeg(24, 12, '#eee', 6))],
+            'scratch/matched-widths.pdf',
+            {imagePageWidthPoints: 595.276},
+        );
+        expect(result).toMatchObject({status: 'written', pageCount: 2});
+        const pdf = await PDFDocument.load(files.get('matched-widths.pdf')!.handle.content());
+        expect(effectivePageSizes(pdf)).toEqual([
+            {width: expect.closeTo(595.276, 3), height: expect.closeTo(297.638, 3)},
+            {width: expect.closeTo(595.276, 3), height: expect.closeTo(1190.552, 3)},
+        ]);
+    });
 });

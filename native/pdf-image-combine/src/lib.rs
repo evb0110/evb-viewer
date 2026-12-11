@@ -144,6 +144,18 @@ fn too_large_error(message: impl Into<String>) -> Box<dyn Error> {
     Box::new(NativeError::new(NativeErrorCode::TooLarge, message))
 }
 
+pub(crate) fn validate_image_page_width_points(value: Option<f64>) -> Result<Option<f64>> {
+    if let Some(width) = value {
+        if !width.is_finite() || width <= 0.0 {
+            return Err(Box::new(NativeError::new(
+                NativeErrorCode::InvalidRequest,
+                "image_page_width_points must be finite and positive",
+            )));
+        }
+    }
+    Ok(value)
+}
+
 #[doc(hidden)]
 pub fn fuzz_parse_jpeg(data: &[u8]) {
     let _ = evb_image_codecs::jpeg::parse_jpeg_metadata(data);
@@ -419,6 +431,9 @@ pub struct PdfBuildOptions {
     /// Lowercase hex encoding of the canonical JSON provenance payload to
     /// publish in the PDF Info dictionary.
     pub provenance_stamp_hex: Option<String>,
+    /// Target displayed width in PDF points applied uniformly to `PageSpec::Image`
+    /// pages without explicit placement.
+    pub image_page_width_points: Option<f64>,
     /// Pages whose payloads may be encoded concurrently. The written bytes are
     /// identical for every value; only wall-clock and peak memory change.
     pub worker_threads: usize,
@@ -443,6 +458,7 @@ impl Default for PdfBuildOptions {
             allow_large_output: false,
             max_tiff_frames: 250,
             provenance_stamp_hex: None,
+            image_page_width_points: None,
             worker_threads: 1,
             max_open_input_fds: DEFAULT_MAX_OPEN_INPUT_FDS,
             max_in_flight_bytes: DEFAULT_MAX_IN_FLIGHT_BYTES,
@@ -523,6 +539,8 @@ where
     I: IntoIterator<Item = PdfPageSpec<'a>>,
     P: FnMut(usize),
 {
+    let image_page_width_points =
+        validate_image_page_width_points(options.image_page_width_points)?;
     let mut page_specs = page_specs.into_iter();
     let Some(first_spec) = page_specs.next() else {
         return Err("At least one image input is required".into());
@@ -542,78 +560,84 @@ where
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     let mut metrics = PipelineMetrics::default();
     let mut first_spec = Some(first_spec);
-    let output = write_pdf_to_writer(output, options.provenance_stamp_hex.as_deref(), |pdf| {
-        let first_spec = first_spec.take().expect("first page spec");
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if worker_threads > 1 {
-                metrics = run_input_source_pipeline(
-                    pdf,
-                    first_spec,
-                    &mut page_specs,
-                    options,
-                    worker_threads,
-                    &mut page_count,
-                    &mut processed,
-                    &mut on_processed,
-                )?;
-                return Ok(());
-            }
-
-            let budget =
-                PipelineBudget::new(options.max_open_input_fds, options.max_in_flight_bytes);
-            for (seq, spec) in std::iter::once(first_spec)
-                .chain(page_specs.by_ref())
-                .enumerate()
+    let output = write_pdf_to_writer(
+        output,
+        options.provenance_stamp_hex.as_deref(),
+        image_page_width_points,
+        |pdf| {
+            let first_spec = first_spec.take().expect("first page spec");
+            #[cfg(not(target_family = "wasm"))]
             {
-                reject_spec_if_fds_exceed_limit(&spec, max_open_fds)?;
-                let fd_permit = budget.register_external_fds(spec.open_file_count());
-                if spec.streams_frames() {
-                    prepare_input_page_spec(
-                        spec,
+                if worker_threads > 1 {
+                    metrics = run_input_source_pipeline(
+                        pdf,
+                        first_spec,
+                        &mut page_specs,
                         options,
-                        Some(TiffBudget::Standalone(&budget, seq)),
-                        |page| write_counted_page(pdf, page, &mut page_count, options),
+                        worker_threads,
+                        &mut page_count,
+                        &mut processed,
+                        &mut on_processed,
                     )?;
-                    drop(fd_permit);
-                } else {
-                    let mut reservation = budget.empty_reservation(seq);
-                    let loaded =
-                        load_input_page_spec_budgeted(spec, options, Some(&mut reservation))?;
-                    drop(fd_permit);
-                    let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
-                    reservation.reserve_additional(decode_bytes)?;
-                    let mut pages = Vec::new();
-                    prepare_loaded_page_spec(loaded, options, |page| {
-                        pages.push(page);
-                        Ok(())
-                    })?;
-                    let prepared_bytes = pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
-                    reservation.shrink_to(prepared_bytes);
-                    for page in pages {
-                        write_counted_page(pdf, page, &mut page_count, options)?;
-                    }
-                    drop(reservation);
+                    return Ok(());
                 }
-                processed += 1;
-                on_processed(processed);
+
+                let budget =
+                    PipelineBudget::new(options.max_open_input_fds, options.max_in_flight_bytes);
+                for (seq, spec) in std::iter::once(first_spec)
+                    .chain(page_specs.by_ref())
+                    .enumerate()
+                {
+                    reject_spec_if_fds_exceed_limit(&spec, max_open_fds)?;
+                    let fd_permit = budget.register_external_fds(spec.open_file_count());
+                    if spec.streams_frames() {
+                        prepare_input_page_spec(
+                            spec,
+                            options,
+                            Some(TiffBudget::Standalone(&budget, seq)),
+                            |page| write_counted_page(pdf, page, &mut page_count, options),
+                        )?;
+                        drop(fd_permit);
+                    } else {
+                        let mut reservation = budget.empty_reservation(seq);
+                        let loaded =
+                            load_input_page_spec_budgeted(spec, options, Some(&mut reservation))?;
+                        drop(fd_permit);
+                        let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
+                        reservation.reserve_additional(decode_bytes)?;
+                        let mut pages = Vec::new();
+                        prepare_loaded_page_spec(loaded, options, |page| {
+                            pages.push(page);
+                            Ok(())
+                        })?;
+                        let prepared_bytes =
+                            pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
+                        reservation.shrink_to(prepared_bytes);
+                        for page in pages {
+                            write_counted_page(pdf, page, &mut page_count, options)?;
+                        }
+                        drop(reservation);
+                    }
+                    processed += 1;
+                    on_processed(processed);
+                }
+                metrics = budget.metrics();
+                Ok(())
             }
-            metrics = budget.metrics();
-            Ok(())
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = worker_threads;
-            for spec in std::iter::once(first_spec).chain(page_specs.by_ref()) {
-                prepare_input_page_spec(spec, options, None, |page| {
-                    write_counted_page(pdf, page, &mut page_count, options)
-                })?;
-                processed += 1;
-                on_processed(processed);
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = worker_threads;
+                for spec in std::iter::once(first_spec).chain(page_specs.by_ref()) {
+                    prepare_input_page_spec(spec, options, None, |page| {
+                        write_counted_page(pdf, page, &mut page_count, options)
+                    })?;
+                    processed += 1;
+                    on_processed(processed);
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    })
+        },
+    )
     .map_err(map_output_limit_error)?;
     Ok((output.into_inner(), metrics))
 }
@@ -631,6 +655,8 @@ where
     I: IntoIterator<Item = Result<PageSpec<PathBuf>>>,
     P: FnMut(usize),
 {
+    let image_page_width_points =
+        validate_image_page_width_points(options.image_page_width_points)?;
     let mut page_specs = page_specs.into_iter().peekable();
     if page_specs.peek().is_none() {
         return Err("At least one image input is required".into());
@@ -645,88 +671,94 @@ where
     let mut processed = 0usize;
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     let mut metrics = PipelineMetrics::default();
-    let output = write_pdf_to_writer(output, options.provenance_stamp_hex.as_deref(), |pdf| {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if worker_threads > 1 {
-                metrics = run_path_pipeline(
-                    pdf,
-                    output_path,
-                    &mut page_specs,
-                    options,
-                    worker_threads,
-                    &mut page_count,
-                    &mut processed,
-                    &mut on_processed,
-                )?;
-                return Ok(());
-            }
-
-            let budget =
-                PipelineBudget::new(options.max_open_input_fds, options.max_in_flight_bytes);
-            for (seq, spec) in page_specs.by_ref().enumerate() {
-                let spec = spec?;
-                if spec.streams_frames_path() {
-                    let mut fd_permit = budget.acquire_standalone_fd(seq)?;
-                    let opened = open_single_page_spec_files(spec, output_path)?;
-                    fd_permit.release_transient_output_slot();
-                    prepare_input_page_spec(
-                        opened,
-                        options,
-                        Some(TiffBudget::Standalone(&budget, seq)),
-                        |page| write_counted_page(pdf, page, &mut page_count, options),
-                    )?;
-                    drop(fd_permit);
-                } else {
-                    let mut reservation = budget.empty_reservation(seq);
-                    let loaded = load_path_page_spec(
-                        spec,
+    let output = write_pdf_to_writer(
+        output,
+        options.provenance_stamp_hex.as_deref(),
+        image_page_width_points,
+        |pdf| {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if worker_threads > 1 {
+                    metrics = run_path_pipeline(
+                        pdf,
                         output_path,
+                        &mut page_specs,
                         options,
-                        Some((&budget, seq, &mut reservation)),
+                        worker_threads,
+                        &mut page_count,
+                        &mut processed,
+                        &mut on_processed,
                     )?;
-                    let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
-                    reservation.reserve_additional(decode_bytes)?;
-                    let mut pages = Vec::new();
-                    prepare_loaded_page_spec(loaded, options, |page| {
-                        pages.push(page);
-                        Ok(())
-                    })?;
-                    let prepared_bytes = pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
-                    reservation.shrink_to(prepared_bytes);
-                    for page in pages {
-                        write_counted_page(pdf, page, &mut page_count, options)?;
+                    return Ok(());
+                }
+
+                let budget =
+                    PipelineBudget::new(options.max_open_input_fds, options.max_in_flight_bytes);
+                for (seq, spec) in page_specs.by_ref().enumerate() {
+                    let spec = spec?;
+                    if spec.streams_frames_path() {
+                        let mut fd_permit = budget.acquire_standalone_fd(seq)?;
+                        let opened = open_single_page_spec_files(spec, output_path)?;
+                        fd_permit.release_transient_output_slot();
+                        prepare_input_page_spec(
+                            opened,
+                            options,
+                            Some(TiffBudget::Standalone(&budget, seq)),
+                            |page| write_counted_page(pdf, page, &mut page_count, options),
+                        )?;
+                        drop(fd_permit);
+                    } else {
+                        let mut reservation = budget.empty_reservation(seq);
+                        let loaded = load_path_page_spec(
+                            spec,
+                            output_path,
+                            options,
+                            Some((&budget, seq, &mut reservation)),
+                        )?;
+                        let decode_bytes = estimate_loaded_spec_decode_bytes(&loaded, options);
+                        reservation.reserve_additional(decode_bytes)?;
+                        let mut pages = Vec::new();
+                        prepare_loaded_page_spec(loaded, options, |page| {
+                            pages.push(page);
+                            Ok(())
+                        })?;
+                        let prepared_bytes =
+                            pages.iter().map(PreparedPage::payload_bytes).sum::<u64>();
+                        reservation.shrink_to(prepared_bytes);
+                        for page in pages {
+                            write_counted_page(pdf, page, &mut page_count, options)?;
+                        }
+                        drop(reservation);
                     }
-                    drop(reservation);
+                    processed += 1;
+                    on_processed(processed);
                 }
-                processed += 1;
-                on_processed(processed);
+                metrics = budget.metrics();
+                Ok(())
             }
-            metrics = budget.metrics();
-            Ok(())
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = worker_threads;
-            for spec in page_specs.by_ref() {
-                let spec = spec?;
-                if spec.streams_frames_path() {
-                    let opened = open_single_page_spec_files(spec, output_path)?;
-                    prepare_input_page_spec(opened, options, None, |page| {
-                        write_counted_page(pdf, page, &mut page_count, options)
-                    })?;
-                } else {
-                    let loaded = load_path_page_spec(spec, output_path, options, None)?;
-                    prepare_loaded_page_spec(loaded, options, |page| {
-                        write_counted_page(pdf, page, &mut page_count, options)
-                    })?;
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = worker_threads;
+                for spec in page_specs.by_ref() {
+                    let spec = spec?;
+                    if spec.streams_frames_path() {
+                        let opened = open_single_page_spec_files(spec, output_path)?;
+                        prepare_input_page_spec(opened, options, None, |page| {
+                            write_counted_page(pdf, page, &mut page_count, options)
+                        })?;
+                    } else {
+                        let loaded = load_path_page_spec(spec, output_path, options, None)?;
+                        prepare_loaded_page_spec(loaded, options, |page| {
+                            write_counted_page(pdf, page, &mut page_count, options)
+                        })?;
+                    }
+                    processed += 1;
+                    on_processed(processed);
                 }
-                processed += 1;
-                on_processed(processed);
+                Ok(())
             }
-            Ok(())
-        }
-    })
+        },
+    )
     .map_err(map_output_limit_error)?;
     Ok((output.into_inner(), metrics))
 }
@@ -996,8 +1028,11 @@ where
     let mut page_count = 0usize;
     let mut processed = 0usize;
 
-    let (output, bytes_written) =
-        write_pdf_to_writer_counted(output, options.provenance_stamp_hex.as_deref(), |pdf| {
+    let (output, bytes_written) = write_pdf_to_writer_counted(
+        output,
+        options.provenance_stamp_hex.as_deref(),
+        options.image_page_width_points,
+        |pdf| {
             for (seq, spec) in page_specs.into_iter().enumerate() {
                 opener.check_cancelled()?;
                 if let Some(filler) = sparse_filler {
@@ -1088,8 +1123,9 @@ where
                 }
             }
             Ok(())
-        })
-        .map_err(map_output_limit_error)?;
+        },
+    )
+    .map_err(map_output_limit_error)?;
 
     Ok((
         output.into_inner(),
@@ -1264,26 +1300,15 @@ fn write_prepared_page<W: Write>(pdf: &mut PdfWriter<W>, page: PreparedPage) -> 
     match page {
         PreparedPage::Image {
             page,
-            page_size: Some(page_size),
+            page_size,
             placement,
             rotation_degrees,
-        } => pdf.add_page_with_size_and_rotation(
+        } => pdf.add_image_page(
             &page,
-            &page_size,
+            page_size.as_ref(),
             placement.as_ref(),
             rotation_degrees,
         ),
-        PreparedPage::Image {
-            page,
-            page_size: None,
-            placement: None,
-            rotation_degrees,
-        } => pdf.add_page_with_rotation(&page, rotation_degrees),
-        PreparedPage::Image {
-            page_size: None,
-            placement: Some(_),
-            ..
-        } => Err("Image placement requires an explicit page size".into()),
         PreparedPage::Layered(page) => pdf.add_layered_page(&page),
         PreparedPage::SoftLayered(page) => pdf.add_soft_layered_page(&page),
         PreparedPage::AffineMaskedLayered(page) => pdf.add_affine_masked_layered_page(&page),
@@ -6299,6 +6324,163 @@ mod tests {
             second.write_data(&[0, 255, 0, 0, 0, 255]).unwrap();
         }
         bytes
+    }
+
+    #[test]
+    fn image_page_width_points_scales_multiframe_tiff_and_preserves_image_streams() {
+        let mut tiff_bytes = Vec::new();
+        {
+            let mut encoder = TiffEncoder::new(Cursor::new(&mut tiff_bytes)).unwrap();
+            // Frame 1: 4x8 at 72 DPI => 4x8 pt => 595.276 x 1190.552 pt
+            let mut f1 = encoder.new_image::<colortype::RGB8>(4, 8).unwrap();
+            f1.resolution(ResolutionUnit::Inch, Rational { n: 72, d: 1 });
+            f1.write_data(&[120u8; 4 * 8 * 3]).unwrap();
+
+            // Frame 2: 6x3 at 144 DPI => 3x1.5 pt => 595.276 x 297.638 pt
+            let mut f2 = encoder.new_image::<colortype::RGB8>(6, 3).unwrap();
+            f2.resolution(ResolutionUnit::Inch, Rational { n: 144, d: 1 });
+            f2.write_data(&[200u8; 6 * 3 * 3]).unwrap();
+
+            // Frame 3: 4x2 at 72 DPI with Orientation 6 (90 CW => 2x4 oriented) => 595.276 x 1190.552 pt
+            let mut f3 = encoder.new_image::<colortype::RGB8>(4, 2).unwrap();
+            f3.resolution(ResolutionUnit::Inch, Rational { n: 72, d: 1 });
+            f3.encoder()
+                .write_tag(tiff::tags::Tag::Orientation, 6u16)
+                .unwrap();
+            f3.write_data(&[64u8; 4 * 2 * 3]).unwrap();
+        }
+
+        let make_spec = || PageSpec::Image {
+            page_size: None,
+            placement: None,
+            rotation_degrees: 0,
+            image: ImageSpec {
+                source: InputSource::Bytes {
+                    file_name: "mixed.tif",
+                    data: &tiff_bytes,
+                },
+                compression: ImageCompression::Auto,
+                processing: ImageProcessing::None,
+                size_guardrail: None,
+            },
+            frames: FramePolicy::All,
+        };
+
+        let unscaled = write_pdf(
+            Vec::new(),
+            [make_spec()],
+            &PdfBuildOptions::default(),
+            |_| {},
+        )
+        .unwrap();
+        let scaled = write_pdf(
+            Vec::new(),
+            [make_spec()],
+            &PdfBuildOptions {
+                image_page_width_points: Some(595.276),
+                ..PdfBuildOptions::default()
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        let extract_image_streams = |pdf: &[u8]| -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            let mut pos = 0usize;
+            while let Some(rel) = pdf[pos..]
+                .windows(b"/Subtype /Image".len())
+                .position(|w| w == b"/Subtype /Image")
+            {
+                let img = pos + rel;
+                let marker = pdf[img..]
+                    .windows(b"\nstream\n".len())
+                    .position(|w| w == b"\nstream\n")
+                    .unwrap();
+                let start = img + marker + b"\nstream\n".len();
+                let end = start
+                    + pdf[start..]
+                        .windows(b"\nendstream".len())
+                        .position(|w| w == b"\nendstream")
+                        .unwrap();
+                out.push(pdf[start..end].to_vec());
+                pos = end;
+            }
+            out
+        };
+
+        let unscaled_streams = extract_image_streams(&unscaled);
+        let scaled_streams = extract_image_streams(&scaled);
+        assert_eq!(unscaled_streams.len(), 3);
+        assert_eq!(scaled_streams, unscaled_streams);
+
+        let scaled_text = String::from_utf8_lossy(&scaled);
+        let boxes: Vec<&str> = scaled_text
+            .match_indices("/MediaBox [0 0 ")
+            .map(|(start, _)| {
+                let tail = &scaled_text[start..];
+                let end = tail.find(']').unwrap();
+                &tail[..=end]
+            })
+            .collect();
+        assert_eq!(
+            boxes,
+            vec![
+                "/MediaBox [0 0 595.2760 1190.5520]",
+                "/MediaBox [0 0 595.2760 297.6380]",
+                "/MediaBox [0 0 595.2760 1190.5520]",
+            ]
+        );
+
+        // Invalid widths and placement combination are rejected as InvalidRequest.
+        for bad in [0.0, -10.0, f64::NAN, f64::INFINITY] {
+            let err = write_pdf(
+                Vec::new(),
+                [make_spec()],
+                &PdfBuildOptions {
+                    image_page_width_points: Some(bad),
+                    ..PdfBuildOptions::default()
+                },
+                |_| {},
+            )
+            .unwrap_err();
+            let native = err.downcast_ref::<NativeError>().unwrap();
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
+
+        let err = write_pdf(
+            Vec::new(),
+            [PageSpec::Image {
+                page_size: Some(PdfPageSize {
+                    width_points: 100.0,
+                    height_points: 100.0,
+                }),
+                placement: Some(PdfImagePlacement {
+                    x_points: 0.0,
+                    y_points: 0.0,
+                    width_points: 50.0,
+                    height_points: 50.0,
+                }),
+                rotation_degrees: 0,
+                image: ImageSpec {
+                    source: InputSource::Bytes {
+                        file_name: "p.ppm",
+                        data: b"P6\n1 1\n255\n\x10\x20\x30",
+                    },
+                    compression: ImageCompression::Auto,
+                    processing: ImageProcessing::None,
+                    size_guardrail: None,
+                },
+                frames: FramePolicy::ExactlyOne,
+            }],
+            &PdfBuildOptions {
+                image_page_width_points: Some(595.276),
+                ..PdfBuildOptions::default()
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        let native = err.downcast_ref::<NativeError>().unwrap();
+        assert_eq!(native.code, NativeErrorCode::InvalidRequest);
     }
 
     fn png_with_icc(color_type: u8, pixels: &[u8], profile: &[u8]) -> (Vec<u8>, Vec<u8>) {

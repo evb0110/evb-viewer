@@ -1,6 +1,7 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES} from '@contracts/browserPdfCombineWorker';
+import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
 
 const GiB = 1024 ** 3;
 
@@ -137,5 +138,46 @@ describe('browser image combine into a stored document', () => {
         expect(storeMock.remove).toHaveBeenCalledWith('browser://documents/created-1/combined-images.pdf');
         expect(storeMock.remove).not.toHaveBeenCalledWith(ref);
         expect(combineMock.inMemory).not.toHaveBeenCalled();
+    });
+
+    it('forwards imagePageWidthPoints on image-only and mixed routes when matchImagePageWidths is enabled', async () => {
+        await createCombinedPdfFromPaths(['browser://documents/a/scan-1.jpg', 'browser://documents/b/scan-2.png'], {
+            matchImagePageWidths: true,
+        });
+        expect(combineMock.fileBacked).toHaveBeenLastCalledWith(
+            expect.any(Array),
+            expect.any(String),
+            expect.objectContaining({imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS}),
+        );
+
+        combineMock.fileBacked.mockResolvedValue({status: 'unavailable', reason: 'no synchronous store access'});
+        await createCombinedPdfFromPaths(['browser://documents/a/page.png'], {matchImagePageWidths: true});
+        expect(combineMock.inMemory).toHaveBeenLastCalledWith(
+            'combinePdfs',
+            {
+                inputs: [expect.objectContaining({fileName: 'page.png'})],
+                imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+            },
+            undefined,
+        );
+
+        combineMock.fileBacked.mockClear();
+        combineMock.inMemory.mockClear();
+        await createCombinedPdfFromPaths(['browser://documents/a/first.pdf', 'browser://documents/a/scan.jpg'], {
+            matchImagePageWidths: true,
+        });
+        expect(combineMock.fileBacked).toHaveBeenCalledWith(
+            [expect.objectContaining({fileName: 'scan.jpg'})],
+            expect.any(String),
+            expect.objectContaining({imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS}),
+        );
+        expect(combineMock.inMemory).toHaveBeenCalledWith(
+            'combinePdfs',
+            {
+                inputs: [expect.objectContaining({fileName: 'scan.jpg'})],
+                imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS,
+            },
+            undefined,
+        );
     });
 });

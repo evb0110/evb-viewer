@@ -1,7 +1,7 @@
 // Generated from the evb-pdf-image-combine Rust types; do not edit.
 // Regenerate with `EVB_UPDATE_GENERATED=1 cargo test --manifest-path native/Cargo.toml -p evb-pdf-image-combine generated_wasm_host_typescript_is_current`.
 
-export type HostBuildPdfRequest = { defaultDpi?: number | null, maxPages: number, maxPixels: number, maxBilevelPixels?: number, maxOutputBytes: number, allowLargeOutput: boolean, maxInputBytes: number, maxTiffFrames: number, maxOpenInputFds: number, maxInFlightBytes: number, maxExclusivePageBytes?: number | null, provenanceStampHex?: string | null, sparseFiller?: HostSparseFiller | null, mode: HostPagesMode, };
+export type HostBuildPdfRequest = { defaultDpi?: number | null, maxPages: number, maxPixels: number, maxBilevelPixels?: number, maxOutputBytes: number, allowLargeOutput: boolean, maxInputBytes: number, maxTiffFrames: number, maxOpenInputFds: number, maxInFlightBytes: number, maxExclusivePageBytes?: number | null, provenanceStampHex?: string | null, imagePageWidthPoints?: number | null, sparseFiller?: HostSparseFiller | null, mode: HostPagesMode, };
 
 export type HostBuildPdfResponse = { pageCount: number, processedSpecs: number, bytesWritten: number, peakOpenFds: number, peakInFlightBytes: number, exclusiveAdmissions: number, };
 
@@ -23,7 +23,7 @@ export type HostOperation = { "kind": "build-pdf" } & HostBuildPdfRequest | { "k
 
 export type HostPagesMode = { "kind": "images", items: Array<HostImageItem>, } | { "kind": "compact-manifest", sources: Array<HostNamedSource>, lines: Array<string>, };
 
-export type HostPdfSessionBeginRequest = { totalSpecs: number, maxPages: number, maxOutputBytes: number, allowLargeOutput: boolean, provenanceStampHex?: string | null, sparseFiller?: HostSparseFiller | null, };
+export type HostPdfSessionBeginRequest = { totalSpecs: number, maxPages: number, maxOutputBytes: number, allowLargeOutput: boolean, provenanceStampHex?: string | null, imagePageWidthPoints?: number | null, sparseFiller?: HostSparseFiller | null, };
 
 export type HostPreparePageRequest = { defaultDpi?: number | null, maxPixels: number, maxBilevelPixels?: number, maxInputBytes: number, maxTiffFrames: number, maxOpenInputFds: number, maxInFlightBytes: number, maxExclusivePageBytes?: number | null, spec: HostSinglePageSpec, };
 

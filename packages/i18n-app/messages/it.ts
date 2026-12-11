@@ -1686,6 +1686,9 @@ export default {
         }),
         discardPending: 'Scarta il risultato in attesa',
         leaveWhileRunning: 'Annulla l’unione o attendi che termini.',
+        matchImagePageWidths: 'Uniforma la larghezza delle pagine immagine',
+        matchImagePageWidthsHint:
+            'Ogni immagine diventa una pagina larga 210 mm (larghezza A4). Nessun pixel viene modificato. Le pagine PDF e DjVu mantengono le loro dimensioni.',
     },
     viewerInvariants: {
         bugReportSaved: 'Segnalazione di errore salvata',

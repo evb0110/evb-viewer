@@ -1675,6 +1675,9 @@ export default {
         }),
         discardPending: 'Descartar resultado pendiente',
         leaveWhileRunning: 'Cancele la combinación o espere a que termine.',
+        matchImagePageWidths: 'Igualar el ancho de las páginas de imagen',
+        matchImagePageWidthsHint:
+            'Cada imagen se convierte en una página de 210 mm de ancho (ancho A4). No se modifica ningún píxel. Las páginas PDF y DjVu conservan su tamaño.',
     },
     viewerInvariants: {
         bugReportSaved: 'Informe de error guardado',

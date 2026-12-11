@@ -138,6 +138,7 @@ export interface IHostCombineCommonOptions {
     maxInFlightBytes?: number | undefined;
     maxExclusivePageBytes?: number | null | undefined;
     provenanceStampHex?: string | undefined;
+    imagePageWidthPoints?: number | undefined;
     sparseFiller?: IHostSparseFillerOptions | undefined;
     onProgress?: ((progress: TPdfImageCombineProgress) => void) | undefined;
     isCancelled?: (() => boolean) | undefined;
@@ -169,6 +170,7 @@ export interface IHostCombineImagesToBytesOptions {
     maxOpenInputFds?: number | undefined;
     maxInFlightBytes?: number | undefined;
     maxExclusivePageBytes?: number | null | undefined;
+    imagePageWidthPoints?: number | undefined;
     onProgress?: ((progress: TPdfImageCombineProgress) => void) | undefined;
     isCancelled?: (() => boolean) | undefined;
     stagingDir: string;
@@ -687,6 +689,7 @@ interface IHostBuildRequestPolicyOptions {
     maxInFlightBytes?: number | undefined;
     maxExclusivePageBytes?: number | null | undefined;
     provenanceStampHex?: string | undefined;
+    imagePageWidthPoints?: number | undefined;
     sparseFiller?: IHostSparseFillerOptions | undefined;
 }
 
@@ -732,6 +735,7 @@ function buildHostBuildPlan(
                 maxInFlightBytes,
                 ...(maxExclusivePageBytes === null ? {} : {maxExclusivePageBytes}),
                 ...(buildOptions.provenanceStampHex === undefined ? {} : {provenanceStampHex: buildOptions.provenanceStampHex}),
+                ...(buildOptions.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: buildOptions.imagePageWidthPoints}),
                 ...(buildOptions.sparseFiller === undefined ? {} : {sparseFiller: buildOptions.sparseFiller}),
                 mode: modePayload,
             },
@@ -1290,6 +1294,7 @@ export function createPdfImageCombineHostWasmRunner(
                 maxOpenInputFds: combineOptions.maxOpenInputFds,
                 maxInFlightBytes: combineOptions.maxInFlightBytes,
                 maxExclusivePageBytes: combineOptions.maxExclusivePageBytes,
+                imagePageWidthPoints: combineOptions.imagePageWidthPoints,
                 onProgress: combineOptions.onProgress,
                 isCancelled: combineOptions.isCancelled,
             });
@@ -2189,6 +2194,9 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 maxOutputBytes: op.maxOutputBytes,
                 allowLargeOutput: op.allowLargeOutput,
                 ...(op.provenanceStampHex === undefined ? {} : {provenanceStampHex: op.provenanceStampHex}),
+                ...(op.imagePageWidthPoints === undefined || op.imagePageWidthPoints === null
+                    ? {}
+                    : {imagePageWidthPoints: op.imagePageWidthPoints}),
                 ...(op.sparseFiller === undefined ? {} : {sparseFiller: op.sparseFiller}),
             },
         });

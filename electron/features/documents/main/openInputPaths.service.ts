@@ -25,6 +25,7 @@ import {getErrorMessage} from '@electron/utils/error';
 import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
 import {isReservedTempPath} from '@electron/utils/pathValidator';
 import {MAX_DOCUMENT_ALLOCATION_BYTES, type TOpenFileResult} from '@contracts/electronApiDocuments';
+import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {abortErrorFromSignal} from '@electron/utils/abort';
@@ -48,6 +49,7 @@ interface IOpenInputPathsOptions {
     onCombineProgress?: (progress: ICreatePdfFromInputPathsProgress) => void;
     signal?: AbortSignal;
     forceCombine?: boolean;
+    matchImagePageWidths?: boolean;
     /** The password's UTF-8 bytes; the IPC handler that made them zeros them after this open settles. */
     passwordBytes?: Uint8Array;
     /** False when a session restore reopens a held tab: Recent Files keeps its last real open. */
@@ -313,9 +315,14 @@ async function openCombinedInputPaths(
                 },
                 async (brokerRun) => {
                     const tempOutputPath = join(tempDir, basename(outputPath));
+                    const imagePageWidthPoints =
+                        options.forceCombine === true && options.matchImagePageWidths === true
+                            ? PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS
+                            : undefined;
                     throwIfAborted(signal);
                     await createPdfFileFromInputPaths(normalizedPaths, tempOutputPath, {
                         ...(options.onCombineProgress ? {onProgress: options.onCombineProgress} : {}),
+                        ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
                         brokerRun,
                         signal,
                     });

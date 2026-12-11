@@ -247,7 +247,22 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
                 allowLargeOutput: true,
             }),
         );
+        expect(mocks.runHostCombine.mock.calls.at(-1)?.[0]).not.toHaveProperty('imagePageWidthPoints');
         expect(mocks.readFile).not.toHaveBeenCalled();
+
+        await expect(
+            tryWritePdfWithNativeImageCombiner(['/tmp/input.jpg'], '/tmp/output.pdf', {
+                maxOutputBytes: Number.MAX_SAFE_INTEGER,
+                outputMode: 'file-backed',
+                imagePageWidthPoints: 595.276,
+            }),
+        ).resolves.toBe(true);
+
+        expect(mocks.runHostCombine).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                imagePageWidthPoints: 595.276,
+            }),
+        );
     });
 
     it('rejects oversized PDF output before reading it into memory', async () => {

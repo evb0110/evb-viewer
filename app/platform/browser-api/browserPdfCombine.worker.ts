@@ -243,7 +243,15 @@ async function handleCombinePdfsRequest(
     if (!flatWasmPreprocessing?.pageSpecs && !flatWasmPreprocessing?.compactManifestLines) {
         flatWasmPreprocessing = buildExifRotationPreprocessing(inputs) ?? buildFlatBmpPageSizePreprocessing(inputs);
     }
-    const wasmResult = await tryCombineImageInputsWithWasm(inputs, flatWasmPreprocessing, undefined, observeIdentity);
+    const imagePageWidthPoints = request.payload.imagePageWidthPoints;
+    const wasmOptions: ITryCombineImageInputsWasmOptions | undefined =
+        imagePageWidthPoints === undefined
+            ? flatWasmPreprocessing
+            : {
+                  ...flatWasmPreprocessing,
+                  imagePageWidthPoints,
+              };
+    const wasmResult = await tryCombineImageInputsWithWasm(inputs, wasmOptions, undefined, observeIdentity);
     if (wasmResult.status === 'success') {
         if (wasmResult.data.byteLength === 0) {
             throw createBrowserPdfCombineOutputError();
@@ -267,6 +275,7 @@ async function handleRequest(
         const data = await combineImageFilesIntoStoreFile(request.payload.inputs, request.payload.output, {
             observeIdentity,
             onProgress: (processed, total) => self.postMessage({id: request.id, type: 'progress', processed, total}),
+            ...(request.payload.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: request.payload.imagePageWidthPoints}),
         });
         return {id: request.id, type: request.type, ok: true, data};
     }

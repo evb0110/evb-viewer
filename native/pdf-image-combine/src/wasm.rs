@@ -18,6 +18,9 @@ const REQUEST_VERSION_V5: u32 = REQUEST_VERSION_V4 + 1;
 // V6 pages are compact manifest lines, the grammar desktop Scan Cleanup
 // writes, whose planes name attachments carried in the request.
 const REQUEST_VERSION_V6: u32 = 6;
+// V7 is a thin envelope carrying an inner version (1..=5) and a target
+// image page width in points, followed by the inner version's header and body.
+const REQUEST_VERSION_V7: u32 = 7;
 const PAGE_KIND_IMAGE: u32 = 1;
 const PAGE_KIND_MASK: u32 = 2;
 const PAGE_KIND_LAYERED: u32 = 3;
@@ -153,17 +156,31 @@ fn parse_request(request: &[u8]) -> Result<(Vec<PdfPageSpec<'_>>, PdfBuildOption
         return Err("Invalid image-combine WASM request magic".into());
     }
     let version = read_u32_le(request, &mut offset)?;
-    if !(REQUEST_VERSION_V1..=REQUEST_VERSION_V6).contains(&version) {
+    let (inner_version, image_page_width_points) = if version == REQUEST_VERSION_V7 {
+        let inner = read_u32_le(request, &mut offset)?;
+        if !(REQUEST_VERSION_V1..=REQUEST_VERSION_V5).contains(&inner) {
+            return Err(Box::new(NativeError::new(
+                NativeErrorCode::InvalidRequest,
+                format!("Unsupported image-combine WASM V7 inner version: {inner}"),
+            )));
+        }
+        let width = read_f64_le(request, &mut offset)?;
+        let width = crate::validate_image_page_width_points(Some(width))?;
+        (inner, width)
+    } else if (REQUEST_VERSION_V1..=REQUEST_VERSION_V6).contains(&version) {
+        (version, None)
+    } else {
         return Err(format!("Unsupported image-combine WASM request version: {version}").into());
-    }
+    };
 
-    let header = parse_request_header(request, &mut offset)?;
-    let page_specs = if version <= REQUEST_VERSION_V2 {
-        parse_v1_v2_page_specs(request, &mut offset, header.item_count, version)?
-    } else if version == REQUEST_VERSION_V6 {
+    let mut header = parse_request_header(request, &mut offset)?;
+    header.options.image_page_width_points = image_page_width_points;
+    let page_specs = if inner_version <= REQUEST_VERSION_V2 {
+        parse_v1_v2_page_specs(request, &mut offset, header.item_count, inner_version)?
+    } else if inner_version == REQUEST_VERSION_V6 {
         parse_v6_page_specs(request, &mut offset, header.item_count)?
     } else {
-        parse_v3_v5_page_specs(request, &mut offset, header.item_count, version)?
+        parse_v3_v5_page_specs(request, &mut offset, header.item_count, inner_version)?
     };
     if offset != request.len() {
         return Err("Trailing bytes in image-combine WASM request".into());
@@ -908,6 +925,68 @@ mod tests {
 
         assert_eq!(envelope.code, NativeErrorCode::NativeFailure);
         assert!(envelope.message.contains("not decodable"));
+    }
+
+    #[test]
+    fn v7_envelope_wraps_v1_v2_and_v5_and_rejects_invalid_envelopes() {
+        const TARGET_WIDTH: f64 = 595.276;
+
+        fn wrap_v7(inner_request: &[u8], inner_version: u32, width: f64) -> Vec<u8> {
+            assert_eq!(&inner_request[..4], REQUEST_MAGIC);
+            let mut out = REQUEST_MAGIC.to_vec();
+            push_u32(&mut out, REQUEST_VERSION_V7);
+            push_u32(&mut out, inner_version);
+            out.extend_from_slice(&width.to_le_bytes());
+            out.extend_from_slice(&inner_request[8..]);
+            out
+        }
+
+        // V7 wrapping V1 (implicit size 1x1 at 72 DPI => 1x1 pt => 595.276 x 595.276 pt)
+        let v1 = image_request(REQUEST_VERSION_V1, false);
+        let v7_v1 = wrap_v7(&v1, REQUEST_VERSION_V1, TARGET_WIDTH);
+        let (_, opts_v1) = parse_request(&v7_v1).unwrap();
+        assert_eq!(opts_v1.image_page_width_points, Some(TARGET_WIDTH));
+        let pdf_v1 = build_pdf_from_request(&v7_v1).unwrap();
+        assert!(String::from_utf8_lossy(&pdf_v1).contains("/MediaBox [0 0 595.2760 595.2760]"));
+
+        // V7 wrapping V2 (explicit 72x72 pt => 595.276 x 595.276 pt)
+        let v2 = image_request(REQUEST_VERSION_V2, false);
+        let v7_v2 = wrap_v7(&v2, REQUEST_VERSION_V2, TARGET_WIDTH);
+        let (_, opts_v2) = parse_request(&v7_v2).unwrap();
+        assert_eq!(opts_v2.image_page_width_points, Some(TARGET_WIDTH));
+        let pdf_v2 = build_pdf_from_request(&v7_v2).unwrap();
+        assert!(String::from_utf8_lossy(&pdf_v2).contains("/MediaBox [0 0 595.2760 595.2760]"));
+
+        // V7 wrapping V5 (explicit 72x36 pt with rotation 90 => displayed width 36 => 1190.552 x 595.276 /Rotate 90)
+        let v5 = v5_image_request();
+        let v7_v5 = wrap_v7(&v5, REQUEST_VERSION_V5, TARGET_WIDTH);
+        let (_, opts_v5) = parse_request(&v7_v5).unwrap();
+        assert_eq!(opts_v5.image_page_width_points, Some(TARGET_WIDTH));
+        let pdf_v5 = build_pdf_from_request(&v7_v5).unwrap();
+        let pdf_v5_text = String::from_utf8_lossy(&pdf_v5);
+        assert!(pdf_v5_text.contains("/MediaBox [0 0 1190.5520 595.2760] /Rotate 90"));
+
+        // Invalid inner versions (0, 6, 7) rejected as InvalidRequest
+        for bad_inner in [0u32, REQUEST_VERSION_V6, REQUEST_VERSION_V7] {
+            let bad = wrap_v7(&v1, bad_inner, TARGET_WIDTH);
+            let err = parse_request(&bad)
+                .err()
+                .expect("bad inner version should fail");
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
+
+        // Invalid widths (0, negative, NaN, infinities) rejected as InvalidRequest
+        for bad_width in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bad = wrap_v7(&v1, REQUEST_VERSION_V1, bad_width);
+            let err = parse_request(&bad).err().expect("bad width should fail");
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
     }
 
     fn image_request(version: u32, processed: bool) -> Vec<u8> {

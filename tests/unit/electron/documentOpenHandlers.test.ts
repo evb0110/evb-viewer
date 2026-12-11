@@ -1,4 +1,6 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
+import * as v from 'valibot';
+import {openDocumentDirectBatchArgs} from '@contracts/documentsPlatformFeatureSchemas';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
 import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import type * as DocumentDialogCommon from '@electron/features/documents/main/documentDialogCommon';
@@ -10,6 +12,7 @@ const mocks = vi.hoisted(() => ({
             _options?: {
                 signal?: AbortSignal;
                 forceCombine?: boolean;
+                matchImagePageWidths?: boolean;
             },
             _owner?: unknown,
         ): Promise<unknown> => null,
@@ -27,6 +30,7 @@ vi.mock('@electron/features/documents/main/openInputPaths.service', () => ({
         options?: {
             signal?: AbortSignal;
             forceCombine?: boolean;
+            matchImagePageWidths?: boolean;
         },
         owner?: unknown,
     ) => mocks.openInputPaths(paths, options, owner),
@@ -143,5 +147,30 @@ describe('direct batch open cancellation', () => {
             fileName: 'damaged.pdf',
         });
         expect(error instanceof Error ? error.message : String(error)).not.toMatch(/qpdf|pdf-work|document\.pdf/u);
+    });
+
+    it('validates matchImagePageWidths at the IPC schema boundary and forwards it to openInputPaths', async () => {
+        expect(
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: true}]).success,
+        ).toBe(true);
+        expect(
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: 'yes'}]).success,
+        ).toBe(false);
+        expect(
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: 1}]).success,
+        ).toBe(false);
+
+        const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
+        const rawContext = senderContext(7);
+        const context = handlerContext(rawContext);
+        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: true});
+        expect(mocks.openInputPaths).toHaveBeenLastCalledWith(
+            ['/tmp/a.png'],
+            expect.objectContaining({forceCombine: true, matchImagePageWidths: true}),
+            rawContext.sender,
+        );
+
+        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-2', {forceCombine: true});
+        expect(mocks.openInputPaths.mock.calls.at(-1)?.[1]).not.toHaveProperty('matchImagePageWidths');
     });
 });

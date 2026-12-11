@@ -21,6 +21,7 @@ const REQUEST_VERSION_FLAT_PAGE_SIZES = 2;
 const REQUEST_VERSION_PAGE_SPECS = 4;
 const REQUEST_VERSION_PAGE_TRANSFORMS = 5;
 const REQUEST_VERSION_COMPACT_MANIFEST = 6;
+const REQUEST_VERSION_IMAGE_PAGE_WIDTH_ENVELOPE = 7;
 const WASM_PAGE_KIND_CODES: Record<TBrowserPdfCombineWasmPageKind, number> = {
     image: 1,
     mask: 2,
@@ -32,6 +33,7 @@ const WASM_PAGE_KIND_CODES: Record<TBrowserPdfCombineWasmPageKind, number> = {
 const DEFAULT_DPI = 0;
 const MAX_TIFF_FRAMES = 250;
 const REQUEST_HEADER_BYTES = 4 + 6 * 4;
+const V7_ENVELOPE_EXTRA_BYTES = 4 + 8;
 const INPUT_HEADER_BYTES = 8;
 const V2_INPUT_OPTIONS_BYTES = 4 * 4 + 2 * 8;
 const PAGE_SPEC_HEADER_BYTES = 4 + 2 * 8 + 2 * 4;
@@ -50,6 +52,8 @@ export interface ITryCombineImageInputsWasmOptions extends IBrowserPdfCombineWas
      * default sizing and multi-frame expansion (e.g. multi-page TIFF).
      */
     flatPageSizes?: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>;
+    /** Target displayed page width in PDF points for image pages (wraps inner V1..=V5 in V7). */
+    imagePageWidthPoints?: number;
 }
 
 export type TBrowserPdfCombineWasmOutcome =
@@ -165,11 +169,14 @@ function resolveRequestPageSpecs(
     return specs;
 }
 
-function canUsePdfImageCombineWasm(inputs: IBrowserPdfCombineInput[], options: IBrowserPdfCombineWasmImagePreprocessing | undefined) {
+function canUsePdfImageCombineWasm(inputs: IBrowserPdfCombineInput[], options: ITryCombineImageInputsWasmOptions | undefined) {
     if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
         return false;
     }
     if (options?.compactManifestLines !== undefined) {
+        if (options.imagePageWidthPoints !== undefined) {
+            return false;
+        }
         return options.compactManifestLines.length > 0 && new Set(inputs.map((input) => input.fileName)).size === inputs.length;
     }
     const pageSpecs = resolveRequestPageSpecs(inputs, options);
@@ -224,8 +231,26 @@ function getV4RequestLength(pageSpecs: IBrowserPdfCombineWasmPageSpec[], encoded
     );
 }
 
+function isValidImagePageWidthPoints(value: number) {
+    return Number.isFinite(value) && value > 0;
+}
+
+function getV7EnvelopeExtraBytes(imagePageWidthPoints: number | undefined) {
+    if (imagePageWidthPoints === undefined) {
+        return 0;
+    }
+    if (!isValidImagePageWidthPoints(imagePageWidthPoints)) {
+        throw new Error('Invalid image page width points');
+    }
+    return V7_ENVELOPE_EXTRA_BYTES;
+}
+
 function getWasmRequestLength(inputs: IBrowserPdfCombineInput[], options: ITryCombineImageInputsWasmOptions | undefined) {
+    const envelopeExtraBytes = getV7EnvelopeExtraBytes(options?.imagePageWidthPoints);
     if (options?.compactManifestLines !== undefined) {
+        if (options.imagePageWidthPoints !== undefined) {
+            throw new Error(`Unsupported image-combine WASM V7 inner version: ${REQUEST_VERSION_COMPACT_MANIFEST}`);
+        }
         const encoder = new TextEncoder();
         return (
             getV1RequestLength(
@@ -245,14 +270,14 @@ function getWasmRequestLength(inputs: IBrowserPdfCombineInput[], options: ITryCo
                 name: getEncodedName(input, encoder),
             })),
         );
-        return getV4RequestLength(pageSpecs, encodedPageInputs, resolvePageSpecRequestVersion(pageSpecs));
+        return getV4RequestLength(pageSpecs, encodedPageInputs, resolvePageSpecRequestVersion(pageSpecs)) + envelopeExtraBytes;
     }
     const encoder = new TextEncoder();
     const encodedNames = inputs.map((input) => getEncodedName(input, encoder));
     if (hasFlatPageSizeOverrides(inputs, options)) {
-        return getV2RequestLength(inputs, encodedNames);
+        return getV2RequestLength(inputs, encodedNames) + envelopeExtraBytes;
     }
-    return getV1RequestLength(inputs, encodedNames);
+    return getV1RequestLength(inputs, encodedNames) + envelopeExtraBytes;
 }
 
 function writeU32(view: DataView, offset: number, value: number) {
@@ -287,13 +312,25 @@ function isValidPageSize(pageSize: IBrowserPdfCombinePageSize | undefined) {
     return true;
 }
 
-function writeRequestHeader(request: Uint8Array, view: DataView, version: number, itemCount: number) {
+function writeRequestHeader(request: Uint8Array, view: DataView, version: number, itemCount: number, imagePageWidthPoints?: number) {
     const encoder = new TextEncoder();
     let offset = 0;
 
     request.set(encoder.encode(REQUEST_MAGIC), offset);
     offset += REQUEST_MAGIC.length;
-    offset = writeU32(view, offset, version);
+    if (imagePageWidthPoints !== undefined) {
+        if (version < REQUEST_VERSION || version > REQUEST_VERSION_PAGE_TRANSFORMS) {
+            throw new Error(`Unsupported image-combine WASM V7 inner version: ${version}`);
+        }
+        if (!isValidImagePageWidthPoints(imagePageWidthPoints)) {
+            throw new Error('Invalid image page width points');
+        }
+        offset = writeU32(view, offset, REQUEST_VERSION_IMAGE_PAGE_WIDTH_ENVELOPE);
+        offset = writeU32(view, offset, version);
+        offset = writeF64(view, offset, imagePageWidthPoints);
+    } else {
+        offset = writeU32(view, offset, version);
+    }
     offset = writeU32(view, offset, DEFAULT_DPI);
     // Desktop's file-backed assembler has no page cap; the request frame and
     // the allocation that must hold the output bound the job here.
@@ -313,12 +350,12 @@ function writeInput(request: Uint8Array, view: DataView, offset: number, input: 
     return offset + input.input.data.byteLength;
 }
 
-function buildV1WasmRequest(inputs: IBrowserPdfCombineInput[]) {
+function buildV1WasmRequest(inputs: IBrowserPdfCombineInput[], imagePageWidthPoints?: number) {
     const encoder = new TextEncoder();
     const encodedNames = inputs.map((input) => getEncodedName(input, encoder));
-    const request = new Uint8Array(getV1RequestLength(inputs, encodedNames));
+    const request = new Uint8Array(getV1RequestLength(inputs, encodedNames) + getV7EnvelopeExtraBytes(imagePageWidthPoints));
     const view = new DataView(request.buffer);
-    let offset = writeRequestHeader(request, view, REQUEST_VERSION, inputs.length);
+    let offset = writeRequestHeader(request, view, REQUEST_VERSION, inputs.length, imagePageWidthPoints);
 
     for (const [index, input] of inputs.entries()) {
         const name = encodedNames[index];
@@ -337,12 +374,13 @@ function buildV1WasmRequest(inputs: IBrowserPdfCombineInput[]) {
 function buildV2WasmRequest(
     inputs: IBrowserPdfCombineInput[],
     flatPageSizes: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>,
+    imagePageWidthPoints?: number,
 ) {
     const encoder = new TextEncoder();
     const encodedNames = inputs.map((input) => getEncodedName(input, encoder));
-    const request = new Uint8Array(getV2RequestLength(inputs, encodedNames));
+    const request = new Uint8Array(getV2RequestLength(inputs, encodedNames) + getV7EnvelopeExtraBytes(imagePageWidthPoints));
     const view = new DataView(request.buffer);
-    let offset = writeRequestHeader(request, view, REQUEST_VERSION_FLAT_PAGE_SIZES, inputs.length);
+    let offset = writeRequestHeader(request, view, REQUEST_VERSION_FLAT_PAGE_SIZES, inputs.length, imagePageWidthPoints);
 
     for (const [index, input] of inputs.entries()) {
         const name = encodedNames[index];
@@ -368,7 +406,7 @@ function buildV2WasmRequest(
     return request;
 }
 
-function buildV3WasmRequest(pageSpecs: IBrowserPdfCombineWasmPageSpec[], options?: IBrowserPdfCombineWasmImagePreprocessing) {
+function buildV3WasmRequest(pageSpecs: IBrowserPdfCombineWasmPageSpec[], options?: ITryCombineImageInputsWasmOptions) {
     const encoder = new TextEncoder();
     const encodedPageInputs = pageSpecs.map((spec) =>
         pageSpecInputs(spec).map((input) => ({
@@ -377,9 +415,11 @@ function buildV3WasmRequest(pageSpecs: IBrowserPdfCombineWasmPageSpec[], options
         })),
     );
     const version = resolvePageSpecRequestVersion(pageSpecs);
-    const request = new Uint8Array(getV4RequestLength(pageSpecs, encodedPageInputs, version));
+    const request = new Uint8Array(
+        getV4RequestLength(pageSpecs, encodedPageInputs, version) + getV7EnvelopeExtraBytes(options?.imagePageWidthPoints),
+    );
     const view = new DataView(request.buffer);
-    let offset = writeRequestHeader(request, view, version, pageSpecs.length);
+    let offset = writeRequestHeader(request, view, version, pageSpecs.length, options?.imagePageWidthPoints);
 
     for (const [index, spec] of pageSpecs.entries()) {
         if (!isValidPageSize(spec.pageSize)) {
@@ -449,6 +489,9 @@ function buildCompactManifestWasmRequest(inputs: IBrowserPdfCombineInput[], line
 
 function buildWasmRequest(inputs: IBrowserPdfCombineInput[], options?: ITryCombineImageInputsWasmOptions) {
     if (options?.compactManifestLines !== undefined) {
+        if (options.imagePageWidthPoints !== undefined) {
+            throw new Error(`Unsupported image-combine WASM V7 inner version: ${REQUEST_VERSION_COMPACT_MANIFEST}`);
+        }
         return buildCompactManifestWasmRequest(inputs, options.compactManifestLines);
     }
     const pageSpecs = resolveRequestPageSpecs(inputs, options);
@@ -456,9 +499,9 @@ function buildWasmRequest(inputs: IBrowserPdfCombineInput[], options?: ITryCombi
         return buildV3WasmRequest(pageSpecs, options);
     }
     if (hasFlatPageSizeOverrides(inputs, options)) {
-        return buildV2WasmRequest(inputs, options.flatPageSizes);
+        return buildV2WasmRequest(inputs, options.flatPageSizes, options.imagePageWidthPoints);
     }
-    return buildV1WasmRequest(inputs);
+    return buildV1WasmRequest(inputs, options?.imagePageWidthPoints);
 }
 
 function throwIfAborted(signal: AbortSignal | undefined) {

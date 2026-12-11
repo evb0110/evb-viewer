@@ -509,6 +509,7 @@ export async function runPdfImageCombineHostInWorker(options: IHostWasmWorkerRun
         ...(options.maxInFlightBytes !== undefined ? {maxInFlightBytes: options.maxInFlightBytes} : {}),
         ...(options.maxExclusivePageBytes !== undefined ? {maxExclusivePageBytes: options.maxExclusivePageBytes} : {}),
         ...(options.provenanceStampHex !== undefined ? {provenanceStampHex: options.provenanceStampHex} : {}),
+        ...(options.imagePageWidthPoints !== undefined ? {imagePageWidthPoints: options.imagePageWidthPoints} : {}),
         ...(options.sparseFiller !== undefined ? {sparseFiller: options.sparseFiller} : {}),
         ...(options.maxWorkers !== undefined ? {maxWorkers: options.maxWorkers} : {}),
         ...(options.debugDelayPerPageMs !== undefined ? {debugDelayPerPageMs: options.debugDelayPerPageMs} : {}),

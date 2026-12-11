@@ -23,6 +23,7 @@ export const useCombinePdfOperation = <
     },
 >(options: {
     files: Ref<T[]>;
+    matchImagePageWidths?: Ref<boolean>;
     openResult?: (result: TOpenFileResult) => Promise<boolean>;
     emitOpenResult: (result: TOpenFileResult) => void;
     translate: TTranslateFn;
@@ -37,6 +38,8 @@ export const useCombinePdfOperation = <
     const combineFailure = ref<FailureReceipt | null>(null);
     const combineErrorIsExpected = ref(false);
     const pendingCombinedResult = ref<IOpenPdfResult | null>(null);
+    const activeSaveResults = new Set<IOpenPdfResult>();
+    const deferredCleanupResults = new Set<IOpenPdfResult>();
     let abortController: AbortController | null = null;
 
     async function combine() {
@@ -65,6 +68,7 @@ export const useCombinePdfOperation = <
                         progress.value = next;
                     },
                     signal: abortController.signal,
+                    ...(options.matchImagePageWidths?.value ? {matchImagePageWidths: true} : {}),
                 }));
             if (result.kind !== 'pdf') {
                 throw new Error('ERR_COMBINE_RESULT_OPEN_FAILED');
@@ -123,11 +127,12 @@ export const useCombinePdfOperation = <
 
     async function savePendingAs() {
         const pending = pendingCombinedResult.value;
-        if (!pending || isCombining.value) {
+        if (!pending || isCombining.value || activeSaveResults.has(pending)) {
             return;
         }
         // Discarded or replaced since: not this save's.
         const replaced = () => pendingCombinedResult.value !== pending;
+        activeSaveResults.add(pending);
         try {
             const documentFiles = getDocumentFilesCapability();
             const {token} = await documentFiles.getDocumentRevision(pending.workingPath);
@@ -147,23 +152,36 @@ export const useCombinePdfOperation = <
             combineFailure.value = BrowserLogger.error('pdf-combine', 'Saving the combined PDF failed', error, {
                 code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED',
             });
+        } finally {
+            activeSaveResults.delete(pending);
+            if (deferredCleanupResults.delete(pending)) {
+                cleanupWorkingCopyResult(pending);
+            }
         }
     }
 
-    // The pending result's working copy belongs to this page until a tab
-    // opens it; letting go of the result removes the file.
-    function releasePendingResult() {
-        const pending = pendingCombinedResult.value;
-        pendingCombinedResult.value = null;
-        if (!pending) {
-            return;
-        }
+    function cleanupWorkingCopyResult(pending: IOpenPdfResult) {
         releaseDocumentOpenWorkingCopyRetention(pending);
         void getDocumentWorkingCopyCapability()
             .cleanupFile(pending.workingPath)
             .catch((error: unknown) => {
                 BrowserLogger.warn('pdf-combine', 'Failed to remove a released combined PDF', {error});
             });
+    }
+
+    // The pending result's working copy belongs to this page until a tab
+    // opens it; letting go of the result removes the file once any active save settles.
+    function releasePendingResult() {
+        const pending = pendingCombinedResult.value;
+        pendingCombinedResult.value = null;
+        if (!pending) {
+            return;
+        }
+        if (activeSaveResults.has(pending)) {
+            deferredCleanupResults.add(pending);
+            return;
+        }
+        cleanupWorkingCopyResult(pending);
     }
 
     function clearError() {
@@ -175,6 +193,14 @@ export const useCombinePdfOperation = <
     function discardPendingResult() {
         releasePendingResult();
         clearError();
+    }
+
+    if (options.matchImagePageWidths) {
+        watch(options.matchImagePageWidths, () => {
+            if (pendingCombinedResult.value !== null && !isCombining.value) {
+                discardPendingResult();
+            }
+        });
     }
 
     let disposed = false;

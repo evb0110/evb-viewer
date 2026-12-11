@@ -238,7 +238,7 @@ export interface IImageCombineHostPdfItem {
  */
 export function buildImageCombineHostPdfRequest(
     items: readonly IImageCombineHostPdfItem[],
-    options: {sparseFiller?: {afterPageSpecs: number; byteLength: number}} = {},
+    options: {sparseFiller?: {afterPageSpecs: number; byteLength: number}; imagePageWidthPoints?: number} = {},
 ): HostCombineRequest {
     return {
         operation: {
@@ -253,6 +253,7 @@ export function buildImageCombineHostPdfRequest(
             maxOpenInputFds: LIMITS.maxOpenInputs,
             maxInFlightBytes: LIMITS.maxInFlightBytes,
             maxExclusivePageBytes: LIMITS.maxExclusivePageBytes,
+            ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
             ...(options.sparseFiller ? {sparseFiller: options.sparseFiller} : {}),
             mode: {
                 kind: 'images',
@@ -297,6 +298,7 @@ function unavailable(reason: string): TBrowserPdfCombineImageFilesResult {
 export interface ICombineImageFilesOptions {
     observeIdentity?: TObserveWasmIdentity | undefined;
     onProgress?: (processed: number, total: number) => void;
+    imagePageWidthPoints?: number;
     /** Test hook: see `buildImageCombineHostPdfRequest`. */
     sparseFiller?: {afterPageSpecs: number; byteLength: number};
 }
@@ -340,7 +342,10 @@ export async function combineImageFilesIntoStoreFile(
         handle.truncate(0);
         const request = buildImageCombineHostPdfRequest(
             inputs.map((input, index) => ({fileName: input.fileName, rotationDegrees: rotations[index]!})),
-            options.sparseFiller ? {sparseFiller: options.sparseFiller} : {},
+            {
+                ...(options.sparseFiller ? {sparseFiller: options.sparseFiller} : {}),
+                ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
+            },
         );
         const called = callImageCombineHost(tool, request, {
             sources: inputs.map((input) => input.blob),

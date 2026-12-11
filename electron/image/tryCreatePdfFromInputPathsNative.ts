@@ -31,6 +31,7 @@ interface INativePdfAssemblerProgress {
 interface INativePdfAssemblerOptions {
     /** Keep the native attempt strict instead of allowing the JS fallback. */
     failureMode?: 'fallback' | 'capability-error';
+    imagePageWidthPoints?: number;
     onProgress?: (progress: INativePdfAssemblerProgress) => void;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
@@ -220,6 +221,7 @@ async function flushImageChunk(
         outputMode: limits.outputMode,
         ...(options?.failureMode === 'capability-error' ? {maxInputBytes: NATIVE_IMAGE_COMBINER_MAX_INPUT_BYTES} : {}),
         ...(options?.brokerRun ? {combineThreads: resolvePdfImageCombineThreads(options.brokerRun.lease.resources)} : {}),
+        ...(options?.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
         onProgress,
         ...(options?.brokerRun ? {brokerRun: options.brokerRun} : {}),
         ...(options?.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
