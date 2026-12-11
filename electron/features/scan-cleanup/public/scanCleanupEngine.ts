@@ -1,5 +1,7 @@
 export {
+    getScanCleanupEngineHostIdleSnapshot,
     getScanCleanupEngineIdentity,
+    holdScanCleanupEngineHostKeepalive,
     probeScanCleanupRasterPixelCount,
     releaseScanCleanupEngineLeaseWorkers,
     runScanCleanupEngineCall,

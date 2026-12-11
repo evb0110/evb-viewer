@@ -33,8 +33,9 @@ on:
 # build_wasm produces browser-wasm once upstream, strict_build produces the
 # one Linux desktop/native bundle consumed by Electron E2E lanes, native PDF
 # integration, and scan-cleanup oracles. A push that merges a pull request
-# whose tree already passed runs policy, build_wasm, and full Rust with the
-# catastrophe oracle if its diff selects Rust (see scripts/ci/push-diff-base.sh).
+# whose tree already passed runs policy, build_wasm, and only the Rust shards
+# or catastrophe oracle not already proved on that tree (see
+# scripts/ci/push-diff-base.sh).
 # Slow, heavy or large-fixture checks, timing budgets and the macOS E2E run live
 # in the reporting-only ci-nightly.yml. A dispatched run selects every gated job.
 
@@ -109,6 +110,7 @@ jobs:
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
+      rust_proved_shards: ${{ steps.classify.outputs.rust_proved_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
       unit_app_shards: ${{ steps.classify.outputs.unit_app_shards }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
@@ -166,8 +168,25 @@ jobs:
               fi
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
-            base_sha="$(bash scripts/ci/push-diff-base.sh "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
+            proof_file="$RUNNER_TEMP/push-proof"
+            rm -f "$proof_file"
+            base_sha="$(bash scripts/ci/push-diff-base.sh --proof-file "$proof_file" "$PUSH_BEFORE_SHA" "$PUSH_HEAD_SHA" ci.yml)"
             head_sha="$PUSH_HEAD_SHA"
+            if [ "$base_sha" = "$head_sha" ] && [ -f "$proof_file" ]; then
+              read -r proof_run_id proof_run_attempt proof_pr_head_sha < "$proof_file" || true
+              head_tree_sha="$(git rev-parse "${head_sha}^{tree}" 2>/dev/null || true)"
+              if [ -n "${proof_run_id:-}" ] && [ -n "${proof_run_attempt:-}" ] && [ -n "${proof_pr_head_sha:-}" ] && [ -n "${head_tree_sha:-}" ]; then
+                proved_rust_json="$(node scripts/ci/exact-head-receipt.mjs --read-rust-proof \
+                  --repo "$GITHUB_REPOSITORY" \
+                  --workflow ci.yml \
+                  --base-ref "$GITHUB_REF_NAME" \
+                  --pr-head-sha "$proof_pr_head_sha" \
+                  --head-tree-sha "$head_tree_sha" \
+                  --run-id "$proof_run_id" \
+                  --run-attempt "$proof_run_attempt" 2>/dev/null || echo '{"rustShards":[],"catastrophe":false}')"
+                reuse_args+=("--proved-rust=$proved_rust_json")
+              fi
+            fi
           else
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
@@ -1239,6 +1258,7 @@ jobs:
           SELECTED_JSON: ${{ needs.changed_areas.outputs.selected }}
           LANES_JSON: ${{ needs.changed_areas.outputs.lanes }}
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
+          RUST_SHARDS_JSON: ${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
           NEEDS_JSON: ${{ toJSON(needs) }}
           WASM_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || (needs.build_wasm.result == 'success' && github.run_id || '') }}
@@ -1268,6 +1288,7 @@ jobs:
             --passed-json "$passed_json" \
             --lanes-json "$lanes_json" \
             --browser-specs-json "$BROWSER_SPECS_JSON" \
+            --rust-shards-json "$RUST_SHARDS_JSON" \
             --wasm-run-id "$WASM_RUN_ID" \
             --wasm-attempt "$WASM_ATTEMPT"
 

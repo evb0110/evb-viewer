@@ -16,6 +16,13 @@ const receiptModule = (await import(pathToFileURL(path.resolve('scripts/ci/exact
     findReusableBaseline: (options: Record<string, unknown>, deps?: Record<string, unknown>) => Record<string, unknown>;
     getReceiptArtifactName: (attempt: string | number) => string;
     isValidExactHeadReceipt: (value: unknown) => boolean;
+    readRustProof: (
+        options: Record<string, unknown>,
+        deps?: Record<string, unknown>,
+    ) => {
+        rustShards: Record<string, unknown>[];
+        catastrophe: boolean;
+    };
     runExactHeadReceiptCli: (argv: string[], deps?: Record<string, unknown>) => number;
     verifyMainMerge: (options: Record<string, unknown>, deps?: Record<string, unknown>) => Record<string, unknown>;
     verifyReusedBaseline: (options: Record<string, unknown>, deps?: Record<string, unknown>) => Record<string, unknown>;
@@ -31,6 +38,7 @@ const {
     findReusableBaseline,
     getReceiptArtifactName,
     isValidExactHeadReceipt,
+    readRustProof,
     runExactHeadReceiptCli,
     verifyMainMerge,
     verifyReusedBaseline,
@@ -45,6 +53,30 @@ const TESTED_TREE_SHA = '4'.repeat(40);
 const MERGE_HEAD_SHA = '5'.repeat(40);
 const NODE_VERSION = '26.13.0';
 const REPO_ID = '987654';
+const SAMPLE_RUST_SHARDS = [
+    {
+        shard: 'scan-cleanup-lib',
+        cache_key: 'scan-cleanup',
+        save_cache: true,
+        crates: ['evb-scan-cleanup'],
+        exclude: [],
+        targets: 'lib-bins',
+        clippy: true,
+        workspace_checks: true,
+        needs_pdf_tools: false,
+    },
+    {
+        shard: 'scan-cleanup-suite',
+        cache_key: 'scan-cleanup',
+        save_cache: false,
+        crates: ['evb-scan-cleanup'],
+        exclude: [],
+        targets: 'suite',
+        clippy: false,
+        workspace_checks: false,
+        needs_pdf_tools: false,
+    },
+];
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-exact-head-receipt-test-'));
 
 afterAll(() => rmSync(scratch, {recursive: true, force: true}));
@@ -84,6 +116,7 @@ function makeReceipt(overrides: Record<string, unknown> = {}) {
         passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'],
         lanes: [],
         browserSpecs: [],
+        rustShards: [],
         wasmProducerRunId: '42001',
         wasmProducerAttempt: '1',
         createdAt: '2026-12-08T12:00:00.000Z',
@@ -91,9 +124,16 @@ function makeReceipt(overrides: Record<string, unknown> = {}) {
     });
 }
 
+function makeV1Receipt(overrides: Record<string, unknown> = {}) {
+    const v2 = makeReceipt(overrides);
+    const {rustShards: _omitted, ...rest} = v2;
+    return {...rest, schemaVersion: 1};
+}
+
 function makeBaselineDeps({
     runOverrides = {},
     receiptOverrides = {},
+    rawReceipt,
     artifacts,
     jobs,
     jobsByAttempt,
@@ -101,12 +141,13 @@ function makeBaselineDeps({
 }: {
     runOverrides?: Record<string, unknown>;
     receiptOverrides?: Record<string, unknown>;
+    rawReceipt?: Record<string, unknown>;
     artifacts?: Record<string, unknown>[];
     jobs?: Record<string, unknown>[];
     jobsByAttempt?: Record<string, Record<string, unknown>[]>;
     classifyMainMerge?: (headSha: string) => {selected: string[]; lanes: string[]; browser_specs: string[]};
 } = {}) {
-    const receipt = makeReceipt(receiptOverrides);
+    const receipt = rawReceipt ?? makeReceipt(receiptOverrides);
     const runId = Number(receipt.runId);
     const runAttempt = Number(receipt.runAttempt);
     const run = {
@@ -172,11 +213,28 @@ function makeBaselineDeps({
 }
 
 describe('exact-head CI receipt module', () => {
-    it('creates and validates schema v1 receipts', () => {
-        const receipt = makeReceipt();
-        expect(receipt.schemaVersion).toBe(EXACT_HEAD_RECEIPT_SCHEMA_VERSION);
+    it('creates and validates schema v2 receipts and accepts schema v1 receipts', () => {
+        const receipt = makeReceipt({rustShards: SAMPLE_RUST_SHARDS});
+        expect(EXACT_HEAD_RECEIPT_SCHEMA_VERSION).toBe(2);
+        expect(receipt.schemaVersion).toBe(2);
         expect(isValidExactHeadReceipt(receipt)).toBe(true);
-        expect(isValidExactHeadReceipt({...receipt, schemaVersion: 2})).toBe(false);
+        expect(isValidExactHeadReceipt(makeV1Receipt())).toBe(true);
+        expect(isValidExactHeadReceipt({...receipt, schemaVersion: 3})).toBe(false);
+        expect(isValidExactHeadReceipt({...receipt, schemaVersion: 0})).toBe(false);
+        expect(isValidExactHeadReceipt({...receipt, rustShards: undefined})).toBe(false);
+        expect(isValidExactHeadReceipt({...receipt, rustShards: 'scan-cleanup-lib'})).toBe(false);
+        expect(
+            isValidExactHeadReceipt({
+                ...receipt,
+                rustShards: [{...SAMPLE_RUST_SHARDS[0], targets: 'invalid'}],
+            }),
+        ).toBe(false);
+        expect(
+            isValidExactHeadReceipt({
+                ...receipt,
+                rustShards: [SAMPLE_RUST_SHARDS[0], SAMPLE_RUST_SHARDS[0]],
+            }),
+        ).toBe(false);
         expect(isValidExactHeadReceipt({...receipt, gateMode: 'other'})).toBe(false);
         expect(isValidExactHeadReceipt({...receipt, lanes: 'e2e-save'})).toBe(false);
         expect(isValidExactHeadReceipt({...receipt, browserSpecs: null})).toBe(false);
@@ -232,6 +290,8 @@ describe('exact-head CI receipt module', () => {
                 '["e2e-save"]',
                 '--browser-specs-json',
                 '["tests/integration/browser/documentOptimizeSaveUi.test.ts"]',
+                '--rust-shards-json',
+                JSON.stringify(SAMPLE_RUST_SHARDS),
                 '--wasm-run-id',
                 '42001',
                 '--wasm-attempt',
@@ -244,10 +304,12 @@ describe('exact-head CI receipt module', () => {
         expect(code).toBe(0);
         const written = JSON.parse(readFileSync(outputPath, 'utf8')) as Record<string, unknown>;
         expect(isValidExactHeadReceipt(written)).toBe(true);
+        expect(written.schemaVersion).toBe(2);
         expect(written.testedCommitSha).toBe(TESTED_COMMIT_SHA);
         expect(written.testedTreeSha).toBe(TESTED_TREE_SHA);
         expect(written.lanes).toEqual(['e2e-save']);
         expect(written.browserSpecs).toEqual(['tests/integration/browser/documentOptimizeSaveUi.test.ts']);
+        expect(written.rustShards).toEqual(SAMPLE_RUST_SHARDS);
         expect(written.wasmProducerAttempt).toBe('1');
     });
 
@@ -575,5 +637,255 @@ describe('exact-head CI receipt module', () => {
             valid: false,
             reason: 'receipt_coverage_insufficient',
         });
+    });
+
+    it('accepts both schema v1 and v2 receipts in findReusableBaseline, verifyReusedBaseline, and verifyMainMerge', () => {
+        const baselineOptions = {
+            repo: REPO,
+            workflow: WORKFLOW,
+            baseRef: 'main',
+            prHeadSha: PR_HEAD_SHA,
+            treeSha: TESTED_TREE_SHA,
+            nodeVersion: NODE_VERSION,
+            headRepoId: REPO_ID,
+            repoId: REPO_ID,
+        };
+        const v1Deps = makeBaselineDeps({rawReceipt: makeV1Receipt()});
+        expect(findReusableBaseline(baselineOptions, v1Deps).reusable).toBe(true);
+        expect(
+            verifyReusedBaseline(
+                {
+                    ...baselineOptions,
+                    runId: '42001',
+                    runAttempt: '1',
+                    wasmProducerAttempt: '1',
+                    testedCommitSha: TESTED_COMMIT_SHA,
+                },
+                v1Deps,
+            ).valid,
+        ).toBe(true);
+
+        const v1GatesReceipt = makeV1Receipt({gateMode: 'gates_ok'});
+        const v2GatesReceipt = makeReceipt({gateMode: 'gates_ok', rustShards: SAMPLE_RUST_SHARDS});
+        const mergeOptions = {
+            repo: REPO,
+            workflow: WORKFLOW,
+            baseRef: 'main',
+            prHeadSha: PR_HEAD_SHA,
+            headSha: MERGE_HEAD_SHA,
+            headTreeSha: TESTED_TREE_SHA,
+            runId: '42001',
+            runAttempt: '1',
+        };
+        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({rawReceipt: v1GatesReceipt})).valid).toBe(true);
+        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({rawReceipt: v2GatesReceipt})).valid).toBe(true);
+    });
+
+    it('reads verified v2 Rust proofs in readRustProof and CLI mode and fails closed to empty proof on invalid evidence', () => {
+        const proofOptions = {
+            repo: REPO,
+            workflow: WORKFLOW,
+            baseRef: 'main',
+            prHeadSha: PR_HEAD_SHA,
+            headTreeSha: TESTED_TREE_SHA,
+            runId: '42001',
+            runAttempt: '1',
+        };
+        const emptyProof = {rustShards: [], catastrophe: false};
+        const v2RustReceipt = {
+            gateMode: 'gates_ok',
+            rustShards: SAMPLE_RUST_SHARDS,
+        };
+        const rustJobsWithCatastrophe = [
+            {name: 'Changed Area Detection (base:main)', conclusion: 'success'},
+            {name: 'gates_ok', conclusion: 'success'},
+            {name: 'Rust (scan-cleanup-lib)', conclusion: 'success'},
+            {name: 'Rust (scan-cleanup-suite)', conclusion: 'success'},
+            {name: 'Scan Cleanup Catastrophe Oracle', conclusion: 'success'},
+        ];
+
+        // Happy path with catastrophe and reused PR WASM (no browser-wasm artifact in this run).
+        const reusedWasmDeps = makeBaselineDeps({
+            receiptOverrides: {
+                ...v2RustReceipt,
+                wasmProducerRunId: '99999',
+                wasmProducerAttempt: '1',
+            },
+            artifacts: [{id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: {id: 42001}}],
+            jobs: rustJobsWithCatastrophe,
+        });
+        expect(readRustProof(proofOptions, reusedWasmDeps)).toEqual({
+            rustShards: SAMPLE_RUST_SHARDS,
+            catastrophe: true,
+        });
+
+        // Happy path without catastrophe oracle.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    receiptOverrides: v2RustReceipt,
+                    jobs: rustJobsWithCatastrophe.filter((job) => job.name !== 'Scan Cleanup Catastrophe Oracle'),
+                }),
+            ),
+        ).toEqual({
+            rustShards: SAMPLE_RUST_SHARDS,
+            catastrophe: false,
+        });
+
+        // Non-Rust v2 PR receipt returns empty proof cleanly.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    receiptOverrides: {gateMode: 'gates_ok', rustShards: []},
+                    jobs: [
+                        {name: 'Changed Area Detection (base:main)', conclusion: 'success'},
+                        {name: 'gates_ok', conclusion: 'success'},
+                    ],
+                }),
+            ),
+        ).toEqual(emptyProof);
+
+        // CLI mode prints JSON and always exits 0, even on missing/v1/API error evidence.
+        const chunks: string[] = [];
+        const originalWrite = process.stdout.write.bind(process.stdout);
+        process.stdout.write = ((chunk: string | Uint8Array) => {
+            chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+            return true;
+        }) as typeof process.stdout.write;
+        try {
+            const okCode = runExactHeadReceiptCli(
+                [
+                    '--read-rust-proof',
+                    '--repo',
+                    REPO,
+                    '--workflow',
+                    WORKFLOW,
+                    '--base-ref',
+                    'main',
+                    '--pr-head-sha',
+                    PR_HEAD_SHA,
+                    '--head-tree-sha',
+                    TESTED_TREE_SHA,
+                    '--run-id',
+                    '42001',
+                    '--run-attempt',
+                    '1',
+                ],
+                reusedWasmDeps,
+            );
+            expect(okCode).toBe(0);
+            expect(JSON.parse(chunks.join(''))).toEqual({
+                rustShards: SAMPLE_RUST_SHARDS,
+                catastrophe: true,
+            });
+            chunks.length = 0;
+            const errCode = runExactHeadReceiptCli(
+                [
+                    '--read-rust-proof',
+                    '--repo',
+                    REPO,
+                    '--workflow',
+                    WORKFLOW,
+                    '--base-ref',
+                    'main',
+                    '--pr-head-sha',
+                    PR_HEAD_SHA,
+                    '--head-tree-sha',
+                    TESTED_TREE_SHA,
+                    '--run-id',
+                    '42001',
+                    '--run-attempt',
+                    '1',
+                ],
+                {
+                    ghJson: () => {
+                        throw new Error('GitHub API 503');
+                    },
+                },
+            );
+            expect(errCode).toBe(0);
+            expect(JSON.parse(chunks.join(''))).toEqual(emptyProof);
+            chunks.length = 0;
+            const parseErrCode = runExactHeadReceiptCli(['--read-rust-proof', '--run-id']);
+            expect(parseErrCode).toBe(0);
+            expect(JSON.parse(chunks.join(''))).toEqual(emptyProof);
+            expect(() => runExactHeadReceiptCli(['--verify-main-merge', '--', '--read-rust-proof'])).toThrow();
+        } finally {
+            process.stdout.write = originalWrite;
+        }
+
+        // Schema v1 receipt returns empty proof.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    rawReceipt: makeV1Receipt({gateMode: 'gates_ok'}),
+                    jobs: rustJobsWithCatastrophe,
+                }),
+            ),
+        ).toEqual(emptyProof);
+
+        // Wrong tree SHA returns empty proof.
+        expect(
+            readRustProof(
+                {...proofOptions, headTreeSha: 'e'.repeat(40)},
+                makeBaselineDeps({receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe}),
+            ),
+        ).toEqual(emptyProof);
+
+        // Wrong run attempt returns empty proof.
+        expect(
+            readRustProof(
+                {...proofOptions, runAttempt: '2'},
+                makeBaselineDeps({receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe}),
+            ),
+        ).toEqual(emptyProof);
+
+        // draft_gates receipt returns empty proof.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    receiptOverrides: {...v2RustReceipt, gateMode: 'draft_gates'},
+                    jobs: rustJobsWithCatastrophe,
+                }),
+            ),
+        ).toEqual(emptyProof);
+
+        // Failed Rust shard job returns empty proof.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    receiptOverrides: v2RustReceipt,
+                    jobs: rustJobsWithCatastrophe.map((job) =>
+                        job.name === 'Rust (scan-cleanup-suite)' ? {...job, conclusion: 'failure'} : job,
+                    ),
+                }),
+            ),
+        ).toEqual(emptyProof);
+
+        // Fork PR run returns empty proof.
+        expect(
+            readRustProof(
+                proofOptions,
+                makeBaselineDeps({
+                    receiptOverrides: v2RustReceipt,
+                    runOverrides: {head_repository: {id: 111111}},
+                    jobs: rustJobsWithCatastrophe,
+                }),
+            ),
+        ).toEqual(emptyProof);
+
+        // API error returns empty proof.
+        expect(
+            readRustProof(proofOptions, {
+                ghJson: () => {
+                    throw new Error('GitHub API 503');
+                },
+            }),
+        ).toEqual(emptyProof);
     });
 });

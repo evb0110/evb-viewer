@@ -54,12 +54,20 @@ export function resolvePdfImageCombineLeaseResources(input: {
     logicalCpus?: number;
     reserveCpuTokens?: number;
     reserveResidentBytes?: number;
+    liveMemoryHeadroomBytes?: number;
     ioWeight?: number;
 }): {workerCount: number; resources: IJobResourceVector} {
     const reserveCpu = input.reserveCpuTokens ?? 0;
     const reserveBytes = input.reserveResidentBytes ?? 0;
     const cpuBudget = Math.max(1, Math.floor(input.capacity.cpuTokens) - reserveCpu);
-    const memoryBudgetBytes = Math.max(PDF_IMAGE_COMBINE_THREAD_RESIDENT_BYTES, input.capacity.estimatedResidentBytes - reserveBytes);
+    const staticMemoryBudgetBytes = Math.max(PDF_IMAGE_COMBINE_THREAD_RESIDENT_BYTES, input.capacity.estimatedResidentBytes - reserveBytes);
+    const memoryBudgetBytes =
+        input.liveMemoryHeadroomBytes !== undefined && Number.isFinite(input.liveMemoryHeadroomBytes) && input.liveMemoryHeadroomBytes >= 0
+            ? Math.min(
+                  staticMemoryBudgetBytes,
+                  Math.max(PDF_IMAGE_COMBINE_THREAD_RESIDENT_BYTES, Math.floor(input.liveMemoryHeadroomBytes)),
+              )
+            : staticMemoryBudgetBytes;
     const workerCount = planPdfImageCombineHostWorkerCount({
         pageCount: input.pageCount,
         cpuBudget,

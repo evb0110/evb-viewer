@@ -21,7 +21,14 @@ import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {abortErrorFromSignal, isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
 import {getAppTempDir, getAppTempDirPath} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
-import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import {
+    getDesktopEngineFamilyIdleSnapshot,
+    holdDesktopEngineFamilyKeepalive,
+    openDesktopEngineLane,
+    type IDesktopEngineHostControllerIdleSnapshot,
+    type IDesktopEngineLane,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
 import {getErrorMessage} from '@electron/utils/error';
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
@@ -324,6 +331,20 @@ function openScanCleanupLane(start: IDesktopEngineLaneStartDescriptor, options?:
         return laneOpenerOverride(start, options);
     }
     return openDesktopEngineLane('scan-cleanup', start, options);
+}
+
+/**
+ * Acquires a ref-counted keepalive hold for the shared Scan Cleanup engine
+ * utility process. Suppresses only the empty-host idle timer while held;
+ * memory pressure, cross-family idle caps, and shutdown still reclaim it.
+ */
+export function holdScanCleanupEngineHostKeepalive(): () => void {
+    return holdDesktopEngineFamilyKeepalive('scan-cleanup');
+}
+
+/** Returns a read-only idle and keepalive-hold snapshot for the shared Scan Cleanup engine host. */
+export function getScanCleanupEngineHostIdleSnapshot(): IDesktopEngineHostControllerIdleSnapshot {
+    return getDesktopEngineFamilyIdleSnapshot('scan-cleanup');
 }
 
 function isScanCleanupEngineErrorCode(value: unknown): value is TScanCleanupEngineErrorCode {

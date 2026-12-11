@@ -40,9 +40,9 @@ import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits} from '@elect
 import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
 import {resolveScanCleanupConversionLeaseResidentBytes} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import {resolvePdfImageCombineLeaseResources, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import {
-    resolveScanCleanupHostLeaseResidentBytes,
+    resolveScanCleanupDetectionLeaseResidentBytes,
     resolveScanCleanupHostRasterAdmissionPolicy,
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
@@ -51,6 +51,7 @@ import {RENDERER_HEAVY_WORK_RESOURCES, RendererHeavyWorkController} from '@elect
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
+    resolveScanCleanupCombineLeaseResources,
     runScanCleanupPipeline,
     runWithScanCleanupConversionPhaseBroker,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
@@ -731,17 +732,11 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     profile.logicalCpus,
                     profile.totalRamBytes,
                 );
-                const detectionSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
-                    capacityBytes: capacity.estimatedResidentBytes,
+                const detectionResidentBytes = resolveScanCleanupDetectionLeaseResidentBytes({
+                    capacity,
+                    rasterPolicy: detectionPolicy,
                     options: baseCleanupOptions,
-                    rasterMaxPixels: detectionPolicy.rasterMaxPixels,
                 });
-                const detectionSlots = Math.max(
-                    1,
-                    detectionPolicy.rasterConcurrency,
-                    detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
-                );
-                const detectionMaxBulkBytes = Math.max(detectionSlotBytes, capacity.estimatedResidentBytes - detectionSlotBytes);
                 await broker.run(
                     {
                         ownerId: 'scan-cleanup:1:detection',
@@ -750,7 +745,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         memoryAdmissionTimeoutMs: null,
                         resources: {
                             cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
-                            estimatedResidentBytes: Math.min(detectionMaxBulkBytes, detectionSlots * detectionSlotBytes),
+                            estimatedResidentBytes: detectionResidentBytes,
                             nativeProcesses: detectionPolicy.nativeProcesses ?? detectionPolicy.rasterConcurrency,
                             ioWeight: Math.min(2, detectionPolicy.ioWeight ?? 1),
                         },
@@ -1189,5 +1184,149 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         });
         expect(overlapPolicy.rasterConcurrency).toBeGreaterThanOrEqual(3);
         expect(overlapPolicy.nativeProcesses).toBe(overlapPolicy.rasterConcurrency + 1);
+    });
+
+    it('sizes detection, conversion, and combine leases to live OS memory so busy Windows-class hosts do not stall in queued state', async () => {
+        // Reproduces 8c/8GiB and 16c/16GiB Windows 10 hosts with Chrome open:
+        // preview (512 MiB) fits, while a multi-GiB worst-case detection lease
+        // would sit in `queued` ("Waiting to start") indefinitely behind
+        // `memoryAdmissionTimeoutMs: null`.
+        const hostScenarios = [
+            {
+                label: '8c/8GiB with 2.0 GiB available RAM',
+                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                availableBytes: 2 * GIB,
+            },
+            {
+                label: '16c/16GiB with 3.0 GiB available RAM',
+                profile: createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+                availableBytes: 3 * GIB,
+            },
+            {
+                label: '8c/8GiB under heavy Chrome load (800 MiB available; preview 512 MiB fits)',
+                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                availableBytes: 800 * MIB,
+            },
+        ];
+
+        for (const scenario of hostScenarios) {
+            const capacity = resolveMainJobBrokerCapacity(scenario.profile);
+            const liveMemoryInfo = {
+                totalBytes: scenario.profile.totalRamBytes,
+                availableBytes: scenario.availableBytes,
+                freeBytes: scenario.availableBytes,
+            };
+            const basePolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+                capacity,
+                baseCleanupOptions,
+                scenario.profile.logicalCpus,
+                scenario.profile.totalRamBytes,
+            );
+            const totalCpuTokens = basePolicy.cpuTokens ?? basePolicy.rasterConcurrency;
+            const detectionPolicy =
+                basePolicy.serializeStages === true || totalCpuTokens <= 2
+                    ? basePolicy
+                    : {
+                          ...basePolicy,
+                          rasterConcurrency: Math.min(2, basePolicy.rasterConcurrency),
+                          sidecarThreads: Math.max(basePolicy.sidecarThreads ?? 1, totalCpuTokens - 1),
+                      };
+            const detectionBytes = resolveScanCleanupDetectionLeaseResidentBytes({
+                capacity,
+                rasterPolicy: detectionPolicy,
+                options: baseCleanupOptions,
+                liveMemoryInfo,
+            });
+            const broker = new JobBroker(capacity, {
+                maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+                readSystemMemoryInfo: () => liveMemoryInfo,
+                memoryPressurePollIntervalMs: 0,
+            });
+            const controller = new AbortController();
+            const leasePromise = broker.acquire({
+                ownerId: `scan-cleanup:1:detect:${scenario.label}`,
+                kind: 'scan-cleanup-detect-all',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: null,
+                resources: {
+                    cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
+                    estimatedResidentBytes: detectionBytes,
+                    nativeProcesses: detectionPolicy.nativeProcesses ?? detectionPolicy.rasterConcurrency,
+                    ioWeight: Math.min(2, detectionPolicy.ioWeight ?? 1),
+                },
+                perOwnerLimit: 1,
+                signal: controller.signal,
+            });
+            if (broker.getSnapshot().queued > 0) {
+                controller.abort(new Error(`Detection stalled in queued state on ${scenario.label} (requested ${detectionBytes} B)`));
+            }
+            const lease = await leasePromise;
+            expect(lease.resources.estimatedResidentBytes).toBe(detectionBytes);
+            lease.release();
+        }
+
+        // Under extreme OS memory exhaustion (400 MiB available on 8 GiB -> 200 MiB idle headroom),
+        // detection stays floored at 448 MiB so the broker protects against OOM instead of overcommitting.
+        const constrainedProfile = createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB});
+        const constrainedCapacity = resolveMainJobBrokerCapacity(constrainedProfile);
+        const constrainedPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+            constrainedCapacity,
+            baseCleanupOptions,
+            constrainedProfile.logicalCpus,
+            constrainedProfile.totalRamBytes,
+        );
+        expect(
+            resolveScanCleanupDetectionLeaseResidentBytes({
+                capacity: constrainedCapacity,
+                rasterPolicy: constrainedPolicy,
+                options: baseCleanupOptions,
+                liveMemoryInfo: {totalBytes: 8 * GIB, availableBytes: 400 * MIB, freeBytes: 400 * MIB},
+            }),
+        ).toBe(448 * MIB);
+
+        // Conversion must also downscale when live bulk headroom hits 0 (availableBytes <= bulkReserve)
+        // instead of skipping the clamp and returning the full multi-lane static budget.
+        const highCapacity = resolveMainJobBrokerCapacity(
+            createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+        );
+        const staticConversionBytes = resolveScanCleanupConversionLeaseResidentBytes({
+            capacity: highCapacity,
+            rasterConcurrency: 2,
+            rasterSlotResidentBytes: 64 * MIB,
+            rasterMaxPixels: 16_000_000,
+            wasmLanes: 8,
+            mayProduceLayeredFinalOutput: true,
+            serializeStages: false,
+            pageCount: 40,
+        });
+        const zeroHeadroomConversionBytes = resolveScanCleanupConversionLeaseResidentBytes({
+            capacity: highCapacity,
+            rasterConcurrency: 2,
+            rasterSlotResidentBytes: 64 * MIB,
+            rasterMaxPixels: 16_000_000,
+            wasmLanes: 8,
+            mayProduceLayeredFinalOutput: true,
+            serializeStages: false,
+            pageCount: 40,
+            liveMemoryHeadroomBytes: 0,
+        });
+        expect(zeroHeadroomConversionBytes).toBeLessThan(staticConversionBytes);
+        expect(zeroHeadroomConversionBytes).toBeLessThanOrEqual(700 * MIB);
+
+        // Combine must scale its worker count (and 512 MiB/worker lease) to live headroom
+        // instead of stalling at 2 GiB on hosts with ~1.1 GiB or 0 MiB bulk headroom.
+        const tightCombine = resolvePdfImageCombineLeaseResources({
+            capacity: highCapacity,
+            pageCount: 40,
+            logicalCpus: 16,
+            liveMemoryHeadroomBytes: 1100 * MIB,
+        });
+        expect(tightCombine.workerCount).toBe(2);
+        expect(tightCombine.resources.estimatedResidentBytes).toBe(2 * 512 * MIB);
+
+        const minimalCombine = resolveScanCleanupCombineLeaseResources(highCapacity, 40, 16, 0);
+        expect(minimalCombine.estimatedResidentBytes).toBe(512 * MIB);
+        expect(minimalCombine.cpuTokens).toBe(1);
     });
 });

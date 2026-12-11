@@ -339,7 +339,7 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
     if (
         input.liveMemoryHeadroomBytes !== undefined &&
         Number.isFinite(input.liveMemoryHeadroomBytes) &&
-        input.liveMemoryHeadroomBytes > 0 &&
+        input.liveMemoryHeadroomBytes >= 0 &&
         staticBounded > input.liveMemoryHeadroomBytes
     ) {
         const overlappingSinglePageBytes = rasterSlotBytes + wasmPerLaneBytes;

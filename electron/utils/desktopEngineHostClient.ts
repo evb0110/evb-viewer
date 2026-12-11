@@ -139,12 +139,14 @@ export interface IDesktopEngineHostControllerIdleSnapshot {
     readonly laneCount: number;
     readonly pendingSuccessorCount: number;
     readonly lastActivityAt: number;
+    readonly keepaliveHoldCount: number;
 }
 
 export interface IDesktopEngineHostController {
     readonly family: TDesktopEngineFamily;
     openLane(start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane;
     getIdleSnapshot(): IDesktopEngineHostControllerIdleSnapshot;
+    holdKeepalive(): () => void;
     closeIfIdle(): boolean;
     beginShutdown(): void;
     waitForShutdown(): Promise<void>;
@@ -169,6 +171,7 @@ export interface IDesktopEngineHostRegistry {
         options?: IOpenDesktopEngineLaneOptions,
     ): IDesktopEngineLane;
     getController(family: TDesktopEngineFamily): IDesktopEngineHostController;
+    holdFamilyKeepalive(family: TDesktopEngineFamily): () => void;
     registerFamilyIdleLanePolicy(family: TDesktopEngineFamily, policy: IDesktopEngineFamilyIdleLanePolicy): () => void;
     notifyFamilyLaneIdle(family: TDesktopEngineFamily): void;
     applyMemoryPressure(level: THostMemoryPressureLevel): void;
@@ -478,6 +481,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
     let current: IHostProcess | null = null;
     let nextGeneration = 0;
     let nextLaneId = 0;
+    let keepaliveHoldCount = 0;
 
     const clearIdleTimer = (host: IHostProcess) => {
         if (host.idleTimer !== undefined) {
@@ -616,6 +620,9 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             return;
         }
         clearIdleTimer(host);
+        if (keepaliveHoldCount > 0) {
+            return;
+        }
         const idleKeepaliveMs = resolveIdleKeepaliveMs();
         const elapsedMs = Math.max(0, clock.now() - host.lastActivityAt);
         const remainingMs = Math.max(0, idleKeepaliveMs - elapsedMs);
@@ -625,7 +632,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
         }
         host.idleTimer = clock.setTimeout(() => {
             host.idleTimer = undefined;
-            if (!host.exited && !host.closing && host.lanes.size === 0) {
+            if (!host.exited && !host.closing && host.lanes.size === 0 && keepaliveHoldCount === 0) {
                 close(host);
             }
         }, remainingMs);
@@ -873,6 +880,25 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             laneCount: liveHost?.lanes.size ?? 0,
             pendingSuccessorCount: pendingSuccessorLanes.length,
             lastActivityAt: liveHost?.lastActivityAt ?? 0,
+            keepaliveHoldCount,
+        };
+    };
+
+    const holdKeepalive = (): (() => void) => {
+        keepaliveHoldCount += 1;
+        if (current !== null) {
+            clearIdleTimer(current);
+        }
+        let released = false;
+        return () => {
+            if (released) {
+                return;
+            }
+            released = true;
+            keepaliveHoldCount = Math.max(0, keepaliveHoldCount - 1);
+            if (keepaliveHoldCount === 0 && current !== null && !current.closing && !current.exited && current.lanes.size === 0) {
+                scheduleIdleShutdownIfEmpty(current);
+            }
         };
     };
 
@@ -887,6 +913,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
     return {
         family,
         getIdleSnapshot,
+        holdKeepalive,
         closeIfIdle,
         openLane(start: IDesktopEngineLaneStartDescriptor, laneOptions?: IOpenDesktopEngineLaneOptions): IDesktopEngineLane {
             if (!isDesktopEngineLaneKindForFamily(family, start.kind)) {
@@ -1076,6 +1103,9 @@ export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegis
 
     return {
         getController,
+        holdFamilyKeepalive(family) {
+            return getController(family).holdKeepalive();
+        },
         openLane(family, start, laneOptions) {
             return getController(family).openLane(start, laneOptions);
         },
@@ -1126,6 +1156,28 @@ export function openDesktopEngineLane(
     options?: IOpenDesktopEngineLaneOptions,
 ): IDesktopEngineLane {
     return getDefaultDesktopEngineHostRegistry().openLane(family, start, options);
+}
+
+/**
+ * Acquires a ref-counted keepalive hold for a family's shared desktop utility
+ * process, suppressing only its empty-host idle timer until released.
+ */
+export function holdDesktopEngineFamilyKeepalive(family: TDesktopEngineFamily): () => void {
+    return getDefaultDesktopEngineHostRegistry().holdFamilyKeepalive(family);
+}
+
+/** Returns a read-only idle and keepalive-hold snapshot for a family's shared desktop utility process. */
+export function getDesktopEngineFamilyIdleSnapshot(family: TDesktopEngineFamily): IDesktopEngineHostControllerIdleSnapshot {
+    if (defaultRegistry === null) {
+        return {
+            hasLiveHost: false,
+            laneCount: 0,
+            pendingSuccessorCount: 0,
+            lastActivityAt: 0,
+            keepaliveHoldCount: 0,
+        };
+    }
+    return defaultRegistry.getController(family).getIdleSnapshot();
 }
 
 /** Registers a pool's idle-lane policy with the shared desktop engine host registry for cross-family reclamation. */

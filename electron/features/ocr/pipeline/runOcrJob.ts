@@ -97,6 +97,7 @@ import {
     resolveOcrPageConcurrency,
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import {holdScanCleanupEngineHostKeepalive} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 
 interface IOcrJobProgress {
@@ -1548,6 +1549,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             ...extra,
         });
     let releaseCheckpointDir: (() => void) | undefined;
+    let releaseScanCleanupKeepalive: (() => void) | undefined;
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
@@ -1586,6 +1588,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             }),
         );
         releaseCheckpointDir = checkpoint.release;
+        releaseScanCleanupKeepalive = holdScanCleanupEngineHostKeepalive();
         const checkpointDir = checkpoint.dir;
         publish(firstPage, 0, {phase: 'pdf-prep'});
 
@@ -1706,6 +1709,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
         return {success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? {omittedCount} : {})};
     } finally {
+        releaseScanCleanupKeepalive?.();
         releaseCheckpointDir?.();
         if (getUnprovenNativeTerminationDetail(jobFailure) === undefined) {
             await removeSessionFiles(paths.tempDir, sessionId, resultPath);

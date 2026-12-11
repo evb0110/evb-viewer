@@ -509,4 +509,200 @@ describe('desktopEngineHostClient', () => {
 
         await registry.shutdown();
     });
+
+    it('holds an empty host past its keepalive and closes it on release after remaining keepalive or immediately once elapsed', async () => {
+        const GIB = 1024 ** 3;
+        const registry = createDesktopEngineHostRegistry({
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            getTotalRamBytes: () => 4 * GIB,
+            getMemoryPressureLevel: () => 'none',
+            onMemoryPressureChange: () => () => undefined,
+            fork(modulePath, args, options) {
+                const child = new FakeUtilityChild(modulePath, args, options);
+                children.push(child);
+                return child;
+            },
+        });
+        const controller = registry.getController('scan-cleanup');
+
+        // Case 1: release before the 10s keepalive elapses closes after the exact remaining delay from lastActivityAt.
+        const releaseBeforeExpiry = registry.holdFamilyKeepalive('scan-cleanup');
+        const lane1 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child1 = children[0]!;
+        child1.spawn();
+        child1.sendEvent({type: 'ready', lane: lane1.id});
+        await lane1.ready;
+        await lane1.terminate();
+        expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(1);
+
+        vi.advanceTimersByTime(4_000);
+        expect(child1.exited).toBe(false);
+        releaseBeforeExpiry();
+        expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(0);
+        expect(child1.exited).toBe(false);
+
+        vi.advanceTimersByTime(5_999);
+        expect(child1.exited).toBe(false);
+        vi.advanceTimersByTime(1);
+        expect(child1.exited).toBe(true);
+
+        // Case 2: held empty host survives past keepalive, then closes immediately on release once elapsed.
+        const releaseAfterExpiry = registry.holdFamilyKeepalive('scan-cleanup');
+        const lane2 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child2 = children[1]!;
+        child2.spawn();
+        child2.sendEvent({type: 'ready', lane: lane2.id});
+        await lane2.ready;
+        await lane2.terminate();
+
+        vi.advanceTimersByTime(25_000);
+        expect(child2.exited).toBe(false);
+        expect(child2.requests.some((request) => request.type === 'shutdown')).toBe(false);
+
+        releaseAfterExpiry();
+        expect(child2.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(child2.exited).toBe(true);
+
+        // Case 3: acquiring a hold on an already-empty host cancels its armed idle timer until released.
+        const lane3 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child3 = children[2]!;
+        child3.spawn();
+        child3.sendEvent({type: 'ready', lane: lane3.id});
+        await lane3.ready;
+        await lane3.terminate();
+
+        vi.advanceTimersByTime(6_000);
+        const releaseLateHold = registry.holdFamilyKeepalive('scan-cleanup');
+        vi.advanceTimersByTime(10_000);
+        expect(child3.exited).toBe(false);
+
+        releaseLateHold();
+        expect(child3.exited).toBe(true);
+
+        await registry.shutdown();
+    });
+
+    it('ref-counts overlapping keepalive holds and makes each disposer idempotent', async () => {
+        const registry = createRegistry();
+        const controller = registry.getController('scan-cleanup');
+        const releaseFirst = registry.holdFamilyKeepalive('scan-cleanup');
+        const releaseSecond = registry.holdFamilyKeepalive('scan-cleanup');
+
+        const lane = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child = children[0]!;
+        child.spawn();
+        child.sendEvent({type: 'ready', lane: lane.id});
+        await lane.ready;
+        await lane.terminate();
+
+        expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(2);
+        vi.advanceTimersByTime(DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS + 5_000);
+        expect(child.exited).toBe(false);
+
+        // Releasing the first hold twice must not release the second hold.
+        releaseFirst();
+        releaseFirst();
+        expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(1);
+        expect(child.exited).toBe(false);
+
+        vi.advanceTimersByTime(DESKTOP_ENGINE_HOST_IDLE_KEEPALIVE_MS);
+        expect(child.exited).toBe(false);
+
+        releaseSecond();
+        releaseSecond();
+        expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(0);
+        expect(child.exited).toBe(true);
+
+        await registry.shutdown();
+    });
+
+    it('still closes a held empty host on closeIfIdle, constrained idle-family cap, memory pressure, and beginShutdown', async () => {
+        const GIB = 1024 ** 3;
+        let pressure: 'none' | 'moderate' | 'critical' = 'none';
+        const registry = createDesktopEngineHostRegistry({
+            hostPath: '/app/dist-electron/desktop-engine-host.js',
+            getTotalRamBytes: () => 4 * GIB,
+            getMemoryPressureLevel: () => pressure,
+            onMemoryPressureChange: () => () => undefined,
+            fork(modulePath, args, options) {
+                const child = new FakeUtilityChild(modulePath, args, options);
+                children.push(child);
+                return child;
+            },
+        });
+        const scanCleanupController = registry.getController('scan-cleanup');
+        const releaseHold = registry.holdFamilyKeepalive('scan-cleanup');
+
+        // 1. closeIfIdle closes a held empty host immediately.
+        const lane1 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child1 = children[0]!;
+        child1.spawn();
+        child1.sendEvent({type: 'ready', lane: lane1.id});
+        await lane1.ready;
+        await lane1.terminate();
+        expect(scanCleanupController.closeIfIdle()).toBe(true);
+        expect(child1.exited).toBe(true);
+
+        // 2. Healthy 1-idle-family cap on 4 GiB closes an older held empty host when another family becomes idle.
+        const lane2 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child2 = children[1]!;
+        child2.spawn();
+        child2.sendEvent({type: 'ready', lane: lane2.id});
+        await lane2.ready;
+        await lane2.terminate();
+        vi.advanceTimersByTime(15_000);
+        expect(child2.exited).toBe(false);
+
+        const djvuLane = registry.openLane('djvu', {kind: 'djvu'});
+        const djvuChild = children[2]!;
+        djvuChild.spawn();
+        djvuChild.sendEvent({type: 'ready', lane: djvuLane.id});
+        await djvuLane.ready;
+        await djvuLane.terminate();
+        expect(child2.exited).toBe(true);
+        expect(djvuChild.exited).toBe(false);
+
+        // 3. Memory pressure drops idle cap to 0 and closes a held empty host immediately.
+        vi.advanceTimersByTime(1_000);
+        const lane3 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child3 = children[3]!;
+        child3.spawn();
+        child3.sendEvent({type: 'ready', lane: lane3.id});
+        await lane3.ready;
+        await lane3.terminate();
+        expect(djvuChild.exited).toBe(true);
+        expect(child3.exited).toBe(false);
+
+        pressure = 'moderate';
+        registry.applyMemoryPressure('moderate');
+        expect(child3.exited).toBe(true);
+
+        // 4. Becoming empty while already under memory pressure still notifies onHostBecameIdle and closes immediately.
+        const lane4 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child4 = children[4]!;
+        child4.spawn();
+        child4.sendEvent({type: 'ready', lane: lane4.id});
+        await lane4.ready;
+        await lane4.terminate();
+        expect(child4.exited).toBe(true);
+
+        // 5. beginShutdown ignores active holds and closes the host immediately.
+        pressure = 'none';
+        registry.applyMemoryPressure('none');
+        const lane5 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const child5 = children[5]!;
+        child5.spawn();
+        child5.sendEvent({type: 'ready', lane: lane5.id});
+        await lane5.ready;
+        await lane5.terminate();
+        expect(child5.exited).toBe(false);
+
+        scanCleanupController.beginShutdown();
+        expect(child5.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(child5.exited).toBe(true);
+
+        releaseHold();
+        expect(scanCleanupController.getIdleSnapshot().keepaliveHoldCount).toBe(0);
+        await registry.shutdown();
+    });
 });
