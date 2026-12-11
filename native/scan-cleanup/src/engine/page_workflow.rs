@@ -709,7 +709,7 @@ fn render_page_with_fast_path(
         clean_detail_page_with_color_cancellable(
             DetailRenderSources {
                 source_crop: input_gray,
-                color_source_crop: render_color,
+                color_source_crop: color_input.as_ref().map(|input| &input.rgb),
                 base_source: &base_source.gray,
                 base_color_source: Some(&base_source.rgb),
                 base_cleaned: base_cleaned
