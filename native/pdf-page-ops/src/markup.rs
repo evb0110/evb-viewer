@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::OnceCell;
 
 #[derive(Clone)]
 pub(crate) struct TextMarkupQuad {
@@ -370,22 +371,68 @@ fn candidate_markup_name(
         .and_then(read_annotation_name)
 }
 
-fn find_named_markup_hint_for_candidate(
-    document: &impl PdfObjectSource,
-    candidate: &MarkupAnnotationCandidate,
-    page_hints: &[MarkupHintState],
-) -> Option<usize> {
-    let candidate_name = candidate_markup_name(document, candidate)?;
-    page_hints.iter().enumerate().find_map(|(index, state)| {
-        if state.consumed {
+struct NamedMarkupHintIndex {
+    by_name: HashMap<String, (Vec<usize>, usize)>,
+    has_legacy_prefix: bool,
+}
+
+impl NamedMarkupHintIndex {
+    fn new(page_hints: &[MarkupHintState]) -> Self {
+        let mut by_name: HashMap<String, (Vec<usize>, usize)> = HashMap::new();
+        let mut has_legacy_prefix = false;
+        for (index, state) in page_hints.iter().enumerate() {
+            if state.consumed {
+                continue;
+            }
+            if let Some(hint_name) = markup_annotation_name(&state.hint) {
+                if hint_name.starts_with("evb-markup:") {
+                    has_legacy_prefix = true;
+                }
+                by_name
+                    .entry(hint_name)
+                    .or_insert_with(|| (Vec::new(), 0))
+                    .0
+                    .push(index);
+            }
+        }
+        Self {
+            by_name,
+            has_legacy_prefix,
+        }
+    }
+
+    fn find_for_candidate(
+        &mut self,
+        document: &impl PdfObjectSource,
+        candidate: &MarkupAnnotationCandidate,
+        page_hints: &[MarkupHintState],
+    ) -> Option<usize> {
+        if self.by_name.is_empty() {
             return None;
         }
-        markup_annotation_name(&state.hint)
-            .is_some_and(|hint_name| {
-                annotation_names_match(&candidate_name, &hint_name, &["evb-markup:"])
-            })
-            .then_some(index)
-    })
+        let candidate_name = candidate_markup_name(document, candidate)?;
+        let mut best: Option<usize> = None;
+        let mut check_key = |key: &str| {
+            if let Some((indices, cursor)) = self.by_name.get_mut(key) {
+                while let Some(&index) = indices.get(*cursor) {
+                    if !page_hints[index].consumed {
+                        best = Some(best.map_or(index, |current| current.min(index)));
+                        break;
+                    }
+                    *cursor += 1;
+                }
+            }
+        };
+        check_key(&candidate_name);
+        if let Some(stripped) = candidate_name.strip_prefix("evb-markup:") {
+            check_key(stripped);
+        }
+        if self.has_legacy_prefix {
+            let prefixed = format!("evb-markup:{candidate_name}");
+            check_key(&prefixed);
+        }
+        best
+    }
 }
 
 pub(crate) fn is_new_markup_hint(state: &MarkupHintState) -> bool {
@@ -595,6 +642,7 @@ fn apply_markup_rewrite_to_object_with_options(
     document: &mut impl PdfObjectStore,
     candidate: &MarkupAnnotationCandidate,
     rewrite: MarkupRewrite<'_>,
+    listing: &OnceCell<AnnotationListing>,
 ) -> Result<bool> {
     let MarkupRewrite {
         target_subtype,
@@ -769,7 +817,14 @@ fn apply_markup_rewrite_to_object_with_options(
         attach_markup_appearance(dict, ap_ref);
     }
     if let Some(contents) = contents {
-        update_annotation_text_by_ref(document, candidate.object_id, contents, modified_at)?;
+        let listing = listing.get_or_init(|| AnnotationListing::new(document));
+        update_annotation_text_by_ref_with_listing(
+            document,
+            listing,
+            candidate.object_id,
+            contents,
+            modified_at,
+        )?;
     }
     Ok(true)
 }
@@ -859,6 +914,7 @@ fn resolve_markup_page_targets(
     Ok(targets)
 }
 
+#[cfg(test)]
 pub(crate) fn rewrite_page_markup_subtypes(
     document: &mut impl PdfObjectStore,
     candidates: &[MarkupAnnotationCandidate],
@@ -867,13 +923,34 @@ pub(crate) fn rewrite_page_markup_subtypes(
     page_rotation: i64,
     modified_at: &str,
 ) -> Result<bool> {
+    let listing = OnceCell::new();
+    rewrite_page_markup_subtypes_with_listing(
+        document,
+        candidates,
+        page_hints,
+        page_view,
+        page_rotation,
+        modified_at,
+        &listing,
+    )
+}
+
+fn rewrite_page_markup_subtypes_with_listing(
+    document: &mut impl PdfObjectStore,
+    candidates: &[MarkupAnnotationCandidate],
+    page_hints: &mut [MarkupHintState],
+    page_view: PdfRect,
+    page_rotation: i64,
+    modified_at: &str,
+    listing: &OnceCell<AnnotationListing>,
+) -> Result<bool> {
     let mut rewritten = false;
     let mut unmatched_candidates = Vec::new();
     let hints_by_ref = index_markup_hints_by_ref(page_hints);
+    let mut hints_by_name = NamedMarkupHintIndex::new(page_hints);
 
     for candidate in candidates {
-        if let Some(hint_index) =
-            find_named_markup_hint_for_candidate(document, candidate, page_hints)
+        if let Some(hint_index) = hints_by_name.find_for_candidate(document, candidate, page_hints)
         {
             page_hints[hint_index].consumed = true;
             let hint = page_hints[hint_index].hint.clone();
@@ -890,6 +967,7 @@ pub(crate) fn rewrite_page_markup_subtypes(
                     modified_at,
                     geometry: Some((&hint, page_view, page_rotation)),
                 },
+                listing,
             )? || rewritten;
             continue;
         }
@@ -912,6 +990,7 @@ pub(crate) fn rewrite_page_markup_subtypes(
                     modified_at,
                     geometry: Some((&hint, page_view, page_rotation)),
                 },
+                listing,
             )? || rewritten;
             continue;
         }
@@ -934,6 +1013,7 @@ pub(crate) fn rewrite_page_markup_subtypes(
                     modified_at,
                     geometry: Some((&hint, page_view, page_rotation)),
                 },
+                listing,
             )? || rewritten;
             continue;
         }
@@ -964,6 +1044,7 @@ pub(crate) fn rewrite_page_markup_subtypes(
                 modified_at,
                 geometry: Some((&hint, page_view, page_rotation)),
             },
+            listing,
         )? || rewritten;
     }
     Ok(rewritten)
@@ -1048,6 +1129,7 @@ pub(crate) fn apply_markup_mutations_internal(
     let hints_by_page = markup_hints_by_page(markup)?;
     let page_resolver = PageLookup::new(document, document.located_pages())?;
     let page_targets = resolve_markup_page_targets(document, &page_resolver, hints_by_page)?;
+    let listing = OnceCell::new();
     let mut modified = false;
 
     for (page_id, mut page_hints) in page_targets {
@@ -1071,13 +1153,14 @@ pub(crate) fn apply_markup_mutations_internal(
                 page_markup_index += 1;
             }
         }
-        modified = rewrite_page_markup_subtypes(
+        modified = rewrite_page_markup_subtypes_with_listing(
             document,
             &candidates,
             &mut page_hints,
             page_view,
             page_rotation,
             modified_at,
+            &listing,
         )? || modified;
         modified = create_new_markup_annotations(
             document,

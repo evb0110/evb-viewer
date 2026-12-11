@@ -87,7 +87,7 @@ struct PlannedElem {
     original_k_was_array: bool,
 }
 
-struct SourcePlan {
+struct SourcePlan<'a> {
     source_index: usize,
     root_k_was_array: bool,
     top_level_kids: Vec<ObjectId>,
@@ -100,17 +100,26 @@ struct SourcePlan {
     class_map: Dictionary,
     mark_info: Option<Dictionary>,
     had_parent_tree: bool,
-    retained_pages: HashMap<ObjectId, ObjectId>,
-    retained_objects: HashMap<ObjectId, ObjectId>,
+    retained_pages: &'a HashMap<ObjectId, ObjectId>,
+    retained_objects: &'a HashMap<ObjectId, ObjectId>,
 }
 
 fn resolve_chain<'a>(
     document: &'a Document,
     mut object: &'a Object,
 ) -> Option<(Option<ObjectId>, &'a Object)> {
-    let mut current_id = None;
+    let Object::Reference(first_id) = object else {
+        return Some((None, object));
+    };
+    let next = document.objects.get(first_id)?;
+    if !matches!(next, Object::Reference(_)) {
+        return Some((Some(*first_id), next));
+    }
+    let mut current_id = Some(*first_id);
     let mut seen = HashSet::new();
-    let mut depth = 0usize;
+    seen.insert(*first_id);
+    object = next;
+    let mut depth = 1usize;
     while let Object::Reference(id) = object {
         if depth >= CATALOG_WALK_DEPTH_LIMIT || !seen.insert(*id) {
             return None;
@@ -1340,10 +1349,14 @@ impl<'a> SourceWalker<'a> {
     }
 }
 
-fn plan_source_structure(
-    src: &StructureSource<'_>,
+fn plan_source_structure<'a>(
+    src: &'a StructureSource<'_>,
     decode_stream: &mut dyn FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
-) -> (Option<SourcePlan>, BTreeSet<ObjectId>, BTreeSet<ObjectId>) {
+) -> (
+    Option<SourcePlan<'a>>,
+    BTreeSet<ObjectId>,
+    BTreeSet<ObjectId>,
+) {
     let Ok(catalog) = src.document.catalog() else {
         return (None, BTreeSet::new(), BTreeSet::new());
     };
@@ -1522,8 +1535,8 @@ fn plan_source_structure(
             class_map,
             mark_info,
             had_parent_tree,
-            retained_pages: src.retained_pages.clone(),
-            retained_objects: src.retained_objects.clone(),
+            retained_pages: &src.retained_pages,
+            retained_objects: &src.retained_objects,
         }),
         all_retained_sp,
         all_retained_s,
@@ -1591,7 +1604,7 @@ pub(crate) fn rebuild_structure_tree(
     target: &mut impl StructureTarget,
     decode_stream: &mut dyn FnMut(usize, ObjectId, usize) -> Result<Vec<u8>>,
 ) -> Result<RebuiltStructure> {
-    let mut plans: Vec<SourcePlan> = Vec::new();
+    let mut plans: Vec<SourcePlan<'_>> = Vec::new();
     let mut all_retained_sp = BTreeSet::new();
     let mut all_retained_s = BTreeSet::new();
 

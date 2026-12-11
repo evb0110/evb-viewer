@@ -11,24 +11,254 @@ pub(crate) fn validate_appended_revision_postconditions(
     validate_appended_revision_postconditions_with_page_ids(document, mutations, modified_at, None)
 }
 
+#[derive(Default)]
+struct PageNamedAnnotations {
+    text_by_name: BTreeMap<String, Vec<(usize, ObjectId)>>,
+    freetext_by_name: HashMap<String, Vec<(usize, ObjectId)>>,
+    markup_by_name: HashMap<String, Vec<(usize, String, ObjectId)>>,
+}
+
+struct PageAnnotationEntry {
+    refs: Vec<ObjectId>,
+    ref_counts: HashMap<ObjectId, usize>,
+    named: Option<PageNamedAnnotations>,
+}
+
+#[derive(Default)]
+pub(crate) struct PageAnnotationIndex {
+    pages: HashMap<ObjectId, PageAnnotationEntry>,
+}
+
+impl PageAnnotationIndex {
+    fn entry(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+    ) -> Result<&mut PageAnnotationEntry> {
+        match self.pages.entry(page_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let annots = get_page_annots(document, page_id)?;
+                let mut refs = Vec::new();
+                let mut ref_counts = HashMap::new();
+                for object_id in annots
+                    .iter()
+                    .filter_map(|object| object.as_reference().ok())
+                {
+                    refs.push(object_id);
+                    *ref_counts.entry(object_id).or_insert(0) += 1;
+                }
+                Ok(entry.insert(PageAnnotationEntry {
+                    refs,
+                    ref_counts,
+                    named: None,
+                }))
+            }
+        }
+    }
+
+    pub(crate) fn contains_ref(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+        object_id: ObjectId,
+    ) -> Result<bool> {
+        Ok(self
+            .entry(document, page_id)?
+            .ref_counts
+            .contains_key(&object_id))
+    }
+
+    pub(crate) fn ref_count(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+        object_id: ObjectId,
+    ) -> Result<usize> {
+        Ok(self
+            .entry(document, page_id)?
+            .ref_counts
+            .get(&object_id)
+            .copied()
+            .unwrap_or(0))
+    }
+
+    fn named_entry(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+    ) -> Result<&PageNamedAnnotations> {
+        let entry = self.entry(document, page_id)?;
+        let refs = &entry.refs;
+        Ok(entry.named.get_or_insert_with(|| {
+            let mut named = PageNamedAnnotations::default();
+            for (slot, &object_id) in refs.iter().enumerate() {
+                let Ok(dict) = document.dictionary(object_id) else {
+                    continue;
+                };
+                let Some(name) = read_annotation_name(dict) else {
+                    continue;
+                };
+                match annotation_subtype(dict).as_str() {
+                    "text" => {
+                        named
+                            .text_by_name
+                            .entry(name)
+                            .or_default()
+                            .push((slot, object_id));
+                    }
+                    "freetext" => {
+                        named
+                            .freetext_by_name
+                            .entry(name)
+                            .or_default()
+                            .push((slot, object_id));
+                    }
+                    _ => {
+                        if let Some(markup_subtype) = canonical_markup_subtype(dict) {
+                            named.markup_by_name.entry(name).or_default().push((
+                                slot,
+                                markup_subtype,
+                                object_id,
+                            ));
+                        }
+                    }
+                }
+            }
+            named
+        }))
+    }
+
+    pub(crate) fn matching_text_note_refs(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+        note_name: &str,
+        created_at: Option<u64>,
+    ) -> Result<Vec<ObjectId>> {
+        let named = self.named_entry(document, page_id)?;
+        let mut matched: Vec<(usize, ObjectId)> = Vec::new();
+        if let Some(entries) = named.text_by_name.get(note_name) {
+            matched.extend_from_slice(entries);
+        }
+        if let Some(stripped) = note_name.strip_prefix("evb-note:") {
+            if let Some(entries) = named.text_by_name.get(stripped) {
+                matched.extend_from_slice(entries);
+            }
+        }
+        let prefixed = format!("evb-note:{note_name}");
+        if let Some(entries) = named.text_by_name.get(&prefixed) {
+            matched.extend_from_slice(entries);
+        }
+        let requested_key = note_name.strip_prefix("evb-note:").unwrap_or(note_name);
+        match created_at.filter(|value| *value > 0) {
+            Some(ts) => {
+                let legacy_exact = format!("evb-note:{requested_key}:created:{ts}");
+                if let Some(entries) = named.text_by_name.get(&legacy_exact) {
+                    matched.extend_from_slice(entries);
+                }
+            }
+            None => {
+                let legacy_prefix = format!("evb-note:{requested_key}:created:");
+                for (candidate_name, entries) in named.text_by_name.range(legacy_prefix.clone()..) {
+                    if !candidate_name.starts_with(&legacy_prefix) {
+                        break;
+                    }
+                    matched.extend_from_slice(entries);
+                }
+            }
+        }
+        matched.sort_unstable_by_key(|&(slot, _)| slot);
+        matched.dedup_by_key(|&mut (slot, _)| slot);
+        Ok(matched.into_iter().map(|(_, id)| id).collect())
+    }
+
+    pub(crate) fn matching_freetext_refs(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+        expected_name: &str,
+    ) -> Result<Vec<ObjectId>> {
+        let named = self.named_entry(document, page_id)?;
+        let mut matched: Vec<(usize, ObjectId)> = Vec::new();
+        if let Some(entries) = named.freetext_by_name.get(expected_name) {
+            matched.extend_from_slice(entries);
+        }
+        if let Some(stripped) = expected_name.strip_prefix("evb-freetext:") {
+            if let Some(entries) = named.freetext_by_name.get(stripped) {
+                matched.extend_from_slice(entries);
+            }
+        }
+        let prefixed = format!("evb-freetext:{expected_name}");
+        if let Some(entries) = named.freetext_by_name.get(&prefixed) {
+            matched.extend_from_slice(entries);
+        }
+        matched.sort_unstable_by_key(|&(slot, _)| slot);
+        matched.dedup_by_key(|&mut (slot, _)| slot);
+        Ok(matched.into_iter().map(|(_, id)| id).collect())
+    }
+
+    pub(crate) fn matching_markup_refs(
+        &mut self,
+        document: &impl PdfObjectSource,
+        page_id: ObjectId,
+        subtype: &str,
+        expected_name: &str,
+    ) -> Result<Vec<ObjectId>> {
+        let named = self.named_entry(document, page_id)?;
+        let mut matched: Vec<(usize, ObjectId)> = Vec::new();
+        let mut collect = |key: &str| {
+            if let Some(entries) = named.markup_by_name.get(key) {
+                for (slot, entry_subtype, object_id) in entries {
+                    if entry_subtype == subtype {
+                        matched.push((*slot, *object_id));
+                    }
+                }
+            }
+        };
+        collect(expected_name);
+        if let Some(stripped) = expected_name.strip_prefix("evb-markup:") {
+            collect(stripped);
+        }
+        let prefixed = format!("evb-markup:{expected_name}");
+        collect(&prefixed);
+        matched.sort_unstable_by_key(|&(slot, _)| slot);
+        matched.dedup_by_key(|&mut (slot, _)| slot);
+        Ok(matched.into_iter().map(|(_, id)| id).collect())
+    }
+}
+
 pub(crate) fn validate_appended_revision_postconditions_with_page_ids(
     document: &impl PdfObjectSource,
     mutations: &NativeMutationsFile,
     modified_at: &str,
     located_pages: Option<&LocatedPages>,
 ) -> Result<()> {
+    let mut page_annots = PageAnnotationIndex::default();
     validate_note_text_document_postconditions(document, &mutations.updates, modified_at)?;
-    validate_note_geometry_document_postconditions(
+    validate_note_geometry_document_postconditions_with_index(
         document,
         &mutations.geometry_updates,
         &mutations.text_boxes,
         modified_at,
         located_pages,
+        &mut page_annots,
     )?;
     for notes in [&mutations.notes, &mutations.free_text_notes] {
-        validate_text_note_document_postconditions(document, notes, modified_at, located_pages)?;
+        validate_text_note_document_postconditions_with_index(
+            document,
+            notes,
+            modified_at,
+            located_pages,
+            &mut page_annots,
+        )?;
     }
-    validate_text_box_document_postconditions(document, &mutations.text_boxes, modified_at)?;
+    validate_text_box_document_postconditions_with_index(
+        document,
+        &mutations.text_boxes,
+        modified_at,
+        &mut page_annots,
+    )?;
     validate_annotation_delete_document_postconditions(document, &mutations.deletes)?;
     validate_page_rotation_document_postconditions(
         document,
@@ -68,7 +298,7 @@ pub(crate) fn validate_appended_revision_postconditions_with_page_ids(
         validate_shapes_document_postconditions(document, shapes)?;
     }
     if let Some(markup) = &mutations.markup {
-        validate_markup_document_postconditions(document, markup)?;
+        validate_markup_document_postconditions_with_index(document, markup, &mut page_annots)?;
     }
     validate_placed_image_document_postconditions(
         document,
@@ -233,12 +463,13 @@ pub(crate) fn validate_note_text_document_postconditions(
     Ok(())
 }
 
-pub(crate) fn validate_note_geometry_document_postconditions(
+fn validate_note_geometry_document_postconditions_with_index(
     document: &impl PdfObjectSource,
     updates: &[NoteGeometryUpdate],
     text_boxes: &[TextBoxMutation],
     modified_at: &str,
     located_pages: Option<&LocatedPages>,
+    page_annots: &mut PageAnnotationIndex,
 ) -> Result<()> {
     if updates.is_empty() {
         return Ok(());
@@ -275,11 +506,7 @@ pub(crate) fn validate_note_geometry_document_postconditions(
         } else {
             marker_rect_to_pdf_rect(update.marker_rect, page_view, page_rotation)?
         };
-        let page_annots = get_page_annots(document, page_id)?;
-        if !page_annots
-            .iter()
-            .any(|object| object.as_reference().ok() == Some(target.annotation_id))
-        {
+        if !page_annots.contains_ref(document, page_id, target.annotation_id)? {
             return Err("Note geometry target is missing from destination page Annots".into());
         }
         let actual_rect = parse_rect(target_dict.get(b"Rect")?)?;
@@ -320,10 +547,7 @@ pub(crate) fn validate_note_geometry_document_postconditions(
             )?;
         }
         if let Some(popup_id) = target.popup_ref {
-            if !page_annots
-                .iter()
-                .any(|object| object.as_reference().ok() == Some(popup_id))
-            {
+            if !page_annots.contains_ref(document, page_id, popup_id)? {
                 return Err("Note geometry Popup is missing from destination page Annots".into());
             }
             let popup_dict = document.dictionary(popup_id)?;
@@ -376,11 +600,12 @@ fn note_geometry_target_modified_at(
         .unwrap_or_else(|| modified_at.to_string())
 }
 
-pub(crate) fn validate_text_note_document_postconditions(
+fn validate_text_note_document_postconditions_with_index(
     document: &impl PdfObjectSource,
     notes: &[TextNote],
     modified_at: &str,
     located_pages: Option<&LocatedPages>,
+    page_annots: &mut PageAnnotationIndex,
 ) -> Result<()> {
     if notes.is_empty() {
         return Ok(());
@@ -397,21 +622,8 @@ pub(crate) fn validate_text_note_document_postconditions(
         let page_rotation = resolve_page_rotation(document, page_id)?;
         let expected_rect = text_note_pdf_rect(note.marker_rect, page_view, page_rotation)?;
         let note_name = replayable_free_text_note_name(note);
-        let annots = get_page_annots(document, page_id)?;
-        let matching_refs: Vec<ObjectId> = annots
-            .iter()
-            .filter_map(|object| object.as_reference().ok())
-            .filter(|object_id| {
-                document
-                    .dictionary(*object_id)
-                    .ok()
-                    .filter(|dict| annotation_subtype(dict) == "text")
-                    .and_then(read_annotation_name)
-                    .is_some_and(|actual_name| {
-                        text_note_delete_name_matches(&actual_name, &note_name, note.created_at)
-                    })
-            })
-            .collect();
+        let matching_refs =
+            page_annots.matching_text_note_refs(document, page_id, &note_name, note.created_at)?;
 
         if matching_refs.len() != 1 {
             return Err(format!(
@@ -474,10 +686,7 @@ pub(crate) fn validate_text_note_document_postconditions(
         }
         let popup_ref = annotation_related_ref(annot_dict, b"Popup")
             .ok_or("Text note annotation is missing Popup")?;
-        if !annots
-            .iter()
-            .any(|object| object.as_reference().ok() == Some(popup_ref))
-        {
+        if !page_annots.contains_ref(document, page_id, popup_ref)? {
             return Err("Text note popup is missing from page Annots".into());
         }
         let popup_dict = document.dictionary(popup_ref)?;
@@ -1436,9 +1645,19 @@ fn validate_markup_contents(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn validate_markup_document_postconditions(
     document: &impl PdfObjectSource,
     markup: &MarkupMutation,
+) -> Result<()> {
+    let mut page_annots = PageAnnotationIndex::default();
+    validate_markup_document_postconditions_with_index(document, markup, &mut page_annots)
+}
+
+fn validate_markup_document_postconditions_with_index(
+    document: &impl PdfObjectSource,
+    markup: &MarkupMutation,
+    page_annots: &mut PageAnnotationIndex,
 ) -> Result<()> {
     let page_resolver = PageLookup::new(document, document.located_pages())?;
     for hint in &markup.hints {
@@ -1464,7 +1683,7 @@ pub(crate) fn validate_markup_document_postconditions(
             }
             None => {
                 if is_new_markup_hint_data(hint) {
-                    validate_new_markup_target(document, &page_resolver, hint)?;
+                    validate_new_markup_target(document, &page_resolver, hint, page_annots)?;
                 }
             }
         }
@@ -1476,6 +1695,7 @@ fn validate_new_markup_target(
     document: &impl PdfObjectSource,
     page_resolver: &PageLookup<'_>,
     hint: &MarkupSubtypeHint,
+    page_annots: &mut PageAnnotationIndex,
 ) -> Result<()> {
     let page_number = hint
         .page_index
@@ -1484,20 +1704,8 @@ fn validate_new_markup_target(
     let page_id = page_resolver.page_id(document, page_number)?;
     let expected_name = markup_annotation_name(hint)
         .ok_or("New text-markup annotation is missing a stable identity")?;
-    let matching_refs: Vec<ObjectId> = get_page_annots(document, page_id)?
-        .iter()
-        .filter_map(|object| object.as_reference().ok())
-        .filter(|object_id| {
-            document
-                .dictionary(*object_id)
-                .ok()
-                .filter(|dict| canonical_markup_subtype(dict).as_deref() == Some(&hint.subtype))
-                .and_then(read_annotation_name)
-                .is_some_and(|actual_name| {
-                    annotation_names_match(&actual_name, &expected_name, &["evb-markup:"])
-                })
-        })
-        .collect();
+    let matching_refs =
+        page_annots.matching_markup_refs(document, page_id, &hint.subtype, &expected_name)?;
     if matching_refs.len() != 1 {
         return Err(format!(
             "Expected exactly one text-markup annotation named {expected_name}, found {}",
@@ -1537,4 +1745,28 @@ fn validate_new_markup_target(
         .ok_or("New text-markup annotation is missing Rect")?;
     validate_rect_approximately(actual_rect, expected_rect, "Text-markup annotation Rect")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_annotation_index_matches_overlapping_legacy_created_delimiter() {
+        let mut document = Document::with_version("1.7");
+        let annot_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "NM" => Object::string_literal("evb-note:case:created:created:123"),
+        });
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Annots" => vec![Object::Reference(annot_id)],
+        });
+        let mut index = PageAnnotationIndex::default();
+        let matched = index
+            .matching_text_note_refs(&document, page_id, "case:created", None)
+            .expect("legacy prefix match should succeed");
+        assert_eq!(matched, vec![annot_id]);
+    }
 }

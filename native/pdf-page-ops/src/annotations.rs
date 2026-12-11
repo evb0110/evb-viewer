@@ -1256,9 +1256,21 @@ pub(crate) fn get_page_annots(
 /// Appends each of `refs` that `annots` does not list; whether any was.
 fn append_missing(annots: &mut Vec<Object>, refs: &[ObjectId]) -> bool {
     let listed = annots.len();
-    for id in refs {
-        if !annots.contains(&Object::Reference(*id)) {
-            annots.push(Object::Reference(*id));
+    if annots.len().saturating_mul(refs.len()) > 64 {
+        let mut seen: HashSet<ObjectId> = annots
+            .iter()
+            .filter_map(|object| object.as_reference().ok())
+            .collect();
+        for id in refs {
+            if seen.insert(*id) {
+                annots.push(Object::Reference(*id));
+            }
+        }
+    } else {
+        for id in refs {
+            if !annots.contains(&Object::Reference(*id)) {
+                annots.push(Object::Reference(*id));
+            }
         }
     }
     annots.len() > listed
@@ -1284,6 +1296,7 @@ pub(crate) use deletes::*;
 /// Sets a note's text on the annotation `target_id` names, its popup and its
 /// parent. A legacy FreeText note marker becomes a native `/Text` note.
 /// `false` when `target_id` is no annotation.
+#[cfg(test)]
 pub(crate) fn update_annotation_text_by_ref(
     document: &mut impl PdfObjectStore,
     target_id: ObjectId,
@@ -1295,7 +1308,7 @@ pub(crate) fn update_annotation_text_by_ref(
     update_annotation_text_by_ref_with_listing(document, &listing, target_id, text, modified_at)
 }
 
-fn update_annotation_text_by_ref_with_listing(
+pub(crate) fn update_annotation_text_by_ref_with_listing(
     document: &mut impl PdfObjectStore,
     listing: &AnnotationListing,
     target_id: ObjectId,

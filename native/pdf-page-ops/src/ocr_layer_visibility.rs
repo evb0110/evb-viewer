@@ -394,17 +394,17 @@ fn push_image_rect(rects: &mut Vec<PdfRect>, rect: PdfRect) {
 /// mode and then draws an opaque scan (directly or through a chain of inert
 /// Form XObjects) over the whole page; that text is as hidden as `3 Tr` text
 /// and is OCR from another app, not the document's own.
-pub(crate) struct PageCover {
+pub(crate) struct PageCover<'a> {
     /// The visible page box, the crop box within the media box.
     visible: PdfRect,
     /// Page resources used to resolve top-level `Do` names.
-    resources: Dictionary,
+    resources: std::borrow::Cow<'a, Dictionary>,
     /// Shared page-wide Form decode and visit budget across all draws.
     pub(crate) budget: PageFormBudget,
 }
 
-impl PageCover {
-    pub(crate) fn read(document: &Document, page_id: ObjectId) -> Option<Self> {
+impl<'a> PageCover<'a> {
+    pub(crate) fn read(document: &Document, page_id: ObjectId) -> Option<PageCover<'static>> {
         let visible = resolve_visible_page_rect(document, page_id)?;
         let resources = page_resources(document, page_id).ok()?;
         let xobjects = resources
@@ -412,9 +412,26 @@ impl PageCover {
             .ok()
             .and_then(|object| document.resolved(object).ok())
             .and_then(|object| object.as_dict().ok())?;
+        (!xobjects.is_empty()).then_some(PageCover {
+            visible,
+            resources: std::borrow::Cow::Owned(resources),
+            budget: PageFormBudget::default_page(),
+        })
+    }
+
+    pub(crate) fn from_resources(
+        document: &Document,
+        visible: PdfRect,
+        resources: &'a Dictionary,
+    ) -> Option<Self> {
+        let xobjects = resources
+            .get(b"XObject")
+            .ok()
+            .and_then(|object| document.resolved(object).ok())
+            .and_then(|object| object.as_dict().ok())?;
         (!xobjects.is_empty()).then_some(Self {
             visible,
-            resources,
+            resources: std::borrow::Cow::Borrowed(resources),
             budget: PageFormBudget::default_page(),
         })
     }
@@ -439,7 +456,7 @@ impl PageCover {
             incremental,
             structural,
             self.visible,
-            &self.resources,
+            self.resources.as_ref(),
             name,
             ctm,
             &mut active_path,
@@ -1034,6 +1051,13 @@ fn inspect_xobject_with_budget(
     }
 }
 
+fn stream_may_contain_actual_text(bytes: &[u8]) -> bool {
+    bytes.contains(&b'#')
+        || bytes
+            .windows(b"ActualText".len())
+            .any(|w| w == b"ActualText")
+}
+
 fn inspect_page_text_visibility(
     incremental: &mut IncrementalDocument,
     inspection: &mut PageTextInspection,
@@ -1043,7 +1067,9 @@ fn inspect_page_text_visibility(
 ) -> Result<OcrPageTextVisibility> {
     let resources = page_resources(&incremental.previous_document, page_id)?;
     let visible = resolve_visible_page_rect(&incremental.previous_document, page_id);
-    let cover = PageCover::read(&incremental.previous_document, page_id);
+    let cover = visible.and_then(|rect| {
+        PageCover::from_resources(&incremental.previous_document, rect, &resources)
+    });
     let budget = cover
         .as_ref()
         .map_or_else(PageFormBudget::default_page, |_| {
@@ -1070,14 +1096,21 @@ fn inspect_page_text_visibility(
             if page_font_map.is_none() {
                 page_font_map = Some(page_fonts(&incremental.previous_document, page_id)?);
             }
+            let need_actual_text_check = !scan.hidden && stream_may_contain_actual_text(&bytes);
+            let need_ocr_lines = with_evb_ocr_text && !evb_ocr_lines_uncertain;
+            if !need_actual_text_check && !need_ocr_lines {
+                continue;
+            }
             if let Ok(Ok(content)) = parse_content(&bytes) {
                 let mut decoders = OcrPageFontDecoders {
                     source: Some((incremental, inspection.structural)),
                     page_fonts: page_font_map.clone().unwrap_or_default(),
                     decoders: std::mem::take(&mut cached_decoders),
                 };
-                scan.hidden |= has_legacy_actual_text(&content.operations, &mut decoders);
-                if with_evb_ocr_text && !evb_ocr_lines_uncertain {
+                if need_actual_text_check {
+                    scan.hidden |= has_legacy_actual_text(&content.operations, &mut decoders);
+                }
+                if need_ocr_lines {
                     match evb_ocr_layer_lines_from_operations(&content.operations, &mut decoders) {
                         EvbOcrLayerRead::Lines(lines) => {
                             evb_ocr_lines.get_or_insert_with(Vec::new).extend(lines);

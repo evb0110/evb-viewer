@@ -281,6 +281,8 @@ pub(crate) struct SourcePdf<S> {
     streams: HashMap<ObjectId, (u64, u64)>,
     /// The reals of each object that `f32` does not print back exactly.
     reals: HashMap<ObjectId, RealSpellings>,
+    /// Whether this source recorded exact real-number spellings during parsing.
+    tracks_reals: bool,
     bytes: S,
     len: u64,
     /// The terminal `startxref` offset, which an appended revision names as `/Prev`.
@@ -355,7 +357,9 @@ impl<S: ByteSource> SourcePdf<S> {
 
     /// The effective trailer's non-null `/Encrypt` entry, read from the index alone.
     pub(crate) fn trailer_encrypt_entry(bytes: &S, len: u64) -> Result<Option<Object>> {
-        Ok(Reader::new(bytes, len)?
+        let mut reader = Reader::new(bytes, len)?;
+        reader.track_reals = false;
+        Ok(reader
             .index()?
             .trailer
             .get(b"Encrypt")
@@ -450,6 +454,7 @@ impl<S: ByteSource> SourcePdf<S> {
             document: parts.document,
             streams: parts.streams,
             reals: parts.reals,
+            tracks_reals: parts.tracks_reals,
             bytes,
             len,
             xref_start: parts.xref_start,
@@ -463,6 +468,7 @@ impl<S: ByteSource> SourcePdf<S> {
         let mut reader = Reader::new(&bytes, len)?;
         reader.strict = matches!(mode, OpenMode::StrictVerify);
         reader.conformance = matches!(mode, OpenMode::Conformance);
+        reader.track_reals = !matches!(mode, OpenMode::Conformance | OpenMode::StrictVerify);
         let index = match mode {
             OpenMode::AppendBase | OpenMode::AppendBaseRaw | OpenMode::StrictVerify => {
                 if reader.base != 0 {
@@ -564,6 +570,7 @@ impl<S: ByteSource> SourcePdf<S> {
             document,
             streams: loader.streams,
             reals: loader.reals,
+            tracks_reals: reader.track_reals,
             bytes,
             len,
             xref_start: index.start,
@@ -595,6 +602,7 @@ impl<S: ByteSource> SourcePdf<S> {
             document,
             streams: HashMap::new(),
             reals: HashMap::new(),
+            tracks_reals: false,
             bytes,
             len: len as u64,
             xref_start,
@@ -627,6 +635,7 @@ impl<S: ByteSource> SourcePdf<S> {
             document: self.document,
             streams: self.streams,
             reals: self.reals,
+            tracks_reals: self.tracks_reals,
             bytes,
             len: self.len,
             xref_start: self.xref_start,
@@ -791,10 +800,10 @@ impl<S: ByteSource> SourcePdf<S> {
         self.spelling(id, &full, value)
     }
 
-    /// Moves the skeleton into the base of an incremental append without
-    /// running the strict page-tree endpoint check (used by native page-tree
-    /// repair before the repaired tree exists).
-    pub(crate) fn take_append_base_unchecked(&mut self) -> Result<IncrementalDocument> {
+    fn take_append_base_with_reals(
+        &mut self,
+        reals: HashMap<ObjectId, RealSpellings>,
+    ) -> Result<IncrementalDocument> {
         let mut last = [0];
         if self.len > 0 {
             self.bytes
@@ -807,8 +816,18 @@ impl<S: ByteSource> SourcePdf<S> {
             (self.len > 0).then_some(last[0]),
             self.xref_start,
             self.streams.keys().copied(),
-            self.reals.clone(),
+            reals,
         )
+    }
+
+    /// Moves the skeleton into the base of an incremental append without
+    /// running the strict page-tree endpoint check (used by native page-tree
+    /// repair before the repaired tree exists).
+    pub(crate) fn take_append_base_unchecked(&mut self) -> Result<IncrementalDocument> {
+        // `page_tree_repair` still reads `source_pdf.spelling_prefixed` after
+        // calling `take_append_base_unchecked`, so keep `self.reals` intact here.
+        let reals = self.reals.clone();
+        self.take_append_base_with_reals(reals)
     }
 
     /// Moves the skeleton into the base of an incremental append. This source
@@ -817,7 +836,9 @@ impl<S: ByteSource> SourcePdf<S> {
     /// readers number pages through it.
     pub(crate) fn take_append_base(&mut self) -> Result<IncrementalDocument> {
         PageTreeResolver::with_both_ends(&self.document).map_err(page_tree_damaged)?;
-        self.take_append_base_unchecked()
+        let reals = std::mem::take(&mut self.reals);
+        self.tracks_reals = false;
+        self.take_append_base_with_reals(reals)
     }
 }
 
@@ -831,7 +852,7 @@ impl<S> PdfObjectSource for SourcePdf<S> {
     }
 
     fn has_real_spellings(&self) -> bool {
-        true
+        self.tracks_reals
     }
 
     fn stored_object(&self, object_id: ObjectId) -> Option<&Object> {
@@ -871,7 +892,8 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
         #[cfg(test)]
         SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
         let (base, version, index) = {
-            let reader = Reader::new(&bytes, len)?;
+            let mut reader = Reader::new(&bytes, len)?;
+            reader.track_reals = false;
             let index = reader.index()?;
             (reader.base, reader.version, index)
         };
@@ -894,6 +916,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
                 version: version.clone(),
                 strict: false,
                 conformance: false,
+                track_reals: false,
             };
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
@@ -985,6 +1008,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
             version: self.version.clone(),
             strict: false,
             conformance: false,
+            track_reals: false,
         };
         let mut loader = Loader::new(&reader, index);
         loader.object_streams = std::mem::take(&mut self.object_streams);
@@ -1347,6 +1371,7 @@ struct TargetedParts {
     document: Document,
     streams: HashMap<ObjectId, (u64, u64)>,
     reals: HashMap<ObjectId, RealSpellings>,
+    tracks_reals: bool,
     xref_start: u64,
     xref_budget: IndexedXrefBudget,
 }
@@ -1379,6 +1404,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             document: self.document,
             streams: self.loader.streams,
             reals: self.loader.reals,
+            tracks_reals: self.loader.reader.track_reals,
             xref_start: self.index.start,
             xref_budget,
         }
@@ -2821,6 +2847,7 @@ struct Reader<'a, S: ?Sized> {
     version: String,
     strict: bool,
     conformance: bool,
+    track_reals: bool,
 }
 
 impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
@@ -2842,6 +2869,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             version,
             strict: false,
             conformance: false,
+            track_reals: true,
         })
     }
 
@@ -2873,6 +2901,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             match parse(&mut Cursor {
                 bytes: &bytes,
                 strict: self.strict,
+                track_reals: self.track_reals,
                 ..Cursor::default()
             }) {
                 Ok(value) => return Ok(value),
@@ -3695,6 +3724,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             bytes: &data.content,
             pos,
             strict: self.reader.strict,
+            track_reals: self.reader.track_reals,
             ..Cursor::default()
         };
         match cursor.object(0) {
@@ -4124,6 +4154,7 @@ struct Cursor<'a> {
     reals: RealSpellings,
     elements: usize,
     strict: bool,
+    track_reals: bool,
 }
 
 impl<'a> Cursor<'a> {
@@ -4222,10 +4253,15 @@ impl<'a> Cursor<'a> {
                         }
                         b'/' => {
                             let key = self.name()?;
-                            let mark = self.path.len();
-                            path_key(&mut self.path, &key);
-                            let value = self.object(depth + 1)?;
-                            self.path.truncate(mark);
+                            let value = if self.track_reals {
+                                let mark = self.path.len();
+                                path_key(&mut self.path, &key);
+                                let value = self.object(depth + 1)?;
+                                self.path.truncate(mark);
+                                value
+                            } else {
+                                self.object(depth + 1)?
+                            };
                             // The first of duplicate keys counts, as qpdf
                             // and pypdf read it. Strict verification refuses
                             // duplicate keys just as strict qpdf exit 0 does.
@@ -4251,10 +4287,14 @@ impl<'a> Cursor<'a> {
                         self.pos += 1;
                         return Ok(Object::Array(items));
                     }
-                    let mark = self.path.len();
-                    path_index(&mut self.path, items.len());
-                    items.push(self.object(depth + 1)?);
-                    self.path.truncate(mark);
+                    if self.track_reals {
+                        let mark = self.path.len();
+                        path_index(&mut self.path, items.len());
+                        items.push(self.object(depth + 1)?);
+                        self.path.truncate(mark);
+                    } else {
+                        items.push(self.object(depth + 1)?);
+                    }
                 }
             }
             _ => self.number_or_keyword(),
@@ -4292,7 +4332,7 @@ impl<'a> Cursor<'a> {
             }
         }
         let value = text.parse::<f32>().map_err(|_| Invalid)?;
-        if decimal(text) != decimal(&value.to_string()) {
+        if self.track_reals && decimal(text) != decimal(&value.to_string()) {
             self.reals
                 .entry(self.path.as_slice().into())
                 .or_insert_with(|| (value.to_bits(), text.into()));

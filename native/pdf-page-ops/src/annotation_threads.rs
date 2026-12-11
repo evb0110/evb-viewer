@@ -113,6 +113,7 @@ pub(crate) fn transform_split_annotations(
     page_index: &HashMap<ObjectId, usize>,
 ) -> Result<crate::split_output::SplitAnnotationMap> {
     let (copies, pending) = crate::split_output::allocate_split_annotations(source, target, pages)?;
+    let named_destinations = crate::internal_destinations::NamedDestinations::new(source);
     for (index, copy_id, mut annotation) in pending {
         let output = &pages[index];
         for key in [b"IRT".as_slice(), b"Parent".as_slice(), b"Popup".as_slice()] {
@@ -157,6 +158,7 @@ pub(crate) fn transform_split_annotations(
             source,
             &note_copy,
             page_index,
+            &named_destinations,
         )?;
         target.set_object(copy_id, annotation);
     }
