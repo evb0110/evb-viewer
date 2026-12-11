@@ -441,12 +441,12 @@ const RUST_SHARD_TARGETS = new Set(['all', 'lib-bins', 'suite']);
 const VERIFIED_TREE_ALLOWED_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
 
 /** @param {unknown} value */
-function isNonEmptyStringArray(value) {
+function isArrayOfNonEmptyStrings(value) {
     return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
 }
 
 /** @param {unknown} value @returns {value is IRustShard} */
-function isValidRustShard(value) {
+export function isValidRustShard(value) {
     if (!value || typeof value !== 'object') {
         return false;
     }
@@ -457,8 +457,8 @@ function isValidRustShard(value) {
         typeof candidate.cache_key === 'string' &&
         candidate.cache_key.length > 0 &&
         typeof candidate.save_cache === 'boolean' &&
-        isNonEmptyStringArray(candidate.crates) &&
-        isNonEmptyStringArray(candidate.exclude) &&
+        isArrayOfNonEmptyStrings(candidate.crates) &&
+        isArrayOfNonEmptyStrings(candidate.exclude) &&
         typeof candidate.targets === 'string' &&
         RUST_SHARD_TARGETS.has(candidate.targets) &&
         typeof candidate.clippy === 'boolean' &&
@@ -1345,11 +1345,17 @@ export function selectLocalPrelandChecks(files, options = {}) {
     }
     if (sortedUnitProjects.length > 0) {
         const projectFlags = sortedUnitProjects.map((project) => `--project ${project}`).join(' ');
-        commands.push(
-            needsWasm
-                ? `node scripts/ensure-wasm-artifacts.mjs && pnpm exec vitest run ${projectFlags}`
-                : `pnpm exec vitest run ${projectFlags}`,
-        );
+        const preparation = [];
+        if (needsWasm) {
+            preparation.push('node scripts/ensure-wasm-artifacts.mjs');
+        }
+        if (unitProjects.has('integration-wasm')) {
+            preparation.push('node scripts/build-scan-primitives-simd-oracle.mjs');
+        }
+        if (unitProjects.has('unit-electron')) {
+            preparation.push('pnpm run build:electron');
+        }
+        commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));
     }
     if (needsElectronBundleStaticIntegrity) {
         commands.push('pnpm run test:electron-bundle-static-integrity');
