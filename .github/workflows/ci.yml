@@ -1164,10 +1164,14 @@ jobs:
 
   gates_ok:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'gates_noop_label' || (github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok') }}
-    # A superseded fast-gate run has no verdict when its classifier was cancelled.
-    # Non-land label events skip cleanly without touching required status checks.
-    # Full required gates still run and reject every non-success classifier.
-    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') && !(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && needs.changed_areas.result == 'cancelled') }}
+    # Adding land can cancel a draft run after classification. Skip its verdict
+    # and receipt unless a job actually failed. Required gates always adjudicate.
+    if: >-
+      ${{ always() &&
+          !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land') &&
+          !(github.event_name == 'pull_request' &&
+            (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) &&
+            !failure() && (cancelled() || contains(needs.*.result, 'cancelled'))) }}
     needs:
       - publication_policy
       - changed_areas
