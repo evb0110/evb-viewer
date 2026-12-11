@@ -200,6 +200,96 @@ fn a_scalar_only_forced_spread_recertifies_the_cut_and_remeasures_the_crop() {
 }
 
 #[test]
+fn explicit_forced_two_page_without_manual_split_certifies_and_repairs_an_unsafe_cut() {
+    // Asymmetric spread with no fold shadow and a framed plate starting at x=690,
+    // so the forced-two-page midpoint fallback (x=700) lands inside the plate.
+    // An explicit Force two-page request without manual_split_x still relies on
+    // an automatic cut coordinate and must certify/repair it into clean paper.
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize| {
+        for y in y0..y0 + height {
+            for x in x0..x0 + width {
+                image.set(x, y, 0);
+            }
+        }
+    };
+    // Left text block ending at x=520.
+    for row in 0..24 {
+        let y = 120 + row * 28;
+        for glyph in 0..34 {
+            fill(110 + glyph * 12, y, 6, 11);
+        }
+    }
+    // Right bordered plate starting at x=690 (straddling midpoint x=700).
+    fill(690, 90, 4, 700);
+    fill(690, 90, 600, 4);
+    fill(690, 786, 600, 4);
+    fill(1286, 90, 4, 700);
+    for row in 0..20 {
+        let y = 130 + row * 30;
+        for glyph in 0..42 {
+            fill(720 + glyph * 12, y, 7, 12);
+        }
+    }
+    let mut request = options(None, None);
+    request.layout = LayoutMode::TwoPage;
+    let result = analyze_page(&image, &request).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    let cutter = result.cutter_x.expect("forced two-page keeps a cutter");
+    assert!(
+        (520.0 + 6.0..=690.0 - 6.0).contains(&cutter),
+        "forced two-page cut sliced near or into the plate border: {cutter}"
+    );
+    let bounds = result
+        .source_cleanup_geometry
+        .expect("measured geometry")
+        .leaf_boundaries
+        .expect("automatic forced-spread cut must be certified");
+    assert!(matches!(
+        bounds.certification,
+        CutterCertification::Kept | CutterCertification::Repaired
+    ));
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!(
+        right.source_region.x <= 684.0,
+        "right leaf starts too close to or inside the plate border: {:?}",
+        right.source_region
+    );
+}
+
+#[test]
+fn explicit_forced_two_page_keeps_split_on_full_bleed_spread_without_withdrawing() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 240);
+    for y in 40..HEIGHT - 40 {
+        for x in 40..WIDTH - 40 {
+            // Full-bleed dark continuous-tone image crossing the entire corridor.
+            let shade = (70 + ((x + y) % 25)) as u8;
+            image.set(x, y, shade);
+        }
+    }
+    let mut auto_request = options(None, None);
+    auto_request.layout = LayoutMode::Auto;
+    let auto = analyze_page(&image, &auto_request).unwrap();
+    assert_eq!(auto.classification, LayoutClassification::SingleUncutPage);
+
+    let mut forced_request = options(None, None);
+    forced_request.layout = LayoutMode::TwoPage;
+    let forced = analyze_page(&image, &forced_request).unwrap();
+    assert_eq!(forced.classification, LayoutClassification::TwoPageSpread);
+    assert_eq!(forced.outputs.len(), 2);
+    assert!(forced.cutter_x.is_some());
+    assert!(forced
+        .source_cleanup_geometry
+        .expect("measured geometry")
+        .leaf_boundaries
+        .is_none());
+}
+
+#[test]
 fn a_pinned_empty_offcut_with_new_marginal_text_is_kept_whole() {
     let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
     for y in 100..800 {

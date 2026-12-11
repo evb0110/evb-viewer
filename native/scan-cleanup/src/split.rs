@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+mod column_edge;
 pub(crate) mod cutter_safety;
 mod forced_two_page;
 use cutter_safety::{GutterProbe, GutterProfile};
@@ -1208,39 +1209,29 @@ fn spread_decision(
                 || (gutter_darkness < 0.10 && candidate.score >= 0.35)
         })
         .map_or(line_decision_x, |candidate| candidate.x);
-    // A justified column ends in a vertical edge that votes like a fold line.
-    // In a gutter of flat paper, with no darkness or valley anywhere across
-    // it, a line where the blank run meets ink is that column edge, not where
-    // the pages meet: cutting there leaves one page without its inner margin,
-    // and that column edge must not supply independent fold evidence.
-    let edge_reach = (analysis.gray.width() as f64 * 0.01).max(3.0);
-    let at_ink_edge = [whitespace.start, whitespace.end]
-        .iter()
-        .any(|&edge| (decision_x - edge as f64).abs() <= edge_reach);
-    let flat_gutter =
-        soft_gutter.is_none() && flat_paper_between(&analysis.gray, whitespace, edge_reach);
-    let column_edge_rejected = flat_gutter && at_ink_edge;
-    let disagreeing_column_edge = column_edge_rejected
-        && !agrees
-        && fold.is_some_and(|global| {
-            let w = analysis.gray.width().max(1) as f64;
-            let global_pos = global.x / w;
-            let global_gap = (global.x - decision_x).abs() / w;
-            (0.42..=0.58).contains(&global_pos)
-                && (position - 0.5).abs() > 0.08
-                && global_gap > MAX_EVIDENCE_DISAGREEMENT
-        });
-    let (mut decision_x, mut decision_slope) = if column_edge_rejected {
-        if disagreeing_column_edge {
+    let column_edge = column_edge::evaluate_column_edge(
+        &analysis.gray,
+        spine_gray,
+        &analysis.binary,
+        whitespace,
+        decision_x,
+        soft_gutter,
+        fold,
+        agrees,
+        position,
+    );
+    let (mut decision_x, mut decision_slope) = if column_edge.rejected {
+        if column_edge.disagreeing {
             fold_score = 0.0;
         }
-        (whitespace.x, 0.0)
+        (column_edge.fallback_x, 0.0)
     } else {
         (
             decision_x,
             selected_fold.map_or(0.0, |candidate| candidate.slope),
         )
     };
+    let soft_gutter = (!column_edge.rejected).then_some(soft_gutter).flatten();
     let mut soft_gutter_score = soft_gutter.map_or(0.0, |candidate| candidate.score);
     let mut agreement_score = if fold.is_some() && !agrees { 0.65 } else { 1.0 };
     let mut spine_anchored = false;
@@ -1339,7 +1330,7 @@ fn spread_decision(
     diagnostics.evidence_agreement_gate_passed = spine_anchored
         || fold.is_none()
         || agrees
-        || (!disagreeing_column_edge && local_fold.is_some())
+        || (!column_edge.disagreeing && local_fold.is_some())
         || gutter_darkness.max(soft_gutter_score) >= 0.25;
 
     // The bilateral minimum remains the normal policy. Recovery is local and
@@ -1484,24 +1475,6 @@ fn spread_decision(
             |seam| seam_in_source_coordinates(seam, analysis, original.width(), original.height()),
         );
     Some(result)
-}
-
-/// Whether the gutter's interior, away from the ink at both ends, is paper of
-/// one tone: what a born-digital raster shows, and what no photographed or
-/// scanned sheet does, since its paper carries texture and a fold carries
-/// shade.
-fn flat_paper_between(gray: &GrayImage, whitespace: Candidate, reach: f64) -> bool {
-    let left = whitespace.start + reach.ceil() as usize;
-    let right = whitespace.end.saturating_sub(reach.ceil() as usize);
-    if left >= right {
-        return false;
-    }
-    let (darkest, brightest) = (left..right)
-        .map(|x| mean_luminance(gray, x, x + 1))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), mean| {
-            (low.min(mean), high.max(mean))
-        });
-    brightest - darkest <= 2.0
 }
 
 /// A spread cut at `decision_x` on the analysis raster. The cutter itself

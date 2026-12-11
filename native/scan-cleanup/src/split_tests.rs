@@ -457,6 +457,44 @@ fn a_justified_column_edge_does_not_place_the_cut() {
 }
 
 #[test]
+fn justified_column_edge_with_gutter_speck_and_sparse_tail_does_not_place_the_cut() {
+    // Reproduces a clean B&W scan (such as a table of contents) where the
+    // left page has a sparse trailing line below `quiet_limit`, a tiny dust
+    // speck sits in the white gutter, and the right page starts with a crisp
+    // vertical column of aligned paragraph numbers.
+    let mut gray = GrayImage::new(1300, 950, 255);
+    add_justified_glyph_lines(&mut gray, 100, 520);
+    // Sparse trailing line on the left page extending to x=555 (below quiet_limit).
+    for y in 420..428 {
+        for x in (522..555).filter(|x| x % 5 < 3) {
+            gray.set(x, y, 15);
+        }
+    }
+    // Isolated 6px dust speck inside the clean white gutter.
+    for y in 300..303 {
+        for x in 615..617 {
+            gray.set(x, y, 15);
+        }
+    }
+    // Right page justified column starting at x=740.
+    add_justified_glyph_lines(&mut gray, 740, 1200);
+
+    for mode in [LayoutMode::Auto, LayoutMode::TwoPage] {
+        let result = detect_split(&gray, 150.0, mode, None);
+        assert_eq!(
+            result.classification,
+            LayoutClassification::TwoPageSpread,
+            "{mode:?}: {result:#?}"
+        );
+        let cutter = result.cutter_x.expect("a spread has a cutter");
+        assert!(
+            (cutter - 647.5).abs() <= 30.0,
+            "{mode:?}: cut at {cutter} drifted to the column edge instead of the 555..740 gutter: {result:#?}"
+        );
+    }
+}
+
+#[test]
 fn ink_across_the_middle_overrides_a_declared_facing_pair() {
     let mut gray = GrayImage::new(660, 420, 255);
     add_text_lines(&mut gray, 40, 620);
