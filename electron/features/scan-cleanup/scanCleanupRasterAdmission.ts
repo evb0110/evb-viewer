@@ -21,11 +21,33 @@ const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * MIB;
 /** Per-lane resident budget for 150-DPI WASM layout/mode analysis workers. */
 const SCAN_CLEANUP_DETECTION_WASM_LANE_RESIDENT_BYTES = 256 * MIB;
 /**
- * Floor for tight-RAM detection admission, matching conversion's host-raster
- * floor (448 MiB: base host + transparency surcharge + margin) so detection
- * still admits when idle RAM cannot hold a full worst-case multi-image slot.
+ * Bounded margin subtracted from sampled live bulk headroom when sizing a
+ * reduced multi-lane lease so normal OS memory jitter between the probe and
+ * broker admission does not leave an unbounded (`memoryAdmissionTimeoutMs: null`)
+ * request queued indefinitely.
  */
-const SCAN_CLEANUP_DETECTION_MIN_RESIDENT_BYTES = 448 * MIB;
+const SCAN_CLEANUP_LIVE_HEADROOM_JITTER_MARGIN_BYTES = 64 * MIB;
+
+/**
+ * Computes conservative live bulk memory headroom below the broker's bulk
+ * reserve plus a bounded jitter margin (`min(64 MiB, bulkReserve / 8)`), or
+ * `undefined` when live OS memory information is unavailable.
+ */
+export function resolveScanCleanupLiveBulkHeadroomBytes(liveMemoryInfo: ISystemMemoryInfo | null | undefined): number | undefined {
+    if (
+        liveMemoryInfo === undefined ||
+        liveMemoryInfo === null ||
+        !Number.isFinite(liveMemoryInfo.totalBytes) ||
+        liveMemoryInfo.totalBytes <= 0 ||
+        !Number.isFinite(liveMemoryInfo.availableBytes) ||
+        liveMemoryInfo.availableBytes < 0
+    ) {
+        return undefined;
+    }
+    const bulkReserveBytes = resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes);
+    const jitterMarginBytes = Math.min(SCAN_CLEANUP_LIVE_HEADROOM_JITTER_MARGIN_BYTES, Math.floor(bulkReserveBytes / 8));
+    return Math.max(0, Math.floor(liveMemoryInfo.availableBytes - bulkReserveBytes - jitterMarginBytes));
+}
 
 export type TScanCleanupRasterBudgetOptions = Pick<
     IScanCleanupOptions,
@@ -226,31 +248,15 @@ export function resolveScanCleanupDetectionLeaseResidentBytes(input: {
     const batchCeiling = resolveBatchLeaseCeiling(input.capacity);
     const maxBulkResidentBytes = Math.max(rasterSlotBytes, Math.min(batchCeiling.estimatedResidentBytes, capacityBytes - rasterSlotBytes));
     const staticBounded = Math.min(capacityBytes, Math.min(maxBulkResidentBytes, combinedBytes));
-    const liveMemoryInfo = input.liveMemoryInfo;
-    if (
-        liveMemoryInfo === undefined ||
-        liveMemoryInfo === null ||
-        !Number.isFinite(liveMemoryInfo.totalBytes) ||
-        liveMemoryInfo.totalBytes <= 0 ||
-        !Number.isFinite(liveMemoryInfo.availableBytes) ||
-        liveMemoryInfo.availableBytes < 0
-    ) {
+    const safeBulkHeadroomBytes = resolveScanCleanupLiveBulkHeadroomBytes(input.liveMemoryInfo);
+    if (safeBulkHeadroomBytes === undefined || staticBounded <= safeBulkHeadroomBytes) {
         return staticBounded;
     }
-    const bulkReserveBytes = resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes);
-    const liveBulkHeadroomBytes = Math.max(0, liveMemoryInfo.availableBytes - bulkReserveBytes);
-    if (staticBounded <= liveBulkHeadroomBytes) {
-        return staticBounded;
+    const minimumSlotBytes = Math.min(staticBounded, rasterSlotBytes);
+    if (safeBulkHeadroomBytes >= minimumSlotBytes) {
+        return safeBulkHeadroomBytes;
     }
-    if (liveBulkHeadroomBytes >= rasterSlotBytes) {
-        return Math.floor(liveBulkHeadroomBytes);
-    }
-    const liveIdleHeadroomBytes = Math.max(0, liveMemoryInfo.availableBytes - Math.floor(bulkReserveBytes / 4));
-    if (liveIdleHeadroomBytes >= rasterSlotBytes) {
-        return Math.min(staticBounded, rasterSlotBytes);
-    }
-    const minFloorBytes = Math.min(staticBounded, rasterSlotBytes, SCAN_CLEANUP_DETECTION_MIN_RESIDENT_BYTES);
-    return Math.min(staticBounded, Math.max(minFloorBytes, Math.floor(liveIdleHeadroomBytes)));
+    return minimumSlotBytes;
 }
 
 export function resolveScanCleanupHostRasterAdmissionPolicy(

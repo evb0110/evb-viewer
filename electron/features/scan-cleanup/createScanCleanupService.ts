@@ -15,7 +15,7 @@ import type {
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {createStableJobBrokerOwnerId, mainJobBroker, resolveLiveMemoryReserveBytes} from '@electron/resources/jobBroker';
+import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
 import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
@@ -63,6 +63,8 @@ import {
     scanCleanupScratchShortfall,
 } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {
+    resolveScanCleanupHostLeaseResidentBytes,
+    resolveScanCleanupLiveBulkHeadroomBytes,
     resolveScanCleanupRasterAdmissionPolicy as resolvePreviewRasterAdmissionPolicy,
     resolveScanCleanupRasterMaxPixels as resolveScanCleanupPreviewRasterMaxPixels,
     resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes,
@@ -954,11 +956,13 @@ export function createScanCleanupService(
                                         ? 0
                                         : effectiveRasterConcurrency * plannedRasterSlotResidentBytes,
                             };
-                            const liveMemoryInfo = readSystemMemoryInfo();
-                            const liveMemoryHeadroomBytes =
-                                liveMemoryInfo === null
-                                    ? undefined
-                                    : Math.max(0, liveMemoryInfo.availableBytes - resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes));
+                            const conversionCapacity = mainJobBroker.getSnapshot().capacity;
+                            const plannedHostRasterSlotResidentBytes = resolveScanCleanupHostLeaseResidentBytes({
+                                capacityBytes: conversionCapacity.estimatedResidentBytes,
+                                options: request.options,
+                                rasterMaxPixels: plannedPeakPixels,
+                            });
+                            const liveMemoryHeadroomBytes = resolveScanCleanupLiveBulkHeadroomBytes(readSystemMemoryInfo());
                             return await runWithScanCleanupConversionPhaseBroker(
                                 {
                                     broker: mainJobBroker,
@@ -966,9 +970,10 @@ export function createScanCleanupService(
                                     conversionResources: {
                                         cpuTokens: conversionRuntimePolicy.cpuTokens ?? conversionRuntimePolicy.rasterConcurrency,
                                         estimatedResidentBytes: resolveScanCleanupConversionLeaseResidentBytes({
-                                            capacity: mainJobBroker.getSnapshot().capacity,
+                                            capacity: conversionCapacity,
                                             rasterConcurrency: effectiveRasterConcurrency,
                                             rasterSlotResidentBytes: plannedRasterSlotResidentBytes,
+                                            hostRasterSlotResidentBytes: plannedHostRasterSlotResidentBytes,
                                             rasterMaxPixels: plannedPeakPixels,
                                             wasmLanes: conversionRuntimePolicy.sidecarThreads ?? 1,
                                             mayProduceLayeredFinalOutput: mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),

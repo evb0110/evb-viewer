@@ -297,6 +297,7 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
     capacity: Readonly<IJobResourceVector>;
     rasterConcurrency: number;
     rasterSlotResidentBytes: number;
+    hostRasterSlotResidentBytes?: number;
     rasterMaxPixels: number;
     wasmLanes: number;
     mayProduceLayeredFinalOutput: boolean;
@@ -311,6 +312,11 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
     const rawRasterConcurrency = Number.isFinite(input.rasterConcurrency) ? Math.max(1, Math.floor(input.rasterConcurrency)) : 1;
     const rasterConcurrency = pageLimit !== undefined ? Math.min(rawRasterConcurrency, pageLimit) : rawRasterConcurrency;
     const rasterSlotBytes = Number.isFinite(input.rasterSlotResidentBytes) ? Math.max(0, input.rasterSlotResidentBytes) : 0;
+    const hostRasterSlotBytes =
+        input.hostRasterSlotResidentBytes !== undefined && Number.isFinite(input.hostRasterSlotResidentBytes)
+            ? Math.max(0, Math.floor(input.hostRasterSlotResidentBytes))
+            : 0;
+    const minimumHostRasterBytes = Math.min(input.capacity.estimatedResidentBytes, hostRasterSlotBytes);
     const rasterMaxPixels = Number.isFinite(input.rasterMaxPixels) ? Math.max(0, input.rasterMaxPixels) : 0;
     const rawWasmLanes = Number.isFinite(input.wasmLanes) ? Math.max(1, Math.floor(input.wasmLanes)) : 1;
     const wasmLanes = pageLimit !== undefined ? Math.min(rawWasmLanes, pageLimit) : rawWasmLanes;
@@ -333,21 +339,25 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
     const batchCeiling = resolveBatchLeaseCeiling(input.capacity);
     const maxBulkResidentBytes = Math.max(
         rasterSlotBytes,
+        minimumHostRasterBytes,
         Math.min(batchCeiling.estimatedResidentBytes, input.capacity.estimatedResidentBytes - rasterSlotBytes),
     );
-    const staticBounded = Math.min(input.capacity.estimatedResidentBytes, Math.min(maxBulkResidentBytes, combinedBytes));
+    const staticBounded = Math.min(
+        input.capacity.estimatedResidentBytes,
+        Math.max(minimumHostRasterBytes, Math.min(maxBulkResidentBytes, combinedBytes)),
+    );
     if (
         input.liveMemoryHeadroomBytes !== undefined &&
         Number.isFinite(input.liveMemoryHeadroomBytes) &&
         input.liveMemoryHeadroomBytes >= 0 &&
         staticBounded > input.liveMemoryHeadroomBytes
     ) {
-        const overlappingSinglePageBytes = rasterSlotBytes + wasmPerLaneBytes;
-        const minimumSinglePageBytes = Math.max(rasterSlotBytes, wasmPerLaneBytes);
+        const minimumSinglePageBytes = Math.min(staticBounded, Math.max(rasterSlotBytes, wasmPerLaneBytes, minimumHostRasterBytes));
+        const overlappingSinglePageBytes = Math.max(minimumSinglePageBytes, rasterSlotBytes + wasmPerLaneBytes);
         if (input.liveMemoryHeadroomBytes >= overlappingSinglePageBytes) {
             return Math.floor(input.liveMemoryHeadroomBytes);
         }
-        return Math.min(staticBounded, minimumSinglePageBytes);
+        return minimumSinglePageBytes;
     }
     return staticBounded;
 }
