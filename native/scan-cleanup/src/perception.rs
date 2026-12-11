@@ -383,15 +383,15 @@ fn detect_white_canvas_border(gray: &GrayImage) -> BinaryImage {
         }
         // Check median intensity in the 2px exterior ring around this component,
         // scoped strictly to its padded bounding box.
-        let comp_mask = comps.retain(|c| c.label == comp.label);
         let x0 = comp.left.saturating_sub(2);
         let y0 = comp.top.saturating_sub(2);
         let x1 = (comp.right + 2).min(w - 1);
         let y1 = (comp.bottom + 2).min(h - 1);
         let sub_w = x1 - x0 + 1;
         let sub_h = y1 - y0 + 1;
-        let sub_comp =
-            BinaryImage::from_fn_parallel(sub_w, sub_h, |sx, sy| comp_mask.get(x0 + sx, y0 + sy));
+        let sub_comp = BinaryImage::from_fn_parallel(sub_w, sub_h, |sx, sy| {
+            comps.label_at(x0 + sx, y0 + sy) == comp.label
+        });
         let border_band = scan_primitives::morphology::dilate(&sub_comp, 2, 2).subtract(&sub_comp);
         let mut band_hist = [0u32; 256];
         let mut band_count = 0u64;
@@ -966,5 +966,58 @@ mod tests {
             0,
             "chromatic green margin strips must never be marked as outside scanner bed"
         );
+    }
+
+    #[test]
+    fn white_canvas_border_validates_multiple_edge_touching_fragments_independently() {
+        let (w, h) = (320, 240);
+        let mut img = GrayImage::new(w, h, 226);
+        // Fragment 1 (top-left border): flat 255 PDF canvas strip with sharp 29-level drop.
+        for y in 0..16 {
+            for x in 0..80 {
+                img.set(x, y, 255);
+            }
+        }
+        // Fragment 2 (bottom-right border): flat 255 PDF canvas strip with sharp drop.
+        for y in (h - 18)..h {
+            for x in (w - 90)..w {
+                img.set(x, y, 255);
+            }
+        }
+        // Fragment 3 (right-middle border): gradual scanner highlight surrounded by 249 halo
+        // (drop < 10 levels), which must be rejected while Fragments 1 & 2 stay accepted.
+        for y in 90..130 {
+            for x in (w - 24)..w {
+                img.set(x, y, 249);
+            }
+        }
+        for y in 94..126 {
+            for x in (w - 18)..w {
+                img.set(x, y, 255);
+            }
+        }
+        // Fragment 4 (left-middle border): dim 253 strip (< 80% >= 254), must be rejected.
+        for y in 100..120 {
+            for x in 0..20 {
+                img.set(x, y, 253);
+            }
+        }
+
+        let wc = detect_white_canvas_border(&img);
+        assert!(wc.get(10, 4), "top-left flat 255 strip must be accepted");
+        assert!(
+            wc.get(w - 10, h - 4),
+            "bottom-right flat 255 strip must be accepted"
+        );
+        assert!(
+            !wc.get(w - 6, 110),
+            "gradual highlight without sharp exterior drop must be rejected"
+        );
+        assert!(!wc.get(4, 110), "non-flat 253 edge strip must be rejected");
+        assert!(
+            !wc.get(w / 2, h / 2),
+            "interior paper must never be marked as white canvas"
+        );
+        assert_eq!(wc.count_black(), 16 * 80 + 18 * 90);
     }
 }

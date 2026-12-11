@@ -77,6 +77,8 @@ struct FilterContextInput<'a> {
 struct FilterContext<'a> {
     binary: &'a BinaryImage,
     picture_mask: Option<&'a BinaryImage>,
+    text_mask: Option<&'a BinaryImage>,
+    text_vicinity_mask: Option<&'a BinaryImage>,
     half: PageHalf,
     fold_geometry: &'a FoldGeometry,
     blank_leaf: bool,
@@ -90,8 +92,8 @@ struct FilterContext<'a> {
     blank_maximum_minor: usize,
     blank_maximum_area: usize,
     components: ComponentMap,
-    text_components: Option<ComponentMap>,
-    text_vicinity_components: Option<ComponentMap>,
+    text_components: std::cell::OnceCell<ComponentMap>,
+    text_vicinity_components: std::cell::OnceCell<ComponentMap>,
     measured_gutter_band: bool,
     rail_max_width: usize,
     rail_alignment: f64,
@@ -139,8 +141,6 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         .round()
         .max(4.0) as usize;
     let components = ComponentMap::from_binary(binary);
-    let text_components = text_mask.map(ComponentMap::from_binary);
-    let text_vicinity_components = text_vicinity_mask.map(ComponentMap::from_binary);
     let measured_gutter_band = split
         .cutter_x
         .is_some_and(|cutter| split.diagnostics.fold_band.has_suppression(cutter));
@@ -158,6 +158,8 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
     FilterContext {
         binary,
         picture_mask,
+        text_mask,
+        text_vicinity_mask,
         half,
         fold_geometry,
         blank_leaf,
@@ -171,8 +173,8 @@ fn prepare_filter_context(input: FilterContextInput<'_>) -> FilterContext<'_> {
         blank_maximum_minor,
         blank_maximum_area,
         components,
-        text_components,
-        text_vicinity_components,
+        text_components: std::cell::OnceCell::new(),
+        text_vicinity_components: std::cell::OnceCell::new(),
         measured_gutter_band,
         rail_max_width,
         rail_alignment,
@@ -230,13 +232,19 @@ impl FilterContext<'_> {
     }
 
     fn component_has_text_ownership(&self, component: &scan_primitives::Component) -> bool {
-        self.text_components
-            .as_ref()
-            .is_some_and(|mask| self.ownership_reaches_leaf_interior(component, mask))
-            || self
-                .text_vicinity_components
-                .as_ref()
-                .is_some_and(|mask| self.ownership_reaches_leaf_interior(component, mask))
+        let owns_text = self.text_mask.is_some_and(|mask| {
+            let components = self
+                .text_components
+                .get_or_init(|| ComponentMap::from_binary(mask));
+            self.ownership_reaches_leaf_interior(component, components)
+        });
+        owns_text
+            || self.text_vicinity_mask.is_some_and(|mask| {
+                let components = self
+                    .text_vicinity_components
+                    .get_or_init(|| ComponentMap::from_binary(mask));
+                self.ownership_reaches_leaf_interior(component, components)
+            })
     }
 
     fn fold_geometry(&self, component: &scan_primitives::Component) -> (bool, f64) {

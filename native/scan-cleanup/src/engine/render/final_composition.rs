@@ -27,7 +27,15 @@ pub(crate) struct Output {
     pub mixed_layers: Option<MixedLayers>,
 }
 
+#[cfg(test)]
 pub(crate) fn run(input: Input<'_>) -> Output {
+    run_with_protected_picture(input, None)
+}
+
+pub(crate) fn run_with_protected_picture(
+    input: Input<'_>,
+    precomputed_protected_picture: Option<&BinaryImage>,
+) -> Output {
     let Input {
         gray,
         raw_gray,
@@ -68,9 +76,19 @@ pub(crate) fn run(input: Input<'_>) -> Output {
     // source-ink-support passes can add pixels back. Enforce the ownership
     // boundary at the composition boundary so every Mixed path, including
     // soft-alpha composition, has the same protection against leaked ink.
-    let protection_radius = picture_protection_radius(dpi);
-    let protected_picture_mask = dilate(picture_mask, protection_radius, protection_radius);
-    let mut owned_binary = binary.subtract(&protected_picture_mask);
+    let owned_protected_picture;
+    let protected_picture_mask = match precomputed_protected_picture {
+        Some(mask) => {
+            debug_assert_eq!((gray.width(), gray.height()), (mask.width(), mask.height()));
+            mask
+        }
+        None => {
+            let protection_radius = picture_protection_radius(dpi);
+            owned_protected_picture = dilate(picture_mask, protection_radius, protection_radius);
+            &owned_protected_picture
+        }
+    };
+    let mut owned_binary = binary.subtract(protected_picture_mask);
     if let Some(owned) = source_ownership {
         owned_binary = owned_binary.subtract(owned);
     }
@@ -81,7 +99,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         .map(|(bands, owned)| bands.subtract(owned));
     let removed_edge_bands = paper_edge_bands.as_ref().or(removed_edge_bands);
     debug_assert_eq!(
-        owned_binary.and(&protected_picture_mask).count_black(),
+        owned_binary.and(protected_picture_mask).count_black(),
         0,
         "Mixed foreground must not overlap protected picture ownership"
     );
@@ -93,7 +111,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
             color,
             binary,
             picture_mask,
-            &protected_picture_mask,
+            protected_picture_mask,
             chroma_picture_mask,
             removed_edge_bands,
             source_ownership,
@@ -121,7 +139,7 @@ pub(crate) fn run(input: Input<'_>) -> Output {
         preserve_confirmed_photo_tones,
         create_layers,
         create_composite,
-        protected_picture_mask: &protected_picture_mask,
+        protected_picture_mask,
     })
 }
 
@@ -404,98 +422,112 @@ fn fill_picture_stencil_knockouts(
     let source_color = color_background.as_deref();
     let source_gray: &GrayImage = background;
 
-    let fills: Vec<(usize, usize, u8, Option<[u8; 3]>)> = (0..height)
-        .into_par_iter()
-        .flat_map_iter(|y| {
-            let mut row_fills = Vec::new();
-            for x in 0..width {
-                if !stencil.get(x, y) || !picture_ownership_mask.get(x, y) {
-                    continue;
-                }
+    // Word-level overlap & white-knockout pre-scan: skips the entire parallel
+    // pass in microseconds when `stencil` and `picture_ownership_mask` are
+    // disjoint (the standard case after ownership subtraction) and avoids
+    // per-row `Vec` allocations inside `into_par_iter()` when knockouts exist.
+    let wpl = stencil.words_per_line();
+    let stencil_words = stencil.words();
+    let owner_words = picture_ownership_mask.words();
+    let mut candidates = Vec::new();
+    for y in 0..height {
+        let row_start = y * wpl;
+        for wx in 0..wpl {
+            let mut bits = stencil_words[row_start + wx] & owner_words[row_start + wx];
+            while bits != 0 {
+                let bit = bits.leading_zeros() as usize;
+                let x = wx * 32 + bit;
                 // Soft-alpha composition may deliberately put the original
                 // plate pixel back after the foreground pass (notably for
                 // chromatic plate detail). Only a white knockout is a hole
                 // that needs reconstruction; never replace an already-
                 // preserved source tone with the surrounding background
                 // average.
-                if source_gray.get(x, y) != 255
-                    || source_color.is_some_and(|background| background.get(x, y) != [255; 3])
+                if x < width
+                    && source_gray.get(x, y) == 255
+                    && source_color.is_none_or(|background| background.get(x, y) == [255; 3])
                 {
-                    continue;
+                    candidates.push((x, y));
                 }
-
-                let mut gray_sum = 0u64;
-                let mut color_sum = [0u64; 3];
-                let mut samples = 0u64;
-                let ix = x as isize;
-                let iy = y as isize;
-                let max_x = width as isize - 1;
-                let max_y = height as isize - 1;
-                for radius in 1..=max_radius {
-                    let mut visit = |sample_x: usize, sample_y: usize| {
-                        if !picture_ownership_mask.get(sample_x, sample_y)
-                            || stencil.get(sample_x, sample_y)
-                        {
-                            return;
-                        }
-                        gray_sum += u64::from(source_gray.get(sample_x, sample_y));
-                        if let Some(source_color) = source_color.as_ref() {
-                            let pixel = source_color.get(sample_x, sample_y);
-                            for (channel, value) in pixel.into_iter().enumerate() {
-                                color_sum[channel] += u64::from(value);
-                            }
-                        }
-                        samples += 1;
-                    };
-                    let x_start = (ix - radius).max(0) as usize;
-                    let x_end = (ix + radius).min(max_x) as usize;
-                    if iy >= radius {
-                        let top_y = (iy - radius) as usize;
-                        for sample_x in x_start..=x_end {
-                            visit(sample_x, top_y);
-                        }
-                    }
-                    if iy + radius <= max_y {
-                        let bottom_y = (iy + radius) as usize;
-                        for sample_x in x_start..=x_end {
-                            visit(sample_x, bottom_y);
-                        }
-                    }
-                    let y_start = (iy - radius + 1).max(0);
-                    let y_end = (iy + radius - 1).min(max_y);
-                    if y_start <= y_end {
-                        let y_start = y_start as usize;
-                        let y_end = y_end as usize;
-                        if ix >= radius {
-                            let left_x = (ix - radius) as usize;
-                            for sample_y in y_start..=y_end {
-                                visit(left_x, sample_y);
-                            }
-                        }
-                        if ix + radius <= max_x {
-                            let right_x = (ix + radius) as usize;
-                            for sample_y in y_start..=y_end {
-                                visit(right_x, sample_y);
-                            }
-                        }
-                    }
-                    if samples > 0 {
-                        break;
-                    }
-                }
-                if samples == 0 {
-                    continue;
-                }
-
-                row_fills.push((
-                    x,
-                    y,
-                    ((gray_sum + samples / 2) / samples) as u8,
-                    source_color
-                        .map(|_| color_sum.map(|sum| ((sum + samples / 2) / samples) as u8)),
-                ));
+                bits ^= 1u32 << (31 - bit);
             }
-            row_fills
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let max_x = width as isize - 1;
+    let max_y = height as isize - 1;
+    let fills: Vec<(usize, usize, u8, Option<[u8; 3]>)> = candidates
+        .into_par_iter()
+        .filter_map(|(x, y)| {
+            let mut gray_sum = 0u64;
+            let mut color_sum = [0u64; 3];
+            let mut samples = 0u64;
+            let ix = x as isize;
+            let iy = y as isize;
+            for radius in 1..=max_radius {
+                let mut visit = |sample_x: usize, sample_y: usize| {
+                    if !picture_ownership_mask.get(sample_x, sample_y)
+                        || stencil.get(sample_x, sample_y)
+                    {
+                        return;
+                    }
+                    gray_sum += u64::from(source_gray.get(sample_x, sample_y));
+                    if let Some(source_color) = source_color.as_ref() {
+                        let pixel = source_color.get(sample_x, sample_y);
+                        for (channel, value) in pixel.into_iter().enumerate() {
+                            color_sum[channel] += u64::from(value);
+                        }
+                    }
+                    samples += 1;
+                };
+                let x_start = (ix - radius).max(0) as usize;
+                let x_end = (ix + radius).min(max_x) as usize;
+                if iy >= radius {
+                    let top_y = (iy - radius) as usize;
+                    for sample_x in x_start..=x_end {
+                        visit(sample_x, top_y);
+                    }
+                }
+                if iy + radius <= max_y {
+                    let bottom_y = (iy + radius) as usize;
+                    for sample_x in x_start..=x_end {
+                        visit(sample_x, bottom_y);
+                    }
+                }
+                let y_start = (iy - radius + 1).max(0);
+                let y_end = (iy + radius - 1).min(max_y);
+                if y_start <= y_end {
+                    let y_start = y_start as usize;
+                    let y_end = y_end as usize;
+                    if ix >= radius {
+                        let left_x = (ix - radius) as usize;
+                        for sample_y in y_start..=y_end {
+                            visit(left_x, sample_y);
+                        }
+                    }
+                    if ix + radius <= max_x {
+                        let right_x = (ix + radius) as usize;
+                        for sample_y in y_start..=y_end {
+                            visit(right_x, sample_y);
+                        }
+                    }
+                }
+                if samples > 0 {
+                    break;
+                }
+            }
+            if samples == 0 {
+                return None;
+            }
+            Some((
+                x,
+                y,
+                ((gray_sum + samples / 2) / samples) as u8,
+                source_color.map(|_| color_sum.map(|sum| ((sum + samples / 2) / samples) as u8)),
+            ))
         })
         .collect();
 

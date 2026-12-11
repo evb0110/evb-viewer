@@ -26,6 +26,33 @@ pub(crate) fn owned_ink_pixels(
     cleaned: &BinaryImage,
     ownership: &BinaryImage,
 ) -> (usize, usize) {
+    debug_assert_eq!(
+        (conservative.width(), conservative.height()),
+        (cleaned.width(), cleaned.height())
+    );
+    debug_assert_eq!(
+        (conservative.width(), conservative.height()),
+        (ownership.width(), ownership.height())
+    );
+    // Word-level fast path: if cleanup removed zero owned ink pixels, then for
+    // any edge-exclusion mask E, `(conservative & ownership) \ E` is a subset of
+    // `(cleaned & ownership) \ E`, guaranteeing 100% retention without running
+    // the shadow or side-edge rail CCLs.
+    let mut conservative_owned = 0usize;
+    let mut removed_owned = 0usize;
+    for ((&c, &k), &o) in conservative
+        .words()
+        .iter()
+        .zip(cleaned.words())
+        .zip(ownership.words())
+    {
+        let owned = c & o;
+        conservative_owned += owned.count_ones() as usize;
+        removed_owned += (owned & !k).count_ones() as usize;
+    }
+    if removed_owned == 0 {
+        return (conservative_owned, conservative_owned);
+    }
     let shadow = shadow_read_as_text(conservative, ownership);
     let edge_removed =
         match rail_removal_optional(conservative, None, [None, Some(ownership), None]) {

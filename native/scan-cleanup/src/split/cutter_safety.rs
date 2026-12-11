@@ -366,6 +366,35 @@ impl ProtectedSupport {
             .iter()
             .filter(|component| compact(component) && glyph_sized(component))
             .collect();
+        let max_glyph_span = glyphs
+            .iter()
+            .map(|glyph| (glyph.right - glyph.left).max(glyph.bottom - glyph.top))
+            .max()
+            .unwrap_or(0);
+        let cell = reach
+            .max(max_glyph_span)
+            .max(width / 128)
+            .max(height / 128)
+            .max(1);
+        let grid_cols = width.div_ceil(cell).max(1);
+        let grid_rows = height.div_ceil(cell).max(1);
+        let grid_cells = grid_cols * grid_rows;
+        let mut cell_offsets = vec![0usize; grid_cells + 1];
+        for glyph in &glyphs {
+            let cell_index = (glyph.top / cell) * grid_cols + (glyph.left / cell);
+            cell_offsets[cell_index + 1] += 1;
+        }
+        for i in 1..cell_offsets.len() {
+            cell_offsets[i] += cell_offsets[i - 1];
+        }
+        let mut cell_cursor = cell_offsets[..grid_cells].to_vec();
+        let mut cell_glyphs = vec![0usize; glyphs.len()];
+        for (glyph_index, glyph) in glyphs.iter().enumerate() {
+            let cell_index = (glyph.top / cell) * grid_cols + (glyph.left / cell);
+            cell_glyphs[cell_cursor[cell_index]] = glyph_index;
+            cell_cursor[cell_index] += 1;
+        }
+        let glyph_pad = max_glyph_span.saturating_add(reach);
         let mut blocked = vec![false; width];
         let mut block = |left: usize, right: usize| {
             for flag in &mut blocked[left.min(width)..(right + 1).min(width)] {
@@ -375,11 +404,34 @@ impl ProtectedSupport {
         let mut kept = vec![false; map.components().len() + 1];
         for component in map.components() {
             let protected = glyph_sized(component)
-                || glyphs.iter().any(|glyph| {
-                    glyph.bottom + reach >= component.top
-                        && glyph.top <= component.bottom + reach
-                        && glyph.right + reach >= component.left
-                        && glyph.left <= component.right + reach
+                || (!glyphs.is_empty() && {
+                    let gx_min =
+                        (component.left.saturating_sub(glyph_pad) / cell).min(grid_cols - 1);
+                    let gx_max = (component.right.saturating_add(reach) / cell).min(grid_cols - 1);
+                    let gy_min =
+                        (component.top.saturating_sub(glyph_pad) / cell).min(grid_rows - 1);
+                    let gy_max = (component.bottom.saturating_add(reach) / cell).min(grid_rows - 1);
+                    'grid: {
+                        for gy in gy_min..=gy_max {
+                            let row_base = gy * grid_cols;
+                            for gx in gx_min..=gx_max {
+                                let cell_index = row_base + gx;
+                                for &glyph_index in &cell_glyphs
+                                    [cell_offsets[cell_index]..cell_offsets[cell_index + 1]]
+                                {
+                                    let glyph = glyphs[glyph_index];
+                                    if glyph.bottom + reach >= component.top
+                                        && glyph.top <= component.bottom + reach
+                                        && glyph.right + reach >= component.left
+                                        && glyph.left <= component.right + reach
+                                    {
+                                        break 'grid true;
+                                    }
+                                }
+                            }
+                        }
+                        false
+                    }
                 });
             if protected {
                 // The bounding interval closes a glyph's interior holes.
