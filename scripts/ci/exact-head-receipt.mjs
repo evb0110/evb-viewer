@@ -7,14 +7,13 @@ import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {classifyChangedFiles, getChangedFiles} from './classify-changed-areas.mjs';
+import {classifyChangedFiles, getChangedFiles, isValidRustShard} from './classify-changed-areas.mjs';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
 const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
 export const RECEIPT_ARTIFACT_NAME = 'ci-exact-head-receipt';
 export const RECEIPT_FILE_NAME = 'ci-exact-head-receipt.json';
 export const BROWSER_WASM_ARTIFACT_NAME = 'browser-wasm';
-const RUST_SHARD_TARGETS = new Set(['all', 'lib-bins', 'suite']);
 const CATASTROPHE_JOB_NAME = 'Scan Cleanup Catastrophe Oracle';
 export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze([
     'Lint',
@@ -37,17 +36,7 @@ export function getReceiptArtifactName(attempt) {
 
 /**
  * @typedef {'draft_gates' | 'gates_ok'} TGateMode
- * @typedef {{
- *   shard: string,
- *   cache_key: string,
- *   save_cache: boolean,
- *   crates: string[],
- *   exclude: string[],
- *   targets: 'all' | 'lib-bins' | 'suite',
- *   clippy: boolean,
- *   workspace_checks: boolean,
- *   needs_pdf_tools: boolean,
- * }} IRustShardReceiptEntry
+ * @typedef {import('./classify-changed-areas.mjs').IRustShard} IRustShardReceiptEntry
  * @typedef {{
  *   schemaVersion: 1 | 2,
  *   repository: string,
@@ -114,31 +103,9 @@ function isStringArray(value) {
     return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
 }
 
-/** @param {unknown} value @returns {value is IRustShardReceiptEntry} */
-function isValidRustShardEntry(value) {
-    if (!value || typeof value !== 'object') {
-        return false;
-    }
-    const candidate = /** @type {Record<string, unknown>} */ (value);
-    return (
-        typeof candidate.shard === 'string' &&
-        candidate.shard.length > 0 &&
-        typeof candidate.cache_key === 'string' &&
-        candidate.cache_key.length > 0 &&
-        typeof candidate.save_cache === 'boolean' &&
-        isStringArray(candidate.crates) &&
-        isStringArray(candidate.exclude) &&
-        typeof candidate.targets === 'string' &&
-        RUST_SHARD_TARGETS.has(candidate.targets) &&
-        typeof candidate.clippy === 'boolean' &&
-        typeof candidate.workspace_checks === 'boolean' &&
-        typeof candidate.needs_pdf_tools === 'boolean'
-    );
-}
-
 /** @param {unknown} value @returns {value is IRustShardReceiptEntry[]} */
 function isValidRustShardsArray(value) {
-    if (!Array.isArray(value) || !value.every(isValidRustShardEntry)) {
+    if (!Array.isArray(value) || !value.every(isValidRustShard)) {
         return false;
     }
     return new Set(value.map((entry) => entry.shard)).size === value.length;
@@ -172,8 +139,7 @@ function defaultGhBuffer(endpoint) {
 
 /**
  * Computes the applicable PR gates for a main merge diff, matching
- * `push-diff-base.sh`'s fast-forward path and `verifiedTree` (which still
- * reruns Rust at full scope whenever Rust is selected).
+ * the PR selection before any verified Rust shards are reused on main.
  * @param {string} headSha
  */
 function defaultClassifyMainMerge(headSha) {

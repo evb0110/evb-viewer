@@ -27,11 +27,12 @@ jobs:
         run: |
           set -euo pipefail
           refs=("refs/heads/$BRANCH")
+          numbers="$(gh pr list --state closed --head "$BRANCH" --limit 100 --json number --jq '.[].number')"
           while IFS= read -r number; do
             if [ -n "$number" ]; then
               refs+=("refs/pull/$number/merge")
             fi
-          done < <(gh pr list --state closed --head "$BRANCH" --limit 100 --json number --jq '.[].number')
+          done <<< "$numbers"
           for ref in "${refs[@]}"; do
             gh cache list --ref "$ref" --limit 1000 --json id --jq '.[].id' |
               while IFS= read -r id; do

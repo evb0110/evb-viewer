@@ -14,7 +14,7 @@ export function getAllGateDefinitions() {
         {
             args: ['scripts/release/cut-release.mjs', 'patch', '--preflight'],
             command: 'node',
-            description: 'Cheap publication prerequisites and candidate eligibility, including hosted CI and artifact evidence',
+            description: 'Check release candidate eligibility against hosted push CI without creating a tag',
             id: 'release-cut-preflight',
         },
         {

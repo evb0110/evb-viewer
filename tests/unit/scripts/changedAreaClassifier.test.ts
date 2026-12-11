@@ -274,6 +274,9 @@ describe('changed-area classifier', () => {
             packaged_smoke: true,
         });
         expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
+        expect(selectLocalPrelandChecks([desktopManifest]).commands).toContain(
+            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && pnpm run build:electron && pnpm exec vitest run --project unit-electron --project unit-scripts --project integration-wasm',
+        );
         expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
     });
 
