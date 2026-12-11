@@ -26,6 +26,7 @@ type TCropSelectionState = 'idle' | 'selecting';
 interface IUsePdfCropSelectionOptions {
     viewerContainer: Ref<HTMLElement | null>;
     viewRotation: Readonly<Ref<TPdfViewRotation>>;
+    equalizePageWidths?: Readonly<Ref<boolean>>;
 }
 
 interface IPageTarget {
@@ -225,7 +226,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         resolveSession(null);
     }
 
-    watch(options.viewRotation, cancelSelection, {flush: 'sync'});
+    watch(() => [options.viewRotation.value, options.equalizePageWidths?.value ?? false] as const, cancelSelection, {flush: 'sync'});
 
     function abortPendingSession() {
         if (!pendingResolver) {

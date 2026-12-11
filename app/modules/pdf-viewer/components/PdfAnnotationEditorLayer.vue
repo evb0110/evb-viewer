@@ -178,7 +178,10 @@ import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/util
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
 import type {IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
-const {pageIndex} = defineProps<{pageIndex: number}>();
+const {pageIndex, equalizePageWidths = false} = defineProps<{
+    pageIndex: number;
+    equalizePageWidths?: boolean;
+}>();
 
 const injectedSurface = inject<IAnnotationEditorSurface>(annotationEditorSurfaceKey);
 if (!injectedSurface) {
@@ -280,7 +283,7 @@ const pointerGesture = useAnnotationPointerGesture({
 });
 const isCreating = computed(() => pointerGesture.isActive.value && pointerGesture.mode.value === 'create');
 const draggedAnnotationId = computed(() => pointerGesture.entity?.identity.id ?? null);
-watch(viewRotation, cancelPointerGesture);
+watch([viewRotation, () => equalizePageWidths], cancelPointerGesture);
 
 function isSecondTouch(event: PointerEvent) {
     return event.pointerType === 'touch' && !event.isPrimary;

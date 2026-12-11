@@ -31,6 +31,7 @@
                 :fling-backdrop="flingBackdrop"
                 :pending-image-placement="pendingImagePlacement"
                 :is-pending-image-placement-finalizing="isPendingImagePlacementFinalizing"
+                :equalize-page-widths="props.equalizePageWidths ?? false"
                 @scroll="handleViewportScroll"
                 @wheel="handleViewerWheel"
                 @mousedown="handleViewerMouseDown"

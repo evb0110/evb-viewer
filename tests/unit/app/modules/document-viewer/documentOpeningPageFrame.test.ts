@@ -579,4 +579,157 @@ describe('documentOpeningPageFrame', () => {
         });
         expect(fallbackSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBe(683);
     });
+
+    it('equalizes both complete-table and fallback opening frames and avoids double-scaling wheel zoom', () => {
+        const tableSurface = createDocumentOpenSurfaceSession();
+        const tableGeneration = tableSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 2,
+                pageNumber: 1,
+                width: 300,
+                height: 400,
+                widestPageWidth: 600,
+                tallestPageHeight: 800,
+                pages: [
+                    {widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1},
+                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
+                ],
+            },
+            1,
+        );
+        const tableAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-equalize-table',
+            openSurface: tableSurface,
+            readPolicy: () => ({
+                fitMode: 'width',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-width',
+                continuousScroll: true,
+                equalizePageWidths: true,
+            }),
+            readViewportSize: () => ({width: 1_000, height: 800}),
+        });
+        expect(tableAuthority.prepareOpeningPageFrame(tableGeneration)).toBe(true);
+        // Continuous Fit Width on 1000px viewport fits 600pt into 960px -> box scale 1.6.
+        // Equalized page 1 is 600x800 -> 960x1280px at box scale 1.6.
+        expect(tableSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
+        expect(Number.parseFloat(tableAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
+        expect(Number.parseFloat(tableAuthority.shell.value?.style.height ?? '')).toBeCloseTo(1280, 6);
+
+        // Fallback branch without pages table produces the exact same equalized box size and scale.
+        const fallbackSurface = createDocumentOpenSurfaceSession();
+        const fallbackGeneration = fallbackSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 2,
+                pageNumber: 1,
+                width: 300,
+                height: 400,
+                widestPageWidth: 600,
+                tallestPageHeight: 800,
+            },
+            1,
+        );
+        const fallbackAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-equalize-fallback',
+            openSurface: fallbackSurface,
+            readPolicy: () => ({
+                fitMode: 'width',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'fit-width',
+                continuousScroll: false,
+                equalizePageWidths: true,
+            }),
+            readViewportSize: () => ({width: 1_000, height: 800}),
+        });
+        expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
+        expect(fallbackSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
+        expect(Number.parseFloat(fallbackAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
+        expect(Number.parseFloat(fallbackAuthority.shell.value?.style.height ?? '')).toBeCloseTo(1280, 6);
+
+        // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
+        const wheelSurface = createDocumentOpenSurfaceSession();
+        const wheelGeneration = wheelSurface.begin(
+            {
+                documentId: pdfGeometry.documentId,
+                documentRevision: 'pending',
+            },
+            {
+                ...pdfGeometry,
+                pageCount: 2,
+                pageNumber: 1,
+                width: 300,
+                height: 400,
+                widestPageWidth: 600,
+                tallestPageHeight: 800,
+            },
+            1,
+        );
+        wheelSurface.commitOpeningPageFrame(wheelGeneration, {
+            generation: wheelGeneration,
+            ownerId: 'compat-width-only',
+            pageNumber: 1,
+            intentKey: 'custom:1',
+            style: {width: '600px', height: '800px'},
+        });
+        const writtenZoomStates: unknown[] = [];
+        const wheelAuthority = createDocumentOpeningPageFrame({
+            instanceId: 'chassis-equalize-wheel',
+            openSurface: wheelSurface,
+            readPolicy: () => ({
+                fitMode: 'width',
+                viewMode: 'single',
+                zoom: 1,
+                zoomMode: 'custom',
+                continuousScroll: true,
+                equalizePageWidths: true,
+            }),
+            readViewportSize: () => ({width: 1_000, height: 800}),
+            readZoom: () => ({
+                state: {kind: 'custom', scale: 1},
+                manualScale: 1,
+                set: (state) => writtenZoomStates.push(state),
+            }),
+        });
+        const shellEl = document.createElement('div');
+        shellEl.id = wheelAuthority.shell.value!.id;
+        shellEl.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+        document.body.append(shellEl);
+        try {
+            wheelAuthority.zoomOpeningShell({
+                intent: 'zoom',
+                deltaPx: -100,
+                event: {
+                    cancelable: true,
+                    clientX: 300,
+                    clientY: 400,
+                    defaultPrevented: false,
+                    deltaMode: 0,
+                    deltaX: 0,
+                    deltaY: -100,
+                    timeStamp: 1,
+                    preventDefault() {},
+                },
+            });
+            expect(writtenZoomStates).toHaveLength(1);
+            const zoomState = writtenZoomStates[0] as {kind: string; scale: number};
+            expect(zoomState.kind).toBe('custom');
+            // Starting from box scale 1 (not 2), a zoom-in step lands slightly above 1, well below 2.
+            expect(zoomState.scale).toBeGreaterThan(1);
+            expect(zoomState.scale).toBeLessThan(1.5);
+        } finally {
+            shellEl.remove();
+        }
+    });
 });

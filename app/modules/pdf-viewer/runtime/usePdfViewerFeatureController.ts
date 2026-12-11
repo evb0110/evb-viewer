@@ -40,6 +40,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         zoomMode,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         isResizing,
         annotationTool,
         annotationCursorMode,
@@ -66,6 +67,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     const cropSelection = usePdfCropSelection({
         viewerContainer,
         viewRotation,
+        equalizePageWidths,
     });
     const viewportSessionRef = shallowRef<TPdfViewportSession | null>(null);
     const renderingSessionRef = shallowRef<TPdfRenderingSession | null>(null);
@@ -119,6 +121,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         numPages: documentSession.numPages,
         effectiveScale: viewerEffectiveScale,
         getPageScale: (pageNumber) => viewportSessionRef.value?.getPageRenderScale(pageNumber) ?? viewerEffectiveScale.value,
+        getCommittedPageScale: (pageNumber) => renderingSessionRef.value?.getCommittedPageScale(pageNumber) ?? null,
+        getCssPageScale: (pageNumber) => viewportSessionRef.value?.viewModel.getPageScale(pageNumber)?.scaleFactor ?? null,
         viewRotation,
         getPageDimensions: (pageNumber) => documentSession.pageMetrics.value[pageNumber - 1] ?? null,
         finalizePlacement: (payload) => annotationSessionRef.value?.finalizeImagePlacement(payload) ?? Promise.resolve(false),
@@ -157,6 +161,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         fitMode,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         continuousScroll,
         bufferPages,
         isActive,
@@ -195,6 +200,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         isResizing,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         outputScale,
         rasterDisplayProfile,
         bufferPages,

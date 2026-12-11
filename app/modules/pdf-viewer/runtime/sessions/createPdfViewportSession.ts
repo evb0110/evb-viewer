@@ -3,7 +3,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 import type {ComputedRef, Ref} from 'vue';
 import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {useResizeObserver} from '@vueuse/core';
-import type {IPageRange} from '@app/types/pdfUi';
+import type {IPageRange, IPdfPageMetric} from '@app/types/pdfUi';
 import {resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
 import {
     consumeDocumentViewportPaneRelocationScrollFence,
@@ -98,6 +98,7 @@ export interface ICreatePdfViewportSessionOptions {
     fitMode: ComputedRef<TFitMode>;
     viewMode: ComputedRef<TPdfViewMode>;
     viewRotation?: ComputedRef<TPdfViewRotation>;
+    equalizePageWidths?: ComputedRef<boolean>;
     continuousScroll: ComputedRef<boolean>;
     bufferPages: ComputedRef<number>;
     isActive: ComputedRef<boolean>;
@@ -143,6 +144,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     const documentSession = options.document;
     const {pdfDocument, numPages, isLoading, basePageWidth, basePageHeight, pageMetrics, pageMetricsVersion} = documentSession;
     const viewRotation = options.viewRotation ?? computed<TPdfViewRotation>(() => 0);
+    const equalizePageWidths = options.equalizePageWidths ?? computed(() => false);
     const chassisAuthority = options.chassisAuthority;
     const pageSlots = createPdfPageSlotRegistry();
     // The last offset a scroll event or an authored write left, against
@@ -217,6 +219,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         basePageHeight,
         scroll.currentPage,
         options.continuousScroll,
+        equalizePageWidths,
     );
     const reloadTransition = usePdfViewerReloadTransition({summarizeViewerStateForLog: options.summarizeViewerStateForLog});
     const skeletonInsets = usePdfSkeletonInsets(
@@ -285,6 +288,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
     }
     const pageLayoutScaleResolver = shallowRef<((pageNumber: TPageNumber) => number) | null>(null);
+    const pageLayoutMetricResolver = shallowRef<((pageNumber: TPageNumber) => IPdfPageMetric | undefined) | null>(null);
     const horizontalScrollLockOwner = shallowRef<ComputedRef<boolean> | null>(null);
     function seedPreparedOpeningFitScale() {
         // The host frame only seeds the shell. Once document metrics exist,
@@ -293,7 +297,12 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return false;
         }
         const snapshot = chassisAuthority.openSurface.snapshot.value;
-        const preparedScale = resolvePdfPreparedOpeningFitScale(snapshot, options.zoomMode.value === 'custom', viewRotation.value);
+        const preparedScale = resolvePdfPreparedOpeningFitScale(
+            snapshot,
+            options.zoomMode.value === 'custom',
+            viewRotation.value,
+            equalizePageWidths.value,
+        );
         const preparedTargetRowHeight =
             options.zoomMode.value === 'fit-height' && options.continuousScroll.value
                 ? snapshot.openingPageFrame?.targetRowHeight
@@ -323,9 +332,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 fallbackWidth: baseWidth,
                 fallbackHeight: baseHeight,
                 viewRotation: viewRotation.value,
+                equalizeWidths: equalizePageWidths.value,
             }),
             scale.effectiveScale.value,
             (pageNumber) => pageLayoutScaleResolver.value?.(pageNumber) ?? scale.effectiveScale.value,
+            (pageNumber) => pageLayoutMetricResolver.value?.(pageNumber),
         );
     }
     function getProtectedVisibleRange(): IPageRange {
@@ -483,6 +494,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         bufferPages: options.bufferPages,
         viewMode: options.viewMode,
         viewRotation,
+        equalizePageWidths,
         numPages,
         currentPage,
         continuousScroll: options.continuousScroll,
@@ -507,6 +519,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         classState: options.classState,
     });
     pageLayoutScaleResolver.value = viewModel.getPageLayoutScale;
+    pageLayoutMetricResolver.value = viewModel.getPageLayoutMetric;
     pageLayoutOwner.value = viewModel.pageLayout;
     horizontalScrollLockOwner.value = viewModel.isHorizontalScrollLocked;
     const openVirtualSurfaceGeometry = usePdfOpenVirtualSurfaceGeometry({
@@ -536,12 +549,15 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     let resolvePendingMandatoryRaster = (_settled: boolean) => {};
     let demandRevision = 0;
     let lastPublishedDemandInputsKey: string | null = null;
-    function getPageRenderScale(pageNumber: TPageNumber) {
+    function getPageBoxScale(pageNumber: TPageNumber) {
         const layout = viewModel.pageLayout.value;
         if (layout && numPages.value > 0) {
             return getLayoutPageScale(layout, requirePageIndex(clampPageNumber(pageNumber, numPages.value) - 1, layout.base.totalPages));
         }
         return scale.getScaleForPage(pageNumber);
+    }
+    function getPageRenderScale(pageNumber: TPageNumber) {
+        return getPageBoxScale(pageNumber) * viewModel.getPageViewScale(pageNumber);
     }
     /**
      * F3 unified zoom reference (`refRow`): resolves the painted anchor row
@@ -567,17 +583,31 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         void currentPage.value;
         return resolveReferenceZoomScale();
     });
-    function estimatePageRasterPixels(pageNumber: TPageNumber) {
+    function getPageEstimatedCssDimensions(pageNumber: TPageNumber) {
         const metric = pageMetrics.value[pageNumber - 1];
-        const width = metric?.width ?? basePageWidth.value ?? 1;
-        const height = metric?.height ?? basePageHeight.value ?? 1;
-        const scaled = getPageRenderScale(pageNumber) * options.outputScale.value;
+        if (metric) {
+            const renderScale = getPageRenderScale(pageNumber);
+            return {
+                width: metric.width * renderScale,
+                height: metric.height * renderScale,
+            };
+        }
+        const boxScale = getPageBoxScale(pageNumber);
+        const projectedEstimate = viewModel.getPageProjectedMetric(pageNumber);
+        return {
+            width: (projectedEstimate?.width ?? basePageWidth.value ?? 1) * boxScale,
+            height: (projectedEstimate?.height ?? basePageHeight.value ?? 1) * boxScale,
+        };
+    }
+    function estimatePageRasterPixels(pageNumber: TPageNumber) {
+        const estimated = getPageEstimatedCssDimensions(pageNumber);
+        const outputScaleValue = options.outputScale.value;
         const sourceMaxPixels = resolvePdfRasterSourceMaxPixels(options.rasterDisplayProfile?.value ?? null, pageNumber);
         const maxPixels =
             sourceMaxPixels === null ? options.settledMaxCanvasPixels : Math.min(options.settledMaxCanvasPixels, sourceMaxPixels);
         return resolveBoundedRasterDimensions({
-            width: width * scaled,
-            height: height * scaled,
+            width: estimated.width * outputScaleValue,
+            height: estimated.height * outputScaleValue,
             maxPixels,
             ...(options.settledMaxCanvasDimension === undefined ? {} : {maxDimension: options.settledMaxCanvasDimension}),
         }).pixels;
@@ -605,6 +635,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         return [
             scale.layoutScaleKey.value,
             viewRotation.value,
+            equalizePageWidths.value ? 1 : 0,
             pageMetricsVersion.value,
             options.outputScale.value,
             options.isResizing.value ? 1 : 0,
@@ -811,6 +842,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 options.bufferPages.value,
                 scale.layoutScaleKey.value,
                 viewRotation.value,
+                equalizePageWidths.value,
                 pageMetricsVersion.value,
                 options.outputScale.value,
                 options.isResizing.value,
@@ -1071,11 +1103,16 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 scale.layoutScaleKey.value,
                 options.viewMode.value,
                 viewRotation.value,
+                equalizePageWidths.value,
                 numPages.value,
                 pageMetricsVersion.value,
             ] as const,
-        () => {
-            snapCustomZoomToFitWidth();
+        (next, previous) => {
+            const isEqualizeOnlyChange =
+                previous !== undefined && next[8] !== previous[8] && next.every((value, index) => index === 8 || value === previous[index]);
+            if (!isEqualizeOnlyChange) {
+                snapCustomZoomToFitWidth();
+            }
             void nextTick(viewModel.syncHorizontalScrollForZoomMode);
         },
         {immediate: true},
@@ -1291,9 +1328,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         );
     }
     watch(
-        [options.zoom, options.zoomMode, viewRotation],
-        ([, , rotation], [, , previousRotation]) => {
-            if (rotation !== previousRotation || !acceptingZoomGestureStep) {
+        [options.zoom, options.zoomMode, viewRotation, equalizePageWidths],
+        ([, , rotation, equalize], [, , previousRotation, previousEqualize]) => {
+            if (rotation !== previousRotation || equalize !== previousEqualize || !acceptingZoomGestureStep) {
                 endZoomGesture();
             }
             acceptingZoomGestureStep = false;
@@ -1567,6 +1604,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         scale,
         displayEffectiveScale,
         getPageRenderScale,
+        getPageEstimatedCssDimensions,
         resolveReferenceZoomScale,
         relayoutRotation,
         whenLayoutPlaced,

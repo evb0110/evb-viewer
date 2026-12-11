@@ -46,6 +46,7 @@ interface IUsePdfViewerVirtualizationOptions {
     bufferPages: ComputedRef<number>;
     viewMode: ComputedRef<TPdfViewMode>;
     viewRotation?: ComputedRef<TPdfViewRotation>;
+    equalizePageWidths?: ComputedRef<boolean>;
     numPages: Ref<number>;
     currentPage: Ref<number>;
     continuousScroll: ComputedRef<boolean>;
@@ -112,6 +113,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         bufferPages,
         viewMode,
         viewRotation: providedViewRotation,
+        equalizePageWidths: providedEqualizePageWidths,
         numPages,
         currentPage,
         continuousScroll,
@@ -130,6 +132,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         physicalScrollOrigin,
     } = options;
     const viewRotation = providedViewRotation ?? computed<TPdfViewRotation>(() => 0);
+    const equalizePageWidths = providedEqualizePageWidths ?? computed(() => false);
     const rowScaleMode = providedRowScaleMode ?? computed<TPdfLayoutRowScaleMode>(() => 'uniform');
     const targetRowHeight = providedTargetRowHeight ?? computed<number | null>(() => null);
 
@@ -145,6 +148,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             fallbackWidth: basePageWidth.value,
             fallbackHeight: basePageHeight.value,
             viewRotation: viewRotation.value,
+            equalizeWidths: equalizePageWidths.value,
         }),
     );
 
@@ -222,17 +226,34 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
     // layout after the DOM patch, and a change in the same tick as a
     // navigation is not recorded because the handoff is already active.
     let paintedLayout: IPdfPageLayoutMetrics | null = pageLayout.value;
+    let paintedNormalizedMetrics: IPdfPageMetric[] = normalizedPageMetrics.value;
     let paintedLayoutScale = effectiveScale.value;
     watch(
-        [pageLayout, effectiveScale, readHandoffTargetPage],
-        ([layout, scale, targetPage]) => {
+        [pageLayout, normalizedPageMetrics, effectiveScale, readHandoffTargetPage],
+        ([layout, metrics, scale, targetPage]) => {
             if (targetPage === null) {
                 paintedLayout = layout;
+                paintedNormalizedMetrics = metrics;
                 paintedLayoutScale = scale;
             }
         },
         {flush: 'post'},
     );
+
+    function getPageProjectedMetric(pageNumber: TPageNumber) {
+        if (numPages.value <= 0) {
+            return undefined;
+        }
+        return getIndexedValue(normalizedPageMetrics.value, clampPageNumber(pageNumber, numPages.value) - 1);
+    }
+
+    function getPageViewScale(pageNumber: TPageNumber) {
+        if (!equalizePageWidths.value) {
+            return 1;
+        }
+        const viewScale = getPageProjectedMetric(pageNumber)?.viewScale;
+        return typeof viewScale === 'number' && Number.isFinite(viewScale) && viewScale > 0 ? viewScale : 1;
+    }
 
     function getTargetPageScale(pageNumber: TPageNumber) {
         const layout = pageLayout.value;
@@ -249,38 +270,51 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         return paintedLayoutScale;
     }
 
-    function getPageLayoutScale(pageNumber: TPageNumber) {
-        const targetScale = getTargetPageScale(pageNumber);
+    function shouldUsePaintedPageGeometry(pageNumber: TPageNumber) {
+        if (!shouldPreserveCommittedPageGeometry(pageNumber)) {
+            return false;
+        }
         const committedScale = getCommittedPageScale?.(pageNumber);
-        return shouldPreserveCommittedPageGeometry(pageNumber) &&
-            committedScale !== null &&
-            committedScale !== undefined &&
-            Number.isFinite(committedScale) &&
-            committedScale > 0 &&
-            committedScale !== targetScale
-            ? getPaintedPageScale(pageNumber)
-            : targetScale;
+        if (committedScale === null || committedScale === undefined || !Number.isFinite(committedScale) || committedScale <= 0) {
+            return false;
+        }
+        const targetRenderScale = getTargetPageScale(pageNumber) * getPageViewScale(pageNumber);
+        return committedScale !== targetRenderScale;
+    }
+
+    function getPageLayoutScale(pageNumber: TPageNumber) {
+        return shouldUsePaintedPageGeometry(pageNumber) ? getPaintedPageScale(pageNumber) : getTargetPageScale(pageNumber);
+    }
+
+    function getPageLayoutMetric(pageNumber: TPageNumber) {
+        if (shouldUsePaintedPageGeometry(pageNumber)) {
+            return (
+                getIndexedValue(paintedNormalizedMetrics, pageNumber - 1) ?? getIndexedValue(normalizedPageMetrics.value, pageNumber - 1)
+            );
+        }
+        return getIndexedValue(normalizedPageMetrics.value, pageNumber - 1);
     }
 
     function getPageScale(pageNumber: TPageNumber) {
-        const metric = getIndexedValue(normalizedPageMetrics.value, pageNumber - 1);
+        const metric = getPageLayoutMetric(pageNumber);
         if (!metric) {
             return null;
         }
 
-        return createPdfPageScale(getPageLayoutScale(pageNumber), metric.userUnit);
+        return createPdfPageScale(getPageLayoutScale(pageNumber) * (metric.viewScale ?? 1), metric.userUnit);
     }
 
     function getPagePlaceholderStyle(pageNumber: TPageNumber): Record<string, string> | null {
-        const metric = getIndexedValue(normalizedPageMetrics.value, pageNumber - 1);
+        const metric = getPageLayoutMetric(pageNumber);
         if (!metric) {
             return null;
         }
-        const pageScale = createPdfPageScale(getPageLayoutScale(pageNumber), metric.userUnit);
+        const boxScale = getPageLayoutScale(pageNumber);
+        const pageScale = createPdfPageScale(boxScale * (metric.viewScale ?? 1), metric.userUnit);
 
         return {
-            width: `${metric.width * pageScale.scaleFactor}px`,
-            height: `${metric.height * pageScale.scaleFactor}px`,
+            width: `${metric.width * boxScale}px`,
+            height: `${metric.height * boxScale}px`,
             ...buildPdfPageScaleStyle(pageScale),
         };
     }
@@ -713,6 +747,9 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         pageHeightEstimate,
         virtualScrollHeight,
         pageLayout,
+        getPageProjectedMetric,
+        getPageViewScale,
+        getPageLayoutMetric,
         getPageLayoutScale,
         getPageScale,
         getPagePlaceholderStyle,

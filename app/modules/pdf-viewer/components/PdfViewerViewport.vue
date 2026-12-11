@@ -85,6 +85,7 @@ interface IProps {
     flingBackdrop?: IDocumentViewportFlingBackdrop | null;
     pendingImagePlacement?: IPdfImagePlacementDraft | null;
     isPendingImagePlacementFinalizing?: boolean;
+    equalizePageWidths?: boolean;
 }
 
 const {
@@ -109,6 +110,7 @@ const {
     flingBackdrop = null,
     pendingImagePlacement = null,
     isPendingImagePlacementFinalizing = false,
+    equalizePageWidths = false,
 } = defineProps<IProps>();
 
 const emit = defineEmits<{
@@ -148,6 +150,7 @@ interface IPdfViewerPageBindings {
     openingPageFrameStyle: Record<string, string> | null;
     placedImage: IPdfImagePlacementDraft | null;
     placedImageBusy: boolean;
+    equalizePageWidths: boolean;
 }
 
 type TRenderedVirtualItem =
@@ -259,6 +262,7 @@ function buildPageProps(page: TPageNumber): IPdfViewerPageBindings {
         openingPageFrameStyle: page === openingPageFramePage ? openingPageFrameStyle : null,
         placedImage: pendingImagePlacement?.pageNumber === page ? pendingImagePlacement : null,
         placedImageBusy: isPendingImagePlacementFinalizing,
+        equalizePageWidths,
     };
 }
 

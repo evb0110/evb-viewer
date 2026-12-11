@@ -11,7 +11,11 @@ import {
 } from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import {buildPageLayoutMetrics} from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
-import {normalizePageMetrics, projectPdfPageMetricForView} from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import {
+    equalizePageMetricToReferenceWidth,
+    normalizePageMetrics,
+    projectPdfPageMetricForView,
+} from '@app/modules/document-viewer/layout/normalizePageMetrics';
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
 import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
 import {resolvePdfFitWidthDimensions} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
@@ -51,6 +55,7 @@ import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/
 
 export interface IDocumentOpeningPageFramePolicy {
     readonly viewRotation?: TPdfViewRotation | undefined;
+    readonly equalizePageWidths?: boolean | undefined;
     readonly fitMode: TFitMode;
     readonly viewMode: TDocumentViewMode;
     readonly zoom: number;
@@ -115,6 +120,42 @@ interface IResolvedOpeningPageFrame {
     readonly trailingSpacerHeight?: number | undefined;
 }
 
+function resolveProjectedOpeningPageWidth(geometry: IDocumentOpenSurfacePageGeometry, policy: IDocumentOpeningPageFramePolicy): number {
+    const viewRotation = policy.viewRotation ?? 0;
+    const sourceShown = projectPdfPageMetricForView(geometry, viewRotation);
+    if (!policy.equalizePageWidths || isDjvuDocument(geometry.documentId)) {
+        return sourceShown.width;
+    }
+    let referenceWidth = sourceShown.width;
+    if (geometry.pages && geometry.pages.length === geometry.pageCount) {
+        for (const page of geometry.pages) {
+            const turned = page.rotation === 90 || page.rotation === 270;
+            const projected = projectPdfPageMetricForView(
+                {
+                    width: (turned ? page.heightPoints : page.widthPoints) * page.userUnit,
+                    height: (turned ? page.widthPoints : page.heightPoints) * page.userUnit,
+                    rotation: page.rotation,
+                    userUnit: page.userUnit,
+                },
+                viewRotation,
+            );
+            referenceWidth = Math.max(referenceWidth, projected.width);
+        }
+    } else {
+        referenceWidth = Math.max(
+            referenceWidth,
+            projectPdfPageMetricForView(
+                {
+                    width: geometry.widestPageWidth ?? geometry.width,
+                    height: geometry.tallestPageHeight ?? geometry.height,
+                },
+                viewRotation,
+            ).width,
+        );
+    }
+    return equalizePageMetricToReferenceWidth(sourceShown, referenceWidth).width;
+}
+
 function resolvePdfOpeningPageFrameStyle(
     geometry: IDocumentOpenSurfacePageGeometry,
     viewport: {
@@ -136,22 +177,23 @@ function resolvePdfOpeningPageFrameStyle(
     }
     const columns = getViewColumnCount(policy.viewMode, geometry.pageCount);
     // The page as the view shows it: a quarter-turned view swaps its sides.
-    const shown = projectPdfPageMetricForView(geometry, policy.viewRotation ?? 0);
+    const viewRotation = policy.viewRotation ?? 0;
+    const sourceShown = projectPdfPageMetricForView(geometry, viewRotation);
     // Continuous Fit Width uses one scale for the whole document, set by its
     // widest page as the view shows it (ADR 0006), so the skeleton matches
     // PDF.js's first layout: a quarter-turned view's widest is its tallest.
-    const fitWidthBase = policy.continuousScroll
-        ? Math.max(
-              shown.width,
-              projectPdfPageMetricForView(
-                  {
-                      width: geometry.widestPageWidth ?? geometry.width,
-                      height: geometry.tallestPageHeight ?? geometry.height,
-                  },
-                  policy.viewRotation ?? 0,
-              ).width,
-          )
-        : shown.width;
+    const suppliedDocumentMaxWidth = Math.max(
+        sourceShown.width,
+        projectPdfPageMetricForView(
+            {
+                width: geometry.widestPageWidth ?? geometry.width,
+                height: geometry.tallestPageHeight ?? geometry.height,
+            },
+            viewRotation,
+        ).width,
+    );
+    const shown = policy.equalizePageWidths ? equalizePageMetricToReferenceWidth(sourceShown, suppliedDocumentMaxWidth) : sourceShown;
+    const fitWidthBase = policy.continuousScroll ? Math.max(shown.width, suppliedDocumentMaxWidth) : shown.width;
     const reserveFallbackFitHeightScrollbar =
         policy.zoomMode === 'fit-height' &&
         (viewport.scrollbar ?? 0) > 0 &&
@@ -238,6 +280,7 @@ function placeOnPageLayout(
         fallbackWidth: null,
         fallbackHeight: null,
         viewRotation: policy.viewRotation ?? 0,
+        equalizeWidths: policy.equalizePageWidths === true,
     });
     // The viewer's scale: a custom zoom, or the fit of the pages as turned.
     const row = getPageRowBoundsForViewMode({
@@ -485,12 +528,28 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
     const zoomOpeningShell = createDocumentWheelZoomHandler(
         {
             get value() {
-                // The shell's scale: its width over the page's width as the view shows it.
-                const geometry = options.openSurface.snapshot.value.openingPageGeometry;
+                // The shell's scale: its explicit box scale when prepared, else
+                // its width over the page's projected width as the view shows it.
+                const snapshot = options.openSurface.snapshot.value;
+                const frame = snapshot.openingPageFrame;
+                const requestedPage = options.openSurface.viewportSession.value.requestedPage;
+                if (
+                    frame &&
+                    frame.generation === snapshot.generation &&
+                    frame.pageNumber === requestedPage &&
+                    typeof frame.scale === 'number' &&
+                    Number.isFinite(frame.scale) &&
+                    frame.scale > 0
+                ) {
+                    return frame.scale;
+                }
+                const geometry = snapshot.openingPageGeometry;
                 const width = readShell()?.getBoundingClientRect().width ?? 0;
-                return geometry && width > 0
-                    ? width / projectPdfPageMetricForView(geometry, readFramePolicy(geometry).viewRotation ?? 0).width
-                    : 1;
+                if (!geometry || width <= 0) {
+                    return 1;
+                }
+                const projectedWidth = resolveProjectedOpeningPageWidth(geometry, readFramePolicy(geometry));
+                return projectedWidth > 0 ? width / projectedWidth : 1;
             },
         },
         options.readZoom ?? (() => DETACHED_ZOOM_ACCESS),

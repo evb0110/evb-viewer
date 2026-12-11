@@ -29,6 +29,7 @@ export function setupPagePlaceholderSizes(
     pageMetrics: IPdfPageMetric[],
     scale: number,
     getScaleForPage: ((pageNumber: TPageNumber) => number) | undefined = undefined,
+    getMetricForPage: ((pageNumber: TPageNumber) => IPdfPageMetric | undefined) | undefined = undefined,
 ) {
     const containers = containerRoot.querySelectorAll<HTMLDivElement>('.page_container');
     containers.forEach((container) => {
@@ -37,7 +38,7 @@ export function setupPagePlaceholderSizes(
         if (pageNumber === null) {
             return;
         }
-        const metric = pageMetrics[pageNumber - 1];
+        const metric = getMetricForPage?.(pageNumber) ?? pageMetrics[pageNumber - 1];
         if (!metric) {
             return;
         }
@@ -45,7 +46,8 @@ export function setupPagePlaceholderSizes(
         const pageScale = getScaleForPage?.(pageNumber) ?? scale;
         const width = metric.width * pageScale;
         const height = metric.height * pageScale;
-        const scaleStyle = buildPdfPageScaleStyle(createPdfPageScale(pageScale, metric.userUnit));
+        const renderScale = pageScale * (metric.viewScale ?? 1);
+        const scaleStyle = buildPdfPageScaleStyle(createPdfPageScale(renderScale, metric.userUnit));
         Object.entries(scaleStyle).forEach(([property, value]) => {
             setStyleProperty(container.style, property, value);
         });

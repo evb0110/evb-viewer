@@ -29,6 +29,8 @@ interface IUsePdfImagePlacementOptions {
     numPages: Ref<number>;
     effectiveScale: Ref<number>;
     getPageScale?: ((pageNumber: TPageNumber) => number) | undefined;
+    getCommittedPageScale?: ((pageNumber: TPageNumber) => number | null) | undefined;
+    getCssPageScale?: ((pageNumber: TPageNumber) => number | null) | undefined;
     viewRotation?: Ref<number>;
     getPageDimensions?: (pageNumber: number) => {
         width: number;
@@ -301,11 +303,30 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         const pageContainer = getPageContainer(viewerContainer.value, normalizedPage);
         const canvas = pageContainer?.querySelector<HTMLCanvasElement>('.page_canvas canvas') ?? null;
         const devicePixelRatioValue = resolveDevicePixelRatio();
-        const renderedPagePixelWidth = canvas?.width ?? Math.max(1, Math.round((pageContainer?.clientWidth ?? 1) * devicePixelRatioValue));
-        const renderedPagePixelHeight =
-            canvas?.height ?? Math.max(1, Math.round((pageContainer?.clientHeight ?? 1) * devicePixelRatioValue));
         const pageScale = options.getPageScale?.(normalizedPage) ?? effectiveScale.value;
-        const renderScale = Number.isFinite(pageScale) && pageScale > 0 ? pageScale : 1;
+        const committedScale = options.getCommittedPageScale?.(normalizedPage);
+        const hasValidCommittedScale = typeof committedScale === 'number' && Number.isFinite(committedScale) && committedScale > 0;
+        const canUseCanvas =
+            canvas !== null &&
+            canvas.width > 0 &&
+            canvas.height > 0 &&
+            (options.getCommittedPageScale === undefined || hasValidCommittedScale);
+        const cssScale = options.getCssPageScale?.(normalizedPage);
+        const hasValidCssScale = typeof cssScale === 'number' && Number.isFinite(cssScale) && cssScale > 0;
+        const renderedPagePixelWidth = canUseCanvas
+            ? canvas.width
+            : Math.max(1, Math.round((pageContainer?.clientWidth ?? 1) * devicePixelRatioValue));
+        const renderedPagePixelHeight = canUseCanvas
+            ? canvas.height
+            : Math.max(1, Math.round((pageContainer?.clientHeight ?? 1) * devicePixelRatioValue));
+        const resolvedScale = canUseCanvas
+            ? hasValidCommittedScale
+                ? committedScale
+                : pageScale
+            : hasValidCssScale
+              ? cssScale
+              : pageScale;
+        const renderScale = Number.isFinite(resolvedScale) && resolvedScale > 0 ? resolvedScale : 1;
         const basePagePixelWidth = Math.max(1, Math.round(renderedPagePixelWidth / renderScale));
         const basePagePixelHeight = Math.max(1, Math.round(renderedPagePixelHeight / renderScale));
 

@@ -30,6 +30,7 @@ export interface IPdfPageMetric {
     height: number;
     rotation?: number;
     userUnit?: number;
+    viewScale?: number;
 }
 
 export type IPageRange = IDocumentPageRange;

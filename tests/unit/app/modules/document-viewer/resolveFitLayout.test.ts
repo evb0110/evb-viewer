@@ -1,6 +1,7 @@
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {describe, expect, it, vi} from 'vitest';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
+import {PAGE_WIDTH_EQUALIZATION_MAX_FACTOR, isSparsePageMetricCollection} from '@app/modules/document-viewer/layout/normalizePageMetrics';
 import {
     buildPageLayoutMetrics,
     createPdfViewportGeometryFromLayout,
@@ -265,5 +266,109 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
             }),
         ).toBe('fit-width');
         expect(resolveFitHeightRowScale(600, 0, 1.5)).toBe(1.5);
+    });
+});
+
+describe('normalizePageMetrics width equalization', () => {
+    it('emits identical metrics with no viewScale key when equalizeWidths is false', () => {
+        const metrics = normalizePageMetrics({
+            pageMetrics: [
+                {width: 300, height: 400, rotation: 90, userUnit: 2},
+                {width: 600, height: 800},
+            ],
+            totalPages: 2,
+            fallbackWidth: 600,
+            fallbackHeight: 800,
+            equalizeWidths: false,
+        });
+
+        expect(metrics).toEqual([
+            {width: 300, height: 400, rotation: 90, userUnit: 2},
+            {width: 600, height: 800},
+        ]);
+        expect('viewScale' in metrics[0]!).toBe(false);
+        expect('viewScale' in metrics[1]!).toBe(false);
+    });
+
+    it('projects dense pages to widest width with proportional heights, viewScale, and neighbor estimates', () => {
+        const raw: IPdfPageMetric[] = [];
+        raw[0] = {width: 300, height: 400, rotation: 0, userUnit: 1.5};
+        raw[2] = {width: 600, height: 700, rotation: 180};
+
+        const metrics = normalizePageMetrics({
+            pageMetrics: raw,
+            totalPages: 4,
+            fallbackWidth: null,
+            fallbackHeight: null,
+            equalizeWidths: true,
+        });
+
+        expect(metrics[0]).toEqual({width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2});
+        expect(metrics[1]).toEqual({width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2});
+        expect(metrics[2]).toEqual({width: 600, height: 700, rotation: 180, viewScale: 1});
+        expect(metrics[3]).toEqual({width: 600, height: 700, rotation: 180, viewScale: 1});
+    });
+
+    it('equalizes after view rotation 90 and clamps extreme factors at PAGE_WIDTH_EQUALIZATION_MAX_FACTOR', () => {
+        const rotated = normalizePageMetrics({
+            pageMetrics: [
+                {width: 600, height: 400},
+                {width: 300, height: 800},
+            ],
+            totalPages: 2,
+            fallbackWidth: null,
+            fallbackHeight: null,
+            viewRotation: 90,
+            equalizeWidths: true,
+        });
+        // After 90-degree turn: 400x600 and 800x300 -> W_ref = 800.
+        expect(rotated[0]).toEqual({width: 800, height: 1200, viewScale: 2});
+        expect(rotated[1]).toEqual({width: 800, height: 300, viewScale: 1});
+
+        const clamped = normalizePageMetrics({
+            pageMetrics: [
+                {width: 20, height: 30},
+                {width: 1000, height: 500},
+            ],
+            totalPages: 2,
+            fallbackWidth: null,
+            fallbackHeight: null,
+            equalizeWidths: true,
+        });
+        expect(clamped[0]).toEqual({
+            width: 20 * PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
+            height: 30 * PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
+            viewScale: PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
+        });
+        expect(clamped[1]).toEqual({width: 1000, height: 500, viewScale: 1});
+    });
+
+    it('projects sparse collections consistently across maximumWidth, estimate, estimateRange, and indexed reads', () => {
+        const sparse: IPdfPageMetric[] = [];
+        sparse[0] = {width: 300, height: 400};
+        sparse[9] = {width: 600, height: 500};
+
+        const normalized = normalizePageMetrics({
+            pageMetrics: sparse,
+            totalPages: 10,
+            fallbackWidth: 300,
+            fallbackHeight: 400,
+            equalizeWidths: true,
+            sparse: true,
+        });
+
+        expect(isSparsePageMetricCollection(normalized)).toBe(true);
+        if (!isSparsePageMetricCollection(normalized)) {
+            return;
+        }
+        expect(normalized.maximumWidth).toBe(600);
+        expect(normalized.maximumHeight).toBe(800);
+        expect(normalized.estimate(2)).toEqual({width: 600, height: 800, viewScale: 2});
+        expect(normalized.estimate(7)).toEqual({width: 600, height: 500, viewScale: 1});
+        expect(normalized[2]).toEqual({width: 600, height: 800, viewScale: 2});
+        expect(normalized[7]).toEqual({width: 600, height: 500, viewScale: 1});
+        // Split midpoint between 0 and 9 is floor(9/2) + 1 = 5: indices 0..4 use height 800, 5..9 use height 500.
+        expect(normalized.estimateRange(0, 10, 'width')).toBe(600 * 10);
+        expect(normalized.estimateRange(0, 10, 'height')).toBe(800 * 5 + 500 * 5);
     });
 });

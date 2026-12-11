@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type * as TViMockOriginalModule from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, inject, nextTick, ref, watch} from 'vue';
+import {createApp, defineComponent, h, inject, nextTick, reactive, ref, watch} from 'vue';
 import {usePdfRegionSnip, pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
 import {capturePdfRegionAsPngBlob} from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
 import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
@@ -64,6 +64,11 @@ function mountSnip() {
     document.body.append(viewerContainer);
     const host = document.createElement('div');
     document.body.append(host);
+    const viewState = reactive({
+        viewRotation: 0 as const,
+        equalizePageWidths: false,
+        isActive: true,
+    });
     const view = defineComponent({
         setup() {
             const controller = inject(pdfRegionSnipKeyboardKey)!;
@@ -102,17 +107,14 @@ function mountSnip() {
                         registerDisposable: () => {},
                     },
                     prepare: async () => {},
-                    viewState: {
-                        viewRotation: 0,
-                        isActive: true,
-                    },
+                    viewState,
                 });
                 return () => h(view);
             },
         }),
     );
     app.mount(host);
-    async function selectAndConfirm() {
+    async function selectOnly() {
         const ready = new Promise<void>((resolve) => {
             const stop = watch(
                 snip.state,
@@ -129,11 +131,16 @@ function mountSnip() {
         snip.onPointerEnd(createPayload(40, 40));
         await ready;
         await nextTick();
+    }
+    async function selectAndConfirm() {
+        await selectOnly();
         snip.handleKeyboardKey(new KeyboardEvent('keydown', {key: 'Enter'}));
     }
     return {
         app,
         snip,
+        viewState,
+        selectOnly,
         selectAndConfirm,
         host,
     };
@@ -169,6 +176,20 @@ describe('usePdfRegionSnip', () => {
         expect(output.clipboard).toBe(previous);
         expect(host.textContent).not.toContain('success');
         expect(output.failures).toEqual([]);
+        app.unmount();
+    });
+
+    it('invalidates an active capture plan when equalizePageWidths changes', async () => {
+        const {app, snip, viewState, selectOnly} = mountSnip();
+        const session = snip.startCaptureSession();
+        await selectOnly();
+        expect(snip.state.value).toBe('confirming');
+
+        viewState.equalizePageWidths = true;
+        await nextTick();
+
+        expect(snip.state.value).toBe('idle');
+        await expect(session).resolves.toBe(false);
         app.unmount();
     });
 });

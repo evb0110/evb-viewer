@@ -28,12 +28,14 @@ function createScaleComposable(options: {
     viewRotation?: TPdfViewRotation;
     currentPage?: number;
     continuousScroll?: boolean;
+    equalizePageWidths?: boolean;
 }) {
     const zoom = ref(options.zoom ?? 1);
     const fitMode = ref<TFitMode>(options.mode ?? 'width');
     const zoomMode = ref<TZoomMode>(options.zoomMode ?? (fitMode.value === 'height' ? 'fit-height' : 'fit-width'));
     const viewMode = ref<TPdfViewMode>(options.viewMode ?? 'single');
     const viewRotation = ref<TPdfViewRotation>(options.viewRotation ?? 0);
+    const equalizePageWidths = ref(options.equalizePageWidths ?? false);
     const pageMetrics = ref(
         options.pageMetrics ?? [
             {
@@ -53,6 +55,7 @@ function createScaleComposable(options: {
         baseHeight,
         pageMetrics,
         currentPage,
+        equalizePageWidths,
         scale: usePdfScale(
             zoom,
             zoomMode,
@@ -66,6 +69,7 @@ function createScaleComposable(options: {
             baseHeight,
             currentPage,
             options.continuousScroll ?? false,
+            equalizePageWidths,
         ),
     };
 }
@@ -393,5 +397,47 @@ describe('usePdfScale', () => {
         expect(scale.resolveContinuousFitWidthScale(createContainer(0, 600))).toBeNull();
         // Continuous Fit Width fits the 600pt page into 960px -> 1.6x regardless of remembered fitMode='height'.
         expect(scale.resolveContinuousFitWidthScale(createContainer(1000, 600))).toBeCloseTo(960 / 600, 6);
+    });
+
+    it('keeps continuous single-page Fit Width unchanged and invalidates facing Fit Width when equalizePageWidths toggles', () => {
+        const container = createContainer(960, 800);
+        const continuousSingle = createScaleComposable({
+            width: 600,
+            height: 600,
+            pageMetrics: [
+                {width: 300, height: 600},
+                {width: 600, height: 600},
+            ],
+            mode: 'width',
+            zoomMode: 'fit-width',
+            viewMode: 'single',
+            continuousScroll: true,
+            equalizePageWidths: false,
+        });
+        expect(continuousSingle.scale.computeFitWidthScale(container)).toBe(true);
+        const scaleBefore = continuousSingle.scale.effectiveScale.value;
+        continuousSingle.equalizePageWidths.value = true;
+        expect(continuousSingle.scale.computeFitWidthScale(container)).toBe(false);
+        expect(continuousSingle.scale.effectiveScale.value).toBeCloseTo(scaleBefore, 6);
+
+        // In facing spread (600+300=900 -> 600+600=1200 with 3x20px gutters in 960px viewport), Fit Width drops from 1.0 to 0.75.
+        const facing = createScaleComposable({
+            width: 600,
+            height: 600,
+            pageMetrics: [
+                {width: 600, height: 600},
+                {width: 300, height: 600},
+            ],
+            mode: 'width',
+            zoomMode: 'fit-width',
+            viewMode: 'facing',
+            continuousScroll: true,
+            equalizePageWidths: false,
+        });
+        facing.scale.computeFitWidthScale(container);
+        expect(facing.scale.effectiveScale.value).toBeCloseTo(1, 6);
+        facing.equalizePageWidths.value = true;
+        expect(facing.scale.computeFitWidthScale(container)).toBe(true);
+        expect(facing.scale.effectiveScale.value).toBeCloseTo(0.75, 6);
     });
 });

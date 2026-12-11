@@ -38,7 +38,10 @@ interface IUsePdfRegionSnipOptions {
     viewerContainer: Ref<HTMLElement | null>;
     document: Pick<TPdfDocumentView, 'captureFence' | 'isCurrent' | 'subscribe' | 'registerDisposable'>;
     prepare: () => void | Promise<void>;
-    viewState: Pick<IPdfViewerProps, 'zoom' | 'viewRotation' | 'isInteractionActive' | 'isActive' | 'isResizing' | 'viewMode'>;
+    viewState: Pick<
+        IPdfViewerProps,
+        'zoom' | 'viewRotation' | 'equalizePageWidths' | 'isInteractionActive' | 'isActive' | 'isResizing' | 'viewMode'
+    >;
 }
 interface ISnipSession {
     state: Exclude<TSnipState, 'idle'>;
@@ -70,6 +73,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
     const getViewState = () => [
         JSON.stringify(options.viewState.zoom?.state),
         options.viewState.viewRotation,
+        options.viewState.equalizePageWidths ?? false,
         options.viewState.isInteractionActive,
         options.viewState.isActive,
         options.viewState.isResizing,

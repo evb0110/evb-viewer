@@ -105,9 +105,14 @@ import {rotateImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image
 import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
 import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
 
-const {placement, busy = false} = defineProps<{
+const {
+    placement,
+    busy = false,
+    equalizePageWidths = false,
+} = defineProps<{
     placement: IPdfImagePlacementDraft | null;
     busy?: boolean;
+    equalizePageWidths?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -568,9 +573,12 @@ useEventListener(interactionWindowTarget, 'lostpointercapture', (event: PointerE
     }
 });
 
-watch([() => placement?.stableKey, () => placement?.previewUrl, () => placement?.viewRotation, () => busy], () => {
-    stopInteraction();
-});
+watch(
+    [() => placement?.stableKey, () => placement?.previewUrl, () => placement?.viewRotation, () => busy, () => equalizePageWidths],
+    () => {
+        stopInteraction();
+    },
+);
 
 function isEditableTarget(target: EventTarget | null) {
     if (!(target instanceof HTMLElement)) {

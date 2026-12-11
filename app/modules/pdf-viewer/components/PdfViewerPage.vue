@@ -43,10 +43,14 @@
         </div>
         <div class="text-layer textLayer"></div>
         <div class="annotation-layer annotationLayer"></div>
-        <PdfAnnotationEditorLayer :page-index="page - 1" />
+        <PdfAnnotationEditorLayer
+            :page-index="page - 1"
+            :equalize-page-widths="equalizePageWidths"
+        />
         <PdfImagePlacementOverlay
             :placement="placedImage"
             :busy="placedImageBusy"
+            :equalize-page-widths="equalizePageWidths"
             @update-rect="emit('update-placed-image-rect', $event)"
             @finalize="emit('finalize-placed-image')"
             @cancel="emit('cancel-placed-image')"
@@ -85,6 +89,7 @@ interface IProps {
     openingPageFrameStyle?: Record<string, string> | null;
     placedImage?: IPdfImagePlacementDraft | null;
     placedImageBusy?: boolean;
+    equalizePageWidths?: boolean;
 }
 
 const {
@@ -103,6 +108,7 @@ const {
     openingPageFrameStyle = null,
     placedImage = null,
     placedImageBusy = false,
+    equalizePageWidths = false,
 } = defineProps<IProps>();
 const {t} = useTypedI18n();
 const emit = defineEmits<{

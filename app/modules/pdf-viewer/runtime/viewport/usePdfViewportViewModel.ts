@@ -29,6 +29,7 @@ interface IUsePdfViewportViewModelOptions {
     bufferPages: ComputedRef<number>;
     viewMode: ComputedRef<TPdfViewMode>;
     viewRotation?: ComputedRef<TPdfViewRotation>;
+    equalizePageWidths?: ComputedRef<boolean>;
     numPages: Ref<number>;
     currentPage: Ref<number>;
     continuousScroll: ComputedRef<boolean>;
@@ -66,6 +67,7 @@ interface IUsePdfViewportViewModelOptions {
 
 export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions) => {
     const viewRotation = options.viewRotation ?? computed<TPdfViewRotation>(() => 0);
+    const equalizePageWidths = options.equalizePageWidths ?? computed(() => false);
     const fitWidthHorizontalScrollLocked = ref(false);
     const viewportDimensionVersion = ref(0);
     let lastHorizontalClampCache: {
@@ -136,6 +138,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         bufferPages: options.bufferPages,
         viewMode: options.viewMode,
         viewRotation,
+        equalizePageWidths,
         numPages: options.numPages,
         currentPage: options.currentPage,
         continuousScroll: options.continuousScroll,
@@ -154,6 +157,22 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         getCommittedPageScale: options.getCommittedPageScale,
     });
 
+    function getSpreadMetricScale(pageNumber: TPageNumber) {
+        const layoutScale = virtualization.getPageLayoutScale(pageNumber);
+        const layoutWidth = virtualization.pageLayout.value?.base.pageWidths[pageNumber - 1];
+        const metricWidth = virtualization.getPageLayoutMetric(pageNumber)?.width;
+        if (
+            layoutWidth !== undefined &&
+            metricWidth !== undefined &&
+            layoutWidth > 0 &&
+            metricWidth > 0 &&
+            Math.abs(metricWidth - layoutWidth) > 0.01
+        ) {
+            return (metricWidth * layoutScale) / layoutWidth;
+        }
+        return layoutScale;
+    }
+
     const renderedSpreadBounds = computed(() => {
         void viewportDimensionVersion.value;
         const container = options.viewerContainer.value;
@@ -168,7 +187,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                   currentPage,
                   viewMode: options.viewMode.value,
                   effectiveScale: options.effectiveScale.value,
-                  getScaleForPage: virtualization.getPageLayoutScale,
+                  getScaleForPage: getSpreadMetricScale,
                   scaledMargin: options.scaledMargin.value,
               })
             : null;
@@ -211,7 +230,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                 currentPage: row.start,
                 viewMode: options.viewMode.value,
                 effectiveScale: options.effectiveScale.value,
-                getScaleForPage: virtualization.getPageLayoutScale,
+                getScaleForPage: getSpreadMetricScale,
                 scaledMargin: margin,
                 trackWidth,
             });
@@ -454,6 +473,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             currentPage,
             options.viewMode.value,
             viewRotation.value,
+            equalizePageWidths.value ? 1 : 0,
             options.numPages.value,
             options.effectiveScale.value,
             activeRowScales.join(','),
@@ -486,7 +506,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             basePageHeight: options.basePageHeight.value,
             pageWidths: virtualization.pageLayout.value?.base.pageWidths ?? [],
             effectiveScale: options.effectiveScale.value,
-            getScaleForPage: virtualization.getPageLayoutScale,
+            getScaleForPage: getSpreadMetricScale,
             scaledMargin: options.scaledMargin.value,
             epsilon: HORIZONTAL_SCROLL_CLAMP_EPSILON_PX,
             trackWidth: virtualScrollWidth.value,
