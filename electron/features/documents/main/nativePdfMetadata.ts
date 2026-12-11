@@ -16,9 +16,11 @@ import {
     registerNativePdfSenderCleanup,
     runOpeningGeometryUnderBroker,
     runSharedPreflightOpeningGeometry,
+    samePreflightIdentity,
     type IExactFileIdentity,
     type TExactOpeningPage,
 } from '@electron/features/documents/main/openingPageGeometryOwner';
+import {sampleFilePath} from '@electron/file-access/originalPathSnapshot';
 import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
 import {getRecentFiles} from '@electron/recentFiles';
 import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
@@ -241,25 +243,11 @@ async function readPdfOpeningGeometryIdentity(resolvedPath: string) {
         // The file version as a Recent reading view names it, so a remembered view compares exactly.
         const fileStat = await stat(resolvedPath, {bigint: true});
         const source = readingViewSourceOf(fileStat);
-        const fileIdentity: IExactFileIdentity | null =
-            typeof fileStat.dev === 'bigint' &&
-            typeof fileStat.ino === 'bigint' &&
-            typeof fileStat.size === 'bigint' &&
-            typeof fileStat.mtimeNs === 'bigint' &&
-            typeof fileStat.ctimeNs === 'bigint'
-                ? {
-                      dev: fileStat.dev,
-                      ino: fileStat.ino,
-                      size: fileStat.size,
-                      mtimeNs: fileStat.mtimeNs,
-                      ctimeNs: fileStat.ctimeNs,
-                  }
-                : null;
         return {
             ...source,
             size: source.sourceSize,
             modifiedAt: requireEpochMs(Math.trunc(source.sourceModifiedAtMs)),
-            fileIdentity,
+            fileStat,
         };
     } catch (error) {
         if (isMissingPdfOpeningGeometrySource(error)) {
@@ -383,9 +371,15 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
         return null;
     }
     const readingPage = readingView?.anchor?.page ?? readingView?.currentPage ?? 1;
+    const before = identityBefore.fileStat;
+    const sampleSha256 = await sampleFilePath(resolvedPath, before.size).catch(() => null);
+    if (sampleSha256 === null) {
+        return null;
+    }
+    const fileIdentity: IExactFileIdentity = {...before, sampleSha256};
     let pages: TExactOpeningPage[] | null;
     try {
-        pages = await runSharedPreflightOpeningGeometry(context, resolvedPath, identityBefore.fileIdentity, async () => {
+        pages = await runSharedPreflightOpeningGeometry(context, resolvedPath, fileIdentity, async () => {
             const read = await readPdfOpeningGeometryPages(context, resolvedPath, null);
             if (!read) {
                 return [];
@@ -398,23 +392,17 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
     } catch (error) {
         pages = handleOpeningGeometryError(error);
     }
+    const sampleAfter = await sampleFilePath(resolvedPath, before.size).catch(() => null);
     const identityAfter = await readPdfOpeningGeometryIdentity(resolvedPath);
-    if (identityAfter?.size !== identityBefore.size || identityAfter.sourceModifiedAtMs !== identityBefore.sourceModifiedAtMs) {
+    if (
+        !identityAfter ||
+        sampleAfter === null ||
+        !samePreflightIdentity(fileIdentity, {...identityAfter.fileStat, sampleSha256: sampleAfter})
+    ) {
         return null;
     }
-    const exactIdentityPresent = identityBefore.fileIdentity !== null && identityAfter.fileIdentity !== null;
-    const exactIdentityMatches =
-        exactIdentityPresent &&
-        identityBefore.fileIdentity!.dev === identityAfter.fileIdentity!.dev &&
-        identityBefore.fileIdentity!.ino === identityAfter.fileIdentity!.ino &&
-        identityBefore.fileIdentity!.size === identityAfter.fileIdentity!.size &&
-        identityBefore.fileIdentity!.mtimeNs === identityAfter.fileIdentity!.mtimeNs &&
-        identityBefore.fileIdentity!.ctimeNs === identityAfter.fileIdentity!.ctimeNs;
-    if (exactIdentityPresent && !exactIdentityMatches) {
-        return null;
-    }
-    if (pages && exactIdentityMatches) {
-        recordPreflightOpeningGeometry(context, resolvedPath, identityBefore.fileIdentity!, pages);
+    if (pages) {
+        recordPreflightOpeningGeometry(context, resolvedPath, fileIdentity, pages);
     }
     const shape = pages ? buildPdfOpeningGeometryShape(identityBefore, readingPage, pages) : null;
     const matched = readingView !== null && shape?.pageNumber === readingPage && shape.pageCount === readingView.pageCount;

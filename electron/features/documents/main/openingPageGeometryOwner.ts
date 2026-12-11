@@ -23,6 +23,7 @@ import {
     type IOpenDocument,
 } from '@electron/file-access/documentStore';
 import * as documentStoreLifecycle from '@electron/file-access/documentStore';
+import {sampleFilePath} from '@electron/file-access/originalPathSnapshot';
 import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
 import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
 import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
@@ -61,11 +62,13 @@ export interface IExactFileIdentity {
     readonly size: bigint;
     readonly mtimeNs: bigint;
     readonly ctimeNs: bigint;
+    readonly sampleSha256: string;
 }
 
 interface IManagedOpeningGeometryJob {
     readonly entry: IOpenDocument;
     readonly resolvedPath: string;
+    readonly preflightSample?: string;
     readonly revisionToken: TDocumentRevisionToken;
     state: 'running' | 'resolved' | 'failed';
     invalidated: boolean;
@@ -129,7 +132,7 @@ function senderBucketKey(senderId: number | undefined): string {
 }
 
 function sameExactFileIdentity(
-    left: IExactFileIdentity,
+    left: Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs'>,
     right: Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs'>,
 ): boolean {
     return (
@@ -139,6 +142,10 @@ function sameExactFileIdentity(
         left.mtimeNs === right.mtimeNs &&
         left.ctimeNs === right.ctimeNs
     );
+}
+
+export function samePreflightIdentity(left: IExactFileIdentity, right: IExactFileIdentity) {
+    return sameExactFileIdentity(left, right) && left.sampleSha256 === right.sampleSha256;
 }
 
 function throwIfAborted(signal: AbortSignal) {
@@ -314,16 +321,13 @@ export function recordPreflightOpeningGeometry(
 export function runSharedPreflightOpeningGeometry(
     context: IDocumentsSenderIdContext,
     resolvedPath: string,
-    identity: IExactFileIdentity | null,
+    identity: IExactFileIdentity,
     read: () => Promise<TExactOpeningPage[]>,
 ): Promise<TExactOpeningPage[]> {
-    if (identity === null) {
-        return read();
-    }
     const pathKey = normalizePathForLookup(resolvedPath) || resolvedPath;
     const key = `${senderBucketKey(context.senderId)}\0${pathKey}`;
     const existing = inFlightPreflightByKey.get(key);
-    if (existing && sameExactFileIdentity(existing.identity, identity)) {
+    if (existing && samePreflightIdentity(existing.identity, identity)) {
         return existing.promise;
     }
     const promise = read();
@@ -344,7 +348,11 @@ export function runSharedPreflightOpeningGeometry(
  * Adopts verified pre-open Recent geometry onto `entry` when the opened working copy still
  * reads the exact unrewritten original bytes verified by `entry.admission`.
  */
-export function adoptPreflightOpeningGeometry(entry: IOpenDocument, originalPath: string, senderId: number | undefined): boolean {
+export async function adoptPreflightOpeningGeometry(
+    entry: IOpenDocument,
+    originalPath: string,
+    senderId: number | undefined,
+): Promise<boolean> {
     const senderKey = senderBucketKey(senderId ?? entry.ownerWebContentsId);
     const senderMap = preflightBySender.get(senderKey);
     if (!senderMap) {
@@ -373,6 +381,16 @@ export function adoptPreflightOpeningGeometry(entry: IOpenDocument, originalPath
         return false;
     }
     const revisionToken = documentRevisionToken(entry);
+    // A restored mtime and a shared ctime tick can hide an in-place rewrite.
+    const sample = await sampleFilePath(originalPath, record.identity.size).catch(() => null);
+    if (
+        sample !== record.identity.sampleSha256 ||
+        getWorkingCopyBackingEntry(entry.ref, senderId) !== entry ||
+        documentRevisionToken(entry) !== revisionToken ||
+        activeJobsByEntry.has(entry)
+    ) {
+        return false;
+    }
     const geometry: IPdfNativePageGeometry = {
         kind: 'exact',
         documentRef: requireDocumentRef(entry.ref),
@@ -384,6 +402,7 @@ export function adoptPreflightOpeningGeometry(entry: IOpenDocument, originalPath
         entry,
         resolvedPath: entry.ref,
         revisionToken,
+        preflightSample: sample,
         state: 'resolved',
         invalidated: false,
         consumed: false,
@@ -424,6 +443,7 @@ async function verifyOriginalBackingUnchanged(
     entry: IOpenDocument,
     senderId: number | undefined,
     originalBackedRead?: ReturnType<typeof resolveDocumentReadTransport> | null,
+    preflightSample?: string,
 ) {
     if (entry.doc?.state().current !== null) {
         return;
@@ -439,14 +459,18 @@ async function verifyOriginalBackingUnchanged(
     }
     if (entry.admission && entry.originalPath && typeof entry.admission.ctimeNs === 'bigint') {
         let currentStat: BigIntStats;
+        let currentSample: string | undefined;
         try {
+            if (preflightSample !== undefined) {
+                currentSample = await sampleFilePath(entry.originalPath, entry.admission.size);
+            }
             currentStat = await stat(entry.originalPath, {bigint: true});
         } catch (error) {
             throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is no longer available', {
                 cause: error,
             });
         }
-        if (!sameExactFileIdentity(entry.admission, currentStat)) {
+        if (!sameExactFileIdentity(entry.admission, currentStat) || currentSample !== preflightSample) {
             throw new WorkingCopyMaterializationError('SOURCE_BACKING_CHANGED', 'The original document changed after it was opened');
         }
     }
@@ -682,7 +706,12 @@ export async function getOrStartOpeningPageGeometry(
             invalidateOpeningPageGeometryJob(entry, existing, 'Superseded opening geometry revision');
         } else if (existing.state === 'resolved' && existing.settledGeometry !== null) {
             try {
-                await verifyOriginalBackingUnchanged(entry, options.senderId ?? entry.ownerWebContentsId, options.originalBackedRead);
+                await verifyOriginalBackingUnchanged(
+                    entry,
+                    options.senderId ?? entry.ownerWebContentsId,
+                    options.originalBackedRead,
+                    existing.preflightSample,
+                );
             } catch (error) {
                 invalidateOpeningPageGeometryJob(entry, existing, 'Original backing changed');
                 throw error;
