@@ -1,9 +1,9 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import {describe, expect, it} from 'vitest';
 import {
     approximateFraction,
     buildPdfPageScaleStyle,
     createPdfPageScale,
-    floorToDivide,
     resolvePdfPagePixelGrid,
     resolvePdfRegionPixelDimensions,
     toPdfScaledCssLength,
@@ -50,10 +50,10 @@ describe('pdfPageScale', () => {
     });
 
     it('floors dimensions to a positive multiple of the divisor without rounding to zero', () => {
-        expect(floorToDivide(666.7136, 1)).toBe(666);
-        expect(floorToDivide(827.4392, 4)).toBe(824);
-        expect(floorToDivide(1.5, 4)).toBe(4);
-        expect(floorToDivide(0, 2)).toBe(2);
+        expect(snapLayoutDimension(666.7136, 1)).toBe(666);
+        expect(snapLayoutDimension(827.4392, 4)).toBe(824);
+        expect(snapLayoutDimension(1.5, 4)).toBe(4);
+        expect(snapLayoutDimension(0, 2)).toBe(2);
     });
 
     it('emits --scale-round-x and --scale-round-y matching the output scale denominator', () => {
@@ -116,9 +116,10 @@ describe('pdfPageScale', () => {
         expect(win225.cssHeight * 2.25).toBe(win225.pixelHeight);
 
         // IEEE-754 near-integer equalization products stay on the same grid step.
-        expect(floorToDivide(1070.9999999999998, 1)).toBe(1071);
-        expect(floorToDivide(667.9999999999999, 4)).toBe(668);
-        expect(floorToDivide(667.99, 4)).toBe(664);
+        expect(snapLayoutDimension(1070.9999999999998, 1)).toBe(1071);
+        expect(snapLayoutDimension(667.9999999999999, 4)).toBe(668);
+        expect(snapLayoutDimension(667.99, 4)).toBe(664);
+        expect(resolvePdfPagePixelGrid(799.999998, 800, 1.25).cssWidth).toBe(796);
 
         // Snapped detail tile dimensions on exact rational DPRs match device pixels exactly.
         const grid125 = resolvePdfPagePixelGrid(595.28 * 4, 841.89 * 4, 1.25);

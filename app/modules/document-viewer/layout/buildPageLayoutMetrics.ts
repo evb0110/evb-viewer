@@ -1,10 +1,10 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageIndex} from '@contracts/pageNumbers';
 
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import {
-    snapLayoutDimension,
     type IPdfPageLayoutBase,
     type IPdfPageLayoutMetrics,
     type IPdfPerRowHeightPrefix,

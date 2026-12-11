@@ -439,11 +439,12 @@ describe('usePdfViewportViewModel', () => {
         }
     });
 
-    it('forwards outputScale into placeholder pixel-grid sizing and scale-round CSS variables', () => {
+    it('uses the snapped placeholder width to clamp horizontal pan before page mount at fractional display scales', () => {
         const scope = effectScope();
         const writePort = createTestPdfViewportWritePort();
         const container = document.createElement('div');
         const outputScale = ref(1.25);
+        Object.defineProperty(container, 'clientWidth', {value: 864});
 
         const viewModel = scope.run(() =>
             usePdfViewportViewModel({
@@ -455,7 +456,7 @@ describe('usePdfViewportViewModel', () => {
                 viewMode: computed(() => 'single' as const),
                 numPages: ref(1),
                 currentPage: ref(1),
-                continuousScroll: computed(() => true),
+                continuousScroll: computed(() => false),
                 basePageWidth: ref(595.28),
                 basePageHeight: ref(841.89),
                 pageMetrics: ref([{width: 595.28, height: 841.89}]),
@@ -487,6 +488,9 @@ describe('usePdfViewportViewModel', () => {
                 '--scale-round-x': '4px',
                 '--scale-round-y': '4px',
             });
+            // Before mount, the 827.44px raw page snaps to 824px. With gutters it fits exactly.
+            expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
             outputScale.value = 1.5;
             expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
                 width: '826px',
@@ -494,6 +498,7 @@ describe('usePdfViewportViewModel', () => {
                 '--scale-round-x': '2px',
                 '--scale-round-y': '2px',
             });
+            expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
         } finally {
             scope.stop();
         }

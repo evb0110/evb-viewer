@@ -701,7 +701,7 @@ describe('documentOpeningPageFrame', () => {
         expect(fitHeightSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBeUndefined();
         expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(1, 6);
         expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(600, 6);
-        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.height ?? '')).toBeCloseTo((906 * 600) / 1_280, 4);
+        expect(fitHeightAuthority.shell.value?.style.height).toBe('424px');
 
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();

@@ -12,7 +12,6 @@ import {
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
 import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
-import {resolvePdfPageScaleRounding} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {
     HORIZONTAL_SCROLL_CLAMP_EPSILON_PX,
@@ -192,7 +191,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                   effectiveScale: options.effectiveScale.value,
                   getScaleForPage: getSpreadMetricScale,
                   scaledMargin: options.scaledMargin.value,
-                  dimensionRoundStep: resolvePdfPageScaleRounding(options.outputScale?.value).scaleRoundX,
+                  dimensionRoundStep: virtualization.pageLayout.value?.dimensionRoundStep,
               })
             : null;
     });
@@ -237,7 +236,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                 getScaleForPage: getSpreadMetricScale,
                 scaledMargin: margin,
                 trackWidth,
-                dimensionRoundStep: resolvePdfPageScaleRounding(options.outputScale?.value).scaleRoundX,
+                dimensionRoundStep: layout.dimensionRoundStep,
             });
             if (bounds && (!widest || bounds.width > widest.width)) {
                 widest = {
@@ -515,6 +514,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
             scaledMargin: options.scaledMargin.value,
             epsilon: HORIZONTAL_SCROLL_CLAMP_EPSILON_PX,
             trackWidth: virtualScrollWidth.value,
+            dimensionRoundStep: virtualization.pageLayout.value?.dimensionRoundStep,
         });
         fitWidthHorizontalScrollLocked.value = scrollClamp?.shouldLock ?? false;
         if (

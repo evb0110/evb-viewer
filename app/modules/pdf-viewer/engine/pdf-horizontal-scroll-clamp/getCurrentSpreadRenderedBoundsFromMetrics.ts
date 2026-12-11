@@ -2,7 +2,7 @@ import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
-import {floorToDivide} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
 import type {IRenderedSpreadHorizontalBounds} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/pdfHorizontalScrollClampTypes';
 
@@ -39,11 +39,7 @@ export function getCurrentSpreadRenderedBoundsFromMetrics(options: {
         baseSpreadWidth += pageWidth ?? 0;
         const pageScale = options.getScaleForPage?.(normalizedPageNumber) ?? options.effectiveScale;
         if (pageWidth && Number.isFinite(pageScale) && pageScale > 0) {
-            const rawWidth = pageWidth * pageScale;
-            renderedSpreadWidth +=
-                options.dimensionRoundStep !== undefined && options.dimensionRoundStep >= 1
-                    ? floorToDivide(rawWidth, options.dimensionRoundStep)
-                    : rawWidth;
+            renderedSpreadWidth += snapLayoutDimension(pageWidth * pageScale, options.dimensionRoundStep);
         }
     }
     if (!baseSpreadWidth) {

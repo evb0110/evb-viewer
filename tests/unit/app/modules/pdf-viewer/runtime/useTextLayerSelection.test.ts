@@ -388,6 +388,28 @@ describe('useTextLayerSelection', () => {
         expect(path?.getAttribute('d')).toBe('M0.1 0.099 h0.1 v0.018 h-0.1 Z');
     });
 
+    it('leaves an unselected character between disjoint ranges in the same word', () => {
+        const page = createPageSelectionHarness([{text: 'ABCDE', rect: {left: 100, top: 100, width: 40, height: 20}}]);
+        const node = page.texts[0]!;
+        const ranges = [0, 3].map((start) => {
+            const range = document.createRange();
+            range.setStart(node, start);
+            range.setEnd(node, start + 2);
+            return range;
+        });
+        vi.spyOn(document, 'getSelection').mockReturnValue({
+            rangeCount: ranges.length,
+            isCollapsed: false,
+            getRangeAt: (index: number) => ranges[index]!,
+            removeAllRanges: vi.fn(),
+        } as unknown as Selection);
+        document.dispatchEvent(new Event('selectionchange'));
+        flushAnimationFrames();
+        expect(page.selectionLayer.querySelector('path')?.getAttribute('d')).toBe(
+            'M0.1 0.1 h0.016 v0.02 h-0.016 Z M0.124 0.1 h0.016 v0.02 h-0.016 Z',
+        );
+    });
+
     it('preserves partial-character endpoints and backwards drag selection', () => {
         const page = createPageSelectionHarness([
             {

@@ -1,3 +1,4 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import type {TPageIndex} from '@contracts/pageNumbers';
 import {createLazyIndexedCollection, isLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
@@ -34,19 +35,6 @@ export interface IPdfPageLayoutBase {
     rowEndPages: readonly number[];
     rowHeights: readonly number[];
     rowHeightPrefixSums: readonly number[];
-}
-
-const LAYOUT_SNAP_EPSILON = 1e-6;
-
-export function snapLayoutDimension(value: number, step: number | undefined): number {
-    if (step === undefined || !Number.isFinite(step) || step < 1) {
-        return value;
-    }
-    const normalizedStep = Math.floor(step);
-    if (!Number.isFinite(value) || value <= 0) {
-        return normalizedStep;
-    }
-    return Math.max(normalizedStep, Math.floor(value / normalizedStep + LAYOUT_SNAP_EPSILON) * normalizedStep);
 }
 
 export interface IPdfPageLayoutMetrics {

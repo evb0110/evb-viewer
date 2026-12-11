@@ -208,7 +208,7 @@ describe('buildSelectionBandRects', () => {
         expect(bands[0]!.width).toBeCloseTo(0.09075, 6);
     });
 
-    it('filters zero-area, out-of-bounds, and full-page container rects', () => {
+    it('clips selected text and preserves glyphs that fill a cropped page', () => {
         const bands = buildSelectionBandRects(
             [
                 // Zero-area
@@ -225,7 +225,7 @@ describe('buildSelectionBandRects', () => {
                     right: 50,
                     bottom: 20,
                 },
-                // Full-page sentinel / container rect
+                // A selected glyph in a tightly cropped page.
                 {
                     left: 100,
                     top: 200,
@@ -243,8 +243,9 @@ describe('buildSelectionBandRects', () => {
             PAGE_BOUNDS,
         );
 
-        expect(bands).toHaveLength(1);
-        expect(bands[0]).toEqual({
+        expect(bands).toHaveLength(2);
+        expect(bands[0]).toEqual({left: 0, top: 0, width: 1, height: 1});
+        expect(bands[1]).toEqual({
             left: 0,
             top: 0.1,
             width: 0.08,

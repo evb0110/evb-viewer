@@ -62,12 +62,6 @@ interface ISelectionBand {
 }
 
 /**
- * Filter out page-sized container / sentinel rects (e.g. `.end-of-content` or
- * `.text-layer` full-box rects) that span nearly the entire overlay surface.
- */
-const FULL_PAGE_RECT_THRESHOLD = 0.999;
-
-/**
  * Minimum cross-axis overlap ratio relative to the shorter rect required for
  * two rects to belong to the same visual line.
  */
@@ -144,9 +138,6 @@ function toPixelRect(rect: ISelectionClientRect, overlayBounds: ISelectionOverla
     const normHeight = normBottom - normTop;
 
     if (normWidth <= 0 || normHeight <= 0) {
-        return null;
-    }
-    if (normWidth >= FULL_PAGE_RECT_THRESHOLD && normHeight >= FULL_PAGE_RECT_THRESHOLD) {
         return null;
     }
 

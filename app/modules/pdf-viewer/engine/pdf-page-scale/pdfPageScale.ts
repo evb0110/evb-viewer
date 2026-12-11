@@ -1,3 +1,5 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
+
 export const PDF_PAGE_SCALE_CSS_VARS = Object.freeze({
     scaleFactor: '--scale-factor',
     userUnit: '--user-unit',
@@ -34,7 +36,6 @@ export interface IPdfPagePixelGrid {
 
 const FAREY_APPROXIMATION_LIMIT = 8;
 const RATIONAL_SCALE_EPSILON = 1e-9;
-const FLOOR_DIVIDE_EPSILON = 1e-6;
 
 function normalizePositiveScale(value: number | null | undefined) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 1;
@@ -101,18 +102,6 @@ export function approximateFraction(value: number): readonly [number, number] {
 }
 
 /**
- * Floors a positive dimension down to a positive integer multiple of `divisor`,
- * avoiding zero-sized pages and floating-point modulo artifacts.
- */
-export function floorToDivide(value: number, divisor: number): number {
-    const normalizedDivisor = Number.isFinite(divisor) && divisor >= 1 ? Math.floor(divisor) : 1;
-    if (!Number.isFinite(value) || value <= 0) {
-        return normalizedDivisor;
-    }
-    return Math.max(normalizedDivisor, Math.floor(value / normalizedDivisor + FLOOR_DIVIDE_EPSILON) * normalizedDivisor);
-}
-
-/**
  * Derives detail-region backing pixel dimensions from the snapped page pixel
  * grid. On all exact rational DPRs (1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3),
  * snapped region bounds produce exact integer device-pixel spans independent
@@ -150,8 +139,8 @@ export function resolvePdfPagePixelGrid(
 ): IPdfPagePixelGrid {
     const normalizedOutputScale = normalizePositiveScale(outputScale);
     const {numerator, denominator, scaleRoundX, scaleRoundY} = resolvePdfPageScaleRounding(normalizedOutputScale);
-    const cssWidth = floorToDivide(rawWidth, denominator);
-    const cssHeight = floorToDivide(rawHeight, denominator);
+    const cssWidth = snapLayoutDimension(rawWidth, denominator);
+    const cssHeight = snapLayoutDimension(rawHeight, denominator);
     const isExactRational = Math.abs(normalizedOutputScale - numerator / denominator) <= RATIONAL_SCALE_EPSILON;
     const pixelWidth = isExactRational
         ? Math.round((cssWidth / denominator) * numerator)

@@ -6,7 +6,7 @@ import {
     usePdfViewerVirtualization,
 } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
 import {getLeadingSpacerHeightForPage, getPageHeight, getPageTop} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import {setupPagePlaceholderSizes} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
+import {applyPagePlaceholderStyles} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
 import {getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin} from '@app/modules/document-viewer/public';
 import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
@@ -239,37 +239,60 @@ describe('usePdfViewerVirtualization', () => {
             '--scale-factor': '1',
         });
 
-        // Funnel 4: imperative setupPagePlaceholderSizes uses render scale for --scale-factor and honors getMetricForPage.
-        const page1Style: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
-        page1Style.setProperty = (name: string, value: string) => {
-            page1Style[name] = value;
+        // An imperative refresh must preserve the painted outgoing page too.
+        const style: Record<string, string> = {};
+        const page = {
+            dataset: {page: '1'},
+            style: {
+                setProperty: (name: string, value: string) => {
+                    style[name] = value;
+                },
+            },
         };
-        const page2Style: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
-        page2Style.setProperty = (name: string, value: string) => {
-            page2Style[name] = value;
-        };
-        const containerRoot = {
-            querySelectorAll: () => [
-                {dataset: {page: '1'}, style: page1Style},
-                {dataset: {page: '2'}, style: page2Style},
-            ],
-        } as unknown as HTMLElement;
-        setupPagePlaceholderSizes(
-            containerRoot,
-            [
-                {width: 600, height: 800, viewScale: 2, userUnit: 1},
-                {width: 600, height: 800, viewScale: 1, userUnit: 1},
-            ],
-            1.5,
-        );
-        expect(page1Style.width).toBe('900px');
-        expect(page1Style.height).toBe('1200px');
-        expect(page1Style['--scale-factor']).toBe('3');
-        expect(page2Style.width).toBe('900px');
-        expect(page2Style['--scale-factor']).toBe('1.5');
+        const root = {querySelectorAll: () => [page]} as unknown as HTMLElement;
+        applyPagePlaceholderStyles(root, virtualization.getPagePlaceholderStyle);
+        expect(style).toMatchObject({width: '300px', height: '400px', '--scale-factor': '1'});
     });
 
-    it('snaps placeholder boxes and emits --scale-round-x/y identically across virtualization, setupPagePlaceholderSizes, rotation, UserUnit, and width equalization', () => {
+    it('retains the painted pixel grid only on the outgoing page during a display change', async () => {
+        const outputScale = ref(1.25);
+        const navigationAnchorPage = ref<number | null>(null);
+        const viewer = usePdfViewerVirtualization({
+            physicalScrollOrigin: ref(0),
+            performancePolicy: normalPerformancePolicy,
+            bufferPages: computed(() => 2),
+            viewMode: computed(() => 'single'),
+            numPages: ref(2),
+            currentPage: ref(1),
+            continuousScroll: computed(() => true),
+            basePageWidth: ref(803),
+            basePageHeight: ref(1003),
+            pageMetrics: ref([
+                {width: 803, height: 1003},
+                {width: 803, height: 1003},
+            ]),
+            pageMetricsVersion: ref(1),
+            effectiveScale: ref(1),
+            outputScale,
+            scaledMargin: ref(20),
+            visibleRange: ref({start: 1, end: 2}),
+            navigationAnchorPage,
+            getCommittedPageScale: () => 1,
+        });
+        const first = requirePageNumber(1);
+        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe('800px');
+        navigationAnchorPage.value = 2;
+        outputScale.value = 1.5;
+        await nextTick();
+        expect(viewer.getPagePlaceholderStyle(first)).toMatchObject({width: '800px', height: '1000px'});
+        expect(viewer.getPageScale(first)?.scaleRoundX).toBe(4);
+        expect(viewer.getPagePlaceholderStyle(requirePageNumber(2))?.width).toBe('802px');
+        navigationAnchorPage.value = null;
+        await nextTick();
+        expect(viewer.getPagePlaceholderStyle(first)?.width).toBe('802px');
+    });
+
+    it('snaps placeholder boxes and emits --scale-round-x/y identically across virtualization, imperative refresh, rotation, UserUnit, and width equalization', () => {
         const outputScale = ref(1.25);
         const viewRotation = ref<0 | 90 | 180 | 270>(90);
         const equalizePageWidths = ref(true);
@@ -307,8 +330,6 @@ describe('usePdfViewerVirtualization', () => {
             for (const pageNum of [1, 2]) {
                 const pageNumber = requirePageNumber(pageNum);
                 const style = virtualization.getPagePlaceholderStyle(pageNumber)!;
-                const metric = virtualization.getPageLayoutMetric(pageNumber)!;
-                const boxScale = virtualization.getPageLayoutScale(pageNumber);
                 const pageScale = virtualization.getPageScale(pageNumber)!;
 
                 const width = Number.parseFloat(style.width!);
@@ -324,16 +345,15 @@ describe('usePdfViewerVirtualization', () => {
                 expect(Number.isInteger(width * dpr)).toBe(true);
                 expect(Number.isInteger(height * dpr)).toBe(true);
 
-                // Verify PDF.js TextLayer/AnnotationLayer formula round(down, totalScaleFactor * rawDim, scaleRound)
-                // matches the snapped container box (accounting for 90-deg view rotation).
-                const rawUnrotated = pageMetrics.value[pageNum - 1]!;
-                const userUnit = rawUnrotated.userUnit ?? 1;
-                const rawPageWidth = rawUnrotated.height / userUnit; // rotated 90deg -> width came from unrotated height
-                const rawPageHeight = rawUnrotated.width / userUnit;
-                expect(Math.floor((pageScale.totalScaleFactor * rawPageWidth) / roundX) * roundX).toBe(width);
-                expect(Math.floor((pageScale.totalScaleFactor * rawPageHeight) / roundY) * roundY).toBe(height);
+                // The rotated UserUnit 2 page must retain its 834px edge at 139%
+                // even though 1.39 * 600 evaluates to 833.9999999999999.
+                if (pageNum === 1) {
+                    expect(width).toBe(1112);
+                    expect(height).toBe(roundY === 4 ? 832 : 834);
+                }
+                expect(style['--pdf-page-width']).toBe(style.width);
+                expect(style['--pdf-page-height']).toBe(style.height);
 
-                // Verify imperative setupPagePlaceholderSizes matches Vue placeholder style identically.
                 const domStyle: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
                 domStyle.setProperty = (name: string, value: string) => {
                     domStyle[name] = value;
@@ -341,14 +361,7 @@ describe('usePdfViewerVirtualization', () => {
                 const root = {
                     querySelectorAll: () => [{dataset: {page: String(pageNum)}, style: domStyle}],
                 } as unknown as HTMLElement;
-                setupPagePlaceholderSizes(
-                    root,
-                    [],
-                    boxScale,
-                    () => boxScale,
-                    () => metric,
-                    dpr,
-                );
+                applyPagePlaceholderStyles(root, virtualization.getPagePlaceholderStyle);
                 expect(domStyle.width).toBe(style.width);
                 expect(domStyle.height).toBe(style.height);
                 expect(domStyle['--scale-factor']).toBe(style['--scale-factor']);

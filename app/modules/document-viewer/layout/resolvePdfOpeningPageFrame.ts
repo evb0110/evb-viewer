@@ -1,3 +1,4 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
 import type {TFitMode, TDocumentViewMode, TPdfViewRotation, TZoomMode} from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
@@ -11,7 +12,6 @@ import {
     getLayoutPageTop,
     getLayoutRowHeight,
     resolveLayoutPhysicalScrollOrigin,
-    snapLayoutDimension,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {
     doesPdfFitHeightReserveHorizontalScrollbar,

@@ -224,56 +224,49 @@ function appendRangeRects(target: ISelectionClientRect[], range: Range, axis: TS
     }
 }
 
-function collectSelectionClientRectsForTextLayer(selection: Selection, entry: ITextLayerEntry): ISelectionClientRect[] {
+function collectRangeRects(range: Range, entry: ITextLayerEntry): ISelectionClientRect[] {
     const {textLayer, endOfContent} = entry;
     const collected: ISelectionClientRect[] = [];
     const layerMainRotationDeg = resolveLayerMainRotationDegrees(textLayer);
     let subRange: Range | null = null;
 
-    for (let rangeIndex = 0; rangeIndex < selection.rangeCount; rangeIndex += 1) {
-        const range = safeGetRangeAt(selection, rangeIndex);
-        if (!range || range.collapsed || !rangeIntersectsNode(range, textLayer)) {
-            continue;
-        }
+    // Fast path: selection contained within a single text node in this layer.
+    if (
+        range.startContainer === range.endContainer &&
+        range.startContainer.nodeType === Node.TEXT_NODE &&
+        textLayer.contains(range.startContainer) &&
+        !endOfContent.contains(range.startContainer)
+    ) {
+        const axis = resolveTextSpanAxis(range.startContainer, textLayer, layerMainRotationDeg);
+        appendRangeRects(collected, range, axis);
+        return collected;
+    }
 
-        // Fast path: selection contained within a single text node in this layer.
-        if (
-            range.startContainer === range.endContainer &&
-            range.startContainer.nodeType === Node.TEXT_NODE &&
-            textLayer.contains(range.startContainer) &&
-            !endOfContent.contains(range.startContainer)
-        ) {
-            const axis = resolveTextSpanAxis(range.startContainer, textLayer, layerMainRotationDeg);
-            appendRangeRects(collected, range, axis);
-            continue;
-        }
-
-        const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
-        let textNode = walker.nextNode() as Text | null;
-        while (textNode) {
-            const length = textNode.length;
-            if (length > 0 && !endOfContent.contains(textNode)) {
-                const endComparison = safeComparePoint(range, textNode, length);
-                if (endComparison !== null && endComparison >= 0) {
-                    const startComparison = safeComparePoint(range, textNode, 0);
-                    if (startComparison !== null && startComparison > 0) {
-                        break;
+    const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
+    let textNode = walker.nextNode() as Text | null;
+    while (textNode) {
+        const length = textNode.length;
+        if (length > 0 && !endOfContent.contains(textNode)) {
+            const endComparison = safeComparePoint(range, textNode, length);
+            if (endComparison !== null && endComparison >= 0) {
+                const startComparison = safeComparePoint(range, textNode, 0);
+                if (startComparison !== null && startComparison > 0) {
+                    break;
+                }
+                const nodeStart = textNode === range.startContainer ? Math.max(0, Math.min(length, range.startOffset)) : 0;
+                const nodeEnd = textNode === range.endContainer ? Math.max(0, Math.min(length, range.endOffset)) : length;
+                if (nodeEnd > nodeStart) {
+                    if (!subRange) {
+                        subRange = document.createRange();
                     }
-                    const nodeStart = textNode === range.startContainer ? Math.max(0, Math.min(length, range.startOffset)) : 0;
-                    const nodeEnd = textNode === range.endContainer ? Math.max(0, Math.min(length, range.endOffset)) : length;
-                    if (nodeEnd > nodeStart) {
-                        if (!subRange) {
-                            subRange = document.createRange();
-                        }
-                        subRange.setStart(textNode, nodeStart);
-                        subRange.setEnd(textNode, nodeEnd);
-                        const axis = resolveTextSpanAxis(textNode, textLayer, layerMainRotationDeg);
-                        appendRangeRects(collected, subRange, axis);
-                    }
+                    subRange.setStart(textNode, nodeStart);
+                    subRange.setEnd(textNode, nodeEnd);
+                    const axis = resolveTextSpanAxis(textNode, textLayer, layerMainRotationDeg);
+                    appendRangeRects(collected, subRange, axis);
                 }
             }
-            textNode = walker.nextNode() as Text | null;
         }
+        textNode = walker.nextNode() as Text | null;
     }
 
     return collected;
@@ -391,33 +384,29 @@ function renderSelectionOverlays() {
             return;
         }
 
-        const clientRects = collectSelectionClientRectsForTextLayer(selection, entry);
-        if (clientRects.length === 0) {
-            entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
-            clearEntryOverlay(entry);
-            return;
+        // Each range can have its own unselected gap, even within a single word.
+        // Merge runs within ranges, then paint all bands together in one path.
+        const bands = [];
+        let overlayRect: DOMRect | undefined;
+        for (let index = 0; index < selection.rangeCount; index += 1) {
+            const range = safeGetRangeAt(selection, index);
+            if (!range || range.collapsed || !rangeIntersectsNode(range, entry.textLayer)) {
+                continue;
+            }
+            const rects = collectRangeRects(range, entry);
+            // A diagonal span's bounding box can obscure unrelated text.
+            if (rects.some((rect) => rect.axis === 'oblique')) {
+                clearEntryOverlay(entry);
+                entry.textLayer.classList.remove(SELECTION_RENDERING_CLASS);
+                return;
+            }
+            overlayRect ??= selectionLayerHost.getBoundingClientRect();
+            for (const band of buildSelectionBandRects(rects, overlayRect)) {
+                bands.push(band);
+            }
         }
-
-        // Diagonal/oblique text spans return huge axis-aligned bounding boxes
-        // from `getClientRects()`. Fall back to native rotated `::selection`
-        // paint on that page while an oblique run is selected so unrelated
-        // page content is not painted over.
-        if (clientRects.some((rect) => rect.axis === 'oblique')) {
-            clearEntryOverlay(entry);
-            entry.textLayer.classList.remove(SELECTION_RENDERING_CLASS);
-            return;
-        }
-
-        entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
-        const overlayRect = selectionLayerHost.getBoundingClientRect();
-        const bands = buildSelectionBandRects(clientRects, {
-            left: overlayRect.left,
-            top: overlayRect.top,
-            width: overlayRect.width,
-            height: overlayRect.height,
-        });
         const pathD = buildSelectionBandsSvgPath(bands);
-        if (!pathD) {
+        if (!overlayRect || !pathD) {
             clearEntryOverlay(entry);
             return;
         }
