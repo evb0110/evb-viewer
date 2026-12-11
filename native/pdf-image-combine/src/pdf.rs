@@ -4,7 +4,10 @@ use flate2::{write::ZlibEncoder, Compression};
 use jbig2_codec::Bilevel;
 use std::{fmt::Write as FmtWrite, io::Write as IoWrite};
 
-use crate::{flate::deflate_up_filtered_slices, netpbm::PbmP4Image, PdfBilevelDecode, Result};
+use crate::{
+    flate::deflate_up_filtered_slices, netpbm::PbmP4Image, validate_image_page_width_points,
+    PdfBilevelDecode, Result,
+};
 
 /// The largest byte offset representable in a classic 10-digit PDF
 /// cross-reference table entry (`0000000000`..=`9999999999`, ~9.31 GiB).
@@ -351,9 +354,11 @@ impl<W: SparseZeroFillWrite> SparseZeroFillWrite for std::io::BufWriter<W> {
 pub(crate) fn write_pdf_to_writer<W: IoWrite>(
     writer: W,
     provenance_stamp_hex: Option<&str>,
+    image_page_width_points: Option<f64>,
     mut write_pages: impl FnMut(&mut PdfWriter<W>) -> Result<()>,
 ) -> Result<W> {
-    let mut writer = PdfWriter::new_deferred(writer, provenance_stamp_hex)?;
+    let mut writer =
+        PdfWriter::new_deferred(writer, provenance_stamp_hex, image_page_width_points)?;
     write_pages(&mut writer)?;
     writer.finish()
 }
@@ -369,9 +374,11 @@ pub(crate) fn write_pdf_to_writer<W: IoWrite>(
 pub(crate) fn write_pdf_to_writer_counted<W: IoWrite>(
     writer: W,
     provenance_stamp_hex: Option<&str>,
+    image_page_width_points: Option<f64>,
     write_pages: impl FnOnce(&mut PdfWriter<W>) -> Result<()>,
 ) -> Result<(W, u64)> {
-    let mut writer = PdfWriter::new_deferred(writer, provenance_stamp_hex)?;
+    let mut writer =
+        PdfWriter::new_deferred(writer, provenance_stamp_hex, image_page_width_points)?;
     write_pages(&mut writer)?;
     writer.finish_with_bytes_written()
 }
@@ -383,16 +390,22 @@ pub(crate) struct PdfWriter<W: IoWrite> {
     next_object: usize,
     bytes_written: u64,
     provenance_stamp_hex: Option<String>,
+    image_page_width_points: Option<f64>,
     header_written: bool,
     pdf_15_header: bool,
     uses_jpx: bool,
 }
 
 impl<W: IoWrite> PdfWriter<W> {
-    pub(crate) fn new_deferred(inner: W, provenance_stamp_hex: Option<&str>) -> Result<Self> {
+    pub(crate) fn new_deferred(
+        inner: W,
+        provenance_stamp_hex: Option<&str>,
+        image_page_width_points: Option<f64>,
+    ) -> Result<Self> {
         if let Some(stamp) = provenance_stamp_hex {
             validate_provenance_stamp_hex(stamp)?;
         }
+        let image_page_width_points = validate_image_page_width_points(image_page_width_points)?;
         Ok(Self {
             inner,
             offsets: Vec::new(),
@@ -400,6 +413,7 @@ impl<W: IoWrite> PdfWriter<W> {
             next_object: 3,
             bytes_written: 0,
             provenance_stamp_hex: provenance_stamp_hex.map(str::to_owned),
+            image_page_width_points,
             header_written: false,
             pdf_15_header: false,
             uses_jpx: false,
@@ -412,7 +426,7 @@ impl<W: IoWrite> PdfWriter<W> {
         provenance_stamp_hex: Option<&str>,
         pdf_15: bool,
     ) -> Result<Self> {
-        let mut writer = Self::new_deferred(inner, provenance_stamp_hex)?;
+        let mut writer = Self::new_deferred(inner, provenance_stamp_hex, None)?;
         writer.ensure_header_written(pdf_15)?;
         Ok(writer)
     }
@@ -433,11 +447,12 @@ impl<W: IoWrite> PdfWriter<W> {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn add_page(&mut self, page: &ImagePage) -> Result<()> {
         self.add_page_with_rotation(page, 0)
     }
 
+    #[cfg(test)]
     pub(crate) fn add_page_with_rotation(
         &mut self,
         page: &ImagePage,
@@ -446,7 +461,7 @@ impl<W: IoWrite> PdfWriter<W> {
         self.add_image_page(page, None, None, rotation_degrees)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn add_page_with_size(
         &mut self,
         page: &ImagePage,
@@ -456,6 +471,7 @@ impl<W: IoWrite> PdfWriter<W> {
         self.add_page_with_size_and_rotation(page, page_size, placement, 0)
     }
 
+    #[cfg(test)]
     pub(crate) fn add_page_with_size_and_rotation(
         &mut self,
         page: &ImagePage,
@@ -466,7 +482,7 @@ impl<W: IoWrite> PdfWriter<W> {
         self.add_image_page(page, Some(page_size), placement, rotation_degrees)
     }
 
-    fn add_image_page(
+    pub(crate) fn add_image_page(
         &mut self,
         page: &ImagePage,
         page_size: Option<&PdfPageSize>,
@@ -478,6 +494,12 @@ impl<W: IoWrite> PdfWriter<W> {
             validate_page_size(size)?;
         }
         if let Some(placement) = placement {
+            if self.image_page_width_points.is_some() {
+                return Err(Box::new(NativeError::new(
+                    NativeErrorCode::InvalidRequest,
+                    "image_page_width_points cannot be combined with explicit image placement",
+                )));
+            }
             let page_size = page_size.ok_or("Image placement requires an explicit page size")?;
             validate_image_placement(placement, page_size)?;
         }
@@ -498,12 +520,23 @@ impl<W: IoWrite> PdfWriter<W> {
         self.page_objects.push(page_object);
 
         let image_name = format!("Im{}", self.page_objects.len());
-        let page_width = page_size
+        let mut page_width = page_size
             .map(|size| size.width_points)
             .unwrap_or_else(|| points(page.width, page.dpi_x));
-        let page_height = page_size
+        let mut page_height = page_size
             .map(|size| size.height_points)
             .unwrap_or_else(|| points(page.height, page.dpi_y));
+        if let Some(target_width) = self.image_page_width_points {
+            if rotation_degrees == 90 || rotation_degrees == 270 {
+                let scale = target_width / page_height;
+                page_width *= scale;
+                page_height = target_width;
+            } else {
+                let scale = target_width / page_width;
+                page_width = target_width;
+                page_height *= scale;
+            }
+        }
         let rotation = if rotation_degrees == 0 {
             String::new()
         } else {
@@ -3459,7 +3492,7 @@ if (budgetExceededError) {
 
         // Streaming writer: JPX first emits %PDF-1.5 header; late JPX after JPEG
         // upgrades the document catalog with /Version /1.5 per ISO 32000-1.
-        let streamed_jpx_first = write_pdf_to_writer(Vec::new(), None, |writer| {
+        let streamed_jpx_first = write_pdf_to_writer(Vec::new(), None, None, |writer| {
             writer.add_page(&jpx_page)?;
             writer.add_page(&jpeg_page)
         })
@@ -3467,7 +3500,7 @@ if (budgetExceededError) {
         assert!(streamed_jpx_first.starts_with(b"%PDF-1.5\n"));
         assert!(!String::from_utf8_lossy(&streamed_jpx_first).contains("/Version /1.5"));
 
-        let streamed_jpx_second = write_pdf_to_writer(Vec::new(), None, |writer| {
+        let streamed_jpx_second = write_pdf_to_writer(Vec::new(), None, None, |writer| {
             writer.add_page(&jpeg_page)?;
             writer.add_page(&jpx_page)
         })
@@ -3806,7 +3839,7 @@ if (budgetExceededError) {
             },
         };
 
-        let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+        let pdf = write_pdf_to_writer(Vec::new(), None, None, |writer| {
             writer.add_layered_page(&layered)?;
             writer.add_soft_layered_page(&soft)?;
             writer.add_affine_masked_layered_page(&affine)?;
@@ -3921,13 +3954,13 @@ if (budgetExceededError) {
         let page2 = make_1x1_page(0xbb);
 
         let (no_filler_sink, no_filler_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
                 writer.add_page(&page1)?;
                 writer.add_page(&page2)
             })
             .unwrap();
         let (zero_gap_sink, zero_gap_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
                 writer.add_page(&page1)?;
                 writer.add_sparse_filler_stream(0)?;
                 writer.add_page(&page2)
@@ -3939,7 +3972,7 @@ if (budgetExceededError) {
         assert!(zero_gap_sink.zero_gaps.is_empty());
 
         let (gap_sink, gap_bytes) =
-            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, |writer| {
+            write_pdf_to_writer_counted(RecordingSparseSink::default(), None, None, |writer| {
                 writer.add_page(&page1)?;
                 writer.add_sparse_filler_stream(9)?;
                 writer.add_page(&page2)
@@ -3996,7 +4029,7 @@ if (budgetExceededError) {
                 foreground_alpha: SoftMaskStream::encode(2, 3, &alpha_samples).unwrap(),
                 foreground_color: Some(color),
             };
-            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+            let pdf = write_pdf_to_writer(Vec::new(), None, None, |writer| {
                 writer.add_soft_layered_page(&page)
             })
             .unwrap();
@@ -4089,7 +4122,7 @@ if (budgetExceededError) {
             .unwrap();
             let page = make_affine_page(false, false, bad_mask);
             let mut sink = Vec::new();
-            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None, None).unwrap();
             assert!(
                 writer.add_affine_masked_layered_page(&page).is_err(),
                 "expected {bad_w}x{bad_h} mask to be rejected for 8x2 foreground"
@@ -4107,7 +4140,7 @@ if (budgetExceededError) {
             (false, false, b"%PDF-1.4\n".as_slice()),
         ] {
             let page = make_affine_page(bg_jpx, fg_jpx, sample_mask());
-            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+            let pdf = write_pdf_to_writer(Vec::new(), None, None, |writer| {
                 writer.add_affine_masked_layered_page(&page)
             })
             .unwrap();
@@ -4173,7 +4206,7 @@ if (budgetExceededError) {
 
         for (label, mask, expect_decode_invert, expected_bytes) in polarity_cases {
             let page = make_affine_page(false, false, mask);
-            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+            let pdf = write_pdf_to_writer(Vec::new(), None, None, |writer| {
                 writer.add_affine_masked_layered_page(&page)
             })
             .unwrap();
@@ -4247,7 +4280,7 @@ if (budgetExceededError) {
                 data: vec![0xff, 0xd8, 0xff, 0xd9],
             },
         };
-        let pdf = write_pdf_to_writer(Vec::new(), Some("0123456789abcdef"), |writer| {
+        let pdf = write_pdf_to_writer(Vec::new(), Some("0123456789abcdef"), None, |writer| {
             writer.add_page(&page)
         })
         .unwrap();
@@ -4298,7 +4331,7 @@ if (budgetExceededError) {
             },
         ] {
             let mut sink = Vec::new();
-            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None, None).unwrap();
             assert!(writer
                 .add_page_with_size_and_rotation(&page, &bad_size, None, 0)
                 .is_err());
@@ -4326,7 +4359,7 @@ if (budgetExceededError) {
                 height_points: 200.0 + 0.0001,
             },
         ] {
-            let mut writer = PdfWriter::new_deferred(Vec::new(), None).unwrap();
+            let mut writer = PdfWriter::new_deferred(Vec::new(), None, None).unwrap();
             writer
                 .add_page_with_size_and_rotation(&page, &page_size, Some(&valid), 0)
                 .unwrap_or_else(|err| panic!("expected {valid:?} to be accepted: {err}"));
@@ -4385,7 +4418,7 @@ if (budgetExceededError) {
             },
         ] {
             let mut sink = Vec::new();
-            let mut writer = PdfWriter::new_deferred(&mut sink, None).unwrap();
+            let mut writer = PdfWriter::new_deferred(&mut sink, None, None).unwrap();
             assert!(
                 writer
                     .add_page_with_size_and_rotation(&page, &page_size, Some(&invalid), 0)
@@ -4403,7 +4436,7 @@ if (budgetExceededError) {
             height_points: 170.0,
         };
         for (transform, expected_rotate) in [(450, 90), (540, 180), (630, 270)] {
-            let pdf = write_pdf_to_writer(Vec::new(), None, |writer| {
+            let pdf = write_pdf_to_writer(Vec::new(), None, None, |writer| {
                 writer.add_page_with_size_and_rotation(&page, &page_size, Some(&rect), transform)
             })
             .unwrap();
@@ -4419,5 +4452,201 @@ if (budgetExceededError) {
                 "transform {transform}: missing expected mirrored matrix"
             );
         }
+    }
+
+    #[test]
+    fn image_page_width_points_scales_implicit_explicit_rotated_mirrored_and_nonsquare_dpi() {
+        const TARGET_WIDTH: f64 = 595.276;
+        let payload_bytes = vec![0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01];
+        let implicit_page = ImagePage {
+            width: 200,
+            height: 100,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::RawFlate {
+                data: payload_bytes.clone(),
+                decode_params: String::new(),
+            },
+        };
+
+        let cases = [
+            (
+                0u16,
+                "/MediaBox [0 0 595.2760 297.6380]",
+                None,
+                "q 595.2760 0 0 297.6380 0 0 cm /Im1 Do Q",
+            ),
+            (
+                90,
+                "/MediaBox [0 0 1190.5520 595.2760]",
+                Some(90),
+                "q 1190.5520 0 0 595.2760 0 0 cm /Im1 Do Q",
+            ),
+            (
+                180,
+                "/MediaBox [0 0 595.2760 297.6380]",
+                Some(180),
+                "q 595.2760 0 0 297.6380 0 0 cm /Im1 Do Q",
+            ),
+            (
+                270,
+                "/MediaBox [0 0 1190.5520 595.2760]",
+                Some(270),
+                "q 1190.5520 0 0 595.2760 0 0 cm /Im1 Do Q",
+            ),
+            (
+                360,
+                "/MediaBox [0 0 595.2760 297.6380]",
+                None,
+                "q -595.2760 0 0 297.6380 595.2760 0 cm /Im1 Do Q",
+            ),
+            (
+                450,
+                "/MediaBox [0 0 1190.5520 595.2760]",
+                Some(90),
+                "q -1190.5520 0 0 595.2760 1190.5520 0 cm /Im1 Do Q",
+            ),
+        ];
+
+        for (transform, expected_box, expected_rotate, expected_cm) in cases {
+            let pdf = write_pdf_to_writer(Vec::new(), None, Some(TARGET_WIDTH), |writer| {
+                writer.add_page_with_rotation(&implicit_page, transform)
+            })
+            .unwrap();
+            let text = String::from_utf8_lossy(&pdf);
+            let expected_dict = match expected_rotate {
+                Some(rot) => format!("{expected_box} /Rotate {rot}"),
+                None => expected_box.to_string(),
+            };
+            assert!(
+                text.contains(&expected_dict),
+                "transform {transform}: expected {expected_dict} in:\n{text}"
+            );
+            if expected_rotate.is_none() {
+                assert!(
+                    !text.contains("/Rotate"),
+                    "transform {transform}: unexpected /Rotate"
+                );
+            }
+            assert!(
+                text.contains(expected_cm),
+                "transform {transform}: expected {expected_cm} in:\n{text}"
+            );
+            assert!(
+                pdf.windows(payload_bytes.len())
+                    .any(|window| window == payload_bytes.as_slice()),
+                "transform {transform}: image XObject stream bytes must be preserved"
+            );
+        }
+
+        // Explicit page_size without placement (unrotated and rotated).
+        let explicit_size = PdfPageSize {
+            width_points: 100.0,
+            height_points: 200.0,
+        };
+        let explicit_upright =
+            write_pdf_to_writer(Vec::new(), None, Some(TARGET_WIDTH), |writer| {
+                writer.add_page_with_size_and_rotation(&implicit_page, &explicit_size, None, 0)
+            })
+            .unwrap();
+        let explicit_upright_text = String::from_utf8_lossy(&explicit_upright);
+        assert!(explicit_upright_text.contains("/MediaBox [0 0 595.2760 1190.5520]"));
+        assert!(explicit_upright_text.contains("q 595.2760 0 0 1190.5520 0 0 cm /Im1 Do Q"));
+
+        let explicit_rotated =
+            write_pdf_to_writer(Vec::new(), None, Some(TARGET_WIDTH), |writer| {
+                writer.add_page_with_size_and_rotation(&implicit_page, &explicit_size, None, 90)
+            })
+            .unwrap();
+        let explicit_rotated_text = String::from_utf8_lossy(&explicit_rotated);
+        assert!(explicit_rotated_text.contains("/MediaBox [0 0 297.6380 595.2760] /Rotate 90"));
+        assert!(explicit_rotated_text.contains("q 297.6380 0 0 595.2760 0 0 cm /Im1 Do Q"));
+
+        // Non-square DPI (600x300 at 300x75 DPI => 144x288 pt => 595.276 x 1190.552 pt).
+        let nonsquare_page = ImagePage {
+            width: 600,
+            height: 300,
+            dpi_x: 300,
+            dpi_y: 75,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::RawFlate {
+                data: payload_bytes.clone(),
+                decode_params: String::new(),
+            },
+        };
+        let nonsquare_pdf = write_pdf_to_writer(Vec::new(), None, Some(TARGET_WIDTH), |writer| {
+            writer.add_page(&nonsquare_page)
+        })
+        .unwrap();
+        let nonsquare_text = String::from_utf8_lossy(&nonsquare_pdf);
+        assert!(nonsquare_text.contains("/MediaBox [0 0 595.2760 1190.5520]"));
+        assert!(nonsquare_text.contains("q 595.2760 0 0 1190.5520 0 0 cm /Im1 Do Q"));
+
+        // Non-image page types (mask) are never altered by image_page_width_points.
+        let mask_page = MaskPdfPage {
+            page_size: PdfPageSize {
+                width_points: 144.0,
+                height_points: 72.0,
+            },
+            foreground_mask: sample_mask(),
+        };
+        let mask_without = write_pdf_to_writer(Vec::new(), None, None, |writer| {
+            writer.add_mask_page(&mask_page)
+        })
+        .unwrap();
+        let mask_with = write_pdf_to_writer(Vec::new(), None, Some(TARGET_WIDTH), |writer| {
+            writer.add_mask_page(&mask_page)
+        })
+        .unwrap();
+        assert_eq!(mask_with, mask_without);
+    }
+
+    #[test]
+    fn image_page_width_points_rejects_placement_and_invalid_widths() {
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = PdfWriter::new_deferred(Vec::new(), None, Some(invalid))
+                .err()
+                .expect("invalid width should fail");
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
+
+        let page = ImagePage {
+            width: 2,
+            height: 2,
+            dpi_x: 72,
+            dpi_y: 72,
+            color_space: "DeviceGray",
+            icc_profile: None,
+            payload: ImagePayload::RawFlate {
+                data: vec![0],
+                decode_params: String::new(),
+            },
+        };
+        let page_size = PdfPageSize {
+            width_points: 100.0,
+            height_points: 200.0,
+        };
+        let placement = PdfImagePlacement {
+            x_points: 5.0,
+            y_points: 7.0,
+            width_points: 80.0,
+            height_points: 170.0,
+        };
+        let mut sink = Vec::new();
+        let mut writer = PdfWriter::new_deferred(&mut sink, None, Some(595.276)).unwrap();
+        let err = writer
+            .add_page_with_size_and_rotation(&page, &page_size, Some(&placement), 0)
+            .unwrap_err();
+        let native = err
+            .downcast_ref::<NativeError>()
+            .expect("expected NativeError");
+        assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        assert!(sink.is_empty());
     }
 }

@@ -26,10 +26,10 @@ use crate::{
     },
     prepare_host_page_spec,
     tiff_io::{combine_tiff_host_specs, combine_tiff_host_specs_with_first_page_meta},
-    write_counted_page, write_pdf_host_specs, FramePolicy, HostCombineSummary, HostInputOpener,
-    HostInputRef, HostSparseFillerPlan, ImageCompression, ImageProcessing, ImageSpec,
-    OutputLimitWriter, PageSpec, PdfBilevelDecode, PdfBuildOptions, PipelineMetrics, PreparedPage,
-    Result, DEFAULT_MAX_BILEVEL_PIXELS,
+    validate_image_page_width_points, write_counted_page, write_pdf_host_specs, FramePolicy,
+    HostCombineSummary, HostInputOpener, HostInputRef, HostSparseFillerPlan, ImageCompression,
+    ImageProcessing, ImageSpec, OutputLimitWriter, PageSpec, PdfBilevelDecode, PdfBuildOptions,
+    PipelineMetrics, PreparedPage, Result, DEFAULT_MAX_BILEVEL_PIXELS,
 };
 
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
@@ -190,6 +190,9 @@ pub(crate) struct HostPdfSessionBeginRequest {
     pub(crate) provenance_stamp_hex: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) image_page_width_points: Option<f64>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) sparse_filler: Option<HostSparseFiller>,
 }
 
@@ -217,6 +220,9 @@ pub(crate) struct HostBuildPdfRequest {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) provenance_stamp_hex: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub(crate) image_page_width_points: Option<f64>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub(crate) sparse_filler: Option<HostSparseFiller>,
@@ -1364,17 +1370,24 @@ impl<W: SparseZeroFillWrite> HostPdfSession<W> {
                 "At least one image input is required",
             )));
         }
+        let image_page_width_points =
+            validate_image_page_width_points(request.image_page_width_points)?;
         let options = PdfBuildOptions {
             max_pages: usize::try_from(request.max_pages).unwrap_or(usize::MAX),
             max_output_bytes: request.max_output_bytes,
             allow_large_output: request.allow_large_output,
             provenance_stamp_hex: request.provenance_stamp_hex.clone(),
+            image_page_width_points,
             ..PdfBuildOptions::default()
         };
         let max_output_bytes = effective_max_output_bytes(&options);
         let limited = OutputLimitWriter::new(sink, max_output_bytes);
-        let writer = PdfWriter::new_deferred(limited, options.provenance_stamp_hex.as_deref())
-            .map_err(map_output_limit_error)?;
+        let writer = PdfWriter::new_deferred(
+            limited,
+            options.provenance_stamp_hex.as_deref(),
+            options.image_page_width_points,
+        )
+        .map_err(map_output_limit_error)?;
         let sparse_filler = request
             .sparse_filler
             .as_ref()
@@ -1458,6 +1471,8 @@ where
     let parsed = parse_host_request(request_bytes)?;
     match parsed.operation {
         HostOperation::BuildPdf(request) => {
+            let image_page_width_points =
+                validate_image_page_width_points(request.image_page_width_points)?;
             let page_specs = build_host_page_specs(&request)?;
             let options = PdfBuildOptions {
                 default_dpi: request.default_dpi,
@@ -1468,6 +1483,7 @@ where
                 allow_large_output: request.allow_large_output,
                 max_tiff_frames: usize::try_from(request.max_tiff_frames).unwrap_or(usize::MAX),
                 provenance_stamp_hex: request.provenance_stamp_hex.clone(),
+                image_page_width_points,
                 worker_threads: 1,
                 max_open_input_fds: usize::try_from(request.max_open_input_fds)
                     .unwrap_or(usize::MAX),
@@ -1668,6 +1684,7 @@ where
                 allow_large_output: true,
                 max_tiff_frames: usize::try_from(request.max_tiff_frames).unwrap_or(usize::MAX),
                 provenance_stamp_hex: None,
+                image_page_width_points: None,
                 worker_threads: 1,
                 max_open_input_fds: usize::try_from(request.max_open_input_fds)
                     .unwrap_or(usize::MAX),
@@ -2258,6 +2275,7 @@ mod tests {
         build["maxBilevelPixels"] = json!(DEFAULT_MAX_BILEVEL_PIXELS);
         build["maxExclusivePageBytes"] = Value::Null;
         build["provenanceStampHex"] = Value::Null;
+        build["imagePageWidthPoints"] = Value::Null;
         build["mode"]["items"][0]["rotationDegrees"] = json!(0);
         assert_eq!(canonical, build);
 
@@ -3160,6 +3178,7 @@ mod tests {
             max_output_bytes: 16 * 1024 * 1024,
             allow_large_output: true,
             provenance_stamp_hex: Some("cafebabe".to_string()),
+            image_page_width_points: None,
             sparse_filler: None,
         };
         let mut session = HostPdfSession::begin(RecordingSink::new(), &begin_req).unwrap();
@@ -3225,6 +3244,168 @@ mod tests {
                 );
             }
             _ => panic!("expected borrowed JPEG image page"),
+        }
+    }
+
+    #[test]
+    fn host_build_pdf_and_session_match_byte_for_byte_with_image_page_width_points() {
+        const TARGET_WIDTH: f64 = 595.276;
+        let mut wide_ppm = b"P6\n20 10\n255\n".to_vec();
+        wide_ppm.resize(wide_ppm.len() + 20 * 10 * 3, 140);
+        let mut tall_ppm = b"P6\n10 20\n255\n".to_vec();
+        tall_ppm.resize(tall_ppm.len() + 10 * 20 * 3, 90);
+        let files = vec![wide_ppm, tall_ppm];
+
+        let items = vec![
+            serde_json::json!({ "sourceIndex": 0, "fileName": "wide.ppm", "rotationDegrees": 0 }),
+            serde_json::json!({ "sourceIndex": 1, "fileName": "tall.ppm", "rotationDegrees": 90 }),
+        ];
+
+        // 1. BuildPdf without imagePageWidthPoints (original boxes)
+        let mut unscaled_opener = MockHostOpener::new(files.clone());
+        let mut unscaled_sink = RecordingSink::new();
+        let unscaled_req = serde_json::json!({
+            "operation": {
+                "kind": "build-pdf",
+                "maxPages": 16,
+                "maxPixels": 80_000_000,
+                "maxOutputBytes": 16 * 1024 * 1024,
+                "allowLargeOutput": true,
+                "maxInputBytes": 512 * 1024 * 1024,
+                "maxTiffFrames": 250,
+                "maxOpenInputFds": 8,
+                "maxInFlightBytes": 64 * 1024 * 1024,
+                "mode": { "kind": "images", "items": items }
+            }
+        });
+        run_host_request_with(
+            unscaled_req.to_string().as_bytes(),
+            &mut unscaled_sink,
+            &mut unscaled_opener,
+        )
+        .unwrap();
+        let unscaled_pdf = unscaled_sink.into_dense_bytes();
+        let unscaled_text = String::from_utf8_lossy(&unscaled_pdf);
+        assert!(unscaled_text.contains("/MediaBox [0 0 20.0000 10.0000]"));
+        assert!(unscaled_text.contains("/MediaBox [0 0 10.0000 20.0000] /Rotate 90"));
+
+        // 2. BuildPdf with imagePageWidthPoints
+        let mut scaled_opener = MockHostOpener::new(files.clone());
+        let mut scaled_sink = RecordingSink::new();
+        let scaled_req = serde_json::json!({
+            "operation": {
+                "kind": "build-pdf",
+                "maxPages": 16,
+                "maxPixels": 80_000_000,
+                "maxOutputBytes": 16 * 1024 * 1024,
+                "allowLargeOutput": true,
+                "maxInputBytes": 512 * 1024 * 1024,
+                "maxTiffFrames": 250,
+                "maxOpenInputFds": 8,
+                "maxInFlightBytes": 64 * 1024 * 1024,
+                "imagePageWidthPoints": TARGET_WIDTH,
+                "mode": { "kind": "images", "items": items }
+            }
+        });
+        run_host_request_with(
+            scaled_req.to_string().as_bytes(),
+            &mut scaled_sink,
+            &mut scaled_opener,
+        )
+        .unwrap();
+        let scaled_pdf = scaled_sink.into_dense_bytes();
+        let scaled_text = String::from_utf8_lossy(&scaled_pdf);
+        assert!(scaled_text.contains("/MediaBox [0 0 595.2760 297.6380]"));
+        assert!(scaled_text.contains("/MediaBox [0 0 297.6380 595.2760] /Rotate 90"));
+
+        // 3. PreparePage + HostPdfSession::begin with imagePageWidthPoints matches BuildPdf byte-for-byte
+        let mut batches = Vec::new();
+        for item in &items {
+            let mut worker_opener = MockHostOpener::new(files.clone());
+            let prep_req = serde_json::json!({
+                "operation": {
+                    "kind": "prepare-page",
+                    "maxPixels": 80_000_000,
+                    "maxInputBytes": 512 * 1024 * 1024,
+                    "maxTiffFrames": 250,
+                    "maxOpenInputFds": 4,
+                    "maxInFlightBytes": 64 * 1024 * 1024,
+                    "spec": { "kind": "image", "item": item }
+                }
+            });
+            let batch = run_host_request_with(
+                prep_req.to_string().as_bytes(),
+                RecordingSink::new(),
+                &mut worker_opener,
+            )
+            .unwrap();
+            batches.push(batch);
+        }
+
+        let begin_req = HostPdfSessionBeginRequest {
+            total_specs: items.len() as u64,
+            max_pages: 16,
+            max_output_bytes: 16 * 1024 * 1024,
+            allow_large_output: true,
+            provenance_stamp_hex: None,
+            image_page_width_points: Some(TARGET_WIDTH),
+            sparse_filler: None,
+        };
+        let mut session = HostPdfSession::begin(RecordingSink::new(), &begin_req).unwrap();
+        for batch in &batches {
+            session.write_prepared_batch(batch).unwrap();
+        }
+        let (session_sink, summary) = session.finish().unwrap();
+        let session_pdf = session_sink.into_dense_bytes();
+        assert_eq!(summary.page_count, 2);
+        assert_eq!(session_pdf, scaled_pdf);
+
+        // 4. Invalid imagePageWidthPoints rejected as InvalidRequest on build-pdf and pdf-session-begin
+        for bad_width in [0.0, -5.0] {
+            let mut bad_opener = MockHostOpener::new(files.clone());
+            let bad_req = serde_json::json!({
+                "operation": {
+                    "kind": "build-pdf",
+                    "maxPages": 16,
+                    "maxPixels": 80_000_000,
+                    "maxOutputBytes": 16 * 1024 * 1024,
+                    "allowLargeOutput": true,
+                    "maxInputBytes": 512 * 1024 * 1024,
+                    "maxTiffFrames": 250,
+                    "maxOpenInputFds": 8,
+                    "maxInFlightBytes": 64 * 1024 * 1024,
+                    "imagePageWidthPoints": bad_width,
+                    "mode": { "kind": "images", "items": items }
+                }
+            });
+            let err = run_host_request_with(
+                bad_req.to_string().as_bytes(),
+                RecordingSink::new(),
+                &mut bad_opener,
+            )
+            .unwrap_err();
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
+        }
+        for bad_width in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            let bad_begin = HostPdfSessionBeginRequest {
+                total_specs: 1,
+                max_pages: 16,
+                max_output_bytes: 16 * 1024 * 1024,
+                allow_large_output: true,
+                provenance_stamp_hex: None,
+                image_page_width_points: Some(bad_width),
+                sparse_filler: None,
+            };
+            let err = HostPdfSession::begin(RecordingSink::new(), &bad_begin)
+                .err()
+                .expect("invalid session width should fail");
+            let native = err
+                .downcast_ref::<NativeError>()
+                .expect("expected NativeError");
+            assert_eq!(native.code, NativeErrorCode::InvalidRequest);
         }
     }
 
