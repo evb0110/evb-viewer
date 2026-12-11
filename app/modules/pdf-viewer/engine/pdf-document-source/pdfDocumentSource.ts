@@ -506,6 +506,10 @@ export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSou
         }
         const task = loadingTask;
         loadingTask = null;
+        // A queued PDF.js GetReader can still open the blob until destroy()
+        // settles. Retire this URL with its task, independent of later opens.
+        const taskUrl = objectUrl;
+        objectUrl = null;
         pdfjsDocumentTeardownCoordinator.track(loadingTaskLifecycleKey, {
             message: rejectedMessage,
             run: async () => {
@@ -513,6 +517,10 @@ export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSou
                     await task.destroy();
                 } catch (error) {
                     BrowserLogger[thrownLogLevel]('pdf-document', thrownMessage, error);
+                } finally {
+                    if (taskUrl) {
+                        URL.revokeObjectURL(taskUrl);
+                    }
                 }
             },
         });

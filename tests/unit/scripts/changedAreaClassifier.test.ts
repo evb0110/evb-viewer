@@ -1162,10 +1162,16 @@ describe('changed-area classifier', () => {
             expect(runGate(mixedNeeds).stderr).toContain('Incomplete changed-area job selection');
         });
 
-        it('only bypasses the draft aggregate when the classifier was cancelled', () => {
-            expect(gate.if).toContain("needs.changed_areas.result == 'cancelled'");
-            expect(gate.if).toContain("github.event_name == 'pull_request'");
-            expect(gate.if).toContain("!contains(github.event.pull_request.labels.*.name, 'land')");
+        it('skips only cancelled draft verdicts without failures, even after classification succeeds', () => {
+            expect(gate.if?.replace(/\s+/gu, ' ')).toContain(
+                "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && !failure() && (cancelled() || contains(needs.*.result, 'cancelled')))",
+            );
+            const superseded = makeNeeds(['app/app.vue'], 'pull_request', false, true);
+            for (const job of ['lint', 'typecheck', 'unit_app', 'unit']) {
+                superseded[job] = {result: 'cancelled'};
+            }
+            // The gate itself must still reject these results whenever it runs.
+            expect(runGate(superseded).status).toBe(1);
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(runGate(needs).status).toBe(1);
