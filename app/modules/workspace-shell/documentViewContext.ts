@@ -437,6 +437,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             annotationSettings: annotations.annotationSettings,
             annotationTool,
             authorName: computed(() => appSettings.value.authorName),
+            equalizePageWidths: computed(() => appSettings.value.equalizePageWidths),
             continuousScroll: view.continuousScroll,
             currentResultNavigationId: search.currentResultNavigationId,
             currentSearchMatch: computed(() => (searchShown.value ? search.currentResult.value : null)),

@@ -42,6 +42,7 @@ export const SETTINGS_SAVE_KEYS = [
     'defaultViewMode',
     'defaultContinuousScroll',
     'rememberDocumentView',
+    'equalizePageWidths',
     'defaultAnnotationColor',
     'uiScale',
     'tabMemoryPolicy',
@@ -78,6 +79,7 @@ export const DEFAULT_SETTINGS: ISettingsData = {
     defaultViewMode: 'single',
     defaultContinuousScroll: true,
     rememberDocumentView: false,
+    equalizePageWidths: false,
     defaultAnnotationColor: DEFAULT_ANNOTATION_COLOR,
     uiScale: 'auto',
     tabMemoryPolicy: 'conservative',
@@ -236,6 +238,7 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
             ? value.defaultContinuousScroll
             : DEFAULT_SETTINGS.defaultContinuousScroll,
         rememberDocumentView: value?.rememberDocumentView === true,
+        equalizePageWidths: value?.equalizePageWidths === true,
         defaultAnnotationColor: normalizeDefaultAnnotationColor(value?.defaultAnnotationColor),
         uiScale: normalizeUiScale(value?.uiScale),
         tabMemoryPolicy: normalizeTabMemoryPolicy(value?.tabMemoryPolicy),

@@ -83,6 +83,46 @@ describe('synchronous diagnostics preference reader', () => {
         expect(parsed?.futureExtensionKey).toBe('kept');
     });
 
+    it('admits an existing v2 settings file that omits equalizePageWidths and rejects non-boolean values', async () => {
+        const legacyV2 = Object.fromEntries(Object.entries(DEFAULT_SETTINGS).filter(([key]) => key !== 'equalizePageWidths'));
+        mocks.readFileSync.mockReturnValue(
+            JSON.stringify({
+                ...legacyV2,
+                clientDiagnosticsPreference: 'granted',
+            }),
+        );
+        const {readCompleteSettingsSync, readDiagnosticsPreferenceSync} =
+            await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
+
+        expect(readDiagnosticsPreferenceSync()).toBe('granted');
+        expect(readCompleteSettingsSync()).toMatchObject({
+            clientDiagnosticsPreference: 'granted',
+            equalizePageWidths: false,
+        });
+
+        mocks.readFileSync.mockReturnValue(
+            JSON.stringify({
+                ...DEFAULT_SETTINGS,
+                clientDiagnosticsPreference: 'granted',
+                equalizePageWidths: true,
+            }),
+        );
+        expect(readCompleteSettingsSync()).toMatchObject({
+            clientDiagnosticsPreference: 'granted',
+            equalizePageWidths: true,
+        });
+
+        mocks.readFileSync.mockReturnValue(
+            JSON.stringify({
+                ...DEFAULT_SETTINGS,
+                clientDiagnosticsPreference: 'granted',
+                equalizePageWidths: 'true',
+            }),
+        );
+        expect(readCompleteSettingsSync()).toBeNull();
+        expect(readDiagnosticsPreferenceSync()).toBe('unknown');
+    });
+
     it('invalidates a startup settings snapshot if settings.json is atomically replaced before lock acquisition', async () => {
         const tempDir = mkdtempSync(join(tmpdir(), 'evb-startup-settings-snapshot-'));
         try {

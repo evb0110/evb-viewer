@@ -81,12 +81,14 @@
                     ref="readerToolbarRef"
                     v-bind="readerToolbarState"
                     :can-use-ocr="canUseOcr"
+                    :equalize-page-widths="appSettings.equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     v-on="readerToolbarListeners"
                     @open-file="handleFallbackToolbarOpenFile"
                     @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
+                    @update:equalize-page-widths="(value) => updateSetting('equalizePageWidths', value)"
                 />
             </div>
             <div

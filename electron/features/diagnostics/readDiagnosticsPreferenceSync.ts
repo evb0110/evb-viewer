@@ -36,14 +36,16 @@ function sameSettingsFileIdentity(left: IStartupSettingsFileIdentity, right: ISt
     return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs;
 }
 
+const OPTIONAL_SETTINGS_SCHEMA_V2_KEYS: ReadonlySet<keyof ISettingsData> = new Set(['equalizePageWidths']);
+
 function isCompleteSettingsSchemaV2(value: unknown): value is ISettingsData {
     if (!isRecord(value) || value.version !== DEFAULT_SETTINGS.version) {
         return false;
     }
 
     const normalized = sanitizeSettings(value);
-    return (Object.keys(DEFAULT_SETTINGS) as Array<keyof ISettingsData>).every(
-        (key) => Object.hasOwn(value, key) && value[key] === normalized[key],
+    return (Object.keys(DEFAULT_SETTINGS) as Array<keyof ISettingsData>).every((key) =>
+        Object.hasOwn(value, key) ? value[key] === normalized[key] : OPTIONAL_SETTINGS_SCHEMA_V2_KEYS.has(key),
     );
 }
 

@@ -17,6 +17,7 @@ const PDF_VIEWER_CAPABILITIES: IWorkspaceViewerCapabilities = {
     ...createDefaultWorkspaceViewerCapabilities(),
     closeableDocument: true,
     crop: true,
+    equalizePageWidths: true,
     optimizePdf: true,
     pdfDocument: true,
     pdfMutationActions: true,

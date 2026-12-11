@@ -409,6 +409,7 @@ export interface IWorkspaceDocumentDriverBindingOptions {
     documentSourceCurrentResultIndex: TReadableRef<number>;
     documentSourceSearchResults: TReadableRef<readonly IDocumentSearchMatch[]>;
     dragMode: Ref<boolean>;
+    equalizePageWidths: TReadableRef<boolean>;
     isAnySaving: Ref<boolean>;
     isInteractionActive: TReadableRef<boolean>;
     mountPresentation: TReadableRef<boolean>;
@@ -476,6 +477,7 @@ export const useWorkspaceDocumentDriverBinding = (options: IWorkspaceDocumentDri
                 sourcePdfData: options.sourcePdfData.value,
                 isAnySaving: options.isAnySaving.value,
                 viewRotation: options.viewRotation.value,
+                equalizePageWidths: options.equalizePageWidths.value,
                 isResizing: options.isWorkspaceLayoutResizing.value,
                 annotationTool: options.annotationTool.value,
                 annotationCursorMode: options.annotationCursorMode.value,

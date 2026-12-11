@@ -220,6 +220,7 @@ export interface ISettingsData {
     defaultViewMode: TPdfViewMode;
     defaultContinuousScroll: boolean;
     rememberDocumentView: boolean;
+    equalizePageWidths: boolean;
     defaultAnnotationColor: string;
     uiScale: TUiScalePreference;
     tabMemoryPolicy: TTabMemoryPolicy;
