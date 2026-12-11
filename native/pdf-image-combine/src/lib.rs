@@ -1014,8 +1014,6 @@ where
     W: SparseZeroFillWrite,
     H: HostInputOpener,
 {
-    let image_page_width_points =
-        validate_image_page_width_points(options.image_page_width_points)?;
     if page_specs.is_empty() {
         return Err("At least one image input is required".into());
     }
@@ -1033,7 +1031,7 @@ where
     let (output, bytes_written) = write_pdf_to_writer_counted(
         output,
         options.provenance_stamp_hex.as_deref(),
-        image_page_width_points,
+        options.image_page_width_points,
         |pdf| {
             for (seq, spec) in page_specs.into_iter().enumerate() {
                 opener.check_cancelled()?;

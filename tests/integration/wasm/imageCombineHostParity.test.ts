@@ -1,6 +1,6 @@
 import {fstatSync, fsyncSync, readFileSync} from 'node:fs';
 import {mkdtemp, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {availableParallelism, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import {PDFDict, PDFDocument, PDFName, PDFRawStream} from 'pdf-lib';
@@ -13,6 +13,7 @@ import {loadStagedWasmFixture} from '../stagedWasmFixture';
 import {installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
 
 vi.mock('node:fs', {spy: true});
+vi.mock('node:os', {spy: true});
 
 function jpeg(width: number, height: number, color: string) {
     const canvas = createCanvas(width, height);
@@ -148,6 +149,7 @@ it('matches image page widths identically across desktop single, desktop paralle
     expect(desktop.combineImagesToFile({inputPaths, outputPath: desktopSinglePath, imagePageWidthPoints: W}).pageCount).toBe(6);
     const desktopSingleBytes = await readFile(desktopSinglePath);
 
+    vi.mocked(availableParallelism).mockReturnValue(3);
     const desktopParallelPath = join(root, 'desktop-parallel.pdf');
     const parallelResult = await runPdfImageCombineHostInWorker({
         wasmPath,
