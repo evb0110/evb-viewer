@@ -14,12 +14,13 @@
 #
 # A merged pull request proves itself. When the head is a merge of the proved
 # `before` commit and a pull request head that contains it, with the same tree
-# as that head, and that pull request merged into the current branch with a
-# passing run of the workflow on that head, the run covered the applicable PR
-# gates for the changes since the proved base. The script prints the head itself so
-# the classifier reuses the applicable PR gates, keeps policy and `build_wasm`
-# for publication and the main WASM cache, and reruns any applicable Rust job
-# at full scope. An in-flight `before` run is never accepted as proved.
+# as that head, or a merge/squash/rebase commit whose exact merged tree matches
+# a passing pull request receipt for the sole PR merged into the current branch,
+# the run covered the applicable PR gates for the changes since the proved base.
+# The script prints the head itself so the classifier reuses the applicable PR
+# gates, keeps policy and `build_wasm` for publication and the main WASM cache,
+# and reruns only Rust shards or the catastrophe oracle not already proved on
+# that tree. An in-flight `before` run is never accepted as proved.
 #
 # GitHub clears `.pull_requests` to `[]` on `pull_request` workflow runs after
 # a pull request merges and its branch is deleted, so the target branch binding
@@ -28,18 +29,42 @@
 # (base:<branch>)` and `gates_ok` jobs in the same run. This excludes runs
 # against a different base branch and runs that only passed `draft_gates`.
 #
-# Usage: push-diff-base.sh [--ancestor-only] <before-sha> <head-sha> [workflow-file]
+# Usage: push-diff-base.sh [--ancestor-only] [--proof-file <path>] <before-sha> <head-sha> [workflow-file]
 set -euo pipefail
 
 ancestor_only=0
-if [ "${1:-}" = "--ancestor-only" ]; then
-    ancestor_only=1
-    shift
-fi
+proof_file=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --ancestor-only)
+            ancestor_only=1
+            shift
+            ;;
+        --proof-file)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                printf 'push-diff-base.sh: --proof-file requires a path\n' >&2
+                exit 2
+            fi
+            proof_file="$2"
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
 
 before_sha="$1"
 head_sha="$2"
 workflow_file="${3:-ci.yml}"
+
+if [ -n "$proof_file" ]; then
+    rm -f "$proof_file"
+fi
 
 if [ -z "$before_sha" ] || [ "$before_sha" = "0000000000000000000000000000000000000000" ]; then
     printf '%s\n' 'unavailable-push-base'
@@ -85,29 +110,45 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
+write_proof_file() {
+    if [ -n "$proof_file" ]; then
+        printf '%s %s %s\n' "$1" "$2" "$3" > "$proof_file"
+    fi
+}
+
 merged_tree_passed() {
     local pr_head_sha head_tree_sha fast_forward_tree matched_pr passing_runs run_event run_id run_attempt expected_job matched_jobs
     [ "$(git rev-parse --verify --quiet "${head_sha}^1" 2>/dev/null || true)" = "$before_sha" ] || return 1
-    pr_head_sha="$(git rev-parse --verify --quiet "${head_sha}^2" 2>/dev/null)" || return 1
     head_tree_sha="$(git rev-parse "${head_sha}^{tree}" 2>/dev/null)" || return 1
+    pr_head_sha="$(git rev-parse --verify --quiet "${head_sha}^2" 2>/dev/null || true)"
 
     fast_forward_tree=0
-    if [ "$head_tree_sha" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null || true)" ] \
-        && git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null; then
-        fast_forward_tree=1
-    fi
+    if [ -n "$pr_head_sha" ]; then
+        if [ "$head_tree_sha" = "$(git rev-parse "${pr_head_sha}^{tree}" 2>/dev/null || true)" ] \
+            && git merge-base --is-ancestor "$before_sha" "$pr_head_sha" 2>/dev/null; then
+            fast_forward_tree=1
+        fi
 
-    matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
-        "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
-        -f per_page=20 \
-        --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
-    if [ "${matched_pr:-0}" -eq 0 ]; then
         matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
-            "repos/${GITHUB_REPOSITORY}/commits/${pr_head_sha}/pulls" \
+            "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
             -f per_page=20 \
             --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
+        if [ "${matched_pr:-0}" -eq 0 ]; then
+            matched_pr="$(HEAD_SHA="$head_sha" PR_HEAD_SHA="$pr_head_sha" gh api --method GET \
+                "repos/${GITHUB_REPOSITORY}/commits/${pr_head_sha}/pulls" \
+                -f per_page=20 \
+                --jq '[.[] | select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .head.sha == env.PR_HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)] | length' 2>/dev/null)" || return 1
+        fi
+        [ "${matched_pr:-0}" -gt 0 ] || return 1
+    else
+        # Single-parent squash or rebase merge: require exactly one matching merged PR
+        # across all pages and always verify the merged tree through --verify-main-merge.
+        pr_head_sha="$(gh api --method GET --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/pulls" \
+            -f per_page=100 2>/dev/null | HEAD_SHA="$head_sha" jq -r \
+            'flatten(1) | map(select(.merged_at != null and .merge_commit_sha == env.HEAD_SHA and .base.ref == env.GITHUB_REF_NAME)) | if length == 1 then (.[0].head.sha // "") else "" end' 2>/dev/null)" || return 1
+        [[ "$pr_head_sha" =~ ^[a-f0-9]{40}$ ]] || return 1
     fi
-    [ "${matched_pr:-0}" -gt 0 ] || return 1
 
     passing_runs="$(gh api --method GET \
         "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs" \
@@ -127,6 +168,7 @@ merged_tree_passed() {
                 --jq '[.jobs[] | select(.conclusion == "success" and (.name == env.EXPECTED_JOB or .name == "gates_ok")) | .name] | unique | length' 2>/dev/null)" || continue
             if [ "$matched_jobs" = 2 ]; then
                 if [ "$fast_forward_tree" -eq 1 ]; then
+                    write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
                     return 0
                 fi
                 if node "${SCRIPT_DIR}/exact-head-receipt.mjs" --verify-main-merge \
@@ -138,6 +180,7 @@ merged_tree_passed() {
                     --head-tree-sha "$head_tree_sha" \
                     --run-id "$run_id" \
                     --run-attempt "$run_attempt" >/dev/null 2>&1; then
+                    write_proof_file "$run_id" "$run_attempt" "$pr_head_sha"
                     return 0
                 fi
             fi

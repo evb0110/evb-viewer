@@ -9,10 +9,13 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {classifyChangedFiles, getChangedFiles} from './classify-changed-areas.mjs';
 
-export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 1;
+export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
+const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
 export const RECEIPT_ARTIFACT_NAME = 'ci-exact-head-receipt';
 export const RECEIPT_FILE_NAME = 'ci-exact-head-receipt.json';
 export const BROWSER_WASM_ARTIFACT_NAME = 'browser-wasm';
+const RUST_SHARD_TARGETS = new Set(['all', 'lib-bins', 'suite']);
+const CATASTROPHE_JOB_NAME = 'Scan Cleanup Catastrophe Oracle';
 export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze([
     'Lint',
     'Typecheck',
@@ -35,7 +38,18 @@ export function getReceiptArtifactName(attempt) {
 /**
  * @typedef {'draft_gates' | 'gates_ok'} TGateMode
  * @typedef {{
- *   schemaVersion: 1,
+ *   shard: string,
+ *   cache_key: string,
+ *   save_cache: boolean,
+ *   crates: string[],
+ *   exclude: string[],
+ *   targets: 'all' | 'lib-bins' | 'suite',
+ *   clippy: boolean,
+ *   workspace_checks: boolean,
+ *   needs_pdf_tools: boolean,
+ * }} IRustShardReceiptEntry
+ * @typedef {{
+ *   schemaVersion: 1 | 2,
  *   repository: string,
  *   workflow: string,
  *   event: string,
@@ -52,6 +66,7 @@ export function getReceiptArtifactName(attempt) {
  *   passedJobs: string[],
  *   lanes: string[],
  *   browserSpecs: string[],
+ *   rustShards?: IRustShardReceiptEntry[],
  *   wasmProducerRunId: string,
  *   wasmProducerAttempt: string,
  *   createdAt: string,
@@ -97,6 +112,36 @@ function isPositiveInteger(value) {
 /** @param {unknown} value */
 function isStringArray(value) {
     return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
+}
+
+/** @param {unknown} value @returns {value is IRustShardReceiptEntry} */
+function isValidRustShardEntry(value) {
+    if (!value || typeof value !== 'object') {
+        return false;
+    }
+    const candidate = /** @type {Record<string, unknown>} */ (value);
+    return (
+        typeof candidate.shard === 'string' &&
+        candidate.shard.length > 0 &&
+        typeof candidate.cache_key === 'string' &&
+        candidate.cache_key.length > 0 &&
+        typeof candidate.save_cache === 'boolean' &&
+        isStringArray(candidate.crates) &&
+        isStringArray(candidate.exclude) &&
+        typeof candidate.targets === 'string' &&
+        RUST_SHARD_TARGETS.has(candidate.targets) &&
+        typeof candidate.clippy === 'boolean' &&
+        typeof candidate.workspace_checks === 'boolean' &&
+        typeof candidate.needs_pdf_tools === 'boolean'
+    );
+}
+
+/** @param {unknown} value @returns {value is IRustShardReceiptEntry[]} */
+function isValidRustShardsArray(value) {
+    if (!Array.isArray(value) || !value.every(isValidRustShardEntry)) {
+        return false;
+    }
+    return new Set(value.map((entry) => entry.shard)).size === value.length;
 }
 
 /** @param {string} rev */
@@ -173,11 +218,17 @@ export function isValidExactHeadReceipt(value) {
         return false;
     }
     const candidate = /** @type {Record<string, unknown>} */ (value);
+    const hasSupportedSchemaVersion =
+        typeof candidate.schemaVersion === 'number' && SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(candidate.schemaVersion);
+    const hasValidRustShards =
+        candidate.schemaVersion === 1
+            ? candidate.rustShards === undefined || isValidRustShardsArray(candidate.rustShards)
+            : isValidRustShardsArray(candidate.rustShards);
     const hasWasmProducer =
         (candidate.wasmProducerRunId === '' && candidate.wasmProducerAttempt === '') ||
         (isPositiveInteger(String(candidate.wasmProducerRunId ?? '')) && isPositiveInteger(String(candidate.wasmProducerAttempt ?? '')));
     return (
-        candidate.schemaVersion === EXACT_HEAD_RECEIPT_SCHEMA_VERSION &&
+        hasSupportedSchemaVersion &&
         typeof candidate.repository === 'string' &&
         candidate.repository.length > 0 &&
         typeof candidate.workflow === 'string' &&
@@ -198,6 +249,7 @@ export function isValidExactHeadReceipt(value) {
         isStringArray(candidate.passedJobs) &&
         isStringArray(candidate.lanes) &&
         isStringArray(candidate.browserSpecs) &&
+        hasValidRustShards &&
         hasWasmProducer &&
         typeof candidate.createdAt === 'string' &&
         Number.isFinite(Date.parse(candidate.createdAt))
@@ -205,10 +257,24 @@ export function isValidExactHeadReceipt(value) {
 }
 
 /**
- * @param {Omit<IExactHeadReceipt, 'schemaVersion' | 'createdAt'> & {createdAt?: string}} params
+ * @param {Omit<IExactHeadReceipt, 'schemaVersion' | 'createdAt' | 'rustShards'> & {createdAt?: string, rustShards?: IRustShardReceiptEntry[]}} params
  * @returns {IExactHeadReceipt}
  */
 export function createExactHeadReceipt(params) {
+    const rustShards =
+        params.rustShards === undefined
+            ? []
+            : Array.isArray(params.rustShards)
+              ? params.rustShards.map((entry) =>
+                    entry && typeof entry === 'object'
+                        ? {
+                              ...entry,
+                              crates: Array.isArray(entry.crates) ? [...entry.crates] : entry.crates,
+                              exclude: Array.isArray(entry.exclude) ? [...entry.exclude] : entry.exclude,
+                          }
+                        : entry,
+                )
+              : params.rustShards;
     const receipt = {
         schemaVersion: EXACT_HEAD_RECEIPT_SCHEMA_VERSION,
         repository: params.repository,
@@ -227,6 +293,7 @@ export function createExactHeadReceipt(params) {
         passedJobs: [...params.passedJobs],
         lanes: [...(params.lanes ?? [])],
         browserSpecs: [...(params.browserSpecs ?? [])],
+        rustShards,
         wasmProducerRunId: String(params.wasmProducerRunId),
         wasmProducerAttempt: String(params.wasmProducerAttempt),
         createdAt: params.createdAt ?? new Date().toISOString(),
@@ -326,7 +393,7 @@ function verifyCandidateBaselineRun(run, options, deps) {
         return {valid: false, reason: 'invalid_receipt_schema'};
     }
     if (
-        receipt.schemaVersion !== EXACT_HEAD_RECEIPT_SCHEMA_VERSION ||
+        !SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(receipt.schemaVersion) ||
         receipt.repository !== options.repo ||
         receipt.workflow !== options.workflow ||
         receipt.event !== 'pull_request' ||
@@ -555,7 +622,7 @@ export function verifyMainMerge(options, deps = {}) {
             return {valid: false, reason: 'invalid_receipt_schema'};
         }
         if (
-            receipt.schemaVersion !== EXACT_HEAD_RECEIPT_SCHEMA_VERSION ||
+            !SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(receipt.schemaVersion) ||
             receipt.repository !== options.repo ||
             receipt.workflow !== options.workflow ||
             receipt.event !== 'pull_request' ||
@@ -593,15 +660,107 @@ export function verifyMainMerge(options, deps = {}) {
     }
 }
 
-/** @param {string[]} [argv] @param {IReceiptDeps} [deps] */
-export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) {
-    const {values} = parseArgs({
+/**
+ * Reads the Rust shard and catastrophe oracle proof from a verified v2
+ * pull_request gates_ok receipt, cross-checked against that attempt's job
+ * conclusions. Never runs WASM baseline checks and always returns the empty
+ * proof on missing, expired, v1, malformed, mismatched, fork-run, or API-error
+ * evidence.
+ * @param {{
+ *   repo: string,
+ *   workflow: string,
+ *   baseRef: string,
+ *   prHeadSha: string,
+ *   headTreeSha: string,
+ *   runId: string,
+ *   runAttempt: string,
+ * }} options
+ * @param {IReceiptDeps} [deps]
+ * @returns {{rustShards: IRustShardReceiptEntry[], catastrophe: boolean}}
+ */
+export function readRustProof(options, deps = {}) {
+    /** @type {{rustShards: IRustShardReceiptEntry[], catastrophe: boolean}} */
+    const emptyProof = {rustShards: [], catastrophe: false};
+    try {
+        if (
+            !options.repo ||
+            !options.workflow ||
+            !options.baseRef ||
+            !isSha(options.prHeadSha) ||
+            !isSha(options.headTreeSha) ||
+            !isPositiveInteger(options.runId) ||
+            !isPositiveInteger(options.runAttempt)
+        ) {
+            return emptyProof;
+        }
+        const ghJson = deps.ghJson ?? defaultGhJson;
+        const run = /** @type {IGithubWorkflowRun} */ (ghJson(`repos/${options.repo}/actions/runs/${options.runId}`));
+        if (
+            !isSameRepoRun(run) ||
+            String(run.id) !== options.runId ||
+            String(run.run_attempt ?? '') !== options.runAttempt ||
+            run.status !== 'completed' ||
+            run.conclusion !== 'success' ||
+            run.event !== 'pull_request' ||
+            run.head_sha !== options.prHeadSha
+        ) {
+            return emptyProof;
+        }
+        const artifacts = listRunArtifacts(options.repo, options.runId, deps);
+        const receiptArtifact = findUnexpiredArtifact(artifacts, getReceiptArtifactName(options.runAttempt), options.runId);
+        if (!receiptArtifact) {
+            return emptyProof;
+        }
+        const receipt = downloadReceiptArtifact(options.repo, receiptArtifact.id, deps);
+        if (!receipt || receipt.schemaVersion !== EXACT_HEAD_RECEIPT_SCHEMA_VERSION) {
+            return emptyProof;
+        }
+        if (
+            receipt.repository !== options.repo ||
+            receipt.workflow !== options.workflow ||
+            receipt.event !== 'pull_request' ||
+            receipt.gateMode !== 'gates_ok' ||
+            receipt.baseRef !== options.baseRef ||
+            receipt.prHeadSha !== options.prHeadSha ||
+            receipt.runId !== options.runId ||
+            receipt.runAttempt !== options.runAttempt ||
+            receipt.testedTreeSha !== options.headTreeSha ||
+            !isValidRustShardsArray(receipt.rustShards)
+        ) {
+            return emptyProof;
+        }
+        const jobs = listAttemptJobs(options.repo, options.runId, options.runAttempt, deps);
+        const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
+        const expectedClassifierJob = `Changed Area Detection (base:${options.baseRef})`;
+        if (!succeededJobs.has(expectedClassifierJob) || !succeededJobs.has('gates_ok')) {
+            return emptyProof;
+        }
+        if (!receipt.rustShards.every((entry) => succeededJobs.has(`Rust (${entry.shard})`))) {
+            return emptyProof;
+        }
+        return {
+            rustShards: receipt.rustShards.map((entry) => ({
+                ...entry,
+                crates: [...entry.crates],
+                exclude: [...entry.exclude],
+            })),
+            catastrophe: succeededJobs.has(CATASTROPHE_JOB_NAME),
+        };
+    } catch {
+        return emptyProof;
+    }
+}
+
+/** @param {string[]} argv */
+function parseReceiptCliArgs(argv) {
+    return parseArgs({
         args: argv,
         options: {
             write: {type: 'string'},
             'find-reusable-baseline': {type: 'boolean', default: false},
             'verify-reused-baseline': {type: 'boolean', default: false},
             'verify-main-merge': {type: 'boolean', default: false},
+            'read-rust-proof': {type: 'boolean', default: false},
             repo: {type: 'string', default: process.env.GITHUB_REPOSITORY ?? ''},
             workflow: {type: 'string', default: 'ci.yml'},
             event: {type: 'string', default: process.env.EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? ''},
@@ -620,6 +779,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
             'passed-json': {type: 'string', default: '[]'},
             'lanes-json': {type: 'string', default: '[]'},
             'browser-specs-json': {type: 'string', default: '[]'},
+            'rust-shards-json': {type: 'string', default: '[]'},
             'wasm-run-id': {type: 'string', default: ''},
             'wasm-attempt': {type: 'string', default: ''},
             'head-repo-id': {type: 'string', default: ''},
@@ -627,6 +787,23 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
         },
         strict: true,
     });
+}
+
+/** @param {string[]} [argv] @param {IReceiptDeps} [deps] */
+export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) {
+    /** @type {ReturnType<typeof parseReceiptCliArgs>['values']} */
+    let values;
+    try {
+        ({values} = parseReceiptCliArgs(argv));
+    } catch (error) {
+        const optionEnd = argv.indexOf('--');
+        const optionArgs = optionEnd === -1 ? argv : argv.slice(0, optionEnd);
+        if (optionArgs.includes('--read-rust-proof')) {
+            process.stdout.write(`${JSON.stringify({rustShards: [], catastrophe: false})}\n`);
+            return 0;
+        }
+        throw error;
+    }
 
     const gitRevParse = deps.gitRevParse ?? defaultGitRevParse;
 
@@ -654,6 +831,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
             passedJobs: JSON.parse(values['passed-json']),
             lanes: JSON.parse(values['lanes-json']),
             browserSpecs: JSON.parse(values['browser-specs-json']),
+            rustShards: JSON.parse(values['rust-shards-json']),
             wasmProducerRunId: values['wasm-run-id'],
             wasmProducerAttempt: values['wasm-attempt'],
         });
@@ -723,7 +901,26 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
         return result.valid ? 0 : 1;
     }
 
-    throw new Error('Specify one of --write <path>, --find-reusable-baseline, --verify-reused-baseline, or --verify-main-merge');
+    if (values['read-rust-proof']) {
+        const result = readRustProof(
+            {
+                repo: values.repo,
+                workflow: values.workflow,
+                baseRef: values['base-ref'],
+                prHeadSha: values['pr-head-sha'],
+                headTreeSha: values['head-tree-sha'],
+                runId: values['run-id'],
+                runAttempt: values['run-attempt'],
+            },
+            deps,
+        );
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+        return 0;
+    }
+
+    throw new Error(
+        'Specify one of --write <path>, --find-reusable-baseline, --verify-reused-baseline, --verify-main-merge, or --read-rust-proof',
+    );
 }
 
 const isDirectRun = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
