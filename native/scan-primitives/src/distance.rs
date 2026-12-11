@@ -376,9 +376,8 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
     let mut maxima = BinaryImage::new(width, height);
     let words_per_line = maxima.words_per_line();
     let strip_words = PARALLEL_BAND_ROWS * words_per_line;
-    let scan_strip = |(strip_index, strip_slice): (usize, &mut [u32])| -> Vec<(usize, usize)> {
+    let scan_strip = |(strip_index, strip_slice): (usize, &mut [u32])| {
         let strip_start_y = strip_index * PARALLEL_BAND_ROWS;
-        let mut candidates = Vec::new();
         for (local_y, row_words) in strip_slice.chunks_exact_mut(words_per_line).enumerate() {
             let y = strip_start_y + local_y;
             let prev = (y > 0).then(|| &distances[(y - 1) * width..y * width]);
@@ -388,7 +387,6 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                 if width >= 3 {
                     if is_border_maximum(Some(prev), curr, Some(next), 0, width) {
                         row_words[0] |= 1u32 << 31;
-                        candidates.push((0, y));
                     }
                     for x in 1..width - 1 {
                         let value = curr[x];
@@ -404,13 +402,11 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
                             && next[x + 1] <= value
                         {
                             row_words[x >> 5] |= 1u32 << (31 - (x & 31));
-                            candidates.push((x, y));
                         }
                     }
                     let last_x = width - 1;
                     if is_border_maximum(Some(prev), curr, Some(next), last_x, width) {
                         row_words[last_x >> 5] |= 1u32 << (31 - (last_x & 31));
-                        candidates.push((last_x, y));
                     }
                     continue;
                 }
@@ -418,59 +414,62 @@ pub fn find_peaks(distances: &[u32], width: usize, height: usize) -> Vec<(usize,
             for x in 0..width {
                 if is_border_maximum(prev, curr, next, x, width) {
                     row_words[x >> 5] |= 1u32 << (31 - (x & 31));
-                    candidates.push((x, y));
                 }
             }
         }
-        candidates
     };
 
-    let candidate_strips: Vec<Vec<(usize, usize)>> =
-        if width.saturating_mul(height) >= PARALLEL_PIXELS {
-            maxima
-                .words_mut()
-                .par_chunks_mut(strip_words)
-                .enumerate()
-                .map(scan_strip)
-                .collect()
-        } else {
-            maxima
-                .words_mut()
-                .chunks_mut(strip_words)
-                .enumerate()
-                .map(scan_strip)
-                .collect()
-        };
+    if width.saturating_mul(height) >= PARALLEL_PIXELS && crate::parallel::current_num_threads() > 1
+    {
+        maxima
+            .words_mut()
+            .par_chunks_mut(strip_words)
+            .enumerate()
+            .for_each(scan_strip);
+    } else {
+        maxima
+            .words_mut()
+            .chunks_mut(strip_words)
+            .enumerate()
+            .for_each(scan_strip);
+    }
 
-    if candidate_strips.iter().all(Vec::is_empty) {
+    if maxima.words().iter().all(|&word| word == 0) {
         return Vec::new();
     }
 
     let mut visited = BinaryImage::new(width, height);
     let mut peaks = Vec::new();
     let mut queue = VecDeque::new();
-    for strip in candidate_strips {
-        for (x, y) in strip {
-            if visited.get(x, y) {
-                continue;
-            }
-            let value = distances[y * width + x];
-            visited.set(x, y, true);
-            queue.push_back((x, y));
-            let mut representative = (x, y);
-            while let Some((current_x, current_y)) = queue.pop_front() {
-                representative = representative.min((current_x, current_y));
-                for (neighbor_x, neighbor_y) in neighbors4(current_x, current_y, width, height) {
-                    if maxima.get(neighbor_x, neighbor_y)
-                        && !visited.get(neighbor_x, neighbor_y)
-                        && distances[neighbor_y * width + neighbor_x] == value
+    for (y, row_words) in maxima.words().chunks_exact(words_per_line).enumerate() {
+        for (word_index, &word_value) in row_words.iter().enumerate() {
+            let mut word = word_value;
+            while word != 0 {
+                let bit = word.leading_zeros() as usize;
+                word &= !(1u32 << (31 - bit));
+                let x = (word_index << 5) + bit;
+                if visited.get(x, y) {
+                    continue;
+                }
+                let value = distances[y * width + x];
+                visited.set(x, y, true);
+                queue.push_back((x, y));
+                let mut representative = (x, y);
+                while let Some((current_x, current_y)) = queue.pop_front() {
+                    representative = representative.min((current_x, current_y));
+                    for (neighbor_x, neighbor_y) in neighbors4(current_x, current_y, width, height)
                     {
-                        visited.set(neighbor_x, neighbor_y, true);
-                        queue.push_back((neighbor_x, neighbor_y));
+                        if maxima.get(neighbor_x, neighbor_y)
+                            && !visited.get(neighbor_x, neighbor_y)
+                            && distances[neighbor_y * width + neighbor_x] == value
+                        {
+                            visited.set(neighbor_x, neighbor_y, true);
+                            queue.push_back((neighbor_x, neighbor_y));
+                        }
                     }
                 }
+                peaks.push(representative);
             }
-            peaks.push(representative);
         }
     }
     peaks

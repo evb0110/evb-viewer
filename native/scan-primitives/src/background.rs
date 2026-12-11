@@ -3498,31 +3498,61 @@ mod tests {
         }
 
         let mut state = 0x534d_4f4f_5448_5f52_u64;
-        for (width, height, dpi) in [(1, 1, 300.0f64), (5, 7, 450.0), (67, 53, 600.0)] {
-            let mut src = GrayImage::with_stride(width, height, width + 3, 0);
+        for (width, height, stride_pad) in [
+            (0, 0, 0),
+            (1, 1, 3),
+            (2, 3, 1),
+            (4, 4, 3),
+            (5, 7, 3),
+            (67, 53, 3),
+        ] {
+            let mut random = GrayImage::with_stride(width, height, width + stride_pad, 0);
+            let mut extremes = GrayImage::new(width, height, 0);
             for y in 0..height {
                 for x in 0..width {
                     state = state
                         .wrapping_mul(6_364_136_223_846_793_005)
                         .wrapping_add(1_442_695_040_888_963_407);
-                    src.set(x, y, (state >> 56) as u8);
+                    random.set(x, y, (state >> 56) as u8);
+                    // Checkerboard of 0/255 drives both negative undershoot and >255 overshoot.
+                    extremes.set(x, y, if (x + y) % 2 == 0 { 0 } else { 255 });
                 }
             }
-            let radius = ((dpi / 150.0).round() as usize).clamp(1, 4);
-            let coeffs = smoothing_coefficients(radius, 2);
-            let mut h = GrayImage::new(width, height, 255);
-            for y in 0..height {
-                for x in 0..width {
-                    h.set(x, y, ref_convolve(&src, x, y, true, &coeffs, radius));
+            for (kind, src) in [("random", &random), ("extremes", &extremes)] {
+                for dpi in [150.0f64, 300.0, 450.0, 600.0] {
+                    if width == 0 || height == 0 {
+                        assert_eq!(smooth_for_binarization(src, dpi), src.clone());
+                        continue;
+                    }
+                    let radius = ((dpi / 150.0).round() as usize).clamp(1, 4);
+                    if radius == 1 {
+                        assert_eq!(
+                            smooth_for_binarization(src, dpi),
+                            *src,
+                            "{kind} {width}x{height} radius=1 dpi={dpi}"
+                        );
+                        continue;
+                    }
+                    let coeffs = smoothing_coefficients(radius, 2);
+                    let mut h = GrayImage::new(width, height, 255);
+                    for y in 0..height {
+                        for x in 0..width {
+                            h.set(x, y, ref_convolve(src, x, y, true, &coeffs, radius));
+                        }
+                    }
+                    let mut expected = GrayImage::new(width, height, 255);
+                    for y in 0..height {
+                        for x in 0..width {
+                            expected.set(x, y, ref_convolve(&h, x, y, false, &coeffs, radius));
+                        }
+                    }
+                    assert_eq!(
+                        smooth_for_binarization(src, dpi),
+                        expected,
+                        "{kind} {width}x{height} radius={radius} dpi={dpi}"
+                    );
                 }
             }
-            let mut expected = GrayImage::new(width, height, 255);
-            for y in 0..height {
-                for x in 0..width {
-                    expected.set(x, y, ref_convolve(&h, x, y, false, &coeffs, radius));
-                }
-            }
-            assert_eq!(smooth_for_binarization(&src, dpi), expected);
         }
     }
 
@@ -3643,7 +3673,7 @@ mod tests {
     }
 
     #[test]
-    fn savgol_integer_kernels_match_float_coefficients_and_pixels_for_radii_1_to_4() {
+    fn savgol_integer_kernels_match_float_coefficients_for_radii_1_to_4() {
         let kernels: [(usize, &[i32], i32); 3] = [
             (2, &SAVGOL_R2_WEIGHTS, SAVGOL_R2_DENOM),
             (3, &SAVGOL_R3_WEIGHTS, SAVGOL_R3_DENOM),
@@ -3667,84 +3697,6 @@ mod tests {
         let r1_sum: f64 = r1.iter().sum();
         for (index, &value) in r1.iter().enumerate() {
             assert!((value / r1_sum - f64::from(index == 1)).abs() < 1e-12);
-        }
-
-        fn ref_smooth_f64(source: &GrayImage, radius: usize) -> GrayImage {
-            let width = source.width();
-            let height = source.height();
-            if width == 0 || height == 0 {
-                return source.clone();
-            }
-            let coefficients = smoothing_coefficients(radius, 2);
-            let weight_sum = coefficients.iter().sum::<f64>().max(1e-9);
-            if coefficients.iter().enumerate().all(|(index, &value)| {
-                let expected = f64::from(index == radius);
-                (value / weight_sum - expected).abs() < 1e-12
-            }) {
-                return source.clone();
-            }
-            let mut h = GrayImage::new(width, height, 255);
-            for y in 0..height {
-                for x in 0..width {
-                    let mut sum = 0.0;
-                    for (index, &c) in coefficients.iter().enumerate() {
-                        let offset = index as isize - radius as isize;
-                        let sx = x.saturating_add_signed(offset).min(width - 1);
-                        sum += c * f64::from(source.get(sx, y));
-                    }
-                    h.set(x, y, (sum / weight_sum).round().clamp(0.0, 255.0) as u8);
-                }
-            }
-            let mut out = GrayImage::new(width, height, 255);
-            for y in 0..height {
-                for x in 0..width {
-                    let mut sum = 0.0;
-                    for (index, &c) in coefficients.iter().enumerate() {
-                        let offset = index as isize - radius as isize;
-                        let sy = y.saturating_add_signed(offset).min(height - 1);
-                        sum += c * f64::from(h.get(x, sy));
-                    }
-                    out.set(x, y, (sum / weight_sum).round().clamp(0.0, 255.0) as u8);
-                }
-            }
-            out
-        }
-
-        let mut state = 0x5341_5647_4f4c_3134_u64;
-        let mut next_u8 = || -> u8 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 56) as u8
-        };
-
-        for (width, height, stride_pad) in [
-            (0, 0, 0),
-            (1, 1, 2),
-            (2, 3, 1),
-            (4, 4, 3),
-            (7, 9, 4),
-            (37, 29, 5),
-        ] {
-            let mut random = GrayImage::with_stride(width, height, width + stride_pad, 111);
-            let mut extremes = GrayImage::new(width, height, 0);
-            for y in 0..height {
-                for x in 0..width {
-                    random.set(x, y, next_u8());
-                    // Checkerboard of 0/255 drives both negative undershoot and >255 overshoot.
-                    extremes.set(x, y, if (x + y) % 2 == 0 { 0 } else { 255 });
-                }
-            }
-            for (kind, image) in [("random", &random), ("extremes", &extremes)] {
-                for (radius, dpi) in [(1usize, 150.0f64), (2, 300.0), (3, 450.0), (4, 600.0)] {
-                    let actual = smooth_for_binarization(image, dpi);
-                    let expected = ref_smooth_f64(image, radius);
-                    assert_eq!(
-                        actual, expected,
-                        "{kind} {width}x{height} radius={radius} dpi={dpi}"
-                    );
-                }
-            }
         }
     }
 

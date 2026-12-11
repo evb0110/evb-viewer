@@ -122,7 +122,9 @@ impl GrayImage {
         if self.width == 0 || self.height == 0 {
             return [0u64; 256];
         }
-        if self.width.saturating_mul(self.height) < HISTOGRAM_PARALLEL_PIXELS {
+        if crate::parallel::current_num_threads() <= 1
+            || self.width.saturating_mul(self.height) < HISTOGRAM_PARALLEL_PIXELS
+        {
             return histogram_strip(&self.data, self.width, self.stride);
         }
         let strip_rows = (16_384 / self.width).clamp(64, 4096).min(self.height);
