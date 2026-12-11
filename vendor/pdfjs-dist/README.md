@@ -1,12 +1,12 @@
 # EVB PDF.js artifact
 
-This directory contains the complete generated `pdfjs-dist@6.3.322` package
+This directory contains the complete generated `pdfjs-dist@6.3.323` package
 from the public EVB fork at
 `https://github.com/evb0110/pdf.js`, commit
-`0c9205710baae7457effa18445fa9f60785ee928`, tree
-`85a53f74084b4e1973e2d046d20b6a3f0dd56677`, branch
-`evb-fl19-idle-chunk-purge`, based on the named `/Properties` MCID pin at
-`5a5d644d5e`. The fork rebases the EVB changes onto upstream `v6.3.289`.
+`f9756ac9b35476f01bc135c5c9e60e9909e400be`, tree
+`4759f8eb533ab58239c0f24f1a384a1c13540c1d`, branch
+`evb-fix-rotated-tz-selection`, based on the idle range-chunk purge pin at
+`0c9205710b`. The fork rebases the EVB changes onto upstream `v6.3.289`.
 
 The generated fork metadata keeps `sourceVersion: 5.7.284` to identify the
 original EVB fork base. The upstream rebase is identified separately by the
@@ -85,3 +85,8 @@ chunks again through PDF.js `MissingDataException` boundaries. Cached
 annotation appearances and generated widget fonts load their bytes before use.
 `ObjectLoader` skips an unreadable object in range-backed files above 32 MiB
 instead of loading the whole file.
+
+`PartialEvaluator.getTextContent()` normalizes both orthogonal axes in
+`applyInverseRotation()` instead of dividing both coordinates by the horizontal
+scale alone, preventing rotated or deskewed text layers with per-word horizontal
+scaling (`Tz`) from splitting words into spurious end-of-line chunks.

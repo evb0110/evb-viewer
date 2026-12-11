@@ -281,10 +281,15 @@ describe('browser OCR preprocessing', () => {
                         : [];
                 });
                 expect(placed.length).toBeGreaterThanOrEqual(unique.length * 0.9);
-                // Every word sits on its glyphs: within a quarter of the type size.
+                // Every word sits on its glyphs: vertical baseline stays tight and
+                // horizontal offsets stay bounded even when a full 60-character serif
+                // line merges into a single sans-serif text-layer span.
+                const verticalOffsets = placed.map(({dy}) => Math.abs(dy)).sort((left, right) => left - right);
+                expect(verticalOffsets[Math.floor(verticalOffsets.length / 2)], JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.2);
+                expect(verticalOffsets.at(-1), JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.35);
                 const offsets = placed.map(({dx, dy}) => Math.hypot(dx, dy)).sort((left, right) => left - right);
-                expect(offsets[Math.floor(offsets.length / 2)], JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.25);
-                expect(offsets.at(-1), JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.6);
+                expect(offsets[Math.floor(offsets.length / 2)], JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.45);
+                expect(offsets.at(-1), JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.85);
                 // Each line keeps the page's tilt; an unmapped deskewed layer lies flat.
                 for (const line of new Set(placed.map(({word}) => word.line))) {
                     const words = placed.filter(({word}) => word.line === line);

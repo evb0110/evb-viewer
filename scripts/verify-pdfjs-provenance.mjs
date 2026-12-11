@@ -7,17 +7,17 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {minifyPdfjsWorker} from './copy-pdfjs-assets.mjs';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
-const archiveName = 'pdfjs-dist-6.3.322-0c920571.tgz';
+const archiveName = 'pdfjs-dist-6.3.323-f9756ac9.tgz';
 const dependencyKey = `file:vendor/pdfjs-dist/${archiveName}`;
 const expectedPackage = {
     name: 'pdfjs-dist',
-    version: '6.3.322',
+    version: '6.3.323',
 };
 const expectedFork = {
     repository: 'https://github.com/evb0110/pdf.js.git',
-    branch: 'evb-fl19-idle-chunk-purge',
-    commit: '0c9205710baae7457effa18445fa9f60785ee928',
-    tree: '85a53f74084b4e1973e2d046d20b6a3f0dd56677',
+    branch: 'evb-fix-rotated-tz-selection',
+    commit: 'f9756ac9b35476f01bc135c5c9e60e9909e400be',
+    tree: '4759f8eb533ab58239c0f24f1a384a1c13540c1d',
     sourceBaseCommit: '5e0ac85d697d41a2232045033962b3437b7e2ad1',
     sourceBaseTree: '9dbb438c9a4bce5a958ca8b37d305b79b5b74c6a',
     upstreamTag: 'v6.3.289',
