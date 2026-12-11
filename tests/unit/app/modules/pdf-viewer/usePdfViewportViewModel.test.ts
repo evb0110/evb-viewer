@@ -444,7 +444,11 @@ describe('usePdfViewportViewModel', () => {
         const writePort = createTestPdfViewportWritePort();
         const container = document.createElement('div');
         const outputScale = ref(1.25);
-        Object.defineProperty(container, 'clientWidth', {value: 864});
+        Object.defineProperties(container, {
+            clientWidth: {value: 864},
+            clientHeight: {configurable: true, value: 1209},
+            clientLeft: {value: 15},
+        });
 
         const viewModel = scope.run(() =>
             usePdfViewportViewModel({
@@ -491,6 +495,7 @@ describe('usePdfViewportViewModel', () => {
             // Before mount, the 827.44px raw page snaps to 824px. With gutters it fits exactly.
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
+            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('864px');
             outputScale.value = 1.5;
             expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
                 width: '826px',
@@ -498,7 +503,13 @@ describe('usePdfViewportViewModel', () => {
                 '--scale-round-x': '2px',
                 '--scale-round-y': '2px',
             });
+            expect(viewModel.containerStyle.value['--pdf-virtual-scroll-width']).toBe('866px');
+            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('881px');
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
+            // A taller viewport needs no vertical scrollbar, leaving both gutters empty.
+            Object.defineProperty(container, 'clientHeight', {value: 1210});
+            ResizeObserverDouble.instances[0]!.trigger();
+            expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('896px');
         } finally {
             scope.stop();
         }

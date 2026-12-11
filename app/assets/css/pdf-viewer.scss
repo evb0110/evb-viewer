@@ -780,7 +780,7 @@
         position: absolute;
         top: 0;
         left: 0;
-        width: max(100%, var(--pdf-virtual-scroll-width, 0px));
+        width: max(100%, var(--pdf-scroll-extent, 0px));
         height: max(1px, var(--pdf-virtual-scroll-height, 0px));
         pointer-events: none;
     }

@@ -130,7 +130,6 @@ describe('Electron E2E - annotation controls', () => {
                     return {
                         caret,
                         textColor,
-                        referenceAlpha: textColor === 'rgba(0, 0, 0, 0)',
                         box: element.getBoundingClientRect().toJSON(),
                         page: container.getBoundingClientRect().toJSON(),
                         viewport: new DOMRect(
@@ -153,7 +152,7 @@ describe('Electron E2E - annotation controls', () => {
                 writeFileSync(join(evidence, `${label}-viewport.png`), screenshot);
                 const full = await loadImage(screenshot);
                 const browserReference = await page.evaluate(
-                    async ({data, pageWidth, dpr, expectedVersion, expectedBuild, alpha}) => {
+                    async ({data, pageWidth, pageHeight, dpr, expectedVersion, expectedBuild}) => {
                         // The existing vendored public API opens independent bytes, not the live document or raster.
                         const browserPdfjs = Object.getOwnPropertyDescriptor(globalThis, 'pdfjsLib')?.value as typeof pdfjs | undefined;
                         if (
@@ -187,9 +186,11 @@ describe('Electron E2E - annotation controls', () => {
                             const scale = pageWidth / referencePage.getViewport({scale: 1}).width;
                             const viewport = referencePage.getViewport({scale: scale * dpr});
                             const reference = document.createElement('canvas');
-                            reference.width = Math.ceil(viewport.width);
-                            reference.height = Math.ceil(viewport.height);
-                            const context = reference.getContext('2d', {alpha});
+                            // Match the opaque page surface and its independently snapped axes.
+                            // The editor's CSS text color does not determine canvas antialiasing.
+                            reference.width = Math.round(pageWidth * dpr);
+                            reference.height = Math.round(pageHeight * dpr);
+                            const context = reference.getContext('2d', {alpha: false});
                             if (!context) {
                                 throw new Error('Independent Browser reference has no 2D canvas context');
                             }
@@ -197,11 +198,12 @@ describe('Electron E2E - annotation controls', () => {
                                 throw new Error('Independent Browser reference context attributes are unavailable');
                             }
                             const contextAttributes = context.getContextAttributes();
-                            if (contextAttributes.alpha !== alpha) {
+                            if (contextAttributes.alpha) {
                                 throw new Error('Independent Browser reference alpha does not match public text paint');
                             }
                             await referencePage.render({
                                 canvas: reference,
+                                transform: [reference.width / viewport.width, 0, 0, reference.height / viewport.height, 0, 0],
                                 canvasContext: context,
                                 viewport,
                                 annotationMode: browserPdfjs.AnnotationMode.ENABLE_FORMS,
@@ -214,7 +216,7 @@ describe('Electron E2E - annotation controls', () => {
                                     build: browserPdfjs.build,
                                     workerSrc,
                                     options,
-                                    requestedAlpha: alpha,
+                                    requestedAlpha: false,
                                     contextAttributes,
                                     canvasWidth: reference.width,
                                     canvasHeight: reference.height,
@@ -232,10 +234,10 @@ describe('Electron E2E - annotation controls', () => {
                     {
                         data: Array.from(bytes),
                         pageWidth: layout.page.width,
+                        pageHeight: layout.page.height,
                         dpr: layout.dpr,
                         expectedVersion: pdfjs.version,
                         expectedBuild: pdfjs.build,
-                        alpha: layout.referenceAlpha,
                     },
                 );
                 {

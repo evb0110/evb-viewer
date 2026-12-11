@@ -144,8 +144,8 @@ async function readPaintedAnnotation(page: Page) {
 
 // The stale repaint lands when the forced page render finishes, so a single
 // sample would miss it. Sample the page canvas across animation frames and
-// report the largest highlight pixel count seen.
-async function maxPageCanvasHighlightPixelsAcrossFrames(
+// report the largest count of adjacent highlight pixels seen.
+async function maxPageCanvasHighlightPairsAcrossFrames(
     page: Page,
     rect: {
         left: number;
@@ -173,16 +173,21 @@ async function maxPageCanvasHighlightPixelsAcrossFrames(
                 const width = Math.max(1, Math.ceil(input.width * canvas.width));
                 const height = Math.max(1, Math.ceil(input.height * canvas.height));
                 const pixels = context.getImageData(x, y, width, height).data;
-                let highlighted = 0;
+                // Opaque canvases can put a single warm subpixel fringe on a
+                // black glyph. Highlight fills color neighboring pixels in a row.
+                let pairs = 0;
+                let previousWarm = false;
                 for (let index = 0; index < pixels.length; index += 4) {
                     const r = pixels[index]!;
                     const g = pixels[index + 1]!;
                     const b = pixels[index + 2]!;
-                    if (r > 175 && g > 95 && r - b > 45 && g - b > 20) {
-                        highlighted += 1;
+                    const warm = r > 175 && g > 95 && r - b > 45 && g - b > 20;
+                    if (warm && previousWarm && index % (width * 4) !== 0) {
+                        pairs += 1;
                     }
+                    previousWarm = warm;
                 }
-                return highlighted;
+                return pairs;
             };
             let max = count();
             for (let frame = 0; frame < 90; frame += 1) {
@@ -2688,7 +2693,7 @@ Worker.prototype.emit = function(event, ...args) {
         // pre-save document. Its next page render must not repaint the deleted
         // highlight; a zoom step forces that render.
         await requireWorkspaceCommand(reopenedPage, 'handleZoomIn');
-        expect(await maxPageCanvasHighlightPixelsAcrossFrames(reopenedPage, persistedHighlight)).toBe(0);
+        expect(await maxPageCanvasHighlightPairsAcrossFrames(reopenedPage, persistedHighlight)).toBe(0);
         await clickEnabledToolbarAction(reopenedPage, 'Undo');
         await expectCanonicalCountsAcrossFrames(reopenedPage, {
             markup: 1,
