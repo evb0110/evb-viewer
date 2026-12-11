@@ -14,8 +14,8 @@ const WASM_THREADS_TARGET = 'wasm32-wasip1-threads';
 /**
  * One WASM file built by cargo. `id` keys its recorded build identity; a crate
  * can have several artifacts, one per Rust target or feature set.
- * `cargoTargetDir` isolates a feature-gated build's Cargo cache from default
- * artifacts of the same crate. `desktopRelativePath` is a second copy of the
+ * `cargoTargetDir` isolates a build's Cargo cache from default artifacts of
+ * the same crate, and lets it compile concurrently with them. `desktopRelativePath` is a second copy of the
  * same build that Electron packages outside nuxt-output (resources/wasm).
  * `lowerBulkMemory` replaces `memory.copy` and `memory.fill` after the link
  * (see scripts/lib/lower-wasm-bulk-memory.mjs).
@@ -223,6 +223,9 @@ const artifactBuilds = [
     },
     {
         builtFileName: 'evb_scan_cleanup.wasm',
+        // Cargo locks a target directory across triples, so the threaded
+        // build gets its own and compiles alongside the browser builds.
+        cargoTargetDir: 'native/target/wasm-threads',
         crateName: 'scan-cleanup',
         id: 'scan-cleanup-threads',
         label: 'Threaded scan cleanup WASM',

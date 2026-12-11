@@ -281,13 +281,14 @@ runs:
     # non-Cargo files under target/<triple>/<profile> before saving.
     - name: Restore Rust WASM dependency cache
       if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
+      id: rust-wasm-cache
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
-        prefix-key: v1-rust-wasm
+        prefix-key: v2-rust-wasm
         shared-key: ${{ hashFiles('scripts/wasm-artifacts.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
         workspaces: native -> target
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
@@ -297,14 +298,18 @@ runs:
           rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
           for profile in \
             wasm32-unknown-unknown/release \
-            wasm32-wasip1-threads/release \
+            wasm-threads/wasm32-wasip1-threads/release \
             wasm-host/wasm32-unknown-unknown/release; do
             if [ -f ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" ] && [ -d "native/target/$profile" ]; then
               cp ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" "native/target/$profile/.evb-wrapper-flags"
             fi
           done
         fi
-        node scripts/ensure-wasm-artifacts.mjs
+        ensure_args=()
+        if [ '${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
+          ensure_args+=(--rebuild-all)
+        fi
+        node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"
         if [ '${{ inputs.scan-simd-oracle }}' = 'true' ]; then
           if ! node scripts/build-scan-primitives-simd-oracle.mjs --check; then
             if [ '${{ steps.wasm-cache.outputs.cache-hit }}' = 'true' ]; then
@@ -316,7 +321,7 @@ runs:
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           for profile in \
             wasm32-unknown-unknown/release \
-            wasm32-wasip1-threads/release \
+            wasm-threads/wasm32-wasip1-threads/release \
             wasm-host/wasm32-unknown-unknown/release; do
             if [ -f "native/target/$profile/.evb-wrapper-flags" ]; then
               mkdir -p ".tmp/rust-wasm-wrapper-flags/$profile"

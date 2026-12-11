@@ -1,6 +1,6 @@
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {getCargoBuildEnvironment, getCargoRustflags} from './lib/build-environment.mjs';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -107,6 +107,28 @@ function resolveTool(toolId) {
 }
 
 /**
+ * Runs Cargo with inherited output and resolves when it exits successfully, so
+ * builds in separate target directories can run at the same time.
+ * @param {string[]} args
+ * @param {{cwd: string, env: NodeJS.ProcessEnv}} options
+ * @returns {Promise<void>}
+ */
+export function runCargo(args, {cwd, env}) {
+    return new Promise((resolve, reject) => {
+        /** @param {number | null} status @param {unknown} [cause] */
+        const fail = (status, cause) =>
+            reject(new Error(`cargo ${args.join(' ')} failed with status ${status ?? 'unknown'}`, cause ? {cause} : undefined));
+        const child = spawn('cargo', args, {
+            cwd,
+            env,
+            stdio: 'inherit',
+        });
+        child.once('error', (error) => fail(null, error));
+        child.once('close', (status) => (status === 0 ? resolve() : fail(status)));
+    });
+}
+
+/**
  * Builds one browser WASM file and stages it after ABI validation.
  * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
  * @param {{outputDir?: string}} [options]
@@ -138,14 +160,10 @@ export async function buildWasmArtifact(artifact, {outputDir} = {}) {
         rustTarget: plan.rustTarget,
         targetDirectory: cargoTargetDirectory,
     });
-    const result = spawnSync('cargo', plan.cargoArgs, {
+    await runCargo(plan.cargoArgs, {
         cwd: projectRoot,
         env,
-        stdio: 'inherit',
     });
-    if (result.status !== 0) {
-        throw new Error(`cargo ${plan.cargoArgs.join(' ')} failed with status ${result.status ?? 'unknown'}`);
-    }
 
     const wasmBytes = await stageWasmArtifact(sourcePath, artifact, plan.destinationPath);
     // Electron packages the same build from its own path.
