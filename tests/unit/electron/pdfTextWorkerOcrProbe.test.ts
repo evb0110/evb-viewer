@@ -289,7 +289,7 @@ parentPort.postMessage({
         expect(batch1Pages).toEqual([
             {
                 pageNumber: 1,
-                text: 'السلام عليكم\nاللغة\nالعربية\nجميلة',
+                text: 'السلام عليكم\nاللغة العربية جميلة',
             },
         ]);
 
@@ -310,7 +310,7 @@ parentPort.postMessage({
         expect(batch2Pages).toEqual([
             {
                 pageNumber: 2,
-                text: 'הַקְדְשָה\nוְהַטְהֶרֶה',
+                text: 'הַקְדְשָה וְהַטְהֶרֶה',
             },
         ]);
 
@@ -415,11 +415,11 @@ parentPort.postMessage({
             expect(streamedPages, `maxBatchBytes=${maxBatchBytes}`).toEqual([
                 {
                     pageNumber: 1,
-                    text: 'السلام عليكم\nاللغة\nالعربية\nجميلة',
+                    text: 'السلام عليكم\nاللغة العربية جميلة',
                 },
                 {
                     pageNumber: 2,
-                    text: 'הַקְדְשָה\nוְהַטְהֶרֶה',
+                    text: 'הַקְדְשָה וְהַטְהֶרֶה',
                 },
             ]);
         }

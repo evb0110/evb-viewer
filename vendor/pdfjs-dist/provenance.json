@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "artifact": {
-    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz",
-    "filename": "pdfjs-dist-6.3.322-0c920571.tgz",
+    "path": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz",
+    "filename": "pdfjs-dist-6.3.323-f9756ac9.tgz",
     "published": false
   },
   "source": {
     "repository": "https://github.com/evb0110/pdf.js.git",
-    "branch": "evb-fl19-idle-chunk-purge",
-    "commit": "0c9205710baae7457effa18445fa9f60785ee928",
-    "tree": "85a53f74084b4e1973e2d046d20b6a3f0dd56677",
+    "branch": "evb-fix-rotated-tz-selection",
+    "commit": "f9756ac9b35476f01bc135c5c9e60e9909e400be",
+    "tree": "4759f8eb533ab58239c0f24f1a384a1c13540c1d",
     "upstreamTag": "v6.3.289",
     "upstreamCommit": "1c8020a7d4e43668ac287a3ecf9a8dbea17e4c56",
     "upstreamTree": "df7e37b2ed4ab43bf3cee8c96348993459e2c457",
@@ -35,34 +35,34 @@
     "npm": "11.20.0",
     "environment": "PUPPETEER_SKIP_DOWNLOAD=1",
     "packageLockSha256": "cd9b0ce997a442b17335976706b2fa64707bfb6b8b7d83cfe332acdc5498b6a2",
-    "reproduciblePackSha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1"
+    "reproduciblePackSha256": "e358dc23fac1c0f8bc6cc7daa42d93e11094d7abb496b12edae2971e27178440"
   },
   "package": {
     "name": "pdfjs-dist",
-    "version": "6.3.322",
+    "version": "6.3.323",
     "entryCount": 559,
-    "unpackedByteSize": 35186560,
-    "manifest": "pdfjs-dist-6.3.322-0c920571.files.sha256",
-    "manifestSha256": "43da5abb0256f133c42f816809f06761e85d4d19f857267f7231a4fb90c90392",
+    "unpackedByteSize": 35189695,
+    "manifest": "pdfjs-dist-6.3.323-f9756ac9.files.sha256",
+    "manifestSha256": "5857ae76e286c9d275bef11c84dc113dd203f47eee922830847ad3a3c763484f",
     "manifestFormat": "file<TAB>size<TAB>sha256<TAB>path",
     "sourceMapPolicy": "source maps retained; local absolute paths forbidden",
     "sourceMapCount": 10
   },
   "archive": {
-    "byteSize": 8593528,
-    "sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
-    "sha512": "b52d496d6663422599af404e31bffe09dbbafdd4c272ed106c9b9c75b997b2be289bc39d15861adffae7c6f308795b0046ade5978a504d8713459e0dd5815ac9",
-    "sri": "sha512-tS1JbWZjQiWZr0BOMb/+Cdu6/dTCcu0QbJucdbmXsr4om8OdFYYa3/rnxvMIeVsARq3ll4pQTYcTRZ4N1YFayQ==",
+    "byteSize": 8594335,
+    "sha256": "e358dc23fac1c0f8bc6cc7daa42d93e11094d7abb496b12edae2971e27178440",
+    "sha512": "a390d134336c504ae61f0aee823130852dbfedc434d1dc289eba402ab294ab818b01e787178ebea362decf8ca12e5276ea587e567d7f7adb2b71b786009ab1ca",
+    "sri": "sha512-o5DRNDNsUErmHwrugjEwhS2/7cQ00dwonrpAKrKUq4GLAeeHF46+o2Lez4yhLlJ26lh+Vn1/etsrcbeGAJqxyg==",
     "entryCount": 559,
-    "unpackedByteSize": 35186560,
-    "pack1Sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
-    "pack2Sha256": "ebcb24cccf601d817f5e8f002427956b0322323e4ff3e278acc7a2819646b2a1",
+    "unpackedByteSize": 35189695,
+    "pack1Sha256": "e358dc23fac1c0f8bc6cc7daa42d93e11094d7abb496b12edae2971e27178440",
+    "pack2Sha256": "e358dc23fac1c0f8bc6cc7daa42d93e11094d7abb496b12edae2971e27178440",
     "reproducible": true
   },
   "evb": {
-    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.322-0c920571.tgz",
+    "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz",
     "pnpm": "10.34.5",
-    "lockfilePdfjsIntegrity": "sha512-tS1JbWZjQiWZr0BOMb/+Cdu6/dTCcu0QbJucdbmXsr4om8OdFYYa3/rnxvMIeVsARq3ll4pQTYcTRZ4N1YFayQ==",
+    "lockfilePdfjsIntegrity": "sha512-o5DRNDNsUErmHwrugjEwhS2/7cQ00dwonrpAKrKUq4GLAeeHF46+o2Lez4yhLlJ26lh+Vn1/etsrcbeGAJqxyg==",
     "publicVersionStamp": "public/pdf/.pdfjs-version",
     "previewDependency": "npm:pdfjs-dist@5.4.296",
     "noNpmPublication": true,
@@ -71,7 +71,7 @@
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "258a044d8d16e455f0da693d75ffdd005c9ef6361572ca08475702266d0d1fef"
+    "sourceSha256": "6a56704e4493038361e8791eabc9010a2d312f39b06a4c89ea7ac792e47f7463"
   },
   "verification": {
     "requiredForkMarkers": 23,
