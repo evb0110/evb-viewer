@@ -9,6 +9,7 @@ on:
 
 permissions:
   actions: write
+  pull-requests: read
 
 jobs:
   delete_ref_caches:
@@ -22,10 +23,20 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ format('refs/heads/{0}', github.event.ref) }}
+          BRANCH: ${{ github.event.ref }}
         run: |
           set -euo pipefail
-          gh cache list --ref "$REF" --limit 1000 --json id --jq '.[].id' |
-            while read -r id; do
-              gh cache delete "$id"
-            done
+          refs=("refs/heads/$BRANCH")
+          while IFS= read -r number; do
+            if [ -n "$number" ]; then
+              refs+=("refs/pull/$number/merge")
+            fi
+          done < <(gh pr list --state closed --head "$BRANCH" --limit 100 --json number --jq '.[].number')
+          for ref in "${refs[@]}"; do
+            gh cache list --ref "$ref" --limit 1000 --json id --jq '.[].id' |
+              while IFS= read -r id; do
+                if [ -n "$id" ]; then
+                  gh cache delete "$id"
+                fi
+              done
+          done
