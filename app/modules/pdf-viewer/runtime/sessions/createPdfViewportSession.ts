@@ -13,7 +13,6 @@ import {
     createPageNavigationRequest,
     createPdfViewportGeometryFromLayout,
     getPageRowBoundsForViewMode,
-    normalizePageMetrics,
     type IPdfPageLayoutMetrics,
     getLayoutPageScale,
     getLayoutPageTop,
@@ -297,12 +296,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return false;
         }
         const snapshot = chassisAuthority.openSurface.snapshot.value;
-        const preparedScale = resolvePdfPreparedOpeningFitScale(
-            snapshot,
-            options.zoomMode.value === 'custom',
-            viewRotation.value,
-            equalizePageWidths.value,
-        );
+        const preparedScale = resolvePdfPreparedOpeningFitScale(snapshot, options.zoomMode.value === 'custom', viewRotation.value);
         const preparedTargetRowHeight =
             options.zoomMode.value === 'fit-height' && options.continuousScroll.value
                 ? snapshot.openingPageFrame?.targetRowHeight
@@ -319,25 +313,27 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
     function setupPagePlaceholders() {
         const containerRoot = options.viewerContainer.value;
-        const baseWidth = basePageWidth.value;
-        const baseHeight = basePageHeight.value;
-        if (!containerRoot || !baseWidth || !baseHeight) {
+        const getMetric = pageLayoutMetricResolver.value;
+        if (!containerRoot || !getMetric) {
             return;
         }
         setupPagePlaceholderSizes(
             containerRoot,
-            normalizePageMetrics({
-                pageMetrics: pageMetrics.value,
-                totalPages: numPages.value,
-                fallbackWidth: baseWidth,
-                fallbackHeight: baseHeight,
-                viewRotation: viewRotation.value,
-                equalizeWidths: equalizePageWidths.value,
-            }),
+            [],
             scale.effectiveScale.value,
             (pageNumber) => pageLayoutScaleResolver.value?.(pageNumber) ?? scale.effectiveScale.value,
-            (pageNumber) => pageLayoutMetricResolver.value?.(pageNumber),
+            getMetric,
         );
+    }
+    function reconcileHydratedMetrics() {
+        const container = options.viewerContainer.value;
+        if (container && options.continuousScroll.value && options.zoomMode.value === 'fit-width' && !isLoading.value) {
+            const nextScale = scale.resolveContinuousFitWidthScale(container);
+            if (nextScale !== null && Math.abs(nextScale - scale.effectiveScale.value) > 0.0001) {
+                void relayoutRotation(fitToViewport, 0);
+            }
+        }
+        setupPagePlaceholders();
     }
     function getProtectedVisibleRange(): IPageRange {
         return resolvePdfProtectedVisibleRange({
@@ -1108,9 +1104,8 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 pageMetricsVersion.value,
             ] as const,
         (next, previous) => {
-            const isEqualizeOnlyChange =
-                previous !== undefined && next[8] !== previous[8] && next.every((value, index) => index === 8 || value === previous[index]);
-            if (!isEqualizeOnlyChange) {
+            const isEqualizeChange = previous !== undefined && next[8] !== previous[8];
+            if (!isEqualizeChange) {
                 snapCustomZoomToFitWidth();
             }
             void nextTick(viewModel.syncHorizontalScrollForZoomMode);
@@ -1619,6 +1614,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         summarizeViewerMetricsForLog: summarizeViewerMetrics,
         getProtectedVisibleRange,
         setupPagePlaceholders,
+        reconcileHydratedMetrics,
         markUserViewportInteraction,
         markZoomGestureActivity,
         endZoomGesture,

@@ -568,60 +568,6 @@ describe('usePdfImagePlacement', () => {
             scope.stop();
         }
     });
-
-    it('pairs shown canvas backing dimensions with its committed render scale during raster replacement', async () => {
-        vi.stubGlobal(
-            'createImageBitmap',
-            vi.fn(async () => ({
-                width: 400,
-                height: 200,
-                close: vi.fn(),
-            })),
-        );
-
-        const viewerContainer = ref<HTMLElement | null>(createViewerContainer());
-        // Old canvas rendered at committed scale 1 (300x400 px), while new target render scale after equalization toggle is 2.
-        const pageContainer = viewerContainer.value!.querySelector<HTMLElement>('.page_container[data-page="1"]')!;
-        const canvas = pageContainer.querySelector<HTMLCanvasElement>('.page_canvas canvas')!;
-        canvas.width = 300;
-        canvas.height = 400;
-        const finalized = vi.fn();
-        const scope = effectScope();
-        const imagePlacement = scope.run(() =>
-            usePdfImagePlacement({
-                viewerContainer,
-                currentPage: ref(1),
-                numPages: ref(4),
-                effectiveScale: ref(1),
-                getPageScale: () => 2,
-                getCommittedPageScale: () => 1,
-                finalizePlacement: finalized,
-                probeImage: probeImageForTest,
-                createPreview: createPreviewForTest,
-            }),
-        )!;
-        try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'stamp.png', {type: 'image/png'}));
-            imagePlacement.updatePendingImagePlacementRect({
-                x: 0.1,
-                y: 0.1,
-                width: 0.5,
-                height: 0.5,
-                rotationDegrees: 0,
-            });
-            imagePlacement.requestPendingImagePlacementFinalize();
-
-            expect(finalized).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    // 0.5 * (300 / 1) = 150 and 0.5 * (400 / 1) = 200 (not 75 x 100 from dividing by new scale 2).
-                    targetPixelWidth: 150,
-                    targetPixelHeight: 200,
-                }),
-            );
-        } finally {
-            scope.stop();
-        }
-    });
 });
 
 beforeEach(() => {

@@ -2978,4 +2978,85 @@ describe('PdfViewportSession layout placement receipt', () => {
             geometry.restore();
         }
     });
+
+    it('suppresses custom-to-fit-width snap when equalizePageWidths toggles mid-gesture', async () => {
+        const equalizePageWidths = ref(false);
+        const zoom = ref(0.8);
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                {width: 600, height: 600},
+                {width: 300, height: 600},
+            ],
+            viewMode: 'facing',
+            continuousScroll: true,
+            zoomMode: 'custom',
+            zoom,
+            equalizePageWidths,
+        });
+        try {
+            // Facing row 600+300=900 fits 960px at 1.0; equalized 600+600=1200 fits 960px at 0.75.
+            defineDimension(fixture.container, 'clientWidth', 960);
+            fixture.documentSession.basePageWidth.value = 600;
+            fixture.documentSession.basePageHeight.value = 600;
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+            await nextTick();
+
+            fixture.viewport.markZoomGestureActivity(() => {
+                zoom.value = 0.75;
+            });
+            expect(fixture.viewport.isZoomGestureActive.value).toBe(true);
+
+            equalizePageWidths.value = true;
+            await nextTick();
+            await nextTick();
+
+            expect(fixture.viewport.isZoomGestureActive.value).toBe(false);
+            expect(fixture.zoomMode.value).toBe('custom');
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('recomputes continuous fit-width scale when sparse hydration measures a wider page under equalization', async () => {
+        const equalizePageWidths = ref(true);
+        const sparseMetrics: IPdfPageMetric[] = [];
+        sparseMetrics[0] = {width: 500, height: 700};
+        sparseMetrics[1] = {width: 500, height: 700};
+        const fixture = createViewportFixture({
+            pageCount: 21_001,
+            pageMetrics: sparseMetrics,
+            viewMode: 'facing',
+            continuousScroll: true,
+            zoomMode: 'fit-width',
+            fitMode: ref('width'),
+            equalizePageWidths,
+        });
+        try {
+            // Viewport clientWidth 1060 with 3x20px gutters -> 1000px available for 2-column facing rows.
+            // Initially max width is 500 -> facing row 500+500=1000 -> fit scale 1.0.
+            defineDimension(fixture.container, 'clientWidth', 1060);
+            defineDimension(fixture.container, 'clientHeight', 800);
+            fixture.documentSession.basePageWidth.value = 500;
+            fixture.documentSession.basePageHeight.value = 700;
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            fixture.viewport.scale.computeFitWidthScale(fixture.container);
+            await nextTick();
+
+            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
+
+            // Hydrating a 600pt final singleton expands every equalized leaf to 600pt -> facing rows become 1200pt.
+            // Continuous fit-width must recompute from 1.0 to 1000/1200 (~0.8333) so the track does not overflow.
+            sparseMetrics[21_000] = {width: 600, height: 700};
+            fixture.documentSession.basePageWidth.value = 600;
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            fixture.viewport.reconcileHydratedMetrics();
+            await nextTick();
+
+            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1000 / 1200, 6);
+        } finally {
+            await fixture.dispose();
+        }
+    });
 });

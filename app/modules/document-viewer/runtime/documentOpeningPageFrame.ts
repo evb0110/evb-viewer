@@ -120,42 +120,6 @@ interface IResolvedOpeningPageFrame {
     readonly trailingSpacerHeight?: number | undefined;
 }
 
-function resolveProjectedOpeningPageWidth(geometry: IDocumentOpenSurfacePageGeometry, policy: IDocumentOpeningPageFramePolicy): number {
-    const viewRotation = policy.viewRotation ?? 0;
-    const sourceShown = projectPdfPageMetricForView(geometry, viewRotation);
-    if (!policy.equalizePageWidths || isDjvuDocument(geometry.documentId)) {
-        return sourceShown.width;
-    }
-    let referenceWidth = sourceShown.width;
-    if (geometry.pages && geometry.pages.length === geometry.pageCount) {
-        for (const page of geometry.pages) {
-            const turned = page.rotation === 90 || page.rotation === 270;
-            const projected = projectPdfPageMetricForView(
-                {
-                    width: (turned ? page.heightPoints : page.widthPoints) * page.userUnit,
-                    height: (turned ? page.widthPoints : page.heightPoints) * page.userUnit,
-                    rotation: page.rotation,
-                    userUnit: page.userUnit,
-                },
-                viewRotation,
-            );
-            referenceWidth = Math.max(referenceWidth, projected.width);
-        }
-    } else {
-        referenceWidth = Math.max(
-            referenceWidth,
-            projectPdfPageMetricForView(
-                {
-                    width: geometry.widestPageWidth ?? geometry.width,
-                    height: geometry.tallestPageHeight ?? geometry.height,
-                },
-                viewRotation,
-            ).width,
-        );
-    }
-    return equalizePageMetricToReferenceWidth(sourceShown, referenceWidth).width;
-}
-
 function resolvePdfOpeningPageFrameStyle(
     geometry: IDocumentOpenSurfacePageGeometry,
     viewport: {
@@ -545,11 +509,9 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
                 }
                 const geometry = snapshot.openingPageGeometry;
                 const width = readShell()?.getBoundingClientRect().width ?? 0;
-                if (!geometry || width <= 0) {
-                    return 1;
-                }
-                const projectedWidth = resolveProjectedOpeningPageWidth(geometry, readFramePolicy(geometry));
-                return projectedWidth > 0 ? width / projectedWidth : 1;
+                return geometry && width > 0
+                    ? width / projectPdfPageMetricForView(geometry, readFramePolicy(geometry).viewRotation ?? 0).width
+                    : 1;
             },
         },
         options.readZoom ?? (() => DETACHED_ZOOM_ACCESS),
