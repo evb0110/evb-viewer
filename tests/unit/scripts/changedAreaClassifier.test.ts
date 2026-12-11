@@ -1057,11 +1057,13 @@ describe('changed-area classifier', () => {
             expect(browser.strategy?.matrix.shard).toBe('${{ fromJSON(needs.changed_areas.outputs.browser_shards) }}');
             const browserStep = browser.steps.find(({name}) => name === 'Browser integration tests')!;
             expect(browserStep.env).toMatchObject({
+                EVB_REQUIRE_PASS_PER_FILE: '1',
                 EVB_BROWSER_INTEGRATION_SPECS: '${{ needs.changed_areas.outputs.browser_specs }}',
                 EVB_BROWSER_INTEGRATION_SHARD: '${{ matrix.shard }}',
             });
             expect(browserStep.run).toContain('exec node scripts/run-browser-integration.mjs');
             const electronStep = jobs.electron_e2e!.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')!;
+            expect(electronStep.env).toMatchObject({EVB_REQUIRE_PASS_PER_FILE: '1'});
             expect(electronStep.run).toContain('exec bash scripts/test-electron-e2e-headless.sh');
             expect(jobs.unit!.steps.find(({name}) => name === 'Unit electron and script tests')).toMatchObject({
                 env: {EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'},
@@ -1076,8 +1078,8 @@ describe('changed-area classifier', () => {
                 'if-no-files-found': 'ignore',
             });
             expect(jobs.landing?.steps.find(({name}) => name === 'Landing browser entry test')).toMatchObject({
-                env: {EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'},
-                run: `pnpm exec vitest run --project browser-integration ${LANDING_SPEC}`,
+                env: {EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1', EVB_REQUIRE_PASS_PER_FILE: '1'},
+                run: expect.stringContaining(`--reporter=./vitest.shared.config.ts ${LANDING_SPEC}`),
             });
         });
 

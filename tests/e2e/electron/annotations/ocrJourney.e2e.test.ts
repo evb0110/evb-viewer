@@ -6,7 +6,7 @@ import {inflateRawSync} from 'node:zlib';
 import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
 import type {ElementHandle, Page} from 'puppeteer-core';
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import {readAnnotationRecoveryDraft, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
@@ -750,13 +750,27 @@ describe('Electron E2E - OCR journey', () => {
     it('review-b6zk preserves a label accepted during background OCR', async () => {
         const session = await sessionFixture.resetForE2E();
         const {page} = session;
-        const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 10);
+        const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 1);
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1200, 700]);
 
         await acceptBookmarkAndPageLabel(page);
 
+        // Hold the real OCR result before the renderer applies it. This forces the
+        // edit to land after recognition and before the working copy is replaced.
+        const release = await page.evaluateHandle(() => {
+            const result = Promise.withResolvers<void>();
+            window.__beforeOcrResultForAutomation = () => {
+                document.documentElement.dataset.ocrResultReady = 'true';
+                return result.promise;
+            };
+            return () => {
+                delete window.__beforeOcrResultForAutomation;
+                delete document.documentElement.dataset.ocrResultReady;
+                result.resolve();
+            };
+        });
         const running = callWorkspaceCommand<{ok: boolean}>(page, 'runAgentAction', [
             'ocr.start',
             {
@@ -769,41 +783,30 @@ describe('Electron E2E - OCR journey', () => {
             (value) => value,
             (error) => ({error: String(error)}),
         );
-        await vi.waitFor(
-            async () => {
-                const status = await callWorkspaceCommand<{
-                    ocr?: {
-                        isRunning?: boolean;
-                        processedCount?: number;
-                        totalPages?: number;
-                    };
-                }>(page, 'runAgentAction', ['ocr.status', {}]);
-                expect(status.value?.ocr?.isRunning).toBe(true);
-                expect(status.value?.ocr?.processedCount ?? 0).toBeGreaterThan(0);
-                expect(status.value?.ocr?.processedCount ?? 0).toBeLessThan((status.value?.ocr?.totalPages ?? 0) - 3);
-            },
-            {timeout: 30_000},
-        );
-        expect(await page.$$eval('[role="dialog"]', (dialogs) => dialogs.some((dialog) => (dialog as HTMLElement).checkVisibility()))).toBe(
-            false,
-        );
-        await clickAsUser(page, '#page-label-prefix-input');
-        await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+A'});
-        // Menu activation acknowledges the request before selection reaches the field.
-        await waitForFunctionInPage(page, () => {
-            const input = document.activeElement;
-            return (
-                input instanceof HTMLInputElement &&
-                input.id === 'page-label-prefix-input' &&
-                input.selectionStart === 0 &&
-                input.selectionEnd === input.value.length
-            );
-        });
-        await page.keyboard.type('Late-');
-        await clickAsUser(page, `${ACTIVE_HOST} .pdf-sidebar-pages-primary-button`);
-        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe('Late-1');
-        const atEdit = await callWorkspaceCommand<{ocr: {isRunning: boolean}}>(page, 'runAgentAction', ['ocr.status', {}]);
-        expect(atEdit.value?.ocr.isRunning, 'The edit must overlap the OCR run').toBe(true);
+        try {
+            await page.waitForSelector('html[data-ocr-result-ready="true"]', {timeout: OCR_TIMEOUT_MS});
+            expect(
+                await page.$$eval('[role="dialog"]', (dialogs) => dialogs.some((dialog) => (dialog as HTMLElement).checkVisibility())),
+            ).toBe(false);
+            await clickAsUser(page, '#page-label-prefix-input');
+            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+A'});
+            // Menu activation acknowledges the request before selection reaches the field.
+            await waitForFunctionInPage(page, () => {
+                const input = document.activeElement;
+                return (
+                    input instanceof HTMLInputElement &&
+                    input.id === 'page-label-prefix-input' &&
+                    input.selectionStart === 0 &&
+                    input.selectionEnd === input.value.length
+                );
+            });
+            await page.keyboard.type('Late-');
+            await clickAsUser(page, `${ACTIVE_HOST} .pdf-sidebar-pages-primary-button`);
+            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe('Late-1');
+        } finally {
+            await release.evaluate((resume) => resume());
+            await release.dispose();
+        }
         expect(await settled).toMatchObject({called: true, value: {ok: true}});
         await waitForViewerInteractive(page, 90_000);
         await waitForTextLayerWord(page);
@@ -814,7 +817,7 @@ describe('Electron E2E - OCR journey', () => {
         await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
-        expect(displayed, 'OCR must retain an edit accepted while it was recognizing pages').toBe('Late-1');
+        expect(displayed, 'OCR must retain an edit accepted before the result was applied').toBe('Late-1');
         expect(labels?.[0]).toBe('Late-1');
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('Late-1');
     });

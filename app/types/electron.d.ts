@@ -17,6 +17,7 @@ export interface IElectronBridgeWindow extends Window {
 
 declare global {
     interface Window {
+        __beforeOcrResultForAutomation?: () => Promise<void>;
         __evbTransferAuthorityCommittedReadBarrier?: () => void | Promise<void>;
         __allowRendererFileOpenForAutomation?: (path: TDocumentRef) => Promise<boolean>;
         __deferDocumentOpenForAutomation?: (path: TDocumentRef) => boolean;

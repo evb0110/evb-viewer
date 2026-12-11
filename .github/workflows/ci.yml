@@ -926,6 +926,7 @@ jobs:
       - name: Browser integration tests
         timeout-minutes: 12
         env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
           EVB_BROWSER_INTEGRATION_SPECS: ${{ needs.changed_areas.outputs.browser_specs }}
           EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
         # Vitest reports the other store-port engines as not selected. Their
@@ -1006,8 +1007,9 @@ jobs:
 
       - name: Landing browser entry test
         env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
           EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
-        run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts
+        run: pnpm exec vitest run --project browser-integration --reporter=default --reporter=./vitest.shared.config.ts tests/integration/browser/landingBrowserEntry.test.ts
 
   electron_e2e:
     name: Electron E2E (${{ matrix.lane }}${{ matrix.shard && format(' {0}/2', matrix.shard) || '' }})
@@ -1070,12 +1072,16 @@ jobs:
         run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
       - name: Electron E2E ${{ matrix.lane }}
+        env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
         run: |
-          if [ "$LANE_SHARD" = '0' ]; then
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --reporter verbose
-          else
-            exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --lane-shard "$LANE_SHARD" --reporter verbose
+          shard=()
+          if [ "$LANE_SHARD" != '0' ]; then
+            shard=(--lane-shard "$LANE_SHARD")
           fi
+          # The opt-in benchmark takes its fixture and output path from benchmark-save-pipeline.mjs.
+          exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${shard[@]}" --reporter verbose \
+            --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
 
       - name: Upload Electron E2E artifacts
         if: ${{ always() }}
