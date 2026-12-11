@@ -14,7 +14,7 @@ export {
     decideScanCleanupEngineWorkerRecycling,
     estimateScanCleanupEnginePageResidentBytes,
     predictScanCleanupEngineLinearMemoryBytes,
-    resolveScanCleanupConversionLeaseResidentBytes,
+    resolveScanCleanupConversionPlan,
     resolveScanCleanupEngineLayeredRenderResources,
     resolveScanCleanupEngineMemoryBoundedConcurrency,
     resolveScanCleanupEngineOcrPreprocessResources,

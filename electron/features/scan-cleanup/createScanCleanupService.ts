@@ -16,7 +16,6 @@ import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile'
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
 import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
-import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {resolveHostImageCombineWasmPath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
@@ -64,15 +63,13 @@ import {
 } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {
     resolveScanCleanupHostLeaseResidentBytes,
-    resolveScanCleanupLiveBulkHeadroomBytes,
     resolveScanCleanupRasterAdmissionPolicy as resolvePreviewRasterAdmissionPolicy,
     resolveScanCleanupRasterMaxPixels as resolveScanCleanupPreviewRasterMaxPixels,
-    resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {
     getScanCleanupEngineIdentity,
     recoverAndSweepAbandonedScanCleanupScratchDirs,
-    resolveScanCleanupConversionLeaseResidentBytes,
+    resolveScanCleanupConversionPlan,
     resolveScanCleanupSingleWasmPath,
     resolveScanCleanupThreadsWasmPath,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
@@ -945,45 +942,37 @@ export function createScanCleanupService(
                                 effectivePageCount !== undefined
                                     ? Math.min(Math.max(1, Math.floor(runtimePolicy.rasterConcurrency)), effectivePageCount)
                                     : Math.max(1, Math.floor(runtimePolicy.rasterConcurrency));
-                            const plannedRasterSlotResidentBytes = resolveScanCleanupPreviewRasterSlotResidentBytes(
-                                request.options,
-                                plannedPeakPixels,
-                            );
-                            const conversionRuntimePolicy = {
-                                ...runtimePolicy,
-                                overlappingProducerResidentBytes:
-                                    runtimePolicy.serializeStages === true
-                                        ? 0
-                                        : effectiveRasterConcurrency * plannedRasterSlotResidentBytes,
-                            };
+                            // Streaming batches share this policy. Refresh it only between phases, with no running workers.
+                            const conversionRuntimePolicy = {...runtimePolicy};
                             const conversionCapacity = mainJobBroker.getSnapshot().capacity;
                             const plannedHostRasterSlotResidentBytes = resolveScanCleanupHostLeaseResidentBytes({
                                 capacityBytes: conversionCapacity.estimatedResidentBytes,
                                 options: request.options,
                                 rasterMaxPixels: plannedPeakPixels,
                             });
-                            const liveMemoryHeadroomBytes = resolveScanCleanupLiveBulkHeadroomBytes(readSystemMemoryInfo());
                             return await runWithScanCleanupConversionPhaseBroker(
                                 {
                                     broker: mainJobBroker,
                                     ownerId: brokerOwnerId,
-                                    conversionResources: {
-                                        cpuTokens: conversionRuntimePolicy.cpuTokens ?? conversionRuntimePolicy.rasterConcurrency,
-                                        estimatedResidentBytes: resolveScanCleanupConversionLeaseResidentBytes({
+                                    resolveConversionResources: (liveMemoryHeadroomBytes) => {
+                                        const {estimatedResidentBytes, ...execution} = resolveScanCleanupConversionPlan({
                                             capacity: conversionCapacity,
                                             rasterConcurrency: effectiveRasterConcurrency,
-                                            rasterSlotResidentBytes: plannedRasterSlotResidentBytes,
-                                            hostRasterSlotResidentBytes: plannedHostRasterSlotResidentBytes,
+                                            rasterSlotResidentBytes: plannedHostRasterSlotResidentBytes,
                                             rasterMaxPixels: plannedPeakPixels,
-                                            wasmLanes: conversionRuntimePolicy.sidecarThreads ?? 1,
+                                            wasmLanes: runtimePolicy.sidecarThreads ?? 1,
                                             mayProduceLayeredFinalOutput: mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),
-                                            serializeStages: conversionRuntimePolicy.serializeStages === true,
+                                            serializeStages: runtimePolicy.serializeStages === true,
                                             ...(effectivePageCount === undefined ? {} : {pageCount: effectivePageCount}),
                                             ...(liveMemoryHeadroomBytes === undefined ? {} : {liveMemoryHeadroomBytes}),
-                                        }),
-                                        nativeProcesses:
-                                            conversionRuntimePolicy.nativeProcesses ?? conversionRuntimePolicy.rasterConcurrency,
-                                        ioWeight: conversionRuntimePolicy.ioWeight ?? 3,
+                                        });
+                                        Object.assign(conversionRuntimePolicy, execution);
+                                        return {
+                                            cpuTokens: runtimePolicy.cpuTokens ?? runtimePolicy.rasterConcurrency,
+                                            estimatedResidentBytes,
+                                            nativeProcesses: execution.rasterConcurrency,
+                                            ioWeight: runtimePolicy.ioWeight ?? 3,
+                                        };
                                     },
                                     logicalCpus: conversionRuntimePolicy.logicalCpus,
                                     signal: job.signal,
