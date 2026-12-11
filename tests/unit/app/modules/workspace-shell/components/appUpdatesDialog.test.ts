@@ -19,7 +19,7 @@ const AppTooltip = defineComponent({
         usefulness: String,
     },
     setup(props, {slots}) {
-        return () => h('span', {'data-tooltip': props.text}, slots.default?.());
+        return () => h('span', {'data-tooltip': props.text, 'data-tooltip-usefulness': props.usefulness}, slots.default?.());
     },
 });
 const UIcon = defineComponent({
@@ -30,7 +30,11 @@ const UIcon = defineComponent({
 });
 
 describe('AppUpdateStatusItem', () => {
-    function mountStatusItem(status: Partial<IAppUpdateStatus> & Pick<IAppUpdateStatus, 'phase'>, appVersion = '1.2.3') {
+    function mountStatusItem(
+        status: Partial<IAppUpdateStatus> & Pick<IAppUpdateStatus, 'phase'>,
+        appVersion = '1.2.3',
+        onCheck?: () => void,
+    ) {
         const host = document.createElement('div');
         const current = ref<IAppUpdateStatus>({
             origin: 'manual',
@@ -39,7 +43,7 @@ describe('AppUpdateStatusItem', () => {
             message: null,
             ...status,
         });
-        const app = createApp({render: () => h(AppUpdateStatusItem, {status: current.value, appVersion})});
+        const app = createApp({render: () => h(AppUpdateStatusItem, {status: current.value, appVersion, onCheck})});
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
         app.mount(host);
@@ -49,6 +53,7 @@ describe('AppUpdateStatusItem', () => {
             current,
             label: () => host.querySelector('.update-status-label')?.textContent ?? null,
             version: () => host.querySelector('.update-status-version')?.textContent ?? null,
+            checkButton: () => host.querySelector<HTMLButtonElement>('button.update-status-check-button'),
             announcement: () => host.querySelector('[role="status"]')?.textContent ?? null,
         };
     }
@@ -64,48 +69,61 @@ describe('AppUpdateStatusItem', () => {
         const autoChecking = mountStatusItem({phase: 'checking', origin: 'auto', version: null});
         expect(autoChecking.label()).toBeNull();
         expect(autoChecking.version()).toBe('v1.2.3');
+        expect(autoChecking.checkButton()).not.toBeNull();
         expect(autoChecking.announcement()).toBe('');
     });
 
-    it('renders the static app version in the reserved slot when idle and swaps it out during active update phases', async () => {
-        const {host, current, label, version, announcement} = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '0.1.459');
+    it('renders the app version and icon-only check-for-updates button when idle and swaps them out during active phases', async () => {
+        const check = vi.fn();
+        const {host, current, label, version, checkButton, announcement} = mountStatusItem(
+            {phase: 'idle', origin: 'auto', version: null},
+            '0.1.459',
+            check,
+        );
         const slot = host.querySelector('.update-status');
-        expect(slot?.classList.contains('has-version')).toBe(true);
         expect(slot?.classList.contains('is-visible')).toBe(false);
         expect(version()).toBe('v0.1.459');
         expect(label()).toBeNull();
         expect(announcement()).toBe('');
-        expect(host.querySelector('button')).toBeNull();
         const versionEl = host.querySelector<HTMLElement>('.update-status-version');
         expect(versionEl?.getAttribute('tabindex')).toBeNull();
         expect(versionEl?.closest('[data-tooltip]')?.getAttribute('data-tooltip')).toBe('about.version:{"version":"0.1.459"}');
 
+        const idleCheckButton = checkButton();
+        expect(idleCheckButton).not.toBeNull();
+        expect(idleCheckButton?.textContent?.trim()).toBe('');
+        expect(idleCheckButton?.getAttribute('aria-label')).toBe('settings.checkForUpdates');
+        expect(idleCheckButton?.querySelector('[data-icon="i-ph-arrows-clockwise"]')).not.toBeNull();
+        expect(idleCheckButton?.closest('[data-tooltip]')?.getAttribute('data-tooltip')).toBe('settings.checkForUpdates');
+        expect(idleCheckButton?.closest('[data-tooltip]')?.getAttribute('data-tooltip-usefulness')).toBe('always');
+        idleCheckButton?.click();
+        expect(check).toHaveBeenCalledOnce();
+
         current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
         await nextTick();
         expect(host.querySelector('.update-status')).toBe(slot);
-        expect(slot?.classList.contains('has-version')).toBe(false);
         expect(slot?.classList.contains('is-visible')).toBe(true);
         expect(version()).toBeNull();
+        expect(checkButton()).toBeNull();
         expect(label()).toBe('updates.checkingStatus');
 
         current.value = {phase: 'no-update', origin: 'manual', version: '0.1.459', percent: null, message: null};
         await nextTick();
         expect(host.querySelector('.update-status')).toBe(slot);
-        expect(slot?.classList.contains('has-version')).toBe(true);
         expect(slot?.classList.contains('is-visible')).toBe(false);
         expect(version()).toBe('v0.1.459');
+        expect(checkButton()).not.toBeNull();
         expect(announcement()).toBe('');
 
         const blankVersion = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '   ');
         expect(blankVersion.version()).toBeNull();
-        expect(blankVersion.host.querySelector('.update-status')?.classList.contains('has-version')).toBe(false);
+        expect(blankVersion.checkButton()).not.toBeNull();
 
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
+        expect(source).toMatch(/\.update-status \{[^}]*border-inline-start: 1px solid var\(--app-status-bar-divider\);/u);
+        expect(source).toMatch(/\.update-status-check-button:focus-visible \{[^}]*@include app\.focus-ring-inset;/u);
         expect(source).toMatch(
-            /\.update-status\.is-visible,\s*\.update-status\.has-version \{[^}]*border-inline-start-color: var\(--app-status-bar-divider\);/u,
-        );
-        expect(source).toMatch(
-            /@media \(width <= 640px\) \{[\s\S]*\.update-status:not\(\.is-visible\) \{[^}]*border-inline-start-color: transparent;[\s\S]*\.update-status-version \{[^}]*display: none;/u,
+            /@media \(width <= 640px\) \{[\s\S]*\.update-status-label,\s*\.update-status-version \{[^}]*display: none;/u,
         );
     });
 
@@ -184,9 +202,9 @@ describe('AppUpdateStatusItem', () => {
         const externalButton = document.createElement('button');
         document.body.append(externalButton);
         const current = ref<IAppUpdateStatus>({
-            phase: 'available',
+            phase: 'idle',
             origin: 'auto',
-            version: '2.0.0',
+            version: null,
             percent: null,
             message: null,
         });
@@ -202,9 +220,23 @@ describe('AppUpdateStatusItem', () => {
             externalButton.remove();
         });
 
+        const checkButton = host.querySelector<HTMLButtonElement>('button.update-status-check-button');
+        expect(checkButton).not.toBeNull();
+        checkButton?.focus();
+        expect(document.activeElement).toBe(checkButton);
+
+        current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
+        await nextTick();
+        await nextTick();
+        const checkingControl = host.querySelector<HTMLElement>('span.update-status-control');
+        expect(checkingControl).not.toBeNull();
+        expect(document.activeElement).toBe(checkingControl);
+
+        current.value = {phase: 'available', origin: 'manual', version: '2.0.0', percent: null, message: null};
+        await nextTick();
+        await nextTick();
         const availableButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
         expect(availableButton).not.toBeNull();
-        availableButton?.focus();
         expect(document.activeElement).toBe(availableButton);
 
         current.value = {...current.value, phase: 'downloading', percent: 42};
@@ -235,10 +267,17 @@ describe('AppUpdateStatusItem', () => {
         expect(progressControl).not.toBeNull();
         expect(document.activeElement).toBe(progressControl);
 
+        current.value = {phase: 'no-update', origin: 'manual', version: '1.2.3', percent: null, message: null};
+        await nextTick();
+        await nextTick();
+        const restoredCheckButton = host.querySelector<HTMLButtonElement>('button.update-status-check-button');
+        expect(restoredCheckButton).not.toBeNull();
+        expect(document.activeElement).toBe(restoredCheckButton);
+
         // When focus is elsewhere, a phase swap must not steal focus.
         externalButton.focus();
         expect(document.activeElement).toBe(externalButton);
-        current.value = {...current.value, phase: 'downloaded', percent: 100};
+        current.value = {phase: 'downloaded', origin: 'auto', version: '2.0.0', percent: 100, message: null};
         await nextTick();
         await nextTick();
         expect(document.activeElement).toBe(externalButton);
