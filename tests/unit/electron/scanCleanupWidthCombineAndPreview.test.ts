@@ -43,7 +43,9 @@ import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup
 import {resolvePdfImageCombineLeaseResources, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
 import {
     resolveScanCleanupDetectionLeaseResidentBytes,
+    resolveScanCleanupHostLeaseResidentBytes,
     resolveScanCleanupHostRasterAdmissionPolicy,
+    resolveScanCleanupLiveBulkHeadroomBytes,
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
@@ -1187,34 +1189,52 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
     });
 
     it('sizes detection, conversion, and combine leases to live OS memory so busy Windows-class hosts do not stall in queued state', async () => {
-        // Reproduces 8c/8GiB and 16c/16GiB Windows 10 hosts with Chrome open:
-        // preview (512 MiB) fits, while a multi-GiB worst-case detection lease
-        // would sit in `queued` ("Waiting to start") indefinitely behind
-        // `memoryAdmissionTimeoutMs: null`.
+        // Reproduces 8c/8GiB and 16c/16GiB Windows 10 hosts with Chrome/Adobe apps open:
+        // a multi-GiB worst-case detection lease would sit in `queued` ("Waiting to start")
+        // indefinitely behind `memoryAdmissionTimeoutMs: null`, while reduced leases must
+        // still cover a worst-case 45 MP PDF.js fallback page (S1) and survive live OS
+        // memory jitter between sizing and broker admission (S2).
+        const worstCaseDetectionPageBytes = estimatePdfRasterPageResources(
+            resolvePdfRasterOpenLimits({maxPixels: 45_000_000, maxDimensionPx: 20_000}),
+            {
+                pagePixels: 45_000_000,
+                hasTransparencyGroup: true,
+                inventoryComplete: false,
+                largestImagesDecodedBytes: [128 * MIB, 128 * MIB],
+            },
+        ).estimatedResidentBytes;
         const hostScenarios = [
             {
                 label: '8c/8GiB with 2.0 GiB available RAM',
                 profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
                 availableBytes: 2 * GIB,
+                dropBeforeAcquireBytes: 32 * MIB,
             },
             {
                 label: '16c/16GiB with 3.0 GiB available RAM',
                 profile: createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
                 availableBytes: 3 * GIB,
+                dropBeforeAcquireBytes: 64 * MIB,
             },
             {
-                label: '8c/8GiB under heavy Chrome load (800 MiB available; preview 512 MiB fits)',
+                label: '8c/8GiB under heavy load (1.0 GiB available; zero bulk headroom, fits idle)',
                 profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
-                availableBytes: 800 * MIB,
+                availableBytes: 1 * GIB,
+                dropBeforeAcquireBytes: 32 * MIB,
             },
         ];
 
         for (const scenario of hostScenarios) {
             const capacity = resolveMainJobBrokerCapacity(scenario.profile);
-            const liveMemoryInfo = {
+            const sampledMemoryInfo = {
                 totalBytes: scenario.profile.totalRamBytes,
                 availableBytes: scenario.availableBytes,
                 freeBytes: scenario.availableBytes,
+            };
+            const acquireMemoryInfo = {
+                totalBytes: scenario.profile.totalRamBytes,
+                availableBytes: scenario.availableBytes - scenario.dropBeforeAcquireBytes,
+                freeBytes: scenario.availableBytes - scenario.dropBeforeAcquireBytes,
             };
             const basePolicy = resolveScanCleanupHostRasterAdmissionPolicy(
                 capacity,
@@ -1235,12 +1255,15 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 capacity,
                 rasterPolicy: detectionPolicy,
                 options: baseCleanupOptions,
-                liveMemoryInfo,
+                liveMemoryInfo: sampledMemoryInfo,
             });
+            // S1: Detection must never drop below the complexity-aware single-page host raster budget.
+            expect(detectionBytes).toBeGreaterThanOrEqual(worstCaseDetectionPageBytes);
+
             const broker = new JobBroker(capacity, {
                 maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
-                readSystemMemoryInfo: () => liveMemoryInfo,
+                readSystemMemoryInfo: () => acquireMemoryInfo,
                 memoryPressurePollIntervalMs: 0,
             });
             const controller = new AbortController();
@@ -1266,8 +1289,9 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             lease.release();
         }
 
-        // Under extreme OS memory exhaustion (400 MiB available on 8 GiB -> 200 MiB idle headroom),
-        // detection stays floored at 448 MiB so the broker protects against OOM instead of overcommitting.
+        // S1: Even when live RAM is severely constrained (800 MiB or 400 MiB available on 8 GiB),
+        // detection preserves the single-page host-raster estimate instead of admitting an
+        // under-budgeted lease that `pdfRasterHost` would reject with `COMPLEXITY_BUDGET_EXCEEDED`.
         const constrainedProfile = createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB});
         const constrainedCapacity = resolveMainJobBrokerCapacity(constrainedProfile);
         const constrainedPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
@@ -1276,43 +1300,78 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             constrainedProfile.logicalCpus,
             constrainedProfile.totalRamBytes,
         );
-        expect(
-            resolveScanCleanupDetectionLeaseResidentBytes({
-                capacity: constrainedCapacity,
-                rasterPolicy: constrainedPolicy,
-                options: baseCleanupOptions,
-                liveMemoryInfo: {totalBytes: 8 * GIB, availableBytes: 400 * MIB, freeBytes: 400 * MIB},
-            }),
-        ).toBe(448 * MIB);
+        const expectedDetectionSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+            capacityBytes: constrainedCapacity.estimatedResidentBytes,
+            options: baseCleanupOptions,
+            rasterMaxPixels: 45_000_000,
+        });
+        expect(expectedDetectionSlotBytes).toBe(worstCaseDetectionPageBytes);
+        for (const availableBytes of [800 * MIB, 400 * MIB]) {
+            expect(
+                resolveScanCleanupDetectionLeaseResidentBytes({
+                    capacity: constrainedCapacity,
+                    rasterPolicy: constrainedPolicy,
+                    options: baseCleanupOptions,
+                    liveMemoryInfo: {totalBytes: 8 * GIB, availableBytes, freeBytes: availableBytes},
+                }),
+            ).toBe(expectedDetectionSlotBytes);
+        }
 
-        // Conversion must also downscale when live bulk headroom hits 0 (availableBytes <= bulkReserve)
-        // instead of skipping the clamp and returning the full multi-lane static budget.
+        // S3: On a 16 GiB host with 1 GiB available RAM (zero bulk headroom, 768 MiB idle headroom),
+        // a 300-DPI Letter conversion with a same-size soft mask must still reserve the shared
+        // host-raster estimate so PDF.js fallback (~462.2 MiB, up to 654 MiB) does not fail with
+        // `COMPLEXITY_BUDGET_EXCEEDED`, while still fitting in the idle broker (768 MiB).
         const highCapacity = resolveMainJobBrokerCapacity(
             createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
         );
+        const letter300Pixels = 2550 * 3300;
+        const letter300HostSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+            capacityBytes: highCapacity.estimatedResidentBytes,
+            options: baseCleanupOptions,
+            rasterMaxPixels: letter300Pixels,
+        });
+        const letterSoftMaskPdfjsBytes = estimatePdfRasterPageResources(
+            resolvePdfRasterOpenLimits({maxPixels: letter300Pixels, maxDimensionPx: 20_000}),
+            {
+                pagePixels: letter300Pixels,
+                hasTransparencyGroup: true,
+                inventoryComplete: true,
+                largestImagesDecodedBytes: [letter300Pixels * 4, letter300Pixels * 4],
+            },
+        ).estimatedResidentBytes;
         const staticConversionBytes = resolveScanCleanupConversionLeaseResidentBytes({
             capacity: highCapacity,
             rasterConcurrency: 2,
-            rasterSlotResidentBytes: 64 * MIB,
-            rasterMaxPixels: 16_000_000,
+            rasterSlotResidentBytes: letter300Pixels * 4,
+            hostRasterSlotResidentBytes: letter300HostSlotBytes,
+            rasterMaxPixels: letter300Pixels,
             wasmLanes: 8,
             mayProduceLayeredFinalOutput: true,
             serializeStages: false,
             pageCount: 40,
         });
+        const zeroBulkHeadroom = resolveScanCleanupLiveBulkHeadroomBytes({
+            totalBytes: 16 * GIB,
+            availableBytes: 1 * GIB,
+            freeBytes: 1 * GIB,
+        });
+        expect(zeroBulkHeadroom).toBe(0);
         const zeroHeadroomConversionBytes = resolveScanCleanupConversionLeaseResidentBytes({
             capacity: highCapacity,
             rasterConcurrency: 2,
-            rasterSlotResidentBytes: 64 * MIB,
-            rasterMaxPixels: 16_000_000,
+            rasterSlotResidentBytes: letter300Pixels * 4,
+            hostRasterSlotResidentBytes: letter300HostSlotBytes,
+            rasterMaxPixels: letter300Pixels,
             wasmLanes: 8,
             mayProduceLayeredFinalOutput: true,
             serializeStages: false,
             pageCount: 40,
-            liveMemoryHeadroomBytes: 0,
+            liveMemoryHeadroomBytes: zeroBulkHeadroom!,
         });
         expect(zeroHeadroomConversionBytes).toBeLessThan(staticConversionBytes);
-        expect(zeroHeadroomConversionBytes).toBeLessThanOrEqual(700 * MIB);
+        expect(zeroHeadroomConversionBytes).toBeGreaterThanOrEqual(letterSoftMaskPdfjsBytes);
+        expect(zeroHeadroomConversionBytes).toBe(letter300HostSlotBytes);
+        expect(zeroHeadroomConversionBytes).toBeLessThanOrEqual(768 * MIB);
 
         // Combine must scale its worker count (and 512 MiB/worker lease) to live headroom
         // instead of stalling at 2 GiB on hosts with ~1.1 GiB or 0 MiB bulk headroom.

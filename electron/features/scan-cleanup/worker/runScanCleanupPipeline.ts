@@ -25,7 +25,6 @@ import {
     mainJobBroker,
     mergeTerminationProofSinks,
     resolveBatchLeaseCeiling,
-    resolveLiveMemoryReserveBytes,
     type IJobBrokerRequest,
     type IJobBrokerRunContext,
     type IJobResourceVector,
@@ -37,7 +36,10 @@ import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationPr
 import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
 import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import {resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
+import {
+    resolveScanCleanupLiveBulkHeadroomBytes,
+    resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes,
+} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {
     createScanCleanupHostRenderers,
     resolveScanCleanupHostRasterProducerIdentity,
@@ -242,11 +244,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
                 }
             }
             effectiveSignal.throwIfAborted();
-            const liveMemoryInfo = readSystemMemoryInfo();
-            const liveMemoryHeadroomBytes =
-                liveMemoryInfo === null
-                    ? undefined
-                    : Math.max(0, liveMemoryInfo.availableBytes - resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes));
+            const liveMemoryHeadroomBytes = resolveScanCleanupLiveBulkHeadroomBytes(readSystemMemoryInfo());
             const combinePhase = await acquireBrokerPhase(broker, {
                 ownerId,
                 kind: 'scan-cleanup',
