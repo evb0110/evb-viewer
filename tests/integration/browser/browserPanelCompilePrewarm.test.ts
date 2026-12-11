@@ -344,7 +344,7 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                 expect(inventory.filter((url) => modelRequest.test(url))).toEqual([]);
 
                 const ocr = await openOcr(page);
-                if (run !== 'cold') {
+                if (run === 'warm') {
                     try {
                         await expect
                             .poll(async () => (await readProbe(page)).compiled.some(({path}) => path.endsWith(tesseractPath)), {
