@@ -302,8 +302,8 @@ describe('documentOpeningPageFrame', () => {
         }).prepareOpeningPageFrame(generation);
 
         const style = surface.snapshot.value.openingPageFrame?.style;
-        expect(Number.parseFloat(style?.width ?? '')).toBeCloseTo(width, 6);
-        expect(Number.parseFloat(style?.height ?? '')).toBeCloseTo(height, 6);
+        expect(Number.parseFloat(style?.width ?? '')).toBe(Math.floor(width));
+        expect(Number.parseFloat(style?.height ?? '')).toBe(Math.floor(height));
     });
 
     it('leaves cold, stale, and already-owned transactions unchanged', () => {
@@ -701,7 +701,7 @@ describe('documentOpeningPageFrame', () => {
         expect(fitHeightSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBeUndefined();
         expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(1, 6);
         expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(600, 6);
-        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.height ?? '')).toBeCloseTo((906 * 600) / 1_280, 4);
+        expect(fitHeightAuthority.shell.value?.style.height).toBe('424px');
 
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();
@@ -776,5 +776,82 @@ describe('documentOpeningPageFrame', () => {
         } finally {
             shellEl.remove();
         }
+    });
+
+    it('snaps PDF opening frame and trailing spacer to the pixel-grid step on fractional DPR screens', () => {
+        // A4 (595.28 x 841.89) at 200% zoom with DPR 1.25 (step = 4):
+        // unsnapped 1190.56 x 1683.78 must snap to 1188 x 1680 so handoff never shrinks the page wrapper.
+        const surface = createDocumentOpenSurfaceSession();
+        const generation = surface.begin(
+            {
+                documentId: '/tmp/a4-fractional.pdf',
+                documentRevision: 'rev-1',
+            },
+            {
+                ...pdfGeometry,
+                documentId: '/tmp/a4-fractional.pdf',
+                pageNumber: 1,
+                pageCount: 2,
+                width: 595.28,
+                height: 841.89,
+                pages: [
+                    {widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1},
+                    {widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1},
+                ],
+            },
+        );
+        createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test',
+            openSurface: surface,
+            readPolicy: () => ({
+                fitMode: 'width',
+                viewMode: 'single',
+                zoom: 2,
+                zoomMode: 'custom',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({width: 1_500, height: 1_100}),
+            readDimensionRoundStep: () => 4,
+        }).prepareOpeningPageFrame(generation);
+
+        const frame = surface.snapshot.value.openingPageFrame;
+        expect(frame?.style.width).toBe('1188px');
+        expect(frame?.style.height).toBe('1680px');
+        expect(frame?.trailingSpacerHeight).toBe(1680);
+
+        // Fallback branch without full page table snaps identically.
+        const fallbackSurface = createDocumentOpenSurfaceSession();
+        const fallbackGen = fallbackSurface.begin(
+            {
+                documentId: '/tmp/a4-fractional-fallback.pdf',
+                documentRevision: 'rev-1',
+            },
+            {
+                ...pdfGeometry,
+                documentId: '/tmp/a4-fractional-fallback.pdf',
+                pageNumber: 1,
+                pageCount: 1,
+                width: 595.28,
+                height: 841.89,
+            },
+        );
+        createDocumentOpeningPageFrame({
+            instanceId: 'chassis-test',
+            openSurface: fallbackSurface,
+            readPolicy: () => ({
+                fitMode: 'width',
+                viewMode: 'single',
+                zoom: 2,
+                zoomMode: 'custom',
+                continuousScroll: true,
+            }),
+            readViewportSize: () => ({width: 1_500, height: 1_100}),
+            readDimensionRoundStep: () => 4,
+        }).prepareOpeningPageFrame(fallbackGen);
+
+        expect(fallbackSurface.snapshot.value.openingPageFrame?.style).toMatchObject({
+            width: '1188px',
+            height: '1680px',
+        });
     });
 });

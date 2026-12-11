@@ -31,6 +31,7 @@ export {usePdfSearch} from '@app/modules/pdf-viewer/runtime/composables/usePdfSe
 export type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 export type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
 export {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
+export {usePdfOpeningDimensionRoundStep} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerOutputScale';
 export {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
 export {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 export type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';

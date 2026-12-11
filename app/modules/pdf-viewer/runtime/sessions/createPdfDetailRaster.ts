@@ -16,6 +16,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import type {TPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import {DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
+import {resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 
@@ -89,10 +90,11 @@ export function resolvePdfDetailArea(input: {
             return 'current';
         }
     }
+    const pageGrid = resolvePdfPagePixelGrid(input.pageWidth, input.pageHeight, input.outputScale);
     const visibleWidthFraction = visible.x1 - visible.x0;
     const visibleHeightFraction = visible.y1 - visible.y0;
-    const visibleDeviceWidth = Math.max(1, visibleWidthFraction * input.pageWidth * input.outputScale);
-    const visibleDeviceHeight = Math.max(1, visibleHeightFraction * input.pageHeight * input.outputScale);
+    const visibleDeviceWidth = Math.max(1, visibleWidthFraction * pageGrid.pixelWidth);
+    const visibleDeviceHeight = Math.max(1, visibleHeightFraction * pageGrid.pixelHeight);
     const visiblePixels = visibleDeviceWidth * visibleDeviceHeight;
     const maxDimension =
         typeof input.maxDimension === 'number' && Number.isFinite(input.maxDimension) && input.maxDimension > 0
@@ -103,16 +105,72 @@ export function resolvePdfDetailArea(input: {
     const marginYLimit = Math.max(0, (maxDimension / visibleDeviceHeight - 1) / 2);
     const marginX = visibleWidthFraction * Math.min(margin, marginXLimit);
     const marginY = visibleHeightFraction * Math.min(margin, marginYLimit);
-    const quantize = (value: number) => Math.round(value * 10_000) / 10_000;
-    const area = {
-        x0: quantize(Math.max(0, visible.x0 - marginX)),
-        y0: quantize(Math.max(0, visible.y0 - marginY)),
-        x1: quantize(Math.min(1, visible.x1 + marginX)),
-        y1: quantize(Math.min(1, visible.y1 + marginY)),
+    const snapAxisToPixelGrid = (
+        rawStart: number,
+        rawEnd: number,
+        visibleStart: number,
+        visibleEnd: number,
+        pageCssSpan: number,
+        pagePixelSpan: number,
+        stepCss: number,
+    ): readonly [number, number] => {
+        const totalSteps = Math.max(1, Math.round(pageCssSpan / stepCss));
+        const pixelsPerStep = pagePixelSpan / totalSteps;
+        let startStep = Math.max(0, Math.min(totalSteps - 1, Math.floor((rawStart * pageCssSpan) / stepCss + 1e-9)));
+        let endStep = Math.max(startStep + 1, Math.min(totalSteps, Math.ceil((rawEnd * pageCssSpan) / stepCss - 1e-9)));
+        const maxSteps = Math.max(1, Math.floor(maxDimension / pixelsPerStep));
+        if (endStep - startStep > maxSteps) {
+            const visibleStartStep = Math.max(0, Math.min(totalSteps - 1, Math.floor((visibleStart * pageCssSpan) / stepCss + 1e-9)));
+            const visibleEndStep = Math.max(
+                visibleStartStep + 1,
+                Math.min(totalSteps, Math.ceil((visibleEnd * pageCssSpan) / stepCss - 1e-9)),
+            );
+            if (visibleEndStep - visibleStartStep <= maxSteps) {
+                const extraSteps = maxSteps - (visibleEndStep - visibleStartStep);
+                const desiredBefore = Math.max(0, visibleStartStep - startStep);
+                const desiredAfter = Math.max(0, endStep - visibleEndStep);
+                let beforeSteps = Math.min(desiredBefore, Math.floor(extraSteps / 2));
+                let afterSteps = Math.min(desiredAfter, extraSteps - beforeSteps);
+                const remaining = extraSteps - beforeSteps - afterSteps;
+                if (remaining > 0) {
+                    const addBefore = Math.min(desiredBefore - beforeSteps, remaining);
+                    beforeSteps += addBefore;
+                    afterSteps += Math.min(desiredAfter - afterSteps, remaining - addBefore);
+                }
+                startStep = visibleStartStep - beforeSteps;
+                endStep = visibleEndStep + afterSteps;
+            }
+        }
+        return [startStep / totalSteps, endStep / totalSteps];
     };
+    const [x0, x1] = snapAxisToPixelGrid(
+        Math.max(0, visible.x0 - marginX),
+        Math.min(1, visible.x1 + marginX),
+        visible.x0,
+        visible.x1,
+        pageGrid.cssWidth,
+        pageGrid.pixelWidth,
+        pageGrid.scaleRoundX,
+    );
+    const [y0, y1] = snapAxisToPixelGrid(
+        Math.max(0, visible.y0 - marginY),
+        Math.min(1, visible.y1 + marginY),
+        visible.y0,
+        visible.y1,
+        pageGrid.cssHeight,
+        pageGrid.pixelHeight,
+        pageGrid.scaleRoundY,
+    );
+    const area = {
+        x0,
+        y0,
+        x1,
+        y1,
+    };
+    const areaPixels = resolvePdfRegionPixelDimensions(pageGrid, area);
     const bounded = resolveBoundedRasterDimensions({
-        width: (area.x1 - area.x0) * input.pageWidth * input.outputScale,
-        height: (area.y1 - area.y0) * input.pageHeight * input.outputScale,
+        width: areaPixels.pixelWidth,
+        height: areaPixels.pixelHeight,
         maxPixels: input.budgetPixels,
         maxDimension,
     });
@@ -445,12 +503,13 @@ export function createPdfDetailRaster(options: {
         const outputScale = options.getOutputScale();
         const rotation = options.getRotation();
         const current = shown.get(pageNumber);
-        const pageDevicePixels = Math.max(1, visible.width * visible.height * outputScale ** 2);
+        const pageGrid = resolvePdfPagePixelGrid(visible.width, visible.height, outputScale);
+        const pageDevicePixels = Math.max(1, pageGrid.pixelWidth * pageGrid.pixelHeight);
         const maxUsefulDensity = sourceMaxPixels !== null ? Math.min(1, Math.sqrt(sourceMaxPixels / pageDevicePixels)) : undefined;
         const area = resolvePdfDetailArea({
             visible,
-            pageWidth: visible.width,
-            pageHeight: visible.height,
+            pageWidth: pageGrid.cssWidth,
+            pageHeight: pageGrid.cssHeight,
             outputScale,
             budgetPixels: options.budgetPixels,
             maxDimension: options.maxCanvasDimension,
@@ -479,9 +538,10 @@ export function createPdfDetailRaster(options: {
         if (pending) {
             return pending;
         }
+        const detailPixels = resolvePdfRegionPixelDimensions(pageGrid, area);
         const boundedDetail = resolveBoundedRasterDimensions({
-            width: (area.x1 - area.x0) * visible.width * outputScale,
-            height: (area.y1 - area.y0) * visible.height * outputScale,
+            width: detailPixels.pixelWidth,
+            height: detailPixels.pixelHeight,
             maxPixels: options.budgetPixels,
             maxDimension: options.maxCanvasDimension,
         });

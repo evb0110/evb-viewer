@@ -1,13 +1,14 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageIndex} from '@contracts/pageNumbers';
 
 import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {
-    IPdfPageLayoutBase,
-    IPdfPageLayoutMetrics,
-    IPdfPerRowHeightPrefix,
-    TPdfLayoutRowScaleMode,
+import {
+    type IPdfPageLayoutBase,
+    type IPdfPageLayoutMetrics,
+    type IPdfPerRowHeightPrefix,
+    type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {ZOOM} from '@app/constants/pdfLayout';
 import {getPageNumbersForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
@@ -582,20 +583,23 @@ function buildPageLayoutBase(options: {
 const MIN_FIT_SCALE = ZOOM.FIT_MIN;
 const MAX_FIT_SCALE = ZOOM.MAX;
 
-function resolveScaledFitHeight(rowBaseHeight: number, targetRowHeight: number, fallbackScale: number) {
+function resolveScaledFitHeight(
+    rowBaseHeight: number,
+    targetRowHeight: number,
+    fallbackScale: number,
+    dimensionRoundStep: number | undefined,
+) {
     if (rowBaseHeight <= 0) {
         return 0;
     }
-    return rowBaseHeight * resolveFitHeightRowScale(targetRowHeight, rowBaseHeight, fallbackScale);
+    return snapLayoutDimension(rowBaseHeight * resolveFitHeightRowScale(targetRowHeight, rowBaseHeight, fallbackScale), dimensionRoundStep);
 }
 
 /**
- * F2 scale-independent vertical prefix for per-row continuous Fit Height.
- * Every unclamped row has rendered height `targetRowHeight`, so ordinary
- * dense and sparse documents evaluate `rowTop` in O(1) without allocating a
- * prefix array or walking measured rows.
+ * Snapped vertical row-height prefix for uniform scale mode when mounted pages
+ * snap to a device-pixel CSS grid (`dimensionRoundStep >= 1`).
  */
-function buildPerRowHeightPrefix(base: IPdfPageLayoutBase, targetRowHeight: number, fallbackScale: number): IPdfPerRowHeightPrefix {
+function buildSnappedUniformRowHeightPrefix(base: IPdfPageLayoutBase, scale: number, dimensionRoundStep: number): IPdfPerRowHeightPrefix {
     const rowCount = base.rowHeights.length;
     if (rowCount === 0) {
         return {sumBefore: () => 0};
@@ -603,37 +607,31 @@ function buildPerRowHeightPrefix(base: IPdfPageLayoutBase, targetRowHeight: numb
 
     const minRowHeight = base.minRowHeight ?? 0;
     const maxRowHeight = base.maxRowHeight ?? 0;
-    if (minRowHeight > 0 && minRowHeight >= targetRowHeight / MAX_FIT_SCALE && maxRowHeight <= targetRowHeight / MIN_FIT_SCALE) {
+    if (minRowHeight > 0 && Math.abs(maxRowHeight - minRowHeight) <= 1e-9) {
+        const snappedHeight = snapLayoutDimension(minRowHeight * scale, dimensionRoundStep);
         return {
-            sumBefore: (rowCountBefore) => Math.max(0, Math.min(rowCount, rowCountBefore)) * targetRowHeight,
+            sumBefore: (rowCountBefore) => Math.max(0, Math.min(rowCount, rowCountBefore)) * snappedHeight,
         };
     }
 
     if (!base.isSparse) {
-        const clampedIndices: number[] = [];
-        const clampedDeltaPrefixes: number[] = [];
-        let runningDelta = 0;
+        const prefixes = new Float64Array(rowCount);
+        let running = 0;
         for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
-            const scaledHeight = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale);
-            const delta = scaledHeight - targetRowHeight;
-            if (Math.abs(delta) > 1e-9) {
-                runningDelta += delta;
-                clampedIndices.push(rowIndex);
-                clampedDeltaPrefixes.push(runningDelta);
-            }
+            running += snapLayoutDimension((base.rowHeights[rowIndex] ?? 0) * scale, dimensionRoundStep);
+            prefixes[rowIndex] = running;
         }
         return {
             sumBefore: (rowCountBefore) => {
                 const count = Math.max(0, Math.min(rowCount, rowCountBefore));
-                const deltaPosition = findFirstAtOrAfter(clampedIndices, count) - 1;
-                return count * targetRowHeight + (deltaPosition >= 0 ? (clampedDeltaPrefixes[deltaPosition] ?? 0) : 0);
+                return count <= 0 ? 0 : (prefixes[count - 1] ?? 0);
             },
         };
     }
 
     const estimatedStarts = base.estimatedRowStarts ?? [0];
     const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
-    const estimatedScaledHeights = estimatedHeights.map((height) => resolveScaledFitHeight(height, targetRowHeight, fallbackScale));
+    const estimatedScaledHeights = estimatedHeights.map((height) => snapLayoutDimension(height * scale, dimensionRoundStep));
     const estimatedScaledPrefixes = buildPrefixSums(
         estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
     );
@@ -652,7 +650,97 @@ function buildPerRowHeightPrefix(base: IPdfPageLayoutBase, targetRowHeight: numb
         if (rowIndex < 0 || rowIndex >= rowCount) {
             continue;
         }
-        const actualScaled = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale);
+        const actualScaled = snapLayoutDimension((base.rowHeights[rowIndex] ?? 0) * scale, dimensionRoundStep);
+        const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
+        const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
+        const delta = actualScaled - estimatedScaled;
+        if (Math.abs(delta) > 1e-9) {
+            runningExactDelta += delta;
+            exactDeltaRows.push(rowIndex);
+            exactDeltaPrefixes.push(runningExactDelta);
+        }
+    }
+    return {
+        sumBefore: (rowCountBefore) => {
+            const count = Math.max(0, Math.min(rowCount, rowCountBefore));
+            const exactPos = findFirstAtOrAfter(exactDeltaRows, count) - 1;
+            return estimateScaledPrefix(count) + (exactPos >= 0 ? (exactDeltaPrefixes[exactPos] ?? 0) : 0);
+        },
+    };
+}
+
+/**
+ * F2 scale-independent vertical prefix for per-row continuous Fit Height.
+ * Every unclamped row has rendered height `targetRowHeight`, so ordinary
+ * dense and sparse documents evaluate `rowTop` in O(1) without allocating a
+ * prefix array or walking measured rows.
+ */
+function buildPerRowHeightPrefix(
+    base: IPdfPageLayoutBase,
+    targetRowHeight: number,
+    fallbackScale: number,
+    dimensionRoundStep: number | undefined,
+): IPdfPerRowHeightPrefix {
+    const rowCount = base.rowHeights.length;
+    if (rowCount === 0) {
+        return {sumBefore: () => 0};
+    }
+
+    const snappedTargetRowHeight = snapLayoutDimension(targetRowHeight, dimensionRoundStep);
+    const minRowHeight = base.minRowHeight ?? 0;
+    const maxRowHeight = base.maxRowHeight ?? 0;
+    if (minRowHeight > 0 && minRowHeight >= targetRowHeight / MAX_FIT_SCALE && maxRowHeight <= targetRowHeight / MIN_FIT_SCALE) {
+        return {
+            sumBefore: (rowCountBefore) => Math.max(0, Math.min(rowCount, rowCountBefore)) * snappedTargetRowHeight,
+        };
+    }
+
+    if (!base.isSparse) {
+        const clampedIndices: number[] = [];
+        const clampedDeltaPrefixes: number[] = [];
+        let runningDelta = 0;
+        for (let rowIndex = 0; rowIndex < rowCount; rowIndex += 1) {
+            const scaledHeight = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale, dimensionRoundStep);
+            const delta = scaledHeight - snappedTargetRowHeight;
+            if (Math.abs(delta) > 1e-9) {
+                runningDelta += delta;
+                clampedIndices.push(rowIndex);
+                clampedDeltaPrefixes.push(runningDelta);
+            }
+        }
+        return {
+            sumBefore: (rowCountBefore) => {
+                const count = Math.max(0, Math.min(rowCount, rowCountBefore));
+                const deltaPosition = findFirstAtOrAfter(clampedIndices, count) - 1;
+                return count * snappedTargetRowHeight + (deltaPosition >= 0 ? (clampedDeltaPrefixes[deltaPosition] ?? 0) : 0);
+            },
+        };
+    }
+
+    const estimatedStarts = base.estimatedRowStarts ?? [0];
+    const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
+    const estimatedScaledHeights = estimatedHeights.map((height) =>
+        resolveScaledFitHeight(height, targetRowHeight, fallbackScale, dimensionRoundStep),
+    );
+    const estimatedScaledPrefixes = buildPrefixSums(
+        estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
+    );
+    const estimateScaledPrefix = (end: number) => {
+        if (end <= 0) {
+            return 0;
+        }
+        const index = Math.max(0, findFirstAtOrAfter(estimatedStarts, end) - 1);
+        return (estimatedScaledPrefixes[index - 1] ?? 0) + (end - (estimatedStarts[index] ?? 0)) * (estimatedScaledHeights[index] ?? 0);
+    };
+
+    const exactDeltaRows: number[] = [];
+    const exactDeltaPrefixes: number[] = [];
+    let runningExactDelta = 0;
+    for (const rowIndex of base.exactRowIndices ?? []) {
+        if (rowIndex < 0 || rowIndex >= rowCount) {
+            continue;
+        }
+        const actualScaled = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale, dimensionRoundStep);
         const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
         const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
         const delta = actualScaled - estimatedScaled;
@@ -676,10 +764,11 @@ function createMaxRenderedRowWidthResolver(options: {
     scale: number;
     rowScaleMode: TPdfLayoutRowScaleMode;
     targetRowHeight: number | undefined;
+    dimensionRoundStep: number | undefined;
     gap: number;
 }) {
     let cached: number | null = null;
-    const {base, scale, rowScaleMode, targetRowHeight, gap} = options;
+    const {base, scale, rowScaleMode, targetRowHeight, dimensionRoundStep, gap} = options;
     const resolveRowWidth = (rowIndex: number) => {
         const startPage = base.rowStartPages[rowIndex] ?? rowIndex + 1;
         const endPage = base.rowEndPages[rowIndex] ?? startPage;
@@ -689,7 +778,7 @@ function createMaxRenderedRowWidthResolver(options: {
                 : scale;
         let width = 0;
         for (let page = startPage; page <= endPage; page += 1) {
-            width += (base.pageWidths[page - 1] ?? 0) * rowScale;
+            width += snapLayoutDimension((base.pageWidths[page - 1] ?? 0) * rowScale, dimensionRoundStep);
         }
         return width + Math.max(0, endPage - startPage) * gap;
     };
@@ -699,7 +788,7 @@ function createMaxRenderedRowWidthResolver(options: {
             return cached;
         }
         let maxWidth = 0;
-        if (!base.isSparse && rowScaleMode === 'uniform' && base.maxRowBaseWidthByColumns) {
+        if (!base.isSparse && rowScaleMode === 'uniform' && dimensionRoundStep === undefined && base.maxRowBaseWidthByColumns) {
             for (const [columns, baseWidth] of base.maxRowBaseWidthByColumns) {
                 maxWidth = Math.max(maxWidth, baseWidth * scale + Math.max(0, columns - 1) * gap);
             }
@@ -766,6 +855,7 @@ export function buildPageLayoutMetrics(options: {
     scale: number;
     rowScaleMode?: TPdfLayoutRowScaleMode;
     targetRowHeight?: number | null | undefined;
+    dimensionRoundStep?: number | null | undefined;
     gap: number;
     paddingTop: number;
     paddingBottom?: number;
@@ -792,28 +882,53 @@ export function buildPageLayoutMetrics(options: {
         ...(options.paddingBottom !== undefined ? {paddingBottom: options.paddingBottom} : {}),
     });
     const safeScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
+    const dimensionRoundStep =
+        typeof options.dimensionRoundStep === 'number' && Number.isFinite(options.dimensionRoundStep) && options.dimensionRoundStep >= 1
+            ? Math.floor(options.dimensionRoundStep)
+            : undefined;
     if (!usePerRowFitHeight) {
+        if (dimensionRoundStep === undefined) {
+            return {
+                base,
+                scale: safeScale,
+                gap,
+                paddingTop,
+                paddingBottom,
+            };
+        }
         return {
             base,
             scale: safeScale,
+            dimensionRoundStep,
+            perRowHeightPrefix: buildSnappedUniformRowHeightPrefix(base, safeScale, dimensionRoundStep),
+            resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
+                base,
+                scale: safeScale,
+                rowScaleMode: 'uniform',
+                targetRowHeight: undefined,
+                dimensionRoundStep,
+                gap,
+            }),
             gap,
             paddingTop,
             paddingBottom,
         };
     }
     const targetRowHeight = options.targetRowHeight!;
-    const perRowHeightPrefix = buildPerRowHeightPrefix(base, targetRowHeight, safeScale);
+    const perRowHeightPrefix = buildPerRowHeightPrefix(base, targetRowHeight, safeScale, dimensionRoundStep);
     return {
         base,
         scale: safeScale,
         rowScaleMode: 'fit-height',
         targetRowHeight,
+        ...(dimensionRoundStep === undefined ? {} : {dimensionRoundStep}),
         perRowHeightPrefix,
         resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
             base,
             scale: safeScale,
             rowScaleMode: 'fit-height',
             targetRowHeight,
+            dimensionRoundStep,
             gap,
         }),
         gap,

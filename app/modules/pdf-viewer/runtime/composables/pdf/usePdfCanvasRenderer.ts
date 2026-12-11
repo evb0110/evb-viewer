@@ -4,7 +4,7 @@ import type {
     IPdfAnnotationRenderInput,
     IPdfLayerRenderResult,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {RGBA_BYTES_PER_PIXEL, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
+import {DEFAULT_MAX_RASTER_DIMENSION, RGBA_BYTES_PER_PIXEL, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPdfPageRenderContentIntent} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type {MaybeRefOrGetter} from 'vue';
@@ -14,7 +14,11 @@ import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
-import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import {
+    PDF_PAGE_SCALE_CSS_VARS,
+    resolvePdfPagePixelGrid,
+    resolvePdfRegionPixelDimensions,
+} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import {isAbortError} from '@contracts/isAbortError';
 import type {TPdfViewRotation} from '@contracts/shared';
@@ -222,14 +226,45 @@ export const usePdfCanvasRenderer = (deps: {
         return normalizeMaxCanvasPixels(options?.maxCanvasDimension) ?? normalizeMaxCanvasPixels(defaultMaxCanvasDimension);
     }
 
-    function calculateCanvasPixelSize(cssWidth: number, cssHeight: number, options?: IRenderCanvasOptions): ICanvasPixelSize {
+    function calculateCanvasPixelSize(
+        rawCssWidth: number,
+        rawCssHeight: number,
+        options?: IRenderCanvasOptions,
+        region?: IPdfPageRegion,
+    ): ICanvasPixelSize {
         const currentOutputScale = getOutputScale();
         const maxCanvasPixels = getMaxCanvasPixels(options);
         const maxCanvasDimension = getMaxCanvasDimension(options);
+        const maxPixels = maxCanvasPixels ?? Number.POSITIVE_INFINITY;
+        const maxDimension = maxCanvasDimension ?? DEFAULT_MAX_RASTER_DIMENSION;
+        const pageGrid = resolvePdfPagePixelGrid(rawCssWidth, rawCssHeight, currentOutputScale);
+        const regionPixels = region ? resolvePdfRegionPixelDimensions(pageGrid, region) : null;
+        const targetWidth = regionPixels ? regionPixels.pixelWidth : pageGrid.pixelWidth;
+        const targetHeight = regionPixels ? regionPixels.pixelHeight : pageGrid.pixelHeight;
+        const targetPixels = targetWidth * targetHeight;
+        if (
+            Number.isFinite(targetWidth) &&
+            Number.isFinite(targetHeight) &&
+            Number.isFinite(targetPixels) &&
+            targetPixels <= maxPixels &&
+            targetWidth <= maxDimension &&
+            targetHeight <= maxDimension
+        ) {
+            return {
+                pixelWidth: targetWidth,
+                pixelHeight: targetHeight,
+                requestedPixels: targetPixels,
+                grantedPixels: targetPixels,
+                pixelScaleFactor: 1,
+                wasClamped: false,
+            };
+        }
+        const clampInputWidth = regionPixels ? regionPixels.pixelWidth : rawCssWidth * currentOutputScale;
+        const clampInputHeight = regionPixels ? regionPixels.pixelHeight : rawCssHeight * currentOutputScale;
         const dimensions = resolveBoundedRasterDimensions({
-            width: cssWidth * currentOutputScale,
-            height: cssHeight * currentOutputScale,
-            maxPixels: maxCanvasPixels ?? Number.POSITIVE_INFINITY,
+            width: clampInputWidth,
+            height: clampInputHeight,
+            maxPixels,
             ...(maxCanvasDimension === null ? {} : {maxDimension: maxCanvasDimension}),
         });
         return {
@@ -246,7 +281,7 @@ export const usePdfCanvasRenderer = (deps: {
         return calculateCanvasPixelSize(cssWidth, cssHeight).requestedPixels;
     }
 
-    function setupCanvas(canvas: HTMLCanvasElement, cssWidth: number, pixelSize: ICanvasPixelSize, region: IPdfPageRegion | undefined) {
+    function setupCanvas(canvas: HTMLCanvasElement, pixelSize: ICanvasPixelSize, region: IPdfPageRegion | undefined) {
         canvas.width = pixelSize.pixelWidth;
         canvas.height = pixelSize.pixelHeight;
         if (region) {
@@ -259,8 +294,6 @@ export const usePdfCanvasRenderer = (deps: {
             canvas.setAttribute('aria-hidden', 'true');
             return;
         }
-        canvas.style.width = `${cssWidth}px`;
-        canvas.style.setProperty('height', 'auto', 'important');
         canvas.style.display = 'block';
         canvas.style.margin = '0';
     }
@@ -346,16 +379,16 @@ export const usePdfCanvasRenderer = (deps: {
         };
 
         const region = options?.region?.area;
-        const cssWidth = viewport.width * (region ? region.x1 - region.x0 : 1);
-        const cssHeight = viewport.height * (region ? region.y1 - region.y0 : 1);
-        if (!isValidViewportSize(cssWidth, cssHeight)) {
-            throw new RangeError(`PDF page ${pdfPage.pageNumber} has invalid viewport size ${cssWidth}x${cssHeight}`);
+        const rawRegionWidth = viewport.width * (region ? region.x1 - region.x0 : 1);
+        const rawRegionHeight = viewport.height * (region ? region.y1 - region.y0 : 1);
+        if (!isValidViewportSize(viewport.width, viewport.height) || !isValidViewportSize(rawRegionWidth, rawRegionHeight)) {
+            throw new RangeError(`PDF page ${pdfPage.pageNumber} has invalid viewport size ${rawRegionWidth}x${rawRegionHeight}`);
         }
 
-        let pixelSize = calculateCanvasPixelSize(cssWidth, cssHeight, options);
+        let pixelSize = calculateCanvasPixelSize(viewport.width, viewport.height, options, region);
         let canvasScale = {
-            scaleX: pixelSize.pixelWidth / cssWidth,
-            scaleY: pixelSize.pixelHeight / cssHeight,
+            scaleX: pixelSize.pixelWidth / rawRegionWidth,
+            scaleY: pixelSize.pixelHeight / rawRegionHeight,
         };
         if (
             !Number.isFinite(canvasScale.scaleX) ||
@@ -437,13 +470,18 @@ export const usePdfCanvasRenderer = (deps: {
             postAnnotationMaxPixels > 0 &&
             postAnnotationMaxPixels < pixelSize.grantedPixels
         ) {
-            pixelSize = calculateCanvasPixelSize(cssWidth, cssHeight, {
-                ...options,
-                maxCanvasPixels: postAnnotationMaxPixels,
-            });
+            pixelSize = calculateCanvasPixelSize(
+                viewport.width,
+                viewport.height,
+                {
+                    ...options,
+                    maxCanvasPixels: postAnnotationMaxPixels,
+                },
+                region,
+            );
             canvasScale = {
-                scaleX: pixelSize.pixelWidth / cssWidth,
-                scaleY: pixelSize.pixelHeight / cssHeight,
+                scaleX: pixelSize.pixelWidth / rawRegionWidth,
+                scaleY: pixelSize.pixelHeight / rawRegionHeight,
             };
         }
         const surfaceReservation = options?.reserveSurface?.(pixelSize.grantedPixels * RGBA_BYTES_PER_PIXEL);
@@ -451,7 +489,7 @@ export const usePdfCanvasRenderer = (deps: {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} canvas exceeds the available workspace surface budget`);
         }
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
+        const context = canvas.getContext('2d', {alpha: false});
         if (!context) {
             surfaceReservation?.release();
             throw new Error(`PDF page ${pdfPage.pageNumber} has no 2D context`);
@@ -471,7 +509,7 @@ export const usePdfCanvasRenderer = (deps: {
         }
         canvasContextWatchers.set(canvas, watchCanvasContextLoss(canvas));
         try {
-            setupCanvas(canvas, cssWidth, pixelSize, region);
+            setupCanvas(canvas, pixelSize, region);
         } catch (error) {
             cleanupCanvas(canvas);
             surfaceReservation?.release();
@@ -488,8 +526,8 @@ export const usePdfCanvasRenderer = (deps: {
                           0,
                           0,
                           canvasScale.scaleY,
-                          -(region?.x0 ?? 0) * viewport.width * canvasScale.scaleX,
-                          -(region?.y0 ?? 0) * viewport.height * canvasScale.scaleY,
+                          region ? -region.x0 * viewport.width * canvasScale.scaleX : 0,
+                          region ? -region.y0 * viewport.height * canvasScale.scaleY : 0,
                       ]
                     : undefined,
             viewport,

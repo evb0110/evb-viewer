@@ -1,3 +1,4 @@
+import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
 import type {TPageIndex} from '@contracts/pageNumbers';
 import {createLazyIndexedCollection, isLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
@@ -42,7 +43,9 @@ export interface IPdfPageLayoutMetrics {
     rowScaleMode?: TPdfLayoutRowScaleMode;
     /** Available row height (`rawHeight - 2 * gutter`) when `rowScaleMode === 'fit-height'`. */
     targetRowHeight?: number;
-    /** Scale-independent F2 vertical prefix evaluator when `rowScaleMode === 'fit-height'`. */
+    /** Optional CSS pixel rounding step shared with mounted page boxes (e.g. PDF `--scale-round-y`). */
+    dimensionRoundStep?: number;
+    /** Vertical row-height prefix evaluator when per-row scaling or pixel-grid snapping is active. */
     perRowHeightPrefix?: IPdfPerRowHeightPrefix;
     /** Cached maximum rendered row width (pages + internal column gaps, excluding outer paddingInline). */
     resolveMaxRenderedRowWidth?: () => number;
@@ -54,7 +57,7 @@ export interface IPdfPageLayoutMetrics {
 // Physical scrolling needs the vertical rows, independent of page-width policy.
 type TLayoutScrollMetrics = Pick<
     IPdfPageLayoutMetrics,
-    'scale' | 'rowScaleMode' | 'targetRowHeight' | 'perRowHeightPrefix' | 'gap' | 'paddingTop' | 'paddingBottom'
+    'scale' | 'rowScaleMode' | 'targetRowHeight' | 'dimensionRoundStep' | 'perRowHeightPrefix' | 'gap' | 'paddingTop' | 'paddingBottom'
 > & {
     base: Pick<IPdfPageLayoutBase, 'totalPages' | 'rowHeights' | 'rowHeightPrefixSums' | 'rowStartPages' | 'rowEndPages'>;
 };
@@ -168,22 +171,24 @@ export function getLayoutPageScale(layout: IPdfPageLayoutMetrics, pageIndex: TPa
 }
 
 export function getLayoutPageWidth(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
-    return (layout.base.pageWidths[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex);
+    return snapLayoutDimension((layout.base.pageWidths[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex), layout.dimensionRoundStep);
 }
 
 export function getLayoutPageHeight(layout: IPdfPageLayoutMetrics, pageIndex: TPageIndex) {
-    return (layout.base.pageHeights[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex);
+    return snapLayoutDimension(
+        (layout.base.pageHeights[pageIndex] ?? 0) * getLayoutPageScale(layout, pageIndex),
+        layout.dimensionRoundStep,
+    );
 }
 
 export function getLayoutRowHeight(layout: TLayoutScrollMetrics, rowIndex: number) {
-    return (layout.base.rowHeights[rowIndex] ?? 0) * getLayoutRowScale(layout, rowIndex);
+    return snapLayoutDimension((layout.base.rowHeights[rowIndex] ?? 0) * getLayoutRowScale(layout, rowIndex), layout.dimensionRoundStep);
 }
 
 export function getLayoutRowTop(layout: TLayoutScrollMetrics, rowIndex: number) {
-    const heightSum =
-        layout.rowScaleMode === 'fit-height' && layout.perRowHeightPrefix
-            ? layout.perRowHeightPrefix.sumBefore(rowIndex)
-            : (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale;
+    const heightSum = layout.perRowHeightPrefix
+        ? layout.perRowHeightPrefix.sumBefore(rowIndex)
+        : (layout.base.rowHeightPrefixSums[rowIndex - 1] ?? 0) * layout.scale;
     return layout.paddingTop + heightSum + rowIndex * layout.gap;
 }
 
@@ -194,10 +199,9 @@ export function getLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: TPage
 
 export function getLayoutContentHeight(layout: TLayoutScrollMetrics) {
     const rowCount = layout.base.rowHeights.length;
-    const heightSum =
-        layout.rowScaleMode === 'fit-height' && layout.perRowHeightPrefix
-            ? layout.perRowHeightPrefix.sumBefore(rowCount)
-            : (layout.base.rowHeightPrefixSums[rowCount - 1] ?? 0) * layout.scale;
+    const heightSum = layout.perRowHeightPrefix
+        ? layout.perRowHeightPrefix.sumBefore(rowCount)
+        : (layout.base.rowHeightPrefixSums[rowCount - 1] ?? 0) * layout.scale;
     return layout.paddingTop + layout.paddingBottom + heightSum + Math.max(0, rowCount - 1) * layout.gap;
 }
 

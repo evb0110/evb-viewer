@@ -27,7 +27,12 @@ import {
     getTrailingSpacerHeightForPage,
     getPageTop,
 } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import {buildPdfPageScaleStyle, createPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import {
+    buildPdfPageScaleStyle,
+    createPdfPageScale,
+    resolvePdfPagePixelGrid,
+    resolvePdfPageScaleRounding,
+} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 export interface IPdfVirtualPageSegment {
@@ -55,6 +60,7 @@ interface IUsePdfViewerVirtualizationOptions {
     pageMetrics: Ref<IPdfPageMetric[]>;
     pageMetricsVersion: Ref<number>;
     effectiveScale: Ref<number>;
+    outputScale?: Readonly<Ref<number>> | undefined;
     rowScaleMode?: ComputedRef<TPdfLayoutRowScaleMode> | undefined;
     targetRowHeight?: Readonly<Ref<number | null>> | undefined;
     scaledMargin: Ref<number>;
@@ -166,6 +172,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         }
 
         const isPerRowHeight = rowScaleMode.value === 'fit-height' && targetRowHeight.value !== null && targetRowHeight.value > 0;
+        const {scaleRoundY} = resolvePdfPageScaleRounding(options.outputScale?.value);
         return buildPageLayoutMetrics({
             pageMetrics: normalizedPageMetrics.value,
             pageMetricsVersion: pageMetricsSnapshot.value.version,
@@ -174,6 +181,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             scale: effectiveScale.value,
             rowScaleMode: isPerRowHeight ? 'fit-height' : 'uniform',
             ...(isPerRowHeight ? {targetRowHeight: targetRowHeight.value} : {}),
+            dimensionRoundStep: scaleRoundY,
             gap: scaledMargin.value,
             paddingTop: scaledMargin.value,
             paddingBottom: scaledMargin.value,
@@ -228,6 +236,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
     let paintedLayout: IPdfPageLayoutMetrics | null = pageLayout.value;
     let paintedNormalizedMetrics: IPdfPageMetric[] = normalizedPageMetrics.value;
     let paintedLayoutScale = effectiveScale.value;
+    let paintedOutputScale = options.outputScale?.value;
     watch(
         [pageLayout, normalizedPageMetrics, effectiveScale, readHandoffTargetPage],
         ([layout, metrics, scale, targetPage]) => {
@@ -235,6 +244,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
                 paintedLayout = layout;
                 paintedNormalizedMetrics = metrics;
                 paintedLayoutScale = scale;
+                paintedOutputScale = options.outputScale?.value;
             }
         },
         {flush: 'post'},
@@ -279,7 +289,11 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             return false;
         }
         const targetRenderScale = getTargetPageScale(pageNumber) * getPageViewScale(pageNumber);
-        return committedScale !== targetRenderScale;
+        return committedScale !== targetRenderScale || paintedLayout?.dimensionRoundStep !== pageLayout.value?.dimensionRoundStep;
+    }
+
+    function getPageOutputScale(pageNumber: TPageNumber) {
+        return shouldUsePaintedPageGeometry(pageNumber) ? paintedOutputScale : options.outputScale?.value;
     }
 
     function getPageLayoutScale(pageNumber: TPageNumber) {
@@ -301,7 +315,11 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             return null;
         }
 
-        return createPdfPageScale(getPageLayoutScale(pageNumber) * (metric.viewScale ?? 1), metric.userUnit);
+        return createPdfPageScale(
+            getPageLayoutScale(pageNumber) * (metric.viewScale ?? 1),
+            metric.userUnit,
+            getPageOutputScale(pageNumber),
+        );
     }
 
     function getPagePlaceholderStyle(pageNumber: TPageNumber): Record<string, string> | null {
@@ -310,11 +328,17 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             return null;
         }
         const boxScale = getPageLayoutScale(pageNumber);
-        const pageScale = createPdfPageScale(boxScale * (metric.viewScale ?? 1), metric.userUnit);
+        const currentOutputScale = getPageOutputScale(pageNumber);
+        const pageScale = createPdfPageScale(boxScale * (metric.viewScale ?? 1), metric.userUnit, currentOutputScale);
+        const {cssWidth, cssHeight} = resolvePdfPagePixelGrid(metric.width * boxScale, metric.height * boxScale, currentOutputScale);
 
+        const width = `${cssWidth}px`;
+        const height = `${cssHeight}px`;
         return {
-            width: `${metric.width * boxScale}px`,
-            height: `${metric.height * boxScale}px`,
+            width,
+            height,
+            '--pdf-page-width': width,
+            '--pdf-page-height': height,
             ...buildPdfPageScaleStyle(pageScale),
         };
     }

@@ -4,6 +4,7 @@ import {ref} from 'vue';
 import {describe, expect, it, vi} from 'vitest';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
+import {resolvePdfPagePixelGrid} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {createPdfDetailRaster, resolvePdfDetailArea} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
 import {createPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
@@ -33,10 +34,10 @@ describe('resolvePdfDetailArea', () => {
             current: null,
         });
         expect(area).toEqual({
-            x0: 0.325,
-            y0: 0.375,
-            x1: 0.625,
-            y1: 0.475,
+            x0: 1937 / 5960,
+            y0: 3157 / 8420,
+            x1: 3725 / 5960,
+            y1: 4000 / 8420,
         });
     });
 
@@ -54,8 +55,8 @@ describe('resolvePdfDetailArea', () => {
         });
         expect(area).toEqual({
             x0: 0,
-            y0: 0.925,
-            x1: 0.15,
+            y0: 7788 / 8420,
+            x1: 894 / 5960,
             y1: 1,
         });
     });
@@ -72,18 +73,62 @@ describe('resolvePdfDetailArea', () => {
                 },
                 baseDensity: 0.3,
                 current: {
-                    x0: 0.325,
-                    y0: 0.375,
-                    x1: 0.625,
-                    y1: 0.475,
+                    x0: 1937 / 5960,
+                    y0: 3157 / 8420,
+                    x1: 3725 / 5960,
+                    y1: 4000 / 8420,
                 },
             }),
         ).toEqual({
-            x0: 0.395,
-            y0: 0.375,
-            x1: 0.695,
-            y1: 0.475,
+            x0: 2354 / 5960,
+            y0: 3157 / 8420,
+            x1: 4143 / 5960,
+            y1: 4000 / 8420,
         });
+    });
+
+    it('snaps detail regions to integer device-pixel edges on the page grid across DPRs 1..3', () => {
+        for (const outputScale of [1, 1.25, 1.5, 2, 3]) {
+            const rawWidth = 595.28 * 10;
+            const rawHeight = 841.89 * 10;
+            const grid = resolvePdfPagePixelGrid(rawWidth, rawHeight, outputScale);
+            const region = resolvePdfDetailArea({
+                visible: {
+                    x0: 0.313,
+                    y0: 0.417,
+                    x1: 0.463,
+                    y1: 0.471,
+                },
+                pageWidth: rawWidth,
+                pageHeight: rawHeight,
+                outputScale,
+                budgetPixels: 2 ** 24,
+                baseDensity: 0.3,
+                current: null,
+            });
+            expect(region).not.toBeNull();
+            expect(region).not.toBe('current');
+            if (region && region !== 'current') {
+                expect(region.x0).toBeLessThanOrEqual(0.313);
+                expect(region.y0).toBeLessThanOrEqual(0.417);
+                expect(region.x1).toBeGreaterThanOrEqual(0.463);
+                expect(region.y1).toBeGreaterThanOrEqual(0.471);
+                const leftCss = region.x0 * grid.cssWidth;
+                const rightCss = region.x1 * grid.cssWidth;
+                const topCss = region.y0 * grid.cssHeight;
+                const bottomCss = region.y1 * grid.cssHeight;
+                expect(Math.round(leftCss)).toBeCloseTo(leftCss, 10);
+                expect(Math.round(rightCss)).toBeCloseTo(rightCss, 10);
+                expect(Math.round(topCss)).toBeCloseTo(topCss, 10);
+                expect(Math.round(bottomCss)).toBeCloseTo(bottomCss, 10);
+                expect(Math.round(leftCss) % grid.scaleRoundX).toBe(0);
+                expect(Math.round(rightCss) % grid.scaleRoundX).toBe(0);
+                expect(Math.round(topCss) % grid.scaleRoundY).toBe(0);
+                expect(Math.round(bottomCss) % grid.scaleRoundY).toBe(0);
+                expect(Number.isInteger(Math.round(rightCss - leftCss) * outputScale)).toBe(true);
+                expect(Number.isInteger(Math.round(bottomCss - topCss) * outputScale)).toBe(true);
+            }
+        }
     });
 
     it('makes no detail when the budget leaves it no sharper than the page raster', () => {

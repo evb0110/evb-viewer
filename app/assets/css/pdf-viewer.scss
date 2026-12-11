@@ -126,6 +126,25 @@
     text-align: center;
 }
 
+// PDF.js rotates its layers after layout. Use the snapped page box in
+// unrotated coordinates so CSS round(down) cannot drop another grid step.
+.pdfViewer :is(.text-layer, .annotation-layer) {
+    /* stylelint-disable declaration-no-important -- css-important-allow: Override PDF.js inline dimensions and scale after partial rerenders. */
+    width: var(--pdf-page-width, 100%) !important;
+    height: var(--pdf-page-height, 100%) !important;
+
+    --scale-factor: inherit !important;
+    --user-unit: inherit !important;
+    --total-scale-factor: inherit !important;
+
+    &:is([data-main-rotation='90'], [data-main-rotation='270']) {
+        /* css-important-allow: Quarter turns need the opposite page axis before PDF.js rotates the layer. */
+        width: var(--pdf-page-height, 100%) !important;
+        height: var(--pdf-page-width, 100%) !important;
+    }
+    /* stylelint-enable declaration-no-important */
+}
+
 .pdfViewer .text-layer {
     position: absolute;
     text-align: initial;
@@ -141,18 +160,7 @@
     pointer-events: auto;
     user-select: text;
 
-    // PDF.js sizes these layers in unrotated page coordinates, then rotates
-    // them into the page shell. Keep its dimensions and inherit only scale;
-    // forcing the rotated shell's 100% dimensions rotates the box twice.
-    width: 100%;
-    height: 100%;
-    /* stylelint-disable declaration-no-important -- css-important-allow: The page shell owns scale across partial layer rerenders. */
-
     --min-font-size: 1;
-    --scale-factor: inherit !important;
-    --user-unit: inherit !important;
-    --total-scale-factor: inherit !important;
-    /* stylelint-enable declaration-no-important */
     --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
     --min-font-size-inv: calc(1 / var(--min-font-size));
 
@@ -207,18 +215,6 @@
     overflow: hidden;
     z-index: var(--app-z-pdf-link-layer);
     pointer-events: none;
-
-    // PDF.js sizes these layers in unrotated page coordinates, then rotates
-    // them into the page shell. Keep its dimensions and inherit only scale;
-    // forcing the rotated shell's 100% dimensions rotates the box twice.
-    width: 100%;
-    height: 100%;
-    /* stylelint-disable declaration-no-important -- css-important-allow: The page shell owns scale across partial layer rerenders. */
-
-    --scale-factor: inherit !important;
-    --user-unit: inherit !important;
-    --total-scale-factor: inherit !important;
-    /* stylelint-enable declaration-no-important */
 
     a {
         pointer-events: auto;
@@ -784,7 +780,7 @@
         position: absolute;
         top: 0;
         left: 0;
-        width: max(100%, var(--pdf-virtual-scroll-width, 0px));
+        width: max(100%, var(--pdf-scroll-extent, 0px));
         height: max(1px, var(--pdf-virtual-scroll-height, 0px));
         pointer-events: none;
     }
