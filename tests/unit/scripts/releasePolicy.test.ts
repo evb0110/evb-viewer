@@ -602,10 +602,12 @@ describe('release policy', () => {
     it('keeps release workflow lean finalization, tag cache cleanup, macOS notarization join, and protected cut-release dispatch', () => {
         const releaseSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
         const releaseWorkflow = cast<{
+            'run-name'?: string;
             jobs: {
                 cleanup_tag_caches: {steps: IWorkflowStep[]};
                 finalize: {
                     env?: Record<string, string>;
+                    permissions?: Record<string, string>;
                     steps: Array<IWorkflowStep & {uses?: string; with?: Record<string, string>}>;
                 };
                 gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
@@ -613,16 +615,45 @@ describe('release policy', () => {
             };
         }>(getStaticYAMLValue(parseYAML(releaseSource)));
 
+        expect(releaseWorkflow['run-name']).toBe(
+            "Release ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
+        );
+
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
         expect(gateCheckout?.with?.filter).toBe('blob:none');
+        expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
 
         expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBe('tsconfig.scripts.json');
+        expect(releaseWorkflow.jobs.finalize.permissions).toMatchObject({
+            actions: 'read',
+            contents: 'write',
+        });
+        const finalizeCheckout = releaseWorkflow.jobs.finalize.steps[0];
+        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(2);
         const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
         expect(finalizeSetup?.with).toMatchObject({
             electron: 'false',
             'runtime-data-cache': 'false',
             'skip-install-scripts': 'true',
         });
+
+        const finalizeSteps = releaseWorkflow.jobs.finalize.steps;
+        const validateIdx = finalizeSteps.findIndex((step) => step.name === 'Validate final updater artifacts');
+        const verdictIdx = finalizeSteps.findIndex((step) => step.name === 'Require exact-SHA push CI verdict before publication');
+        const createTagIdx = finalizeSteps.findIndex((step) => step.name === 'Create release tag for the verified candidate');
+        const draftIdx = finalizeSteps.findIndex((step) => step.name === 'Create or reuse draft release and upload immutable assets');
+        expect(validateIdx).toBeGreaterThan(-1);
+        expect(verdictIdx).toBeGreaterThan(validateIdx);
+        expect(createTagIdx).toBe(verdictIdx + 1);
+        expect(draftIdx).toBeGreaterThan(createTagIdx);
+        expect(finalizeSteps[verdictIdx]?.if).toBe(
+            "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
+        );
+        expect(finalizeSteps[verdictIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
+        expect(finalizeSteps[createTagIdx]?.if).toBe(
+            "${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
+        );
+        expect(finalizeSteps[createTagIdx]?.run).toContain('repos/${GITHUB_REPOSITORY}/git/refs');
 
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
         expect(cleanupRun).toContain('refs/heads/$REF');
@@ -641,11 +672,18 @@ describe('release policy', () => {
 
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         const cutWorkflow = cast<{
+            permissions?: Record<string, string>;
             jobs: {cut: {environment?: unknown; steps: IWorkflowStep[]}};
         }>(getStaticYAMLValue(parseYAML(cutSource)));
+        expect(cutWorkflow.permissions).toEqual({
+            actions: 'write',
+            contents: 'read',
+        });
         expect(cutWorkflow.jobs.cut.environment).toBeUndefined();
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('refs/heads/main'))).toBe(true);
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('--candidate --plan-json'))).toBe(true);
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('gh workflow run release.yml'))).toBe(true);
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('git/refs'))).toBe(false);
     });
 
     it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
