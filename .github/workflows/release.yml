@@ -1,5 +1,5 @@
 name: Release
-run-name: Release ${{ inputs.tag || github.ref_name }}
+run-name: Release ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
   group: release-${{ github.repository }}
@@ -12,6 +12,14 @@ on:
     inputs:
       tag:
         description: Existing tag to recover. Leave empty for a drill run.
+        required: false
+        type: string
+      candidate_sha:
+        description: Exact 40-hex commit SHA on protected main to package as a release candidate.
+        required: false
+        type: string
+      version:
+        description: Target MAJOR.MINOR.PATCH version for a release candidate dispatch.
         required: false
         type: string
       dry_run:
@@ -30,11 +38,10 @@ env:
 
 jobs:
   gate:
-    name: Validate tag and exact-SHA CI
+    name: Validate release target and credentials
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      actions: read
       contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -52,6 +59,8 @@ jobs:
         id: resolve
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
@@ -63,6 +72,30 @@ jobs:
             TAG="v0.0.0-drill.${RUN_ID}"
             TARGET_SHA="${GITHUB_SHA}"
             drill=true
+          elif [ -n "$INPUT_CANDIDATE_SHA" ] || [ -n "$INPUT_VERSION" ]; then
+            if [ "${GITHUB_REF:-}" != 'refs/heads/main' ]; then
+              echo "::error::Candidate releases must be dispatched from refs/heads/main (saw ${GITHUB_REF:-unset})."
+              exit 1
+            fi
+            if [ -n "$INPUT_TAG" ]; then
+              echo '::error::Candidate release inputs cannot be combined with tag.'
+              exit 1
+            fi
+            if [ -z "$INPUT_CANDIDATE_SHA" ] || [ -z "$INPUT_VERSION" ]; then
+              echo '::error::Candidate releases require both candidate_sha and version.'
+              exit 1
+            fi
+            if [[ ! "$INPUT_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Candidate SHA must be a 40-character lowercase hex SHA (saw $INPUT_CANDIDATE_SHA)."
+              exit 1
+            fi
+            if [[ ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Candidate version must be canonical MAJOR.MINOR.PATCH without leading zeroes (saw $INPUT_VERSION)."
+              exit 1
+            fi
+            TAG="v${INPUT_VERSION}"
+            TARGET_SHA="$INPUT_CANDIDATE_SHA"
+            node scripts/release/cut-release.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [[ "$REF" == refs/tags/* ]]; then
             TAG="${REF#refs/tags/}"
             TARGET_SHA="$(git rev-parse "${REF}^{commit}")"
@@ -153,15 +186,6 @@ jobs:
             echo '::error::Public releases require S3 mirror credentials.'
             exit 1
           fi
-      - name: Require exact-SHA push CI verdict
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
-        run: |
-          args=("$TARGET_SHA")
-          if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
-          node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
 
   prepare_shared:
     name: Build shared WASM, renderer, and Electron JS
@@ -827,6 +851,7 @@ jobs:
       # resolves @contracts/* and @scripts/* through tsconfig.scripts.json.
       TSX_TSCONFIG_PATH: tsconfig.scripts.json
     permissions:
+      actions: read
       attestations: write
       contents: write
       id-token: write
@@ -834,6 +859,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.target_sha }}
+          fetch-depth: 2
           persist-credentials: false
       - name: Setup finalize environment
         uses: ./.github/actions/setup-ci-env
@@ -899,6 +925,49 @@ jobs:
           fi
           node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
         shell: bash
+      - name: Require exact-SHA push CI verdict before publication
+        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+        shell: bash
+        run: |
+          args=("$TARGET_SHA")
+          if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
+          node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
+      - name: Create release tag for the verified candidate
+        if: ${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${TARGET_SHA}" >/dev/null 2>"$RUNNER_TEMP/tag-create.err"; then
+            existing_sha=""
+            if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null)"; then
+              ref_type="$(jq -r '.object.type // empty' <<< "$ref_json")"
+              ref_sha="$(jq -r '.object.sha // empty' <<< "$ref_json")"
+              if [ "$ref_type" = "commit" ]; then
+                existing_sha="$ref_sha"
+              elif [ "$ref_type" = "tag" ] && [ -n "$ref_sha" ]; then
+                existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${ref_sha}" --jq 'select(.object.type == "commit") | .object.sha' 2>/dev/null || true)"
+              fi
+            fi
+            if [ "$existing_sha" != "$TARGET_SHA" ]; then
+              cat "$RUNNER_TEMP/tag-create.err" >&2
+              echo "::error::Failed to create tag ${TAG} at ${TARGET_SHA} (existing ref commit: ${existing_sha:-none})."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already points to ${TARGET_SHA}; continuing publication."
+          else
+            echo "Created release tag ${TAG} at ${TARGET_SHA}."
+          fi
       - name: Create or reuse draft release and upload immutable assets
         if: ${{ needs.package.result == 'success' }}
         env:
