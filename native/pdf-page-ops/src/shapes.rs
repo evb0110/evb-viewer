@@ -1156,14 +1156,26 @@ pub(crate) fn append_remaining_shape_annotations(
     identity_bindings: &mut Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<bool> {
     let mut modified = false;
+    let mut page_metrics: HashMap<ObjectId, (PdfRect, i64)> = HashMap::new();
+    let mut pending_by_page: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+    let mut page_order: Vec<ObjectId> = Vec::new();
     for shape in shapes {
         let page_number = shape
             .page_index
             .checked_add(1)
             .ok_or("Invalid shape page index")?;
         let page_id = page_resolver.page_id(document, page_number)?;
-        let page_view = resolve_page_view(document, page_id)?;
-        let page_rotation = resolve_page_rotation(document, page_id)?;
+        let (page_view, page_rotation) = match page_metrics.get(&page_id).copied() {
+            Some(metrics) => metrics,
+            None => {
+                let metrics = (
+                    resolve_page_view(document, page_id)?,
+                    resolve_page_rotation(document, page_id)?,
+                );
+                page_metrics.insert(page_id, metrics);
+                metrics
+            }
+        };
         let mut dict = create_shape_annotation_dict(&shape, page_view, page_rotation, modified_at)?;
         dict.set("P", Object::Reference(page_id));
         if shape_annotation_subtype_for_create(&shape) == Some("Ink") {
@@ -1181,8 +1193,17 @@ pub(crate) fn append_remaining_shape_annotations(
         }
         let object_id = document.add_object(Object::Dictionary(dict));
         report_shape_identity_binding(identity_bindings, &shape, object_id);
-        append_annots_to_page(document, page_id, &[object_id])?;
+        let refs = pending_by_page.entry(page_id).or_insert_with(|| {
+            page_order.push(page_id);
+            Vec::new()
+        });
+        refs.push(object_id);
         modified = true;
+    }
+    for page_id in page_order {
+        if let Some(refs) = pending_by_page.get(&page_id) {
+            append_annots_to_page(document, page_id, refs)?;
+        }
     }
     Ok(modified)
 }

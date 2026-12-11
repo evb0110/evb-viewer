@@ -48,8 +48,9 @@ pub(crate) fn place_split_copy(
     source: &Document,
     note_copy: &crate::note_placement::NoteCopy,
     page_index: &HashMap<ObjectId, usize>,
+    named_destinations: &NamedDestinations<'_>,
 ) -> Result<()> {
-    prepare_retained(source, annotation, page_index)?;
+    prepare_retained(source, annotation, page_index, named_destinations)?;
     crate::note_placement::place_note_copy(target, annotation, Some(source), note_copy)
 }
 
@@ -62,6 +63,7 @@ pub(crate) fn prepare_retained(
     source: &Document,
     annotation: &mut Dictionary,
     page_index: &HashMap<ObjectId, usize>,
+    named_destinations: &NamedDestinations<'_>,
 ) -> Result<()> {
     annotation.remove(RETAINED_DESTINATION_PAGE_KEY);
     // Only a link is retained. A note's navigation stays as it is: a page
@@ -74,7 +76,9 @@ pub(crate) fn prepare_retained(
     if subtype != Some(b"Link") {
         return Ok(());
     }
-    let Some((page_id, explicit)) = explicit_retained_destination(source, annotation) else {
+    let Some((page_id, explicit)) =
+        explicit_retained_destination(source, annotation, named_destinations)
+    else {
         return Ok(());
     };
     let Some(&index) = page_index.get(&page_id) else {
@@ -93,9 +97,10 @@ pub(crate) fn prepare_retained(
 fn explicit_retained_destination(
     source: &Document,
     annotation: &Dictionary,
+    named_destinations: &NamedDestinations<'_>,
 ) -> Option<(ObjectId, Vec<Object>)> {
     let destination = annotation_destination(source, annotation)?;
-    let resolved = NamedDestinations::new(source).resolve_local(&destination)?;
+    let resolved = named_destinations.resolve_local(&destination)?;
     Some((resolved.page_id, resolved.to_pdf_array(resolved.page_id)))
 }
 
@@ -774,5 +779,102 @@ mod tests {
             format!("P{}-", page_count - 1)
         );
         assert!(last_label.get(b"St").is_err());
+    }
+
+    #[test]
+    fn prepare_retained_reuses_named_destinations_with_identical_output() {
+        let mut source = Document::with_version("1.5");
+        let pages_id = source.new_object_id();
+        let page_count = 32usize;
+        let mut page_ids = Vec::with_capacity(page_count);
+        for _ in 0..page_count {
+            let page_id = source.new_object_id();
+            source.objects.insert(
+                page_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                }),
+            );
+            page_ids.push(page_id);
+        }
+        source.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Count" => page_count as i64,
+                "Kids" => page_ids.iter().map(|&id| Object::Reference(id)).collect::<Vec<_>>(),
+            }),
+        );
+
+        let dest_count = 256usize;
+        let mut names_array = Vec::with_capacity(dest_count * 2);
+        for idx in 0..dest_count {
+            let target_page = page_ids[idx % page_count];
+            let dest_name = format!("dest-{idx:04}");
+            names_array.push(Object::string_literal(dest_name));
+            names_array.push(Object::Array(vec![
+                Object::Reference(target_page),
+                Object::Name(b"XYZ".to_vec()),
+                Object::Integer(10 + (idx as i64 % 50)),
+                Object::Integer(150),
+                Object::Null,
+            ]));
+        }
+        let dests_tree = source.add_object(dictionary! {
+            "Names" => names_array,
+        });
+        let names_dict = source.add_object(dictionary! {
+            "Dests" => dests_tree,
+        });
+        let catalog_id = source.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "Names" => names_dict,
+        });
+        source.trailer.set("Root", catalog_id);
+
+        let page_index = page_index_by_id(&source.get_pages());
+        let shared = NamedDestinations::new(&source);
+
+        for idx in 0..dest_count {
+            let dest_name = format!("dest-{idx:04}");
+            let template = if idx % 2 == 0 {
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Link",
+                    "Rect" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+                    "Dest" => Object::string_literal(dest_name),
+                }
+            } else {
+                dictionary! {
+                    "Type" => "Annot",
+                    "Subtype" => "Link",
+                    "Rect" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+                    "A" => dictionary! {
+                        "S" => "GoTo",
+                        "D" => Object::string_literal(dest_name),
+                    },
+                }
+            };
+
+            let mut with_shared = template.clone();
+            let mut with_fresh = template;
+            prepare_retained(&source, &mut with_shared, &page_index, &shared).unwrap();
+            let fresh = NamedDestinations::new(&source);
+            prepare_retained(&source, &mut with_fresh, &page_index, &fresh).unwrap();
+
+            assert_eq!(with_shared, with_fresh);
+            assert_eq!(
+                with_shared
+                    .get(RETAINED_DESTINATION_PAGE_KEY)
+                    .unwrap()
+                    .as_i64()
+                    .unwrap(),
+                (idx % page_count) as i64
+            );
+            assert!(with_shared.get(b"A").is_err());
+        }
     }
 }

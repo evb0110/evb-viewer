@@ -134,8 +134,8 @@ pub extern "C" fn evb_pdf_page_ops_error_len() -> usize {
 
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn clear_last_result() {
-    LAST_OUTPUT.with(|slot| slot.borrow_mut().clear());
-    LAST_ERROR.with(|slot| slot.borrow_mut().clear());
+    LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Vec::new());
 }
 
 pub fn run_request(request: &[u8]) -> Result<Vec<u8>> {
@@ -559,31 +559,33 @@ fn encode_mutation_kind(
     Ok(result.data)
 }
 
-fn encode_reported(kind: u32, result: crate::ReportedBytes) -> Result<Vec<u8>> {
+fn encode_reported(kind: u32, mut result: crate::ReportedBytes) -> Result<Vec<u8>> {
     let data_len = u32::try_from(result.data.len()).map_err(|_| page_op_output_limit())?;
     let report_len = u32::try_from(result.report.len()).map_err(|_| page_op_output_limit())?;
+    let raw_len = result.data.len();
     let framed_len = REPORTED_HEADER
         .bytes
-        .checked_add(result.data.len())
+        .checked_add(raw_len)
         .and_then(|length| length.checked_add(result.report.len()))
         .filter(|length| *length <= PAGE_OP_WASM_MAX_BUFFER_BYTES)
         .ok_or_else(page_op_output_limit)?;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(framed_len)
+    let extra = framed_len - raw_len;
+    result
+        .data
+        .try_reserve_exact(extra)
         .map_err(|_| page_op_output_limit())?;
-    output.resize(REPORTED_HEADER.bytes, 0);
+    result.data.resize(REPORTED_HEADER.bytes + raw_len, 0);
+    result.data.copy_within(0..raw_len, REPORTED_HEADER.bytes);
     for (offset, value) in [
         (REPORTED_HEADER.kind, kind),
         (REPORTED_HEADER.page_count, result.page_count),
         (REPORTED_HEADER.data_length, data_len),
         (REPORTED_HEADER.report_length, report_len),
     ] {
-        output[offset..offset + U32_BYTES].copy_from_slice(&value.to_le_bytes());
+        result.data[offset..offset + U32_BYTES].copy_from_slice(&value.to_le_bytes());
     }
-    output.extend_from_slice(&result.data);
-    output.extend_from_slice(&result.report);
-    Ok(output)
+    result.data.extend_from_slice(&result.report);
+    Ok(result.data)
 }
 
 #[cfg(test)]

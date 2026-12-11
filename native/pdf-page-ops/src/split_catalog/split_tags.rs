@@ -5,13 +5,16 @@ struct SplitStructureTarget<'a> {
     source: &'a Document,
     target: &'a mut Document,
     pages: &'a mut [SplitOutputPage],
-    identities: HashMap<ObjectId, ObjectId>,
+    page_index: HashMap<ObjectId, usize>,
+    retained_objects: &'a HashMap<ObjectId, ObjectId>,
+    identities: Option<HashMap<ObjectId, ObjectId>>,
 }
 
 impl SplitStructureTarget<'_> {
     fn update_object_key(&mut self, id: ObjectId, dict_key: &[u8], value: Option<i64>) {
         if dict_key == b"StructParents" {
-            if let Some(page) = self.pages.iter_mut().find(|page| page.id == id) {
+            if let Some(&idx) = self.page_index.get(&id) {
+                let page = &mut self.pages[idx];
                 match value {
                     Some(k) => page.page.set(dict_key.to_vec(), k),
                     None => {
@@ -69,11 +72,14 @@ impl StructureTarget for SplitStructureTarget<'_> {
     }
 
     fn clone_metadata(&mut self, _source_index: usize, object: Object) -> Result<Object> {
+        let identities = self
+            .identities
+            .get_or_insert_with(|| self.retained_objects.clone());
         crate::text_layer::clone_object_graph(
             self.source,
             self.target,
             &object,
-            &mut self.identities,
+            identities,
             (&[], &|_| Ok(None)),
             &|_, _| Ok(()),
         )
@@ -135,19 +141,25 @@ pub(super) fn split_tags(
                     copies.first().map(|(_, copy)| (*src_id, *copy))
                 }),
             );
-            let identities = retained_objects.clone();
-            let struct_source = StructureSource {
+            let struct_sources = [StructureSource {
                 source_index: 0,
                 document: source,
                 all_source_pages: &all_source_pages,
                 retained_pages,
                 retained_objects,
-            };
+            }];
+            let page_index: HashMap<ObjectId, usize> = pages
+                .iter()
+                .enumerate()
+                .map(|(index, page)| (page.id, index))
+                .collect();
             let mut split_target = SplitStructureTarget {
                 source,
                 target,
                 pages,
-                identities,
+                page_index,
+                retained_objects: &struct_sources[0].retained_objects,
+                identities: None,
             };
             let mut decode_stream =
                 |_source_index: usize, stream_id: ObjectId, max_bytes: usize| -> Result<Vec<u8>> {
@@ -157,7 +169,7 @@ pub(super) fn split_tags(
                     )?)
                 };
             let rebuilt =
-                rebuild_structure_tree(&[struct_source], &mut split_target, &mut decode_stream)?;
+                rebuild_structure_tree(&struct_sources, &mut split_target, &mut decode_stream)?;
             if let Some(root_id) = rebuilt.struct_tree_root {
                 catalog.set("StructTreeRoot", root_id);
                 if let Some(mark_info) = rebuilt.mark_info {

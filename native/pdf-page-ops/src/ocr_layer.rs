@@ -785,6 +785,8 @@ pub(crate) struct OcrFontCache {
     fingerprints: HashMap<ObjectId, Option<[u8; 32]>>,
     companion_fingerprints: HashMap<String, [u8; 32]>,
     searched_companion_fingerprints: HashSet<[u8; 32]>,
+    companion_candidates_by_digest: HashMap<Vec<u8>, Vec<ObjectId>>,
+    companion_candidates_indexed: bool,
     tesseract: Option<[u8; 32]>,
     bmp_seeded: bool,
 }
@@ -848,24 +850,36 @@ fn find_shared_companion_font(
     if !font_cache.searched_companion_fingerprints.insert(expected) {
         return (expected, None);
     }
-    let candidates = incremental
-        .previous_document
-        .objects
-        .iter()
-        .filter(|(_, object)| {
-            object.as_dict().is_ok_and(|dict| {
-                font_dict_name(dict, b"Subtype") == Some(b"Type0".as_slice())
-                    && font_dict_name(dict, b"BaseFont") == Some(b"GlyphLessFont".as_slice())
-                    && dict
-                        .get(OCR_COMPANION_FONT_KEY)
-                        .and_then(Object::as_str)
-                        .ok()
-                        == Some(codebook.digest.as_bytes())
-            })
-        })
-        .map(|(id, _)| *id)
-        .take(MAX_SHARED_FONT_CANDIDATES)
-        .collect::<Vec<_>>();
+    if !font_cache.companion_candidates_indexed {
+        font_cache.companion_candidates_indexed = true;
+        for (&id, object) in &incremental.previous_document.objects {
+            let Ok(dict) = object.as_dict() else {
+                continue;
+            };
+            if font_dict_name(dict, b"Subtype") != Some(b"Type0".as_slice())
+                || font_dict_name(dict, b"BaseFont") != Some(b"GlyphLessFont".as_slice())
+            {
+                continue;
+            }
+            let Ok(digest) = dict.get(OCR_COMPANION_FONT_KEY).and_then(Object::as_str) else {
+                continue;
+            };
+            let entry = font_cache
+                .companion_candidates_by_digest
+                .entry(digest.to_vec())
+                .or_default();
+            if entry.len() < MAX_SHARED_FONT_CANDIDATES {
+                entry.push(id);
+            }
+        }
+    }
+    let Some(candidates) = font_cache
+        .companion_candidates_by_digest
+        .get(codebook.digest.as_bytes())
+        .cloned()
+    else {
+        return (expected, None);
+    };
     for id in candidates {
         if font_cache.fingerprint(&incremental.previous_document, structural, id) == Some(expected)
         {
@@ -1037,18 +1051,183 @@ pub(crate) struct LayerContent {
     pub(crate) uses_actual_text: bool,
 }
 
+const PDF_HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+fn need_pdf_separator(object: &Object) -> bool {
+    matches!(
+        object,
+        Object::Null
+            | Object::Boolean(_)
+            | Object::Integer(_)
+            | Object::Real(_)
+            | Object::Reference(_)
+    )
+}
+
+fn write_pdf_u64(out: &mut Vec<u8>, mut value: u64) {
+    let mut digits = [0u8; 20];
+    let mut pos = digits.len();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[pos..]);
+}
+
+fn write_pdf_i64(out: &mut Vec<u8>, value: i64) {
+    if value < 0 {
+        out.push(b'-');
+    }
+    write_pdf_u64(out, value.unsigned_abs());
+}
+
+fn write_pdf_name(out: &mut Vec<u8>, name: &[u8]) {
+    out.push(b'/');
+    for &byte in name {
+        if b" \t\n\r\x0C()<>[]{}/%#".contains(&byte) || !(33..=126).contains(&byte) {
+            out.push(b'#');
+            out.push(PDF_HEX_UPPER[usize::from(byte >> 4)]);
+            out.push(PDF_HEX_UPPER[usize::from(byte & 0x0F)]);
+        } else {
+            out.push(byte);
+        }
+    }
+}
+
+fn write_pdf_literal_string(out: &mut Vec<u8>, text: &[u8]) {
+    out.push(b'(');
+    if !text
+        .iter()
+        .any(|&byte| matches!(byte, b'(' | b')' | b'\\' | b'\r'))
+    {
+        out.extend_from_slice(text);
+        out.push(b')');
+        return;
+    }
+    let mut escape_indices = Vec::new();
+    let mut open_parens = Vec::new();
+    for (index, &byte) in text.iter().enumerate() {
+        match byte {
+            b'(' => open_parens.push(index),
+            b')' => {
+                if open_parens.pop().is_none() {
+                    escape_indices.push(index);
+                }
+            }
+            b'\\' | b'\r' => escape_indices.push(index),
+            _ => {}
+        }
+    }
+    escape_indices.append(&mut open_parens);
+    if escape_indices.is_empty() {
+        out.extend_from_slice(text);
+    } else {
+        escape_indices.sort_unstable();
+        let mut cursor = 0usize;
+        for esc_idx in escape_indices {
+            out.extend_from_slice(&text[cursor..esc_idx]);
+            out.push(b'\\');
+            let byte = text[esc_idx];
+            out.push(if byte == b'\r' { b'r' } else { byte });
+            cursor = esc_idx + 1;
+        }
+        out.extend_from_slice(&text[cursor..]);
+    }
+    out.push(b')');
+}
+
+fn write_content_object(out: &mut Vec<u8>, object: &Object) -> Result<()> {
+    use std::io::Write as _;
+    match object {
+        Object::Null => out.extend_from_slice(b"null"),
+        Object::Boolean(value) => out.extend_from_slice(if *value { b"true" } else { b"false" }),
+        Object::Integer(value) => write_pdf_i64(out, *value),
+        Object::Real(value) => {
+            let start = out.len();
+            write!(out, "{value}")?;
+            if value.is_finite() && !out[start..].contains(&b'.') {
+                out.extend_from_slice(b".0");
+            }
+        }
+        Object::Name(name) => write_pdf_name(out, name),
+        Object::String(text, StringFormat::Literal) => write_pdf_literal_string(out, text),
+        Object::String(text, StringFormat::Hexadecimal) => {
+            out.reserve(text.len() * 2 + 2);
+            out.push(b'<');
+            for &byte in text {
+                out.push(PDF_HEX_UPPER[usize::from(byte >> 4)]);
+                out.push(PDF_HEX_UPPER[usize::from(byte & 0x0F)]);
+            }
+            out.push(b'>');
+        }
+        Object::Array(array) => {
+            out.push(b'[');
+            let mut first = true;
+            for item in array {
+                if first {
+                    first = false;
+                } else if need_pdf_separator(item) {
+                    out.push(b' ');
+                }
+                write_content_object(out, item)?;
+            }
+            out.push(b']');
+        }
+        Object::Dictionary(dict) => {
+            out.extend_from_slice(b"<<");
+            for (key, value) in dict {
+                write_pdf_name(out, key);
+                if need_pdf_separator(value) {
+                    out.push(b' ');
+                }
+                write_content_object(out, value)?;
+            }
+            out.extend_from_slice(b">>");
+        }
+        Object::Reference(id) => {
+            write_pdf_u64(out, u64::from(id.0));
+            out.push(b' ');
+            write_pdf_u64(out, u64::from(id.1));
+            out.extend_from_slice(b" R");
+        }
+        Object::Stream(_) => {
+            lopdf::Writer::write_object(out, object)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_content_operation(out: &mut Vec<u8>, operation: &ContentOperation) -> Result<()> {
+    if let ("BI", [Object::Stream(_)]) =
+        (operation.operator.as_str(), operation.operands.as_slice())
+    {
+        out.extend_from_slice(
+            &Content {
+                operations: std::slice::from_ref(operation),
+            }
+            .encode()?,
+        );
+        return Ok(());
+    }
+    for operand in &operation.operands {
+        write_content_object(out, operand)?;
+        out.push(b' ');
+    }
+    out.extend_from_slice(operation.operator.as_bytes());
+    Ok(())
+}
+
 impl LayerContent {
     pub(crate) fn push(&mut self, operation: ContentOperation) -> Result<()> {
         self.operations += 1;
         if !self.bytes.is_empty() {
             self.bytes.push(b'\n');
         }
-        self.bytes.extend_from_slice(
-            &Content {
-                operations: std::slice::from_ref(&operation),
-            }
-            .encode()?,
-        );
+        write_content_operation(&mut self.bytes, &operation)?;
         if self.operations > MAX_OCR_LAYER_OPERATIONS
             || self.bytes.len() > MAX_OCR_LAYER_CONTENT_BYTES
         {
@@ -6446,5 +6625,92 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
         let failed_page = inspect(&earlier_bad, true);
         assert!(failed_page.evb_ocr_layer);
         assert_eq!(failed_page.evb_ocr_lines, None);
+    }
+
+    #[test]
+    fn layer_content_direct_encoding_matches_lopdf_content_encode_byte_for_byte() {
+        let operations = vec![
+            ContentOperation::new("q", vec![]),
+            ContentOperation::new(
+                "cm",
+                vec![
+                    Object::Real(1.0),
+                    Object::Real(0.0),
+                    Object::Real(-0.0),
+                    Object::Real(1.0),
+                    Object::Real(12.5),
+                    Object::Real(34.25),
+                ],
+            ),
+            ContentOperation::new("gs", vec![Object::Name(b"GS#1 a/b".to_vec())]),
+            ContentOperation::new(
+                "BDC",
+                vec![
+                    Object::Name(b"Span".to_vec()),
+                    Object::Dictionary(dictionary! {
+                        "ActualText" => Object::String(actual_text_utf16be("A😀B"), StringFormat::Hexadecimal),
+                        "EVBOcrWord" => true,
+                        "Count" => Object::Integer(-42),
+                        "Empty" => Object::Null,
+                        "Flag" => false,
+                        "Ref" => Object::Reference((17, 2)),
+                    }),
+                ],
+            ),
+            ContentOperation::new("BT", vec![]),
+            ContentOperation::new("Tr", vec![Object::Integer(3)]),
+            ContentOperation::new(
+                "Tf",
+                vec![Object::Name(b"EVBOcr_f-0-0".to_vec()), Object::Real(12.0)],
+            ),
+            ContentOperation::new("Tz", vec![Object::Real(98.75)]),
+            ContentOperation::new(
+                "Tm",
+                vec![
+                    Object::Real(0.9999),
+                    Object::Real(0.00001),
+                    Object::Real(-0.00001),
+                    Object::Real(1.0),
+                    Object::Integer(0),
+                    Object::Integer(i64::MIN),
+                ],
+            ),
+            ContentOperation::new(
+                "Tj",
+                vec![Object::String(
+                    vec![0x00, 0x41, 0xFE, 0xFF],
+                    StringFormat::Hexadecimal,
+                )],
+            ),
+            ContentOperation::new(
+                "TJ",
+                vec![Object::Array(vec![
+                    Object::String(b"plain".to_vec(), StringFormat::Literal),
+                    Object::Integer(-120),
+                    Object::String(
+                        b"(balanced) and )unbalanced( \\ \r\n".to_vec(),
+                        StringFormat::Literal,
+                    ),
+                    Object::Real(15.0),
+                    Object::String(vec![0x00, 0x20], StringFormat::Hexadecimal),
+                    Object::Name(b"Name\x7F\xFF".to_vec()),
+                ])],
+            ),
+            ContentOperation::new("ET", vec![]),
+            ContentOperation::new("EMC", vec![]),
+            ContentOperation::new("Q", vec![]),
+        ];
+
+        let expected = Content {
+            operations: operations.as_slice(),
+        }
+        .encode()
+        .unwrap();
+
+        let mut layer = LayerContent::default();
+        for op in operations {
+            layer.push(op).unwrap();
+        }
+        assert_eq!(layer.bytes, expected);
     }
 }

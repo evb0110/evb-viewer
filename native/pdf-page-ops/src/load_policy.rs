@@ -646,7 +646,16 @@ fn admit_loaded_object(object_id: ObjectId, object: &mut Object) -> Option<(Obje
             OBJECT_STREAM_LIMIT_HIT.store(true, AtomicOrdering::SeqCst);
             return None;
         }
+        // Streams only reach `filter_func` as top-level indirect objects (lopdf's
+        // `ObjectStream` parses direct objects only). At that call site lopdf
+        // checks `.is_none()` and retains `&mut object` while discarding the
+        // returned `Object`, so returning `Object::Null` skips deep-cloning every
+        // stream buffer during eager load.
+        return Some((object_id, Object::Null));
     }
+    // Non-stream objects can arrive either as top-level indirect objects (where
+    // lopdf keeps `&mut object`) or as `ObjStm` members (where lopdf keeps the
+    // returned `Object`), so both must remain intact.
     Some((object_id, object.clone()))
 }
 

@@ -1030,10 +1030,26 @@ pub(crate) fn validate_text_boxes(editors: &[TextBoxMutation]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn validate_text_box_document_postconditions(
     document: &impl PdfObjectSource,
     editors: &[TextBoxMutation],
     modified_at: &str,
+) -> Result<()> {
+    let mut page_annots = crate::postconditions::PageAnnotationIndex::default();
+    validate_text_box_document_postconditions_with_index(
+        document,
+        editors,
+        modified_at,
+        &mut page_annots,
+    )
+}
+
+pub(crate) fn validate_text_box_document_postconditions_with_index(
+    document: &impl PdfObjectSource,
+    editors: &[TextBoxMutation],
+    modified_at: &str,
+    page_annots: &mut crate::postconditions::PageAnnotationIndex,
 ) -> Result<()> {
     if editors.is_empty() {
         return Ok(());
@@ -1048,42 +1064,30 @@ pub(crate) fn validate_text_box_document_postconditions(
         let page_view = resolve_page_view(document, page_id)?;
         let expected_rect = validate_text_box_rect(editor, page_view)?;
         let expected_name = text_box_name(editor);
-        let page_annotation_refs = get_page_annots(document, page_id)?
-            .iter()
-            .filter_map(|object| object.as_reference().ok())
-            .collect::<Vec<_>>();
-        let matching_refs: Vec<ObjectId> = if let Some(annotation_id) =
-            editor.annotation_id.as_deref()
-        {
+        let annot_ref = if let Some(annotation_id) = editor.annotation_id.as_deref() {
             let object_id = parse_pdfjs_annotation_object_id(annotation_id)
                 .ok_or("Invalid imported FreeText annotation id")?;
-            page_annotation_refs
-                .into_iter()
-                .filter(|candidate| *candidate == object_id)
-                .collect()
+            let count = page_annots.ref_count(document, page_id, object_id)?;
+            if count != 1 {
+                return Err(format!(
+                    "Expected exactly one FreeText editor named {expected_name}, found {count}"
+                )
+                .into());
+            }
+            object_id
         } else {
-            page_annotation_refs
-                .into_iter()
-                .filter(|object_id| {
-                    document
-                        .dictionary(*object_id)
-                        .ok()
-                        .filter(|dict| annotation_subtype(dict) == "freetext")
-                        .and_then(read_annotation_name)
-                        .is_some_and(|actual_name| {
-                            annotation_names_match(&actual_name, &expected_name, &["evb-freetext:"])
-                        })
-                })
-                .collect()
+            let matching_refs =
+                page_annots.matching_freetext_refs(document, page_id, &expected_name)?;
+            if matching_refs.len() != 1 {
+                return Err(format!(
+                    "Expected exactly one FreeText editor named {expected_name}, found {}",
+                    matching_refs.len()
+                )
+                .into());
+            }
+            matching_refs[0]
         };
-        if matching_refs.len() != 1 {
-            return Err(format!(
-                "Expected exactly one FreeText editor named {expected_name}, found {}",
-                matching_refs.len()
-            )
-            .into());
-        }
-        let dict = document.dictionary(matching_refs[0])?;
+        let dict = document.dictionary(annot_ref)?;
         let effective_modified_at = shape_pdf_date(editor.modified_at, modified_at);
         validate_annotation_text_fields(
             dict,
@@ -1125,7 +1129,7 @@ pub(crate) fn validate_text_box_document_postconditions(
         let reopened = crate::annotation_parse::parse_text_box_entry(
             document,
             dict,
-            matching_refs[0],
+            annot_ref,
             0,
             page_view,
             page_rotation,
