@@ -11,11 +11,7 @@ import {
 } from '@contracts/shared';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import {buildPageLayoutMetrics} from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
-import {
-    equalizePageMetricToReferenceWidth,
-    normalizePageMetrics,
-    projectPdfPageMetricForView,
-} from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import {normalizePageMetrics, projectPdfPageMetricForView} from '@app/modules/document-viewer/layout/normalizePageMetrics';
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
 import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
 import {resolvePdfFitWidthDimensions} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
@@ -142,22 +138,23 @@ function resolvePdfOpeningPageFrameStyle(
     const columns = getViewColumnCount(policy.viewMode, geometry.pageCount);
     // The page as the view shows it: a quarter-turned view swaps its sides.
     const viewRotation = policy.viewRotation ?? 0;
-    const sourceShown = projectPdfPageMetricForView(geometry, viewRotation);
+    const shown = projectPdfPageMetricForView(geometry, viewRotation);
     // Continuous Fit Width uses one scale for the whole document, set by its
     // widest page as the view shows it (ADR 0006), so the skeleton matches
     // PDF.js's first layout: a quarter-turned view's widest is its tallest.
-    const suppliedDocumentMaxWidth = Math.max(
-        sourceShown.width,
-        projectPdfPageMetricForView(
-            {
-                width: geometry.widestPageWidth ?? geometry.width,
-                height: geometry.tallestPageHeight ?? geometry.height,
-            },
-            viewRotation,
-        ).width,
-    );
-    const shown = policy.equalizePageWidths ? equalizePageMetricToReferenceWidth(sourceShown, suppliedDocumentMaxWidth) : sourceShown;
-    const fitWidthBase = policy.continuousScroll ? Math.max(shown.width, suppliedDocumentMaxWidth) : shown.width;
+    const fitWidthBase =
+        policy.continuousScroll && !policy.equalizePageWidths
+            ? Math.max(
+                  shown.width,
+                  projectPdfPageMetricForView(
+                      {
+                          width: geometry.widestPageWidth ?? geometry.width,
+                          height: geometry.tallestPageHeight ?? geometry.height,
+                      },
+                      viewRotation,
+                  ).width,
+              )
+            : shown.width;
     const reserveFallbackFitHeightScrollbar =
         policy.zoomMode === 'fit-height' &&
         (viewport.scrollbar ?? 0) > 0 &&
@@ -200,7 +197,7 @@ function resolvePdfOpeningPageFrameStyle(
                 : {}),
         }),
         scale: placed?.scale ?? scale,
-        ...(policy.zoomMode === 'fit-height' && policy.continuousScroll
+        ...(policy.zoomMode === 'fit-height' && policy.continuousScroll && !policy.equalizePageWidths
             ? {targetRowHeight: placed?.targetRowHeight ?? availableHeight}
             : {}),
         ...(placed?.trailingSpacerHeight !== undefined ? {trailingSpacerHeight: placed.trailingSpacerHeight} : {}),
@@ -252,7 +249,20 @@ function placeOnPageLayout(
         viewMode: policy.viewMode,
         totalPages: geometry.pageCount,
     });
-    const rowHeight = Math.max(...metrics.slice(row.start - 1, row.end).map((metric) => metric.height));
+    const isFitHeight = policy.zoomMode === 'fit-height';
+    const fitHeightSummary =
+        isFitHeight && (policy.continuousScroll || policy.equalizePageWidths)
+            ? resolvePdfFitHeightTrackOverflowSummary({
+                  metrics,
+                  viewMode: policy.viewMode,
+                  totalPages: geometry.pageCount,
+                  rawWidth: viewport.width,
+                  gutter,
+                  equalizeWidths: policy.equalizePageWidths,
+              })
+            : null;
+    const rowHeight =
+        fitHeightSummary?.uniformRowHeight ?? Math.max(...metrics.slice(row.start - 1, row.end).map((metric) => metric.height));
     const currentSpreadBaseWidth = resolveCurrentSpreadBaseWidth(metrics, policy.viewMode, geometry.pageCount, page) ?? rowHeight;
     const fitWidth = resolvePdfFitWidthDimensions({
         metrics,
@@ -263,30 +273,21 @@ function placeOnPageLayout(
         totalPages: geometry.pageCount,
         continuousScroll: policy.continuousScroll,
     });
-    const isPerRowFitHeight = policy.zoomMode === 'fit-height' && policy.continuousScroll;
-    const unobstructedAvailableHeight = resolveFitAvailableHeight(viewport.height, gutter);
+    const isPerRowFitHeight = isFitHeight && policy.continuousScroll && !policy.equalizePageWidths;
     let reservedFitHeightScrollbar = false;
     let fitHeightRawHeight = viewport.height;
-    if (policy.zoomMode === 'fit-height' && (viewport.scrollbar ?? 0) > 0) {
-        const shouldReserve = policy.continuousScroll
-            ? doesPdfFitHeightReserveHorizontalScrollbar(
-                  resolvePdfFitHeightTrackOverflowSummary({
-                      metrics,
-                      viewMode: policy.viewMode,
-                      totalPages: geometry.pageCount,
+    if (isFitHeight && (viewport.scrollbar ?? 0) > 0) {
+        const shouldReserve =
+            policy.continuousScroll && fitHeightSummary
+                ? doesPdfFitHeightReserveHorizontalScrollbar(fitHeightSummary, resolveFitAvailableHeight(viewport.height, gutter))
+                : doesSingleRowFitHeightOverflowWidth({
+                      rowWidth: currentSpreadBaseWidth,
+                      rowHeight,
+                      columns: row.end - row.start + 1,
                       rawWidth: viewport.width,
+                      unobstructedRawHeight: viewport.height,
                       gutter,
-                  }),
-                  unobstructedAvailableHeight,
-              )
-            : doesSingleRowFitHeightOverflowWidth({
-                  rowWidth: currentSpreadBaseWidth,
-                  rowHeight,
-                  columns: row.end - row.start + 1,
-                  rawWidth: viewport.width,
-                  unobstructedRawHeight: viewport.height,
-                  gutter,
-              });
+                  });
         if (shouldReserve) {
             reservedFitHeightScrollbar = true;
             fitHeightRawHeight = Math.max(gutter * 2 + 1, viewport.height - (viewport.scrollbar ?? 0));
@@ -296,9 +297,7 @@ function placeOnPageLayout(
     const scale =
         policy.zoomMode === 'custom'
             ? clampDocumentManualZoom(policy.zoom)
-            : clampDocumentFitScale(
-                  policy.zoomMode === 'fit-height' ? availableFitHeight / rowHeight : fitWidth.availableSize / fitWidth.baseDimension,
-              );
+            : clampDocumentFitScale(isFitHeight ? availableFitHeight / rowHeight : fitWidth.availableSize / fitWidth.baseDimension);
     const layout = buildPageLayoutMetrics({
         pageMetrics: metrics,
         totalPages: geometry.pageCount,

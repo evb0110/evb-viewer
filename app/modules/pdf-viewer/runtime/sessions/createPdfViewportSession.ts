@@ -297,10 +297,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
         const snapshot = chassisAuthority.openSurface.snapshot.value;
         const preparedScale = resolvePdfPreparedOpeningFitScale(snapshot, options.zoomMode.value === 'custom', viewRotation.value);
-        const preparedTargetRowHeight =
-            options.zoomMode.value === 'fit-height' && options.continuousScroll.value
-                ? snapshot.openingPageFrame?.targetRowHeight
-                : undefined;
+        const preparedTargetRowHeight = scale.isPerRowFitHeight.value ? snapshot.openingPageFrame?.targetRowHeight : undefined;
         if (preparedScale === null && preparedTargetRowHeight === undefined) {
             return false;
         }
@@ -1094,19 +1091,17 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 pageMetricsVersion.value,
             ] as const,
         (next, previous) => {
-            const nextScale =
+            if (
                 previous &&
                 next[10] !== previous[10] &&
-                next[3] &&
-                next[1] === 'fit-width' &&
+                ((next[3] && next[1] === 'fit-width') || (next[8] && next[1] !== 'custom')) &&
                 !isLoading.value &&
-                !shouldPreserveOpeningLayout()
-                    ? scale.resolveContinuousFitWidthScale(options.viewerContainer.value)
-                    : null;
-            if (nextScale !== null && Math.abs(nextScale - scale.effectiveScale.value) > 0.0001) {
+                !shouldPreserveOpeningLayout() &&
+                !scale.isFitWidthScaleCurrent(options.viewerContainer.value)
+            ) {
                 void relayoutRotation(fitToViewport, 0);
             }
-            if (!previous || next[8] === previous[8]) {
+            if (!previous || (next[8] === previous[8] && [0, 1, 3, 5, 6, 7].some((i) => next[i] !== previous[i]))) {
                 snapCustomZoomToFitWidth();
             }
             void nextTick(viewModel.syncHorizontalScrollForZoomMode);

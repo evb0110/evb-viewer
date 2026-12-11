@@ -399,7 +399,7 @@ describe('usePdfScale', () => {
         expect(scale.resolveContinuousFitWidthScale(createContainer(1000, 600))).toBeCloseTo(960 / 600, 6);
     });
 
-    it('keeps continuous single-page Fit Width unchanged and invalidates facing Fit Width when equalizePageWidths toggles', () => {
+    it('recomputes Fit Width to median width and invalidates facing Fit Width when equalizePageWidths toggles', () => {
         const container = createContainer(960, 800);
         const continuousSingle = createScaleComposable({
             width: 600,
@@ -407,6 +407,7 @@ describe('usePdfScale', () => {
             pageMetrics: [
                 {width: 300, height: 600},
                 {width: 600, height: 600},
+                {width: 1_200, height: 600},
             ],
             mode: 'width',
             zoomMode: 'fit-width',
@@ -415,18 +416,22 @@ describe('usePdfScale', () => {
             equalizePageWidths: false,
         });
         expect(continuousSingle.scale.computeFitWidthScale(container)).toBe(true);
-        const scaleBefore = continuousSingle.scale.effectiveScale.value;
+        // Without equalization, widest page (1200pt) sets continuous Fit Width to 920 / 1200.
+        expect(continuousSingle.scale.effectiveScale.value).toBeCloseTo(920 / 1_200, 6);
         continuousSingle.equalizePageWidths.value = true;
-        expect(continuousSingle.scale.computeFitWidthScale(container)).toBe(false);
-        expect(continuousSingle.scale.effectiveScale.value).toBeCloseTo(scaleBefore, 6);
+        // With equalization, median width is 600pt so Fit Width expands to 920 / 600.
+        expect(continuousSingle.scale.computeFitWidthScale(container)).toBe(true);
+        expect(continuousSingle.scale.effectiveScale.value).toBeCloseTo(920 / 600, 6);
 
-        // In facing spread (600+300=900 -> 600+600=1200 with 3x20px gutters in 960px viewport), Fit Width drops from 1.0 to 0.75.
+        // In facing spread ([600, 300], [600]), median width is 600pt so row 0 becomes 600+600=1200
+        // (with 3x20px gutters in 960px viewport): Fit Width drops from 1.0 to 0.75.
         const facing = createScaleComposable({
             width: 600,
             height: 600,
             pageMetrics: [
                 {width: 600, height: 600},
                 {width: 300, height: 600},
+                {width: 600, height: 600},
             ],
             mode: 'width',
             zoomMode: 'fit-width',
@@ -439,5 +444,45 @@ describe('usePdfScale', () => {
         facing.equalizePageWidths.value = true;
         expect(facing.scale.computeFitWidthScale(container)).toBe(true);
         expect(facing.scale.effectiveScale.value).toBeCloseTo(0.75, 6);
+    });
+
+    it('switches continuous Fit Height from per-row scaling to uniform equalized scaling when equalizePageWidths toggles', () => {
+        const container = createContainer(960, 882);
+        const mixed = createScaleComposable({
+            width: 595,
+            height: 842,
+            pageMetrics: [
+                {width: 595, height: 842}, // A4 portrait
+                {width: 595, height: 842}, // A4 portrait
+                {width: 358, height: 505}, // narrow scan portrait
+                {width: 933, height: 1_280}, // oversized portrait scan
+                {width: 1_280, height: 906}, // oversized landscape scan
+            ],
+            mode: 'height',
+            zoomMode: 'fit-height',
+            viewMode: 'single',
+            continuousScroll: true,
+            equalizePageWidths: false,
+        });
+
+        expect(mixed.scale.computeFitWidthScale(container)).toBe(true);
+        expect(mixed.scale.isPerRowFitHeight.value).toBe(true);
+        expect(mixed.scale.perRowFitHeightTarget.value).toBe(842);
+        // Without equalization, the landscape page (1280x906) scales to height 842 -> width ~1189px > 920px -> overflows.
+        expect(mixed.scale.shouldReserveFitHeightHorizontalScrollbar(container, requirePageNumber(1))).toBe(true);
+
+        // Enabling equalizePageWidths uses uniform scale against the upper median equalized row height
+        // (median width 595 -> equalized heights [421.15, 816.33, 839.32, 842, 842] -> upper median 839.32).
+        mixed.equalizePageWidths.value = true;
+        expect(mixed.scale.isPerRowFitHeight.value).toBe(false);
+        expect(mixed.scale.computeFitWidthScale(container)).toBe(true);
+        expect(mixed.scale.perRowFitHeightTarget.value).toBeNull();
+        const expectedScale = 842 / ((505 * 595) / 358);
+        expect(mixed.scale.effectiveScale.value).toBeCloseTo(expectedScale, 6);
+        // Every page shares the same uniform scale and fits inside 920px width (no horizontal scrollbar overflow).
+        expect(mixed.scale.getScaleForPage(requirePageNumber(1))).toBeCloseTo(expectedScale, 6);
+        expect(mixed.scale.getScaleForPage(requirePageNumber(5))).toBeCloseTo(expectedScale, 6);
+        expect(mixed.scale.shouldReserveFitHeightHorizontalScrollbar(container, requirePageNumber(1))).toBe(false);
+        expect(mixed.scale.isFitWidthScaleCurrent(container)).toBe(true);
     });
 });
