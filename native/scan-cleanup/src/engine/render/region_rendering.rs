@@ -683,7 +683,7 @@ pub(crate) fn render_page(
             };
             (joint_input, canonical_picture_masks)
         });
-    let resolve_spread_plans = |plan_options: &CleanupOptions| {
+    let spread_plans =
         joint_spread_routing
             .as_ref()
             .map(|(joint_routing_input, canonical_picture_masks)| {
@@ -696,14 +696,12 @@ pub(crate) fn render_page(
                     canonical_picture_masks[0].as_ref(),
                     canonical_picture_masks[1].as_ref(),
                     canonical_routing_dpi,
-                    plan_options,
+                    options,
                     calibration,
                     document_prior.and_then(|prior| prior.stroke_width_median_px),
                     document_prior.and_then(|prior| prior.x_height_median_px),
                 )
-            })
-    };
-    let spread_plans = resolve_spread_plans(options);
+            });
     let mut outputs = Vec::with_capacity(regions.len());
     let encoded_faint_strokes = if render_policy.retain_detail_evidence {
         let [preserved, rejected] =
@@ -753,11 +751,7 @@ pub(crate) fn render_page(
             &half_options_owned
         };
         let spread_plan = spread_plans.as_ref().map(|plans| plans.for_half(half));
-        let spread_plan_at_dpi = |dpi: f64| {
-            let mut plan_options = half_options.clone();
-            plan_options.dpi = dpi;
-            resolve_spread_plans(&plan_options).map(|plans| plans.for_half(half))
-        };
+        let spread_plan_at_dpi = |dpi: f64| spread_plan.map(|plan| plan.at_dpi(dpi, calibration));
         run(region_rendering::Input {
             source,
             routing_source: rotated_source.as_deref().unwrap_or(&normalized),
@@ -1858,11 +1852,24 @@ fn prepare_region_transforms<'b>(
     let dewarped_analysis = dewarp_model.as_ref().map(|model| {
         let width = deskewed_analysis.width();
         let height = deskewed_analysis.height();
-        rasterize_inverse_area_with(&deskewed_analysis, width, height, |point| {
-            model
-                .map_unit_to_source(point.x / width as f64, point.y / height as f64)
-                .map(|mapped| Point::new(mapped.x * local_scale_x, mapped.y * local_scale_y))
-        })
+        let width_f64 = width.max(1) as f64;
+        let height_f64 = height.max(1) as f64;
+        let table = model.precompute_table(
+            width,
+            height,
+            |x| Some(x as f64 / width_f64),
+            |y| Some(y as f64 / height_f64),
+        );
+        crate::dewarp::rasterize_inverse_area_grid_with(
+            &deskewed_analysis,
+            width,
+            height,
+            |x, y| {
+                table
+                    .map_corner(x, y)
+                    .map(|mapped| Point::new(mapped.x * local_scale_x, mapped.y * local_scale_y))
+            },
+        )
     });
     let dewarp_mask = |mask: Option<BinaryImage>| {
         dewarp_model
@@ -2380,17 +2387,62 @@ fn prepare_render_planes(
             || skips_gray_twin_for_ocr_polarity);
     let (mut rendered_gray, rendered_color, forward_transform, inverse_transform, dewarp_mapping) =
         if render_plan.has_dewarp() {
-            let gray = rasterize_inverse_area_with(
-                tonal_render_source,
-                rendered_width,
-                rendered_height,
-                |point| render_plan.output_to_source(point),
-            );
-            let color = color_source.map(|source| {
-                rasterize_inverse_area_rgb_with(source, rendered_width, rendered_height, |point| {
-                    render_plan.output_to_source(point)
-                })
-            });
+            let (gray, color) =
+                if let Some(model) = dewarp_model.as_ref().filter(|_| !render_plan.is_enlarged()) {
+                    let render_rect = render_plan.output_rect();
+                    let canvas_w = working_width as f64;
+                    let canvas_h = working_height as f64;
+                    let canvas_w_denom = working_width.max(1) as f64;
+                    let canvas_h_denom = working_height.max(1) as f64;
+                    let table = model.precompute_table(
+                        rendered_width,
+                        rendered_height,
+                        |x| {
+                            let cx = x as f64 + render_rect.x;
+                            (!(cx < 0.0 || cx > canvas_w)).then(|| cx / canvas_w_denom)
+                        },
+                        |y| {
+                            let cy = y as f64 + render_rect.y;
+                            (!(cy < 0.0 || cy > canvas_h)).then(|| cy / canvas_h_denom)
+                        },
+                    );
+                    let map_corner = |x: usize, y: usize| {
+                        let deskewed = table.map_corner(x, y)?;
+                        let local = local_deskew_inverse.apply(deskewed);
+                        Some(Point::new(local.x + region.x, local.y + region.y))
+                    };
+                    let gray = crate::dewarp::rasterize_inverse_area_grid_with(
+                        tonal_render_source,
+                        rendered_width,
+                        rendered_height,
+                        map_corner,
+                    );
+                    let color = color_source.map(|source| {
+                        crate::dewarp::rasterize_inverse_area_grid_rgb_with(
+                            source,
+                            rendered_width,
+                            rendered_height,
+                            map_corner,
+                        )
+                    });
+                    (gray, color)
+                } else {
+                    let gray = rasterize_inverse_area_with(
+                        tonal_render_source,
+                        rendered_width,
+                        rendered_height,
+                        |point| render_plan.output_to_source(point),
+                    );
+                    let color = color_source.map(|source| {
+                        rasterize_inverse_area_rgb_with(
+                            source,
+                            rendered_width,
+                            rendered_height,
+                            |point| render_plan.output_to_source(point),
+                        )
+                    });
+                    (gray, color)
+                };
             let metadata_plan = render_region.map_or_else(
                 || render_plan.clone(),
                 |crop| {
@@ -3850,7 +3902,6 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
             ),
         );
         drop(raw_gradient_bounds);
-        drop(protected_picture);
         // Producer MRC selections are excellent glyph evidence,
         // but they can also contain dark samples from photographs
         // and reliefs. The Mixed partition is authoritative: a
@@ -3927,23 +3978,27 @@ fn process_mixed_output(input: MixedProcessingInput<'_>) -> MixedProcessingOutpu
                 effective_dewarp,
                 create_mixed_layers,
             );
-        let final_output = final_composition::run(final_composition::Input {
-            gray: &rendered_gray,
-            raw_gray: Some(&rendered_source_gray),
-            color: rendered_color.as_ref(),
-            binary: &binary,
-            picture_mask,
-            chroma_picture_mask: rendered_chroma_picture_mask.as_ref(),
-            removed_edge_bands: removed_edge_bands.as_ref(),
-            source_ownership: rendered_source_ownership,
-            text_mask: text_recall.as_ref(),
-            text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
-            dpi: options.dpi,
-            preserve_confirmed_photo_tones,
-            use_soft_alpha_foreground,
-            create_layers: create_mixed_layers,
-            create_composite: create_mixed_composite,
-        });
+        let final_output = final_composition::run_with_protected_picture(
+            final_composition::Input {
+                gray: &rendered_gray,
+                raw_gray: Some(&rendered_source_gray),
+                color: rendered_color.as_ref(),
+                binary: &binary,
+                picture_mask,
+                chroma_picture_mask: rendered_chroma_picture_mask.as_ref(),
+                removed_edge_bands: removed_edge_bands.as_ref(),
+                source_ownership: rendered_source_ownership,
+                text_mask: text_recall.as_ref(),
+                text_vicinity_mask: rendered_text_vicinity_mask.as_ref(),
+                dpi: options.dpi,
+                preserve_confirmed_photo_tones,
+                use_soft_alpha_foreground,
+                create_layers: create_mixed_layers,
+                create_composite: create_mixed_composite,
+            },
+            Some(&protected_picture),
+        );
+        drop(protected_picture);
         let mixed_gray = final_output.gray;
         let mixed_color = final_output.color;
         let layers = final_output.mixed_layers;

@@ -362,15 +362,19 @@ fn local_stroke_budget(
     dpi: f64,
 ) -> Option<LocalStrokeBudget> {
     let window_px = STROKE_BUDGET_LOCAL_WINDOW_MM * dpi.max(1.0) / 25.4;
-    let mut widths = line
+    let start = line
         .components
-        .iter()
-        .filter(|component| (component.center_x - center_x).abs() <= window_px)
-        .map(|component| component.ridge_width_px)
-        .collect::<Vec<_>>();
-    if widths.len() < STROKE_BUDGET_MINIMUM_LOCAL_COMPONENTS {
+        .partition_point(|component| (component.center_x - center_x) < -window_px);
+    let end = line
+        .components
+        .partition_point(|component| (component.center_x - center_x) <= window_px);
+    if end.saturating_sub(start) < STROKE_BUDGET_MINIMUM_LOCAL_COMPONENTS {
         return None;
     }
+    let mut widths = line.components[start..end]
+        .iter()
+        .map(|component| component.ridge_width_px)
+        .collect::<Vec<_>>();
     median_f64(&mut widths)
         .filter(|median_width_px| {
             median_width_px * (STROKE_BUDGET_TOLERANCE_RATIO - 1.0)
@@ -761,6 +765,19 @@ fn establish_line_stroke_budget(
         };
         return (source.clone(), None, interventions);
     };
+    establish_line_stroke_budget_from_parts(source, budget, &offenders, &initial_map)
+}
+
+fn establish_line_stroke_budget_from_parts(
+    source: &BinaryImage,
+    budget: LineStrokeBudget,
+    offenders: &[InitialStrokeBudgetOffender],
+    initial_map: &ComponentMap,
+) -> (
+    BinaryImage,
+    Option<LineStrokeBudget>,
+    LineStrokeBudgetInterventions,
+) {
     let mut normalized = source.clone();
     let mut interventions = LineStrokeBudgetInterventions {
         raster_width: source.width(),
@@ -835,6 +852,12 @@ fn inactive_line_stroke_budget_interventions(
     }
 }
 
+#[derive(Default)]
+struct FaintRescueCache {
+    local_paper: Option<GrayImage>,
+    raw_text_row_profile: Option<Vec<usize>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish_thresholded_with_line_budget(
     thresholded: &BinaryImage,
@@ -865,6 +888,7 @@ fn finish_thresholded_with_line_budget(
     let gradient_slot = raw_gradient_bounds.unwrap_or(&mut local_gradient_bounds);
     let mut local_paper_reference = None;
     let paper_slot = raw_paper_reference.unwrap_or(&mut local_paper_reference);
+    let mut rescue_cache = FaintRescueCache::default();
     let mut preview_interventions = inactive_line_stroke_budget_interventions(thresholded);
     // Shadowed bindings would stay alive to the end of the function, so each
     // dead stage is moved out or dropped before the next one allocates.
@@ -894,6 +918,7 @@ fn finish_thresholded_with_line_budget(
         &mut preview_interventions,
         Some(gradient_slot),
         Some(paper_slot),
+        Some(&mut rescue_cache),
     );
     drop(postprocessed);
     let preview = without_exclusion(rescued, output_exclusion);
@@ -931,18 +956,28 @@ fn finish_thresholded_with_line_budget(
         &mut interventions,
         Some(gradient_slot),
         Some(paper_slot),
+        Some(&mut rescue_cache),
     );
     drop(postprocessed);
+    drop(rescue_cache);
     let mut output = without_exclusion(rescued, output_exclusion);
-    if line_stroke_budget_has_offenders(&output, options.dpi) {
-        let (normalized, _, final_interventions) =
-            establish_line_stroke_budget(&output, options.dpi);
-        interventions.source_components_normalized +=
-            final_interventions.source_components_normalized;
-        interventions.source_pixels_removed += final_interventions.source_pixels_removed;
-        interventions.source_components_unreachable +=
-            final_interventions.source_components_unreachable;
-        output = normalized;
+    if let Some((final_budget, offenders, initial_map)) =
+        LineStrokeBudget::from_binary(&output, options.dpi)
+    {
+        if !offenders.is_empty() {
+            let (normalized, _, final_interventions) = establish_line_stroke_budget_from_parts(
+                &output,
+                final_budget,
+                &offenders,
+                &initial_map,
+            );
+            interventions.source_components_normalized +=
+                final_interventions.source_components_normalized;
+            interventions.source_pixels_removed += final_interventions.source_pixels_removed;
+            interventions.source_components_unreachable +=
+                final_interventions.source_components_unreachable;
+            output = normalized;
+        }
     }
     (output, fallback, interventions)
 }
@@ -1419,6 +1454,14 @@ impl SpreadBinarizationPlan {
 
     pub(crate) fn uses_per_leaf_fallback(self) -> bool {
         self.diagnostics.decision != SpreadBinarizationPlanDecision::SharedJoint
+    }
+
+    pub(crate) fn at_dpi(mut self, dpi: f64, calibration: PageCalibration) -> Self {
+        let threshold_radius =
+            threshold_radius_for_x_height_at_dpi(self.x_height_anchor_px, dpi, calibration);
+        self.threshold_radius = threshold_radius;
+        self.diagnostics.threshold_radius = threshold_radius;
+        self
     }
 }
 
@@ -2545,8 +2588,6 @@ pub(crate) fn resolve_spread_binarization_plans(
         canonical_right_picture_mask.map(|mask| protected_picture_mask(mask, canonical_dpi));
     let left_anchor = full_leaf_intensity_anchor(canonical_left, left_protected.as_ref());
     let right_anchor = full_leaf_intensity_anchor(canonical_right, right_protected.as_ref());
-    let left_input = masked_spread_input(canonical_left, left_protected.as_ref());
-    let right_input = masked_spread_input(canonical_right, right_protected.as_ref());
     // Reconciliation must not depend on the output render. Measure it on the
     // full canonical leaves, retaining the established semantics of comparing
     // clamped pixel radii (rather than raw x-heights). The selected radii are
@@ -2564,10 +2605,12 @@ pub(crate) fn resolve_spread_binarization_plans(
     let anchor_drift = relative_difference(f64::from(left_anchor), f64::from(right_anchor)) > 0.20;
     let radius_drift =
         relative_difference(left_reference_radius as f64, right_reference_radius as f64) > 0.20;
-    let faint_ink_drift = relative_difference(
-        faint_ink_fraction(&left_input),
-        faint_ink_fraction(&right_input),
-    ) > 0.20;
+    let faint_ink_drift = !anchor_drift
+        && !radius_drift
+        && relative_difference(
+            faint_ink_fraction(canonical_left, left_protected.as_ref()),
+            faint_ink_fraction(canonical_right, right_protected.as_ref()),
+        ) > 0.20;
     let decision = if anchor_drift {
         SpreadBinarizationPlanDecision::PerLeafAnchorDrift
     } else if radius_drift {
@@ -2748,44 +2791,38 @@ where
     }
 }
 
-fn masked_spread_input(image: &GrayImage, protected: Option<&BinaryImage>) -> GrayImage {
-    let Some(protected) = protected else {
-        return image.clone();
-    };
-    let mut masked = image.clone();
-    let width = masked.width();
-    let stride = masked.stride();
-    if width == 0 {
-        return masked;
-    }
-    masked
-        .data_mut()
-        .par_chunks_mut(stride)
-        .enumerate()
-        .for_each(|(y, row)| {
-            for (x, value) in row[..width].iter_mut().enumerate() {
-                if protected.get(x, y) {
-                    *value = 255;
-                }
+fn faint_ink_fraction(image: &GrayImage, protected: Option<&BinaryImage>) -> f64 {
+    let (width, height) = (image.width(), image.height());
+    let mut histogram = [0usize; 256];
+    if let Some(protected) = protected {
+        debug_assert_eq!((protected.width(), protected.height()), (width, height));
+        for y in 0..height {
+            let row = image.row(y);
+            for (x, &value) in row.iter().enumerate() {
+                let effective = if protected.get(x, y) { 255 } else { value };
+                histogram[usize::from(effective)] += 1;
             }
-        });
-    masked
-}
-
-fn faint_ink_fraction(image: &GrayImage) -> f64 {
-    let paper = paper_reference(image);
-    let threshold = paper.saturating_sub(24);
-    let total = image.width().saturating_mul(image.height()).max(1);
-    (0..image.height())
-        .map(|y| {
-            image
-                .row(y)
-                .iter()
-                .filter(|&&value| value < threshold)
-                .count()
+        }
+    } else {
+        for y in 0..height {
+            for &value in image.row(y) {
+                histogram[usize::from(value)] += 1;
+            }
+        }
+    }
+    let pixel_count = width.saturating_mul(height);
+    let target = pixel_count.saturating_sub(1).saturating_mul(3) / 4;
+    let mut cumulative = 0usize;
+    let paper = histogram
+        .iter()
+        .position(|frequency| {
+            cumulative += frequency;
+            cumulative > target
         })
-        .sum::<usize>() as f64
-        / total as f64
+        .unwrap_or(255) as u8;
+    let threshold = paper.saturating_sub(24);
+    let faint_count: usize = histogram[..usize::from(threshold)].iter().sum();
+    faint_count as f64 / pixel_count.max(1) as f64
 }
 
 pub(crate) fn protected_picture_mask(mask: &BinaryImage, dpi: f64) -> BinaryImage {
@@ -3033,6 +3070,7 @@ pub(crate) fn rescue_component_scoped_faint_strokes(
         &mut interventions,
         None,
         None,
+        None,
     )
 }
 
@@ -3053,6 +3091,7 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     interventions: &mut LineStrokeBudgetInterventions,
     raw_gradient_bounds: Option<&mut Option<RawGradientBounds>>,
     raw_paper_reference: Option<&mut Option<u8>>,
+    rescue_cache: Option<&mut FaintRescueCache>,
 ) -> BinaryImage {
     let faint_rescue_enabled = spread_fallback
         || selected_mode == BinarizationMode::Otsu
@@ -3128,24 +3167,55 @@ fn rescue_component_scoped_faint_strokes_budgeted(
     // complete glyph interior to the nearby paper. A wider local paper field
     // does that for text while leaving a broad shadow's interior shallow.
     let paper_radius = (dpi * 0.80 / 25.4).round().clamp(3.0, 12.0) as usize;
-    let local_paper = erode_gray(raw, paper_radius, paper_radius);
     let row_tolerance = (dpi * 0.65 / 25.4).round().clamp(1.0, 8.0) as usize;
     let row_signal = text_vicinity.map(|mask| {
         let horizontal = (dpi * 3.0 / 25.4).round().max(2.0) as usize;
         dilate(mask, horizontal, row_tolerance)
     });
-    let independent_row_profile = (row_signal.is_none() || selected_mode == BinarizationMode::Wolf)
-        .then(|| {
-            raw_text_row_profile(
-                raw,
-                picture_owner,
-                row_evidence_exclusion,
-                raw_max,
-                raw_min,
-                paper,
-                dpi,
-            )
-        });
+    let need_independent_row_profile =
+        row_signal.is_none() || selected_mode == BinarizationMode::Wolf;
+    let local_paper_owned;
+    let independent_row_profile_owned;
+    let (local_paper, independent_row_profile): (&GrayImage, Option<&[usize]>) =
+        if let Some(cache) = rescue_cache {
+            let local_paper = cache
+                .local_paper
+                .get_or_insert_with(|| erode_gray(raw, paper_radius, paper_radius));
+            let profile = need_independent_row_profile.then(|| {
+                cache
+                    .raw_text_row_profile
+                    .get_or_insert_with(|| {
+                        raw_text_row_profile(
+                            raw,
+                            picture_owner,
+                            row_evidence_exclusion,
+                            raw_max,
+                            raw_min,
+                            paper,
+                            dpi,
+                        )
+                    })
+                    .as_slice()
+            });
+            (&*local_paper, profile)
+        } else {
+            local_paper_owned = erode_gray(raw, paper_radius, paper_radius);
+            let profile = if need_independent_row_profile {
+                independent_row_profile_owned = raw_text_row_profile(
+                    raw,
+                    picture_owner,
+                    row_evidence_exclusion,
+                    raw_max,
+                    raw_min,
+                    paper,
+                    dpi,
+                );
+                Some(independent_row_profile_owned.as_slice())
+            } else {
+                None
+            };
+            (&local_paper_owned, profile)
+        };
     let minimum_independent_row_support = (dpi * 0.30 / 25.4).round().max(4.0) as usize;
     let mut rescued = BinaryImage::new(damaged.width(), damaged.height());
     let mut source_supported_rescued = BinaryImage::new(damaged.width(), damaged.height());
@@ -3996,23 +4066,9 @@ fn smooth_edges_with_topology_lut(source: &BinaryImage) -> BinaryImage {
                 *target = word;
             }
         });
-    let mut output = BinaryImage::new(width, height);
-    for y in 0..height {
-        let row = &out_words[y * wpl..(y + 1) * wpl];
-        for (wx, &word) in row.iter().enumerate() {
-            if word == 0 {
-                continue;
-            }
-            let base_x = wx * 32;
-            let mut remaining = word;
-            while remaining != 0 {
-                let bit = remaining.leading_zeros() as usize;
-                output.set(base_x + bit, y, true);
-                remaining ^= 1u32 << (31 - bit);
-            }
-        }
-    }
-    output
+    BinaryImage::from_row_words(width, height, |y, row| {
+        row.copy_from_slice(&out_words[y * wpl..(y + 1) * wpl]);
+    })
 }
 
 fn topology_checked_center(pattern: u16) -> bool {
@@ -4735,7 +4791,14 @@ mod tests {
             vec![100, 100, 100, 0, 0, 0, 100, 100, 100, 0, 0, 0],
         )
         .unwrap();
-        assert_eq!(faint_ink_fraction(&uniform), 0.0);
+        assert_eq!(faint_ink_fraction(&uniform, None), 0.0);
+        let mut protected = BinaryImage::new(3, 2);
+        protected.set(0, 0, true);
+        let mut with_ink = GrayImage::new(3, 2, 220);
+        with_ink.set(0, 0, 20);
+        with_ink.set(1, 1, 40);
+        assert_eq!(faint_ink_fraction(&with_ink, Some(&protected)), 1.0 / 6.0);
+        assert_eq!(faint_ink_fraction(&with_ink, None), 2.0 / 6.0);
     }
 
     #[test]
@@ -5885,6 +5948,7 @@ mod tests {
             false,
             None,
             &mut expected_interventions,
+            None,
             None,
             None,
         );

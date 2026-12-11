@@ -353,14 +353,37 @@ pub(crate) fn detect_full_bleed_tonal_plate_mask(gray: &GrayImage) -> BinaryImag
     if width < 200 || height < 200 {
         return BinaryImage::new(width, height);
     }
-    let evidence = measure_bilevel_tonal_evidence(gray);
-    if evidence.low_gradient_midtone_fraction < 0.12
-        || evidence.coherent_binarization_residual_fraction
-            < TONAL_PRESERVATION_MIN_COHERENT_RESIDUAL
+    let owned;
+    let analysis = if width > 1_000 {
+        let target_w = 800usize;
+        let target_h = ((height as f64 * target_w as f64 / width as f64).round() as usize).max(16);
+        owned = gray.downscale_to_dimensions(target_w, target_h);
+        &owned
+    } else {
+        gray
+    };
+    let analysis_lgm_mask = low_gradient_midtone_mask(analysis);
+    let analysis_inset_x = ((analysis.width() as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(analysis.width() / 4);
+    let analysis_inset_y = ((analysis.height() as f64 * INTERIOR_INSET_FRACTION).round() as usize)
+        .max(1)
+        .min(analysis.height() / 4);
+    let interior_pixels = (analysis.width() - 2 * analysis_inset_x)
+        .saturating_mul(analysis.height() - 2 * analysis_inset_y)
+        .max(1);
+    let low_gradient_midtone_fraction =
+        analysis_lgm_mask.count_black() as f64 / interior_pixels as f64;
+    if low_gradient_midtone_fraction < 0.12
+        || coherent_binarization_residual(analysis) < TONAL_PRESERVATION_MIN_COHERENT_RESIDUAL
     {
         return BinaryImage::new(width, height);
     }
-    let lgm_mask = low_gradient_midtone_mask(gray);
+    let lgm_mask = if width > 1_000 {
+        low_gradient_midtone_mask(gray)
+    } else {
+        analysis_lgm_mask
+    };
     let inset_x = ((width as f64 * INTERIOR_INSET_FRACTION).round() as usize)
         .max(1)
         .min(width / 4);

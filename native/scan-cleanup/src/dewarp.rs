@@ -52,7 +52,72 @@ struct ArcPolyline {
     length: f64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct DewarpCoordinateTable {
+    top_pts: Vec<Option<Point>>,
+    bottom_pts: Vec<Option<Point>>,
+    proj_v: Vec<Option<f64>>,
+    inverse_homography: Projective,
+}
+
+impl DewarpCoordinateTable {
+    #[inline]
+    pub(crate) fn map_corner(&self, x: usize, y: usize) -> Option<Point> {
+        let top = self.top_pts[x]?;
+        let bottom = self.bottom_pts[x]?;
+        let projected_v = self.proj_v[y]?;
+        let normalized = Point::new(
+            top.x + (bottom.x - top.x) * projected_v,
+            top.y + (bottom.y - top.y) * projected_v,
+        );
+        self.inverse_homography.apply(normalized)
+    }
+}
+
 impl DewarpModel {
+    pub(crate) fn precompute_table<FU, FV>(
+        &self,
+        width: usize,
+        height: usize,
+        u_at: FU,
+        v_at: FV,
+    ) -> DewarpCoordinateTable
+    where
+        FU: Fn(usize) -> Option<f64>,
+        FV: Fn(usize) -> Option<f64>,
+    {
+        let mut top_pts = Vec::with_capacity(width.saturating_add(1));
+        let mut bottom_pts = Vec::with_capacity(width.saturating_add(1));
+        for x in 0..=width {
+            if let Some(u) = u_at(x) {
+                let clamped = u.clamp(0.0, 1.0);
+                top_pts.push(Some(self.top.sample(clamped)));
+                bottom_pts.push(Some(self.bottom.sample(clamped)));
+            } else {
+                top_pts.push(None);
+                bottom_pts.push(None);
+            }
+        }
+        let mut proj_v = Vec::with_capacity(height.saturating_add(1));
+        for y in 0..=height {
+            let projected = v_at(y).and_then(|v| {
+                let denominator = 1.0 + self.depth * (1.0 - v);
+                if denominator.abs() < 1e-9 {
+                    None
+                } else {
+                    Some((v / denominator).clamp(0.0, 1.0))
+                }
+            });
+            proj_v.push(projected);
+        }
+        DewarpCoordinateTable {
+            top_pts,
+            bottom_pts,
+            proj_v,
+            inverse_homography: self.inverse_homography,
+        }
+    }
+
     pub fn from_options(options: &DewarpOptions) -> Result<Self, DewarpModelError> {
         if options.top_curve.len() < 2 || options.bottom_curve.len() < 2 {
             return Err(DewarpModelError::InsufficientPoints);
@@ -329,9 +394,18 @@ pub fn rasterize_inverse_area(
     width: usize,
     height: usize,
 ) -> GrayImage {
-    rasterize_inverse_area_with(source, width, height, |point| {
-        model.map_unit_to_source(point.x / width as f64, point.y / height as f64)
-    })
+    if width == 0 || height == 0 {
+        return GrayImage::new(width, height, 255);
+    }
+    let width_f64 = width as f64;
+    let height_f64 = height as f64;
+    let table = model.precompute_table(
+        width,
+        height,
+        |x| Some(x as f64 / width_f64),
+        |y| Some(y as f64 / height_f64),
+    );
+    rasterize_inverse_area_grid_impl(source, width, height, |x, y| table.map_corner(x, y))
 }
 
 pub fn rasterize_inverse_area_with<F>(
@@ -343,7 +417,9 @@ pub fn rasterize_inverse_area_with<F>(
 where
     F: Fn(Point) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_impl(source, width, height, output_to_source)
+    rasterize_inverse_area_grid_impl(source, width, height, |x, y| {
+        output_to_source(Point::new(x as f64, y as f64))
+    })
 }
 
 pub fn rasterize_inverse_area_rgb_with<F>(
@@ -355,7 +431,33 @@ pub fn rasterize_inverse_area_rgb_with<F>(
 where
     F: Fn(Point) -> Option<Point> + Sync,
 {
-    rasterize_inverse_area_impl(source, width, height, output_to_source)
+    rasterize_inverse_area_grid_impl(source, width, height, |x, y| {
+        output_to_source(Point::new(x as f64, y as f64))
+    })
+}
+
+pub(crate) fn rasterize_inverse_area_grid_with<F>(
+    source: &GrayImage,
+    width: usize,
+    height: usize,
+    map_corner: F,
+) -> GrayImage
+where
+    F: Fn(usize, usize) -> Option<Point> + Sync,
+{
+    rasterize_inverse_area_grid_impl(source, width, height, map_corner)
+}
+
+pub(crate) fn rasterize_inverse_area_grid_rgb_with<F>(
+    source: &RgbImage,
+    width: usize,
+    height: usize,
+    map_corner: F,
+) -> RgbImage
+where
+    F: Fn(usize, usize) -> Option<Point> + Sync,
+{
+    rasterize_inverse_area_grid_impl(source, width, height, map_corner)
 }
 
 trait RasterPixel: Copy + PartialEq + Send {
@@ -485,31 +587,37 @@ impl RasterImage for RgbImage {
     }
 }
 
-fn rasterize_inverse_area_impl<I, F>(
+fn rasterize_inverse_area_grid_impl<I, F>(
     source: &I,
     width: usize,
     height: usize,
-    output_to_source: F,
+    map_corner: F,
 ) -> I
 where
     I: RasterImage,
-    F: Fn(Point) -> Option<Point> + Sync,
+    F: Fn(usize, usize) -> Option<Point> + Sync,
 {
     let mut output = I::new_white(width, height);
     if width == 0 || height == 0 {
         return output;
     }
     let row_len = I::row_len(width);
-    let rows_per_batch = parallel::current_num_threads().max(1).saturating_mul(2);
-    // Adjacent pixels share quad corners, so each batch maps the shared
-    // (width+1) x (rows+1) corner grid once instead of evaluating the warp
-    // model four times per pixel, and the mapping runs across rows in
-    // parallel (it dominates wall time; sampling has a bilinear fast path).
-    let map_corner_row = |y: usize| {
-        (0..=width)
-            .map(|x| output_to_source(Point::new(x as f64, y as f64)))
-            .collect::<Vec<_>>()
+    let rows_per_batch = parallel::current_num_threads()
+        .max(1)
+        .saturating_mul(2)
+        .min(height);
+    // Adjacent pixels share quad corners, and adjacent batches share their
+    // boundary corner row. Pre-allocate `rows_per_batch + 1` row buffers once
+    // and carry the previous batch's bottom corner row into `corner_rows[0]`
+    // so every corner row `0..=height` is evaluated exactly once.
+    let fill_corner_row = |y: usize, row: &mut [Option<Point>]| {
+        for (x, slot) in row.iter_mut().enumerate() {
+            *slot = map_corner(x, y);
+        }
     };
+    let mut corner_rows = vec![vec![None; width + 1]; rows_per_batch + 1];
+    fill_corner_row(0, &mut corner_rows[0]);
+    let mut prev_batch_rows = 0usize;
     for (batch_index, output_rows) in output
         .data_mut()
         .chunks_mut(row_len.saturating_mul(rows_per_batch))
@@ -517,11 +625,15 @@ where
     {
         let first_y = batch_index * rows_per_batch;
         let batch_rows = output_rows.len() / row_len;
-        let corner_rows = (first_y..=first_y + batch_rows)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(map_corner_row)
-            .collect::<Vec<_>>();
+        if batch_index > 0 {
+            corner_rows.swap(0, prev_batch_rows);
+        }
+        corner_rows[1..=batch_rows]
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(offset, row)| {
+                fill_corner_row(first_y + 1 + offset, row);
+            });
         output_rows
             .par_chunks_mut(row_len)
             .enumerate()
@@ -541,6 +653,7 @@ where
                     I::write_pixel(output_row, x, sample_quad(source, &quad));
                 }
             });
+        prev_batch_rows = batch_rows;
     }
     output
 }
@@ -645,21 +758,33 @@ fn integrate_quad<I: RasterImage>(source: &I, quad: &[Point; 4], bounds: QuadBou
         return I::Pixel::white();
     }
 
-    // Bit-exact uniform-white fast path: when every pixel inside the bbox is
-    // white, both `area > 1e-12` and the empty-area fallback return white.
+    // Bit-exact uniform fast path:
+    // - When every pixel inside the bbox is white, both `area > 1e-12` and the
+    //   empty-area fallback return white.
+    // - When every pixel inside the bbox has the same non-white value `first`,
+    //   returning `first` is bit-exact whenever the quad lies inside
+    //   `[0, W] x [0, H]` and its area exceeds `1e-12 * cells`, which guarantees
+    //   at least one clipped cell has `coverage > 1e-12` and `(area * v / area).round() == v`.
+    let first = source.get(min_x, min_y);
     let white = I::Pixel::white();
-    if source.get(min_x, min_y) == white {
-        let mut all_white = true;
-        'white_check: for sy in min_y..max_y {
+    let uniform_allowed = first == white
+        || (bounds.min_x >= 0.0
+            && bounds.min_y >= 0.0
+            && bounds.max_x <= source.width() as f64
+            && bounds.max_y <= source.height() as f64
+            && polygon_area(quad) > 1e-12 * ((max_x - min_x).saturating_mul(max_y - min_y)) as f64);
+    if uniform_allowed {
+        let mut all_equal = true;
+        'equal_check: for sy in min_y..max_y {
             for sx in min_x..max_x {
-                if source.get(sx, sy) != white {
-                    all_white = false;
-                    break 'white_check;
+                if source.get(sx, sy) != first {
+                    all_equal = false;
+                    break 'equal_check;
                 }
             }
         }
-        if all_white {
-            return white;
+        if all_equal {
+            return first;
         }
     }
 
@@ -1504,6 +1629,56 @@ mod tests {
                 integrate_quad_reference(&gray, quad, bounds),
                 "gray edge quad #{idx}"
             );
+        }
+    }
+
+    #[test]
+    fn separable_coordinate_table_and_batch_reuse_match_serial_reference() {
+        let model = DewarpModel::from_options(&curves()).unwrap();
+        let mut source = GrayImage::new(180, 150, 210);
+        for y in 0..150 {
+            for x in 0..180 {
+                if ((40..120).contains(&x) && (30..75).contains(&y)) || (x + y) % 17 == 0 {
+                    source.set(x, y, ((x * 19 + y * 31) % 240) as u8);
+                }
+            }
+        }
+        let expected = rasterize_serial(&source, 160, 111, |point| {
+            model.map_unit_to_source(point.x / 160.0, point.y / 111.0)
+        });
+        for thread_count in [1, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(thread_count)
+                .build()
+                .unwrap();
+            let actual = pool.install(|| rasterize_inverse_area(&source, &model, 160, 111));
+            assert_eq!(actual, expected, "thread_count={thread_count}");
+        }
+    }
+
+    #[test]
+    fn all_equal_integrate_quad_matches_reference_on_non_white_uniform_and_curved_inputs() {
+        let uniform_gray = GrayImage::new(180, 150, 137);
+        let uniform_rgb = RgbImage::new(180, 150, [42, 119, 203]);
+        let model = DewarpModel::from_options(&curves()).unwrap();
+        let warp = |point: Point| model.map_unit_to_source(point.x / 90.0, point.y / 70.0);
+        for y in 0..70 {
+            for x in 0..90 {
+                let Some(quad) = mapped_quad_with(&warp, x, y) else {
+                    continue;
+                };
+                let bounds = QuadBounds::from_quad(&quad);
+                assert_eq!(
+                    integrate_quad(&uniform_gray, &quad, bounds),
+                    integrate_quad_reference(&uniform_gray, &quad, bounds),
+                    "uniform gray mismatch at ({x},{y})"
+                );
+                assert_eq!(
+                    integrate_quad(&uniform_rgb, &quad, bounds),
+                    integrate_quad_reference(&uniform_rgb, &quad, bounds),
+                    "uniform rgb mismatch at ({x},{y})"
+                );
+            }
         }
     }
 }

@@ -3616,27 +3616,59 @@ fn dimension_matches(actual: usize, expected: f64) -> bool {
     (actual as f64 - expected).abs() / expected.max(1.0) <= 0.02
 }
 
+struct GutterProfileWindow {
+    start: usize,
+    profiles: Vec<ColumnProfile>,
+}
+
+impl GutterProfileWindow {
+    fn compute(gray: &GrayImage, range: std::ops::Range<usize>) -> Self {
+        Self {
+            start: range.start,
+            profiles: gutter_column_profiles(gray, range),
+        }
+    }
+
+    fn slice(&self, range: std::ops::Range<usize>) -> &[ColumnProfile] {
+        debug_assert!(range.start >= self.start);
+        debug_assert!(range.end <= self.start + self.profiles.len());
+        &self.profiles[range.start - self.start..range.end - self.start]
+    }
+}
+
 fn gutter_column_profiles(gray: &GrayImage, range: std::ops::Range<usize>) -> Vec<ColumnProfile> {
+    const TILE_COLS: usize = 32;
     let top = gray.height() / 20;
     let bottom = gray.height() - top;
     let rows = (bottom - top).max(1);
-    range
-        .map(|x| {
-            let mut histogram = [0u32; 256];
-            let mut sum = 0u64;
-            for y in top..bottom {
-                let value = gray.get(x, y);
-                histogram[usize::from(value)] += 1;
-                sum += u64::from(value);
+    let share = |fraction: f64| (rows as f64 * fraction).ceil() as u32;
+    let bright_target = share(GUTTER_BAND_PAPER_ROW_SHARE);
+    let dark_target = share(GUTTER_BAND_INK_ROW_SHARE);
+    let total_cols = range.end.saturating_sub(range.start);
+    let mut profiles = Vec::with_capacity(total_cols);
+    let mut tile_x = range.start;
+    while tile_x < range.end {
+        let tile_end = (tile_x + TILE_COLS).min(range.end);
+        let tile_len = tile_end - tile_x;
+        let mut histograms = [[0u32; 256]; TILE_COLS];
+        let mut sums = [0u64; TILE_COLS];
+        for y in top..bottom {
+            let row = &gray.row(y)[tile_x..tile_end];
+            for (dx, &value) in row.iter().enumerate() {
+                histograms[dx][usize::from(value)] += 1;
+                sums[dx] += u64::from(value);
             }
-            let share = |fraction: f64| (rows as f64 * fraction).ceil() as u32;
-            ColumnProfile {
-                mean: sum as f64 / rows as f64,
-                bright: brightest_quantile(&histogram, share(GUTTER_BAND_PAPER_ROW_SHARE)),
-                dark: darkest_quantile(&histogram, share(GUTTER_BAND_INK_ROW_SHARE)),
-            }
-        })
-        .collect()
+        }
+        for dx in 0..tile_len {
+            profiles.push(ColumnProfile {
+                mean: sums[dx] as f64 / rows as f64,
+                bright: brightest_quantile(&histograms[dx], bright_target),
+                dark: darkest_quantile(&histograms[dx], dark_target),
+            });
+        }
+        tile_x = tile_end;
+    }
+    profiles
 }
 
 /// Measures the run of fold shadow the cutter stands in, so both leaves can
@@ -3654,15 +3686,36 @@ fn gutter_column_profiles(gray: &GrayImage, range: std::ops::Range<usize>) -> Ve
 /// asymmetric, since a sheet lit from one side casts its shadow mostly onto
 /// one leaf.
 fn gutter_shadow_band(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f64)> {
-    let band = gutter_shadow_band_unprotected(gray, cutter_x)?;
-    Some(protect_fold_band_endpoints(gray, cutter_x, band))
-}
-
-fn gutter_shadow_band_unprotected(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f64)> {
     let width = gray.width();
     let legacy_cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
     let search_cap = (width as f64 * MAX_OFFSET_GUTTER_BAND_FRACTION).floor() as usize;
-    let legacy_band = legacy_gutter_shadow_band(gray, cutter_x);
+    let center = clamp_cutter(width, cutter_x);
+    let lower = center.saturating_sub(search_cap).max(1);
+    let upper = (center + search_cap).min(width.saturating_sub(1));
+    if legacy_cap == 0
+        || search_cap == 0
+        || gray.height() < 16
+        || lower >= center
+        || upper <= center
+    {
+        return None;
+    }
+    let profile_start = lower.saturating_sub(legacy_cap);
+    let profile_end = (upper + legacy_cap + 1).min(width);
+    let profiles = GutterProfileWindow::compute(gray, profile_start..profile_end);
+    let band = gutter_shadow_band_unprotected(gray, cutter_x, &profiles)?;
+    Some(protect_fold_band_endpoints(gray, cutter_x, band, &profiles))
+}
+
+fn gutter_shadow_band_unprotected(
+    gray: &GrayImage,
+    cutter_x: f64,
+    profiles: &GutterProfileWindow,
+) -> Option<(f64, f64)> {
+    let width = gray.width();
+    let legacy_cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
+    let search_cap = (width as f64 * MAX_OFFSET_GUTTER_BAND_FRACTION).floor() as usize;
+    let legacy_band = legacy_gutter_shadow_band(gray, cutter_x, profiles);
     let center = clamp_cutter(width, cutter_x);
     let lower = center.saturating_sub(search_cap).max(1);
     let upper = (center + search_cap).min(width.saturating_sub(1));
@@ -3681,9 +3734,9 @@ fn gutter_shadow_band_unprotected(gray: &GrayImage, cutter_x: f64) -> Option<(f6
     // one near-white outlier to define the whole leaf.
     let shoulder_reference = |from: usize, to: usize| {
         (from < to).then(|| {
-            let mut profiles = gutter_column_profiles(gray, from..to);
-            profiles.sort_by(|left, right| left.mean.total_cmp(&right.mean));
-            profiles[(profiles.len() - 1) * 3 / 4]
+            let mut slice = profiles.slice(from..to).to_vec();
+            slice.sort_by(|left, right| left.mean.total_cmp(&right.mean));
+            slice[(slice.len() - 1) * 3 / 4]
         })
     };
     let left_reference = shoulder_reference(lower.saturating_sub(legacy_cap), lower)
@@ -3691,7 +3744,7 @@ fn gutter_shadow_band_unprotected(gray: &GrayImage, cutter_x: f64) -> Option<(f6
     let right_reference =
         shoulder_reference((upper + 1).min(width), (upper + legacy_cap + 1).min(width))
             .or_else(|| shoulder_reference(width.saturating_sub(legacy_cap.max(1)), width))?;
-    let columns = gutter_column_profiles(gray, lower..upper + 1);
+    let columns = profiles.slice(lower..upper + 1);
     // A shadowed column is dark over nearly its whole height and has no ink in
     // it: paper still shows through wherever glyphs are, and ink is far darker
     // than the fold it sits in. Both tests are per column, so the band can only
@@ -3811,6 +3864,7 @@ fn protect_fold_band_endpoints(
     gray: &GrayImage,
     cutter_x: f64,
     (left_edge, right_edge): (f64, f64),
+    profiles: &GutterProfileWindow,
 ) -> (f64, f64) {
     let cutter = clamp_cutter(gray.width(), cutter_x) as f64;
     let left_edge = left_edge.clamp(0.0, cutter);
@@ -3823,11 +3877,13 @@ fn protect_fold_band_endpoints(
         gray,
         left_edge.round().clamp(0.0, cutter) as usize,
         cutter as usize,
+        profiles,
     );
     let right_support = fold_endpoint_support(
         gray,
         cutter as usize,
         right_edge.round().clamp(cutter, gray.width() as f64) as usize,
+        profiles,
     );
 
     let left_edge = match left_support.kind {
@@ -3847,7 +3903,12 @@ fn protect_fold_band_endpoints(
     (left_edge, right_edge)
 }
 
-fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEndpointSupport {
+fn fold_endpoint_support(
+    gray: &GrayImage,
+    left: usize,
+    right: usize,
+    profile_window: &GutterProfileWindow,
+) -> FoldEndpointSupport {
     if left >= right || right > gray.width() || gray.height() == 0 {
         return FoldEndpointSupport::default();
     }
@@ -3855,7 +3916,11 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
     let height = gray.height();
     let max_dark_pixels_per_column =
         (height as f64 * FOLD_SUPPORT_MAX_COLUMN_FRACTION).ceil() as usize;
-    let profiles = gutter_column_profiles(gray, left..right);
+    let profiles = profile_window.slice(left..right);
+    let thresholds: Vec<f64> = profiles
+        .iter()
+        .map(|profile| profile.mean - FOLD_SUPPORT_PIXEL_CONTRAST)
+        .collect();
     let mut support_mask = BinaryImage::new(width, height);
     let mut column_dark = vec![0usize; width];
     let mut dark_pixels = 0usize;
@@ -3866,35 +3931,33 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
     // quantile contrast looks flat even when a glyph is present. Use the
     // per-pixel threshold as the first test. The occupancy cap below still
     // rejects a continuous rail or shadow before it can become support.
-    for (offset, x) in (left..right).enumerate() {
-        let profile = profiles[offset];
-        let support_threshold = profile.mean - FOLD_SUPPORT_PIXEL_CONTRAST;
-        if support_threshold <= 0.0 {
-            continue;
-        }
-        for y in 0..height {
-            if f64::from(gray.get(x, y)) < support_threshold {
+    // Scan row-major for sequential cache access while keeping exact per-column counts.
+    for y in 0..height {
+        let row = &gray.row(y)[left..right];
+        for (offset, (&pixel, &threshold)) in row.iter().zip(&thresholds).enumerate() {
+            if threshold > 0.0 && f64::from(pixel) < threshold {
                 column_dark[offset] += 1;
             }
         }
     }
-    for (offset, x) in (left..right).enumerate() {
-        let profile = profiles[offset];
-        let support_threshold = profile.mean - FOLD_SUPPORT_PIXEL_CONTRAST;
-        if column_dark[offset] == 0 || column_dark[offset] > max_dark_pixels_per_column {
-            continue;
-        }
-        for (y, row_support) in row_has_support.iter_mut().enumerate() {
-            if f64::from(gray.get(x, y)) >= support_threshold {
-                // A continuously dark column is a rail or shadow, not a
-                // glyph. It is excluded before row support is counted.
-                continue;
+    let active_cols: Vec<usize> = (0..width)
+        .filter(|&offset| {
+            column_dark[offset] > 0 && column_dark[offset] <= max_dark_pixels_per_column
+        })
+        .collect();
+    if active_cols.is_empty() {
+        return FoldEndpointSupport::default();
+    }
+    for (y, row_support) in row_has_support.iter_mut().enumerate() {
+        let row = &gray.row(y)[left..right];
+        for &offset in &active_cols {
+            if f64::from(row[offset]) < thresholds[offset] {
+                dark_pixels += 1;
+                min_x = min_x.min(offset);
+                max_x = max_x.max(offset);
+                *row_support = true;
+                support_mask.set(offset, y, true);
             }
-            dark_pixels += 1;
-            min_x = min_x.min(offset);
-            max_x = max_x.max(offset);
-            *row_support = true;
-            support_mask.set(offset, y, true);
         }
     }
     if dark_pixels == 0 {
@@ -4029,7 +4092,11 @@ fn fold_endpoint_support(gray: &GrayImage, left: usize, right: usize) -> FoldEnd
 /// Replays the pre-offset measurement as a stability reference. The wider
 /// detector may supersede it only when the newly claimed distance is large
 /// enough to establish an offset fold rather than a reference-sensitive edge.
-fn legacy_gutter_shadow_band(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f64)> {
+fn legacy_gutter_shadow_band(
+    gray: &GrayImage,
+    cutter_x: f64,
+    profiles: &GutterProfileWindow,
+) -> Option<(f64, f64)> {
     let width = gray.width();
     let cap = (width as f64 * MAX_GUTTER_BAND_FRACTION).floor() as usize;
     let center = clamp_cutter(width, cutter_x);
@@ -4041,14 +4108,14 @@ fn legacy_gutter_shadow_band(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f6
     let shoulder_reference = |from: usize, to: usize| {
         (from < to).then(|| {
             let count = (to - from) as f64;
-            gutter_column_profiles(gray, from..to).into_iter().fold(
-                ColumnProfile::default(),
-                |sums, profile| ColumnProfile {
+            profiles
+                .slice(from..to)
+                .iter()
+                .fold(ColumnProfile::default(), |sums, profile| ColumnProfile {
                     mean: sums.mean + profile.mean / count,
                     bright: sums.bright + profile.bright / count,
                     dark: sums.dark + profile.dark / count,
-                },
-            )
+                })
         })
     };
     let left_reference = shoulder_reference(lower.saturating_sub(cap), lower)?;
@@ -4056,7 +4123,7 @@ fn legacy_gutter_shadow_band(gray: &GrayImage, cutter_x: f64) -> Option<(f64, f6
     let reference = left_reference.mean.min(right_reference.mean);
     let paper_limit =
         left_reference.bright.min(right_reference.bright) - MIN_GUTTER_BAND_DEPRESSION;
-    let columns = gutter_column_profiles(gray, lower..upper + 1);
+    let columns = profiles.slice(lower..upper + 1);
     let shadowed = |offset: usize| {
         let profile = columns[offset];
         profile.bright <= paper_limit

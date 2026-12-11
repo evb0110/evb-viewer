@@ -268,6 +268,22 @@ fn materialize_binary_on_canvas(
     placement: CanvasPlacement,
     canvas: &DocumentCanvas,
 ) -> BinaryImage {
+    if source.width() == placement.content_width
+        && source.height() == placement.content_height
+        && source.width() > 0
+        && source.height() > 0
+    {
+        return place_binary_on_canvas_with_source_window(
+            source,
+            canvas.width_px,
+            canvas.height_px,
+            placement.materialization_left,
+            placement.top,
+            placement.materialization_source_offset_left,
+            placement.materialization_source_offset_right,
+            placement.intrinsic_overflow_top,
+        );
+    }
     let gray = binary_to_gray(source);
     let placed = place_on_white_canvas_with_source_window(
         &resample_bilevel(&gray, placement.content_width, placement.content_height),
@@ -281,6 +297,94 @@ fn materialize_binary_on_canvas(
     );
     BinaryImage::from_fn_parallel(canvas.width_px, canvas.height_px, |x, y| {
         placed.get(x, y) < 128
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_binary_on_canvas_with_source_window(
+    source: &BinaryImage,
+    width: usize,
+    height: usize,
+    left: usize,
+    top: usize,
+    source_offset_x: usize,
+    source_offset_right: usize,
+    source_offset_y: usize,
+) -> BinaryImage {
+    assert!(
+        left < width || source.width() == 0,
+        "canvas placement offset {left} is outside width {width}"
+    );
+    assert!(
+        top < height || source.height() == 0,
+        "canvas placement offset {top} is outside height {height}"
+    );
+    assert!(
+        source_offset_x <= source.width(),
+        "canvas source offset {source_offset_x} is outside source width {}",
+        source.width()
+    );
+    assert!(
+        source_offset_y <= source.height(),
+        "canvas source offset {source_offset_y} is outside source height {}",
+        source.height()
+    );
+    assert!(
+        source_offset_x.saturating_add(source_offset_right) <= source.width(),
+        "canvas source window {source_offset_x}..-{} is outside source width {}",
+        source_offset_right,
+        source.width()
+    );
+    let copy_width = width.saturating_sub(left).min(
+        source
+            .width()
+            .saturating_sub(source_offset_x)
+            .saturating_sub(source_offset_right),
+    );
+    if copy_width == 0 || source.height() == 0 {
+        return BinaryImage::new(width, height);
+    }
+    let src_wpl = source.words_per_line();
+    let src_words = source.words();
+    let dst_end = left + copy_width;
+    let first_wx = left / 32;
+    let last_wx = (dst_end - 1) / 32;
+    BinaryImage::from_row_words(width, height, |y, dst_row| {
+        let Some(source_y) = y
+            .checked_sub(top)
+            .and_then(|dy| dy.checked_add(source_offset_y))
+            .filter(|&sy| sy < source.height())
+        else {
+            return;
+        };
+        let src_row = &src_words[source_y * src_wpl..(source_y + 1) * src_wpl];
+        for (wx, dst_word) in dst_row
+            .iter_mut()
+            .enumerate()
+            .skip(first_wx)
+            .take(last_wx - first_wx + 1)
+        {
+            let word_start = wx * 32;
+            let seg_start = word_start.max(left);
+            let seg_end = (word_start + 32).min(dst_end);
+            let seg_len = seg_end - seg_start;
+            let dst_bit_off = seg_start - word_start;
+            let src_bit_pos = source_offset_x + (seg_start - left);
+            let src_wx = src_bit_pos / 32;
+            let src_bit_off = src_bit_pos % 32;
+            let hi = src_row[src_wx] << src_bit_off;
+            let lo = if src_bit_off != 0 && src_wx + 1 < src_wpl {
+                src_row[src_wx + 1] >> (32 - src_bit_off)
+            } else {
+                0
+            };
+            let mask = if seg_len == 32 {
+                u32::MAX
+            } else {
+                u32::MAX << (32 - seg_len)
+            };
+            *dst_word |= ((hi | lo) & mask) >> dst_bit_off;
+        }
     })
 }
 
@@ -2446,3 +2550,43 @@ pub(crate) fn aspect_ratio_matches(
 #[cfg(test)]
 #[path = "output_geometry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod binary_placement_parity_tests {
+    use super::*;
+
+    #[test]
+    fn direct_1to1_binary_canvas_placement_matches_gray_roundtrip() {
+        for (src_w, src_h, canvas_w, canvas_h, left, top, off_l, off_r, off_y) in [
+            (32, 16, 64, 32, 0, 0, 0, 0, 0),
+            (33, 19, 80, 40, 7, 5, 3, 2, 1),
+            (65, 25, 96, 48, 31, 9, 17, 11, 4),
+            (137, 41, 128, 35, 13, 3, 29, 19, 7),
+            (5, 7, 64, 20, 30, 2, 1, 1, 0),
+            (96, 12, 96, 12, 0, 0, 0, 0, 0),
+        ] {
+            let mut src = BinaryImage::new(src_w, src_h);
+            for y in 0..src_h {
+                for x in 0..src_w {
+                    if (x * 13 + y * 29 + x * y) % 5 < 2 {
+                        src.set(x, y, true);
+                    }
+                }
+            }
+            let direct = place_binary_on_canvas_with_source_window(
+                &src, canvas_w, canvas_h, left, top, off_l, off_r, off_y,
+            );
+            let gray = binary_to_gray(&src);
+            let placed_gray = place_on_white_canvas_with_source_window(
+                &gray, canvas_w, canvas_h, left, top, off_l, off_r, off_y,
+            );
+            let reference = BinaryImage::from_fn_parallel(canvas_w, canvas_h, |x, y| {
+                placed_gray.get(x, y) < 128
+            });
+            assert_eq!(
+                direct, reference,
+                "mismatch for src={src_w}x{src_h} canvas={canvas_w}x{canvas_h} left={left} top={top} off=({off_l},{off_r},{off_y})"
+            );
+        }
+    }
+}

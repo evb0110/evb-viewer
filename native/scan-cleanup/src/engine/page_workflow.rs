@@ -544,12 +544,26 @@ fn render_page_with_fast_path(
     // source rasters are intentionally scoped to this invocation. Analyze's
     // classification path opts into decoded memoization below because its
     // document-prior reconciliation may replay a page.
-    // Unsealed source cleanup needs chroma to distinguish rules from rails.
-    let decode_color = matches!(
+    // Unsealed source cleanup needs chroma to distinguish rules from rails, and
+    // a shared canonical analysis plane needs chroma for the blank-page veto.
+    // Keep RGB scoped to canonical analysis when the renderer itself only needs
+    // grayscale or bilevel pixels.
+    let mode_needs_color = matches!(
         options.output_mode,
         OutputMode::Color | OutputMode::Mixed | OutputMode::Auto
-    ) || options.source_cleanup_geometry.is_none()
-        && source.input_may_have_chroma(&options)?;
+    );
+    let shared_canonical_analysis =
+        source.has(PageRaster::CanonicalAnalysis) && source.analysis_is_input();
+    let input_may_have_chroma = if !mode_needs_color
+        && (options.source_cleanup_geometry.is_none() || shared_canonical_analysis)
+    {
+        source.input_may_have_chroma(&options)?
+    } else {
+        false
+    };
+    let renderer_needs_color =
+        mode_needs_color || (options.source_cleanup_geometry.is_none() && input_may_have_chroma);
+    let decode_color = renderer_needs_color || (shared_canonical_analysis && input_may_have_chroma);
     let (color_input, gray_input) =
         decode_page_inputs(source, &options, cache, false, decode_color)?;
     if is_canceled.load(Ordering::Acquire) {
@@ -562,18 +576,34 @@ fn render_page_with_fast_path(
         .or(gray_input.as_deref())
         .expect("cleanup input is initialized");
     let options = options.at_scan_resolution(input_gray.width(), input_gray.height());
-    let canonical_analysis_input = source
-        .has(PageRaster::CanonicalAnalysis)
-        .then(|| match &color_input {
+    let canonical_analysis_input = (source.has(PageRaster::CanonicalAnalysis)
+        && !source.analysis_is_input())
+    .then(|| {
+        source
+            .read_image(PageRaster::CanonicalAnalysis, &options)
+            .map(Arc::new)
+    })
+    .transpose()?;
+    let canonical_analysis = source.has(PageRaster::CanonicalAnalysis).then(|| {
+        let (gray, color) = if source.analysis_is_input() {
             // A preview names one raster as both its input and its analysis
-            // plane; a second decode of it cost ~65 ms at four megapixels.
-            Some(input) if source.analysis_is_input() => Ok(Arc::clone(input)),
-            _ => source
-                .read_image(PageRaster::CanonicalAnalysis, &options)
-                .map(Arc::new),
-        })
-        .transpose()?;
-    if let Some(canonical) = canonical_analysis_input.as_ref() {
+            // plane; reuse the already-decoded input (gray-only or RGB) instead
+            // of re-decoding it a second time.
+            (input_gray, color_input.as_ref().map(|input| &input.rgb))
+        } else {
+            let canonical = canonical_analysis_input
+                .as_ref()
+                .expect("decoded canonical analysis input is initialized");
+            (&canonical.gray, Some(&canonical.rgb))
+        };
+        CanonicalAnalysisPlane {
+            gray,
+            color,
+            dpi: analysis_dpi.expect("validated fixed analysis raster has a DPI")
+                * options.placement_scale,
+        }
+    });
+    if let Some(canonical) = canonical_analysis.as_ref() {
         if !aspect_ratio_matches(
             input_gray.width(),
             input_gray.height(),
@@ -590,15 +620,6 @@ fn render_page_with_fast_path(
             .into());
         }
     }
-    let canonical_analysis =
-        canonical_analysis_input
-            .as_ref()
-            .map(|canonical| CanonicalAnalysisPlane {
-                gray: &canonical.gray,
-                color: Some(&canonical.rgb),
-                dpi: analysis_dpi.expect("validated fixed analysis raster has a DPI")
-                    * options.placement_scale,
-            });
     let trusted_foreground = source
     .has(PageRaster::TrustedForegroundMask)
     .then(|| {
@@ -676,6 +697,9 @@ fn render_page_with_fast_path(
         )));
     }
     let create_mixed_layers = final_render && layer_destinations;
+    let render_color = renderer_needs_color
+        .then(|| color_input.as_ref().map(|input| &input.rgb))
+        .flatten();
     let result = if let Some(detail_plan) = detail_render_plan {
         let DetailSourceRasters {
             base_metadata,
@@ -703,7 +727,7 @@ fn render_page_with_fast_path(
     } else {
         clean_page_with_color_and_document_prior_cached(
             input_gray,
-            color_input.as_ref().map(|input| &input.rgb),
+            render_color,
             canonical_analysis,
             trusted_foreground_mask.as_ref(),
             trusted_mrc_background.as_ref(),
@@ -1078,24 +1102,28 @@ pub(crate) fn finish_page(
         None
     };
     let matched_placements = if let Some(canvas) = matched_canvas {
+        let mut saved_optical_bounds = Vec::with_capacity(outputs.len());
         let geometry_outputs = outputs
             .iter()
             .map(|output| {
                 let mut geometry = geometry_output_from_cleanup_result(output, &options);
+                saved_optical_bounds.push(
+                    output
+                        .metadata
+                        .content_box
+                        .is_some()
+                        .then_some(geometry.optical_content_bounds_x)
+                        .flatten(),
+                );
                 geometry.optical_content_bounds_x = PLACEMENT_CENTERING_BOUNDS_X;
                 geometry
             })
             .collect::<Vec<_>>();
         plan_canvas_placements(&geometry_outputs, &canvas)
             .into_iter()
-            .zip(&outputs)
-            .map(|(mut placement, output)| {
-                placement.optical_content_bounds_x = output
-                    .metadata
-                    .content_box
-                    .is_some()
-                    .then(|| optical_content_bounds_x_for_output(output))
-                    .flatten();
+            .zip(saved_optical_bounds)
+            .map(|(mut placement, optical_bounds)| {
+                placement.optical_content_bounds_x = optical_bounds;
                 Some((placement, canvas))
             })
             .collect::<Vec<_>>()
