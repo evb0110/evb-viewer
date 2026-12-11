@@ -1,0 +1,22 @@
+electron/features/ocr/main/ocrRuntimePolicy.ts
+  s_749e6049b2f037::t_eb1f298a49ff1d 6,30-31,76-83,91-95,101
+tests/unit/electron/ocrRuntimePolicy.test.ts
+  s_749e6049b2f037::t_3e4ff2d21b23c4 2,13-18,24,34-35,42-44,51-53,55-58
+  s_749e6049b2f037::t_eacf01c5de2d29 36-41,45-50,54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "33c47e159c60dcc439a8069666d8658470c92ded",
+  "prompts": {},
+  "sessions": {
+    "s_749e6049b2f037": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5e2aa9a9-5753-4c7c-803b-eaf7eacf5f4e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Eugene Barsky <34789976+evb0110@users.noreply.github.com>"
+    }
+  }
+}
