@@ -38,6 +38,8 @@ export const useCombinePdfOperation = <
     const combineFailure = ref<FailureReceipt | null>(null);
     const combineErrorIsExpected = ref(false);
     const pendingCombinedResult = ref<IOpenPdfResult | null>(null);
+    let activeSavePending: IOpenPdfResult | null = null;
+    let deferredCleanupPending: IOpenPdfResult | null = null;
     let abortController: AbortController | null = null;
 
     async function combine() {
@@ -125,11 +127,12 @@ export const useCombinePdfOperation = <
 
     async function savePendingAs() {
         const pending = pendingCombinedResult.value;
-        if (!pending || isCombining.value) {
+        if (!pending || isCombining.value || activeSavePending === pending) {
             return;
         }
         // Discarded or replaced since: not this save's.
         const replaced = () => pendingCombinedResult.value !== pending;
+        activeSavePending = pending;
         try {
             const documentFiles = getDocumentFilesCapability();
             const {token} = await documentFiles.getDocumentRevision(pending.workingPath);
@@ -149,23 +152,39 @@ export const useCombinePdfOperation = <
             combineFailure.value = BrowserLogger.error('pdf-combine', 'Saving the combined PDF failed', error, {
                 code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED',
             });
+        } finally {
+            if (activeSavePending === pending) {
+                activeSavePending = null;
+            }
+            if (deferredCleanupPending === pending) {
+                deferredCleanupPending = null;
+                cleanupWorkingCopyResult(pending);
+            }
         }
     }
 
-    // The pending result's working copy belongs to this page until a tab
-    // opens it; letting go of the result removes the file.
-    function releasePendingResult() {
-        const pending = pendingCombinedResult.value;
-        pendingCombinedResult.value = null;
-        if (!pending) {
-            return;
-        }
+    function cleanupWorkingCopyResult(pending: IOpenPdfResult) {
         releaseDocumentOpenWorkingCopyRetention(pending);
         void getDocumentWorkingCopyCapability()
             .cleanupFile(pending.workingPath)
             .catch((error: unknown) => {
                 BrowserLogger.warn('pdf-combine', 'Failed to remove a released combined PDF', {error});
             });
+    }
+
+    // The pending result's working copy belongs to this page until a tab
+    // opens it; letting go of the result removes the file once any active save settles.
+    function releasePendingResult() {
+        const pending = pendingCombinedResult.value;
+        pendingCombinedResult.value = null;
+        if (!pending) {
+            return;
+        }
+        if (activeSavePending === pending) {
+            deferredCleanupPending = pending;
+            return;
+        }
+        cleanupWorkingCopyResult(pending);
     }
 
     function clearError() {

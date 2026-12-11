@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
+import {createApp, defineComponent, effectScope, h, nextTick, ref} from 'vue';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
@@ -653,6 +653,53 @@ describe('mounted Combine PDF page state machine', () => {
         } finally {
             app.unmount();
             host.remove();
+        }
+    });
+
+    it('defers cleaning up a pending combined working copy while Save As is in flight', async () => {
+        const saveGate = deferred<string | null>();
+        mocks.savePdfAs.mockImplementationOnce(() => saveGate.promise);
+        mocks.combinePdfFiles.mockResolvedValueOnce({
+            kind: 'pdf',
+            workingPath: requireDocumentRef('/tmp/saving-combined.pdf'),
+            originalPath: requireDocumentRef('/tmp/saving-combined.pdf'),
+            isGenerated: true,
+        });
+
+        const files = ref([{id: '1', file: new File([new Uint8Array([1])], 'scan.pdf'), name: 'scan.pdf'}]);
+        const matchImagePageWidths = ref(false);
+        const scope = effectScope();
+        const op = scope.run(() =>
+            useCombinePdfOperation({
+                files,
+                matchImagePageWidths,
+                openResult: async () => false,
+                emitOpenResult: vi.fn(),
+                translate: ((key: string) => key) as TTranslateFn,
+            }),
+        )!;
+        try {
+            await op.combine();
+            expect(op.pendingCombinedResult.value?.workingPath).toBe('/tmp/saving-combined.pdf');
+
+            const savePromise = op.savePendingAs();
+            await flushUpdates();
+            expect(mocks.savePdfAs).toHaveBeenCalledTimes(1);
+
+            matchImagePageWidths.value = true;
+            await flushUpdates();
+
+            // Pending result is invalidated immediately, but cleanup waits for the active Save As to settle.
+            expect(op.pendingCombinedResult.value).toBeNull();
+            expect(mocks.cleanupFile).not.toHaveBeenCalled();
+
+            saveGate.resolve('/tmp/exported.pdf');
+            await savePromise;
+            await flushUpdates();
+            expect(mocks.cleanupFile).toHaveBeenCalledWith('/tmp/saving-combined.pdf');
+        } finally {
+            saveGate.resolve(null);
+            scope.stop();
         }
     });
 });
