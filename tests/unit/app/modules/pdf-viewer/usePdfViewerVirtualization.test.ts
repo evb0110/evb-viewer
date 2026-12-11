@@ -179,7 +179,7 @@ describe('usePdfViewerVirtualization', () => {
             bufferPages: computed(() => 2),
             viewMode: computed(() => 'single'),
             equalizePageWidths: computed(() => equalizePageWidths.value),
-            numPages: ref(2),
+            numPages: ref(3),
             currentPage: ref(1),
             continuousScroll: computed(() => true),
             basePageWidth: ref(600),
@@ -187,22 +187,30 @@ describe('usePdfViewerVirtualization', () => {
             pageMetrics: ref([
                 {width: 300, height: 400, userUnit: 1},
                 {width: 600, height: 800, userUnit: 1},
+                {width: 1_200, height: 800, userUnit: 1},
             ]),
             pageMetricsVersion: ref(1),
             effectiveScale,
             scaledMargin: ref(20),
-            visibleRange: ref({start: 1, end: 2}),
+            visibleRange: ref({start: 1, end: 3}),
             navigationAnchorPage,
             getCommittedPageScale: (pageNumber) => (pageNumber === 1 ? committedPage1Scale : null),
         });
 
-        // Funnel 2: projected box uses boxScale (600 * 1.5 = 900), while --scale-factor uses renderScale (1.5 * 2 = 3).
+        // Funnel 2: median width is 600pt. Page 1 (300pt) scales up 2x (renderScale 3),
+        // and oversized page 3 (1200pt) shrinks 0.5x (renderScale 0.75) to the same 900px box width.
         expect(virtualization.getPageLayoutScale(requirePageNumber(1))).toBeCloseTo(1.5, 6);
         expect(virtualization.getPageScale(requirePageNumber(1))?.scaleFactor).toBeCloseTo(3, 6);
+        expect(virtualization.getPageScale(requirePageNumber(3))?.scaleFactor).toBeCloseTo(0.75, 6);
         expect(virtualization.getPagePlaceholderStyle(requirePageNumber(1))).toMatchObject({
             width: '900px',
             height: '1200px',
             '--scale-factor': '3',
+        });
+        expect(virtualization.getPagePlaceholderStyle(requirePageNumber(3))).toMatchObject({
+            width: '900px',
+            height: '600px',
+            '--scale-factor': '0.75',
         });
 
         // Funnel 3: committed render scale 3 matches targetBoxScale (1.5) * viewScale (2) = 3,

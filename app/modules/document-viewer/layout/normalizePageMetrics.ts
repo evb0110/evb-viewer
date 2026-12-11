@@ -33,7 +33,7 @@ export const PDF_PAGE_METRICS_CHUNK_SIZE = 256;
 // page-count-sized layout graph in the renderer.
 export const PDF_PAGE_METRICS_DENSE_LIMIT = 20_000;
 export const PAGE_WIDTH_EQUALIZATION_MAX_FACTOR = 8;
-const PAGE_WIDTH_EQUALIZATION_MIN_FACTOR = 1 / PAGE_WIDTH_EQUALIZATION_MAX_FACTOR;
+export const PAGE_WIDTH_EQUALIZATION_MIN_FACTOR = 1 / PAGE_WIDTH_EQUALIZATION_MAX_FACTOR;
 
 const EXPLICIT_SPARSE_PAGE_METRICS = Symbol('explicitSparsePageMetrics');
 
@@ -95,6 +95,19 @@ export function equalizePageMetricToReferenceWidth(metric: IPdfPageMetric, refer
         height: metric.height * viewScale,
         viewScale,
     };
+}
+
+/**
+ * Picks the lower median of known projected page widths so normal document
+ * pages keep `viewScale === 1` while oversized scans shrink to match them
+ * instead of hijacking the whole document's zoom scale.
+ */
+function resolveEqualizationReferenceWidth(knownWidths: readonly number[], fallbackWidth: number | null) {
+    if (knownWidths.length > 0) {
+        const sorted = knownWidths.toSorted((left, right) => left - right);
+        return sorted[Math.floor((sorted.length - 1) / 2)] ?? 0;
+    }
+    return fallbackWidth !== null && isFinitePositive(fallbackWidth) ? fallbackWidth : 0;
 }
 
 /**
@@ -213,10 +226,10 @@ function createSparsePageMetrics(options: {
     let fallbackMetric = options.fallbackMetric;
     let projectedEntries = rotationProjectedEntries;
     if (options.equalizeWidths) {
-        let referenceWidth = options.hasExplicitFallbackWidth ? options.fallbackMetric.width : 0;
-        for (const entry of rotationProjectedEntries) {
-            referenceWidth = Math.max(referenceWidth, entry.metric.width);
-        }
+        const referenceWidth = resolveEqualizationReferenceWidth(
+            rotationProjectedEntries.map((entry) => entry.metric.width),
+            options.hasExplicitFallbackWidth ? options.fallbackMetric.width : null,
+        );
         if (isFinitePositive(referenceWidth)) {
             fallbackMetric = equalizePageMetricToReferenceWidth(options.fallbackMetric, referenceWidth);
             projectedEntries = rotationProjectedEntries.map((entry) => ({
@@ -457,25 +470,31 @@ export function normalizePageMetrics(options: {
     }
 
     const projectedKnown = new Array<IPdfPageMetric | null>(totalPages);
-    let referenceWidth = hasExplicitFallbackWidth ? projectedFallbackMetric.width : 0;
+    const knownWidths: number[] = [];
     for (let index = 0; index < totalPages; index += 1) {
         const metric = getIndexedValue(pageMetrics, index);
         if (isValidPageMetric(metric)) {
             const projected = projectPdfPageMetricForView(metric, viewRotation);
             projectedKnown[index] = projected;
-            referenceWidth = Math.max(referenceWidth, projected.width);
+            knownWidths.push(projected.width);
         } else {
             projectedKnown[index] = null;
         }
     }
 
     let effectiveFallbackMetric = projectedFallbackMetric;
-    if (equalizeWidths && isFinitePositive(referenceWidth)) {
-        effectiveFallbackMetric = equalizePageMetricToReferenceWidth(projectedFallbackMetric, referenceWidth);
-        for (let index = 0; index < totalPages; index += 1) {
-            const projected = projectedKnown[index];
-            if (projected) {
-                projectedKnown[index] = equalizePageMetricToReferenceWidth(projected, referenceWidth);
+    if (equalizeWidths) {
+        const referenceWidth = resolveEqualizationReferenceWidth(
+            knownWidths,
+            hasExplicitFallbackWidth ? projectedFallbackMetric.width : null,
+        );
+        if (isFinitePositive(referenceWidth)) {
+            effectiveFallbackMetric = equalizePageMetricToReferenceWidth(projectedFallbackMetric, referenceWidth);
+            for (let index = 0; index < totalPages; index += 1) {
+                const projected = projectedKnown[index];
+                if (projected) {
+                    projectedKnown[index] = equalizePageMetricToReferenceWidth(projected, referenceWidth);
+                }
             }
         }
     }

@@ -82,6 +82,23 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
 
+    - name: Identify cached runtime versions
+      if: inputs.install-dependencies == 'true' || inputs.chromium == 'true'
+      id: cached-runtime-versions
+      shell: bash
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const lock = fs.readFileSync("pnpm-lock.yaml", "utf8");
+          const extract = (pattern) => {
+            const versions = new Set([...lock.matchAll(pattern)].map((match) => match[1]));
+            return versions.size === 1 ? [...versions][0] : "";
+          };
+          const electron = extract(/^  electron@(\d+\.\d+\.\d+):/gm);
+          const playwright = extract(/^  playwright-core@(\d+\.\d+\.\d+):/gm);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\nplaywright=${playwright}\n`);
+        '
+
     - name: Locate the pnpm store
       if: inputs.install-dependencies == 'true'
       id: pnpm-store
@@ -99,6 +116,7 @@ runs:
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
         key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-
 
     # Windows: pnpm postinstall uses Unix commands (mkdir -p, cp) that
     # require bash. Configure pnpm to use Git Bash for lifecycle scripts.
@@ -114,13 +132,13 @@ runs:
         path: .cache/runtime-binaries
         key: runtime-binaries-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
 
-    - name: Cache Electron binary archives
+    - name: Restore Electron binary archives
       if: inputs.install-dependencies == 'true' && inputs.electron == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: electron-bin-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/electron
-        key: electron-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: electron-bin-v1-${{ runner.os }}-${{ runner.arch }}-
+        key: electron-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cached-runtime-versions.outputs.electron || hashFiles('pnpm-lock.yaml') }}
 
     - name: Install dependencies
       if: inputs.install-dependencies == 'true'
@@ -144,6 +162,13 @@ runs:
           node scripts/check-electron-install.mjs
         fi
 
+    - name: Save Electron archives on main
+      if: inputs.install-dependencies == 'true' && inputs.electron == 'true' && github.ref == 'refs/heads/main' && steps.electron-bin-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/electron
+        key: ${{ steps.electron-bin-cache.outputs.cache-primary-key }}
+
     - name: Prepare Nuxt types and workspace config
       if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.prepare-nuxt == 'true'
       shell: bash
@@ -160,6 +185,11 @@ runs:
         # resolves @contracts/* and @scripts/* aliases.
         TSX_TSCONFIG_PATH: tsconfig.scripts.json
       run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
+
+    - name: Prune unreferenced packages from the pnpm store on main
+      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-cache.outputs.cache-matched-key != ''
+      shell: bash
+      run: pnpm store prune
 
     - name: Save the pnpm store on main
       if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
@@ -204,7 +234,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
-        key: playwright-chromium-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+        key: playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.cached-runtime-versions.outputs.playwright || hashFiles('pnpm-lock.yaml') }}
 
     - name: Install Playwright Chromium
       if: inputs.chromium == 'true' && steps.chromium-cache.outputs.cache-hit != 'true'
@@ -281,13 +311,14 @@ runs:
     # non-Cargo files under target/<triple>/<profile> before saving.
     - name: Restore Rust WASM dependency cache
       if: inputs.wasm == 'true' && steps.wasm-cache.outputs.cache-hit != 'true'
+      id: rust-wasm-cache
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
-        prefix-key: v1-rust-wasm
+        prefix-key: v2-rust-wasm
         shared-key: ${{ hashFiles('scripts/wasm-artifacts.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
         workspaces: native -> target
         cache-directories: .tmp/rust-wasm-wrapper-flags
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
     - name: Ensure browser and OCR WASM
       if: inputs.wasm == 'true'
@@ -297,14 +328,18 @@ runs:
           rustup target add wasm32-unknown-unknown wasm32-wasip1-threads
           for profile in \
             wasm32-unknown-unknown/release \
-            wasm32-wasip1-threads/release \
+            wasm-threads/wasm32-wasip1-threads/release \
             wasm-host/wasm32-unknown-unknown/release; do
             if [ -f ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" ] && [ -d "native/target/$profile" ]; then
               cp ".tmp/rust-wasm-wrapper-flags/$profile/.evb-wrapper-flags" "native/target/$profile/.evb-wrapper-flags"
             fi
           done
         fi
-        node scripts/ensure-wasm-artifacts.mjs
+        ensure_args=()
+        if [ '${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.wasm-cache.outputs.cache-hit != 'true' && steps.rust-wasm-cache.outputs.cache-hit != 'true' }}' = 'true' ]; then
+          ensure_args+=(--rebuild-all)
+        fi
+        node scripts/ensure-wasm-artifacts.mjs "${ensure_args[@]}"
         if [ '${{ inputs.scan-simd-oracle }}' = 'true' ]; then
           if ! node scripts/build-scan-primitives-simd-oracle.mjs --check; then
             if [ '${{ steps.wasm-cache.outputs.cache-hit }}' = 'true' ]; then
@@ -316,7 +351,7 @@ runs:
         if [ '${{ steps.wasm-cache.outputs.cache-hit }}' != 'true' ]; then
           for profile in \
             wasm32-unknown-unknown/release \
-            wasm32-wasip1-threads/release \
+            wasm-threads/wasm32-wasip1-threads/release \
             wasm-host/wasm32-unknown-unknown/release; do
             if [ -f "native/target/$profile/.evb-wrapper-flags" ]; then
               mkdir -p ".tmp/rust-wasm-wrapper-flags/$profile"

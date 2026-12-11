@@ -2847,8 +2847,9 @@ describe('PdfViewportSession layout placement receipt', () => {
         const sparseMetrics: Array<{width: number; height: number}> = [];
         sparseMetrics[0] = {width: 300, height: 600};
         sparseMetrics[2] = {width: 600, height: 600};
+        sparseMetrics[3] = {width: 1_200, height: 600};
         const fixture = createViewportFixture({
-            pageCount: 3,
+            pageCount: 4,
             pageMetrics: sparseMetrics,
             viewMode: 'facing',
             continuousScroll: true,
@@ -2857,7 +2858,8 @@ describe('PdfViewportSession layout placement receipt', () => {
             equalizePageWidths,
         });
         try {
-            // Viewport clientWidth 960 with 3x20px gutters: facing row 600+300=900 -> fit 1.0; equalized 600+600=1200 -> fit 0.75.
+            // Viewport clientWidth 960 with 3x20px gutters: known widths [300, 600, 1200] -> median 600;
+            // equalized facing rows become 600+600=1200 -> fit 0.75.
             defineDimension(fixture.container, 'clientWidth', 960);
             fixture.documentSession.basePageWidth.value = 600;
             fixture.documentSession.basePageHeight.value = 600;
@@ -2870,7 +2872,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             const demandRevisionBefore = fixture.viewport.demand.value.revision;
 
             // Toggling equalizePageWidths ON in custom zoom 0.75 must wake demand, multiply render scale by viewScale (2),
-            // and NOT snap custom zoom into fit-width mode even though 0.75 now equals equalized fit-width.
+            // shrink oversized page 4 by 0.5x (0.375), and NOT snap custom zoom into fit-width mode even though 0.75 now equals equalized fit-width.
             equalizePageWidths.value = true;
             await nextTick();
             await nextTick();
@@ -2879,6 +2881,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(fixture.viewport.demand.value.revision).toBeGreaterThan(demandRevisionBefore);
             expect(fixture.viewport.getPageRenderScale(requirePageNumber(1))).toBeCloseTo(1.5, 6);
             expect(fixture.viewport.getPageRenderScale(requirePageNumber(3))).toBeCloseTo(0.75, 6);
+            expect(fixture.viewport.getPageRenderScale(requirePageNumber(4))).toBeCloseTo(0.375, 6);
 
             // Sparse missing page 2 inherits nearest known page 1 (300x600 -> projected 600x1200, viewScale 2).
             // Estimated CSS dimensions must be projectedEstimate * boxScale = (600*0.75) x (1200*0.75) = 450 x 900,
@@ -2927,9 +2930,10 @@ describe('PdfViewportSession layout placement receipt', () => {
                 }) as unknown as CanvasRenderingContext2D,
         );
         const fixture = createViewportFixture({
-            pageCount: 2,
+            pageCount: 3,
             pageMetrics: [
                 {width: 300, height: 400},
+                {width: 600, height: 800},
                 {width: 600, height: 800},
             ],
             bufferPages: 0,
@@ -2983,10 +2987,11 @@ describe('PdfViewportSession layout placement receipt', () => {
         const equalizePageWidths = ref(false);
         const zoom = ref(0.8);
         const fixture = createViewportFixture({
-            pageCount: 2,
+            pageCount: 3,
             pageMetrics: [
                 {width: 600, height: 600},
                 {width: 300, height: 600},
+                {width: 600, height: 600},
             ],
             viewMode: 'facing',
             continuousScroll: true,
@@ -3019,7 +3024,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('recomputes continuous fit-width scale when sparse hydration measures a wider page under equalization', async () => {
+    it('recomputes continuous fit-width scale when sparse hydration shifts the median width under equalization', async () => {
         const equalizePageWidths = ref(true);
         const sparseMetrics: IPdfPageMetric[] = [];
         sparseMetrics[0] = {width: 500, height: 700};
@@ -3035,7 +3040,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         });
         try {
             // Viewport clientWidth 1060 with 3x20px gutters -> 1000px available for 2-column facing rows.
-            // Initially max width is 500 -> facing row 500+500=1000 -> fit scale 1.0.
+            // Initially median width is 500 -> facing row 500+500=1000 -> fit scale 1.0.
             defineDimension(fixture.container, 'clientWidth', 1060);
             defineDimension(fixture.container, 'clientHeight', 800);
             fixture.documentSession.basePageWidth.value = 500;
@@ -3046,15 +3051,75 @@ describe('PdfViewportSession layout placement receipt', () => {
 
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
 
-            // Hydrating a 600pt final singleton in any peer view increments shared pageMetricsVersion
-            // and expands every equalized leaf to 600pt -> facing rows become 1200pt.
+            // A single oversized outlier does NOT shift the median away from 500pt.
+            sparseMetrics[21_000] = {width: 1_280, height: 906};
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            await nextTick();
+            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
+
+            // Hydrating additional 600pt pages shifts the lower median from 500pt to 600pt -> facing rows become 1200pt.
             // Continuous fit-width must recompute from 1.0 to 1000/1200 (~0.8333) via the shared metric watcher.
-            sparseMetrics[21_000] = {width: 600, height: 700};
-            fixture.documentSession.basePageWidth.value = 600;
+            sparseMetrics[10_000] = {width: 600, height: 700};
+            sparseMetrics[10_001] = {width: 600, height: 700};
             fixture.documentSession.pageMetricsVersion.value += 1;
             await nextTick();
 
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1000 / 1200, 6);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('uses uniform equalized Fit Height with stable displayEffectiveScale and refits when late metrics shift row heights', async () => {
+        const equalizePageWidths = ref(false);
+        const pageMetrics: IPdfPageMetric[] = [
+            {width: 595, height: 842},
+            {width: 595, height: 842},
+            {width: 358, height: 505},
+            {width: 1_280, height: 906},
+        ];
+        const fixture = createViewportFixture({
+            pageCount: 4,
+            pageMetrics,
+            viewMode: 'single',
+            continuousScroll: true,
+            zoomMode: 'fit-height',
+            fitMode: ref('height'),
+            equalizePageWidths,
+        });
+        try {
+            defineDimension(fixture.container, 'clientWidth', 960);
+            defineDimension(fixture.container, 'clientHeight', 882);
+            fixture.container.getBoundingClientRect = () => new DOMRect(0, 0, 960, 882);
+            fixture.documentSession.basePageWidth.value = 595;
+            fixture.documentSession.basePageHeight.value = 842;
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            fixture.viewport.scale.computeFitWidthScale(fixture.container);
+            await nextTick();
+
+            expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(true);
+            expect(fixture.viewport.displayEffectiveScale.value).toBeCloseTo(1, 6);
+
+            // Toggling equalizePageWidths ON switches to uniform Fit Height anchored on median A4 height
+            // instead of collapsing displayEffectiveScale to 595/1280 (~46%).
+            equalizePageWidths.value = true;
+            await nextTick();
+            await nextTick();
+
+            expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(false);
+            expect(fixture.viewport.displayEffectiveScale.value).toBeCloseTo(1, 6);
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))?.width).toBe('595px');
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(3))?.width).toBe('595px');
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(4))?.width).toBe('595px');
+
+            // Late metric update changing row heights triggers an automatic refit under equalized Fit Height.
+            pageMetrics[0] = {width: 595, height: 1_000};
+            pageMetrics[1] = {width: 595, height: 1_000};
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            await nextTick();
+            await nextTick();
+
+            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(842 / 1_000, 6);
         } finally {
             await fixture.dispose();
         }

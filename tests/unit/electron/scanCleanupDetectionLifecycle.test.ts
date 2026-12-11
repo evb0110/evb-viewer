@@ -12,7 +12,10 @@ import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/type
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import {
+    createScanCleanupDetectionService,
+    defaultScanCleanupDetectionDependencies,
+} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
 import type {IScanCleanupNativeDependencies} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {scanCleanupDetectionOwner, type IScanCleanupDetectionOwner} from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
@@ -25,7 +28,10 @@ import {link, readdir, readFile, rm, stat, truncate, writeFile} from 'fs/promise
 import {join, normalize, sep} from 'path';
 import {writeScanCleanupDetectionMetadata as writeDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
 import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {resolveScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
+import {
+    resolveScanCleanupDetectionAdmissionPlan,
+    resolveScanCleanupRasterAdmissionPolicy,
+} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {
     createScanCleanupDetectionTestContext,
@@ -37,6 +43,7 @@ import {
     documentPrior,
     sender,
 } from '@tests/unit/electron/scanCleanupDetectionTestHarness';
+import * as systemMemory from '@electron/resources/systemMemoryInfo';
 import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
 import {atomicReplace} from '@electron/utils/atomicReplace';
 import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
@@ -1690,6 +1697,124 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     it.each(scenarios)('%s', async (_name, scenario) => {
         await scenario();
     });
+
+    it('scales detection broker tokens and runtime concurrency to live RAM headroom while preserving full-budget width', () => {
+        const MIB = 1024 ** 2;
+        const GIB = 1024 ** 3;
+        const capacity = {cpuTokens: 12, estimatedResidentBytes: 12 * GIB, nativeProcesses: 6, ioWeight: 8};
+        const fullPolicy = {
+            rasterConcurrency: 2,
+            sidecarThreads: 10,
+            cpuTokens: 11,
+            nativeProcesses: 3,
+            ioWeight: 4,
+            serializeStages: false,
+            rasterMaxPixels: 45_000_000,
+        };
+        const plan = (availableMiB: number) =>
+            resolveScanCleanupDetectionAdmissionPlan({
+                capacity,
+                rasterPolicy: fullPolicy,
+                liveMemoryInfo: {totalBytes: 16 * GIB, availableBytes: availableMiB * MIB, freeBytes: availableMiB * MIB},
+            }).rasterPolicy;
+        expect(plan(8192)).toEqual(fullPolicy);
+        expect(plan(2700)).toMatchObject({
+            rasterConcurrency: 2,
+            sidecarThreads: 3,
+            cpuTokens: 4,
+            nativeProcesses: 3,
+            serializeStages: false,
+        });
+        expect(plan(2048)).toMatchObject({
+            rasterConcurrency: 1,
+            sidecarThreads: 1,
+            cpuTokens: 2,
+            nativeProcesses: 2,
+            serializeStages: false,
+        });
+        expect(plan(1024)).toMatchObject({
+            rasterConcurrency: 1,
+            sidecarThreads: 2,
+            cpuTokens: 2,
+            nativeProcesses: 1,
+            serializeStages: true,
+        });
+    });
+
+    it.each([
+        {scratchMiB: 1024, expectedBatches: [[1, 2, 3]]},
+        // The 512 MiB reserve leaves 16 MiB, enough for one 150-DPI Letter raster and its copy.
+        {scratchMiB: 528, expectedBatches: [[1], [2], [3]]},
+    ])(
+        'finishes each serialized raster batch before analysis with $scratchMiB MiB of free scratch',
+        async ({scratchMiB, expectedBatches}) => {
+            const GIB = 1024 ** 3;
+            const {deps} = await previewDependencies();
+            deps.getAvailableScratchBytes = async () => scratchMiB * 1024 ** 2;
+            const batches: number[][] = [];
+            const rendered: number[] = [];
+            deps.resolveRasterAdmissionPolicy = () => ({rasterConcurrency: 2, sidecarThreads: 10, cpuTokens: 11, nativeProcesses: 3});
+            deps.runWithDetectionLease = defaultScanCleanupDetectionDependencies.runWithDetectionLease!;
+            let activeRasters = 0;
+            let peakActiveRasters = 0;
+            let observedSidecarMaxThreads: number | undefined;
+            deps.renderPageBatch = vi.fn(async ({targets, onPageRendered}) => {
+                activeRasters += 1;
+                peakActiveRasters = Math.max(peakActiveRasters, activeRasters);
+                try {
+                    const results = [];
+                    for (const target of targets) {
+                        await writeFile(target.outputPath, PNG);
+                        rendered.push(target.pageNumber);
+                        onPageRendered?.(target.pageNumber);
+                        results.push({pageNumber: target.pageNumber, width: 1, height: 1});
+                    }
+                    return results;
+                } finally {
+                    activeRasters -= 1;
+                }
+            });
+            deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, options) => {
+                observedSidecarMaxThreads = options?.maxThreads;
+                const {pages} = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: unknown[]};
+                expect(rendered).toHaveLength(pages.length);
+                batches.push(rendered.splice(0));
+                await writeDetectionMetadata(manifestPath);
+                for (let pageNumber = 1; pageNumber <= pages.length; pageNumber += 1) {
+                    await onProgress({
+                        stage: 'page-complete',
+                        completedPages: pageNumber,
+                        totalPages: pages.length,
+                        pageNumber,
+                        classification: 'single-uncut-page',
+                        confidence: 0.9,
+                    });
+                }
+            });
+
+            const service = createDetectionScenarioOwner(deps);
+            const owner = sender();
+            const memory = vi.spyOn(systemMemory, 'readSystemMemoryInfo').mockReturnValue({
+                totalBytes: 16 * GIB,
+                availableBytes: GIB,
+                freeBytes: GIB,
+            });
+            try {
+                const started = await service.detectAll(owner, detectionRequest);
+                await vi.waitFor(() => {
+                    const state = service.getDetectionJobState(owner, started.jobId, detectionRequest);
+                    expect(state?.status, state?.status === 'failed' ? state.error : undefined).toBe('completed');
+                });
+
+                expect(batches).toEqual(expectedBatches);
+                expect(peakActiveRasters).toBe(1);
+                expect(observedSidecarMaxThreads).toBe(2);
+            } finally {
+                memory.mockRestore();
+                await service.dispose();
+            }
+        },
+    );
 
     it('invalidates the CLI detection cache when host raster paint policy changes without invoking pdftoppm -v', async () => {
         const {createScanCleanupDetectionCacheKey, readScanCleanupDetectionCache, writeScanCleanupDetectionCache} =

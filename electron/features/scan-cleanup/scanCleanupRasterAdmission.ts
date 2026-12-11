@@ -1,15 +1,52 @@
 import type {IScanCleanupOptions, TScanCleanupOutputModeSetting} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
-import {mainJobBroker, resolveBatchLeaseCeiling, type IJobResourceVector} from '@electron/resources/jobBroker';
+import {
+    mainJobBroker,
+    resolveBatchLeaseCeiling,
+    resolveLiveMemoryReserveBytes,
+    type IJobResourceVector,
+} from '@electron/resources/jobBroker';
 import {
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
     resolveScanCleanupMatchedCanvasMaxPixels,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {partitionScanCleanupCpuBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 
+const MIB = 1024 * 1024;
 const SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL = 4;
-const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * 1024 * 1024;
+const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * MIB;
+/** Per-lane resident budget for 150-DPI WASM layout/mode analysis workers. */
+const SCAN_CLEANUP_DETECTION_WASM_LANE_RESIDENT_BYTES = 256 * MIB;
+/**
+ * Bounded margin subtracted from sampled live bulk headroom when sizing a
+ * reduced multi-lane lease so normal OS memory jitter between the probe and
+ * broker admission does not unnecessarily delay admission.
+ */
+const SCAN_CLEANUP_LIVE_HEADROOM_JITTER_MARGIN_BYTES = 64 * MIB;
+
+/**
+ * Computes conservative live bulk memory headroom below the broker's bulk
+ * reserve plus a bounded jitter margin (`min(64 MiB, bulkReserve / 8)`), or
+ * `undefined` when live OS memory information is unavailable.
+ */
+export function resolveScanCleanupLiveBulkHeadroomBytes(liveMemoryInfo: ISystemMemoryInfo | null | undefined): number | undefined {
+    if (
+        liveMemoryInfo === undefined ||
+        liveMemoryInfo === null ||
+        !Number.isFinite(liveMemoryInfo.totalBytes) ||
+        liveMemoryInfo.totalBytes <= 0 ||
+        !Number.isFinite(liveMemoryInfo.availableBytes) ||
+        liveMemoryInfo.availableBytes < 0
+    ) {
+        return undefined;
+    }
+    const bulkReserveBytes = resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes);
+    const jitterMarginBytes = Math.min(SCAN_CLEANUP_LIVE_HEADROOM_JITTER_MARGIN_BYTES, Math.floor(bulkReserveBytes / 8));
+    return Math.max(0, Math.floor(liveMemoryInfo.availableBytes - bulkReserveBytes - jitterMarginBytes));
+}
 
 export type TScanCleanupRasterBudgetOptions = Pick<
     IScanCleanupOptions,
@@ -164,6 +201,62 @@ export function resolveScanCleanupHostLeaseResidentBytes(input: {
     });
     const slotBytes = Math.max(resolveScanCleanupRasterSlotResidentBytes(input.options, effectiveRasterMaxPixels), hostPageBytes);
     return Math.min(input.capacityBytes, slotBytes);
+}
+
+export interface IScanCleanupDetectionAdmissionPlan {
+    estimatedResidentBytes: number;
+    rasterPolicy: IScanCleanupRasterAdmissionPolicy;
+}
+
+/**
+ * Detection primes up to two rasters, then runs one producer alongside
+ * 150-DPI analysis. Size both stages and their broker request together.
+ */
+export function resolveScanCleanupDetectionAdmissionPlan(input: {
+    capacity: Readonly<IJobResourceVector>;
+    rasterPolicy: IScanCleanupRasterAdmissionPolicy;
+    options?: IScanCleanupOptions | undefined;
+    liveMemoryInfo?: ISystemMemoryInfo | null | undefined;
+}): IScanCleanupDetectionAdmissionPlan {
+    const capacityBytes = input.capacity.estimatedResidentBytes;
+    const detectionRasterMaxPixels = Math.min(
+        input.rasterPolicy.rasterMaxPixels ?? SCAN_CLEANUP_RASTER_MAX_PIXELS,
+        SCAN_CLEANUP_RASTER_MAX_PIXELS,
+    );
+    const rasterSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+        capacityBytes,
+        options: input.options,
+        rasterMaxPixels: detectionRasterMaxPixels,
+    });
+    const policy = input.rasterPolicy;
+    const laneBytes = SCAN_CLEANUP_DETECTION_WASM_LANE_RESIDENT_BYTES;
+    const cpuBudget = policy.cpuTokens ?? policy.rasterConcurrency;
+    const requestedLanes = policy.sidecarThreads ?? cpuBudget;
+    const producerLimit = Math.min(2, policy.rasterConcurrency);
+    const requestedBytes = policy.serializeStages
+        ? Math.max(rasterSlotBytes, requestedLanes * laneBytes)
+        : Math.max(producerLimit * rasterSlotBytes, rasterSlotBytes + requestedLanes * laneBytes);
+    const bulkCeiling = resolveBatchLeaseCeiling(input.capacity).estimatedResidentBytes;
+    const liveBytes = resolveScanCleanupLiveBulkHeadroomBytes(input.liveMemoryInfo) ?? capacityBytes;
+    const estimatedResidentBytes = Math.max(
+        rasterSlotBytes,
+        Math.min(requestedBytes, bulkCeiling, capacityBytes - rasterSlotBytes, liveBytes),
+    );
+    const serializeStages = policy.serializeStages === true || estimatedResidentBytes < rasterSlotBytes + laneBytes;
+    const rasterConcurrency = serializeStages || estimatedResidentBytes < 2 * rasterSlotBytes ? 1 : producerLimit;
+    const analysisBytes = estimatedResidentBytes - (serializeStages ? 0 : rasterSlotBytes);
+    const sidecarThreads = Math.max(1, Math.min(requestedLanes, cpuBudget, Math.floor(analysisBytes / laneBytes)));
+    return {
+        estimatedResidentBytes,
+        rasterPolicy: {
+            ...policy,
+            rasterConcurrency,
+            sidecarThreads,
+            cpuTokens: Math.min(cpuBudget, sidecarThreads + (serializeStages ? 0 : 1)),
+            nativeProcesses: serializeStages ? 1 : Math.min(policy.nativeProcesses ?? producerLimit, rasterConcurrency + 1),
+            serializeStages,
+        },
+    };
 }
 
 export function resolveScanCleanupHostRasterAdmissionPolicy(

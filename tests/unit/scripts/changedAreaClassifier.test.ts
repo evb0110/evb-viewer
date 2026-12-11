@@ -23,9 +23,16 @@ interface IChangedAreaSelection {
     packaged_smoke: boolean;
     reusedBaseline?: {runId: string; attempt: string; wasmAttempt: string; commit: string} | null;
     rust_crates: string[];
+    rust_proved_shards: string[];
+    rust_shards: IRustShard[];
     rust_catastrophe: boolean;
     selected: string[];
     verifiedTree: boolean;
+}
+
+interface IProvedRust {
+    catastrophe: boolean;
+    rustShards: IRustShard[];
 }
 
 interface IElectronLane {
@@ -75,6 +82,7 @@ interface IChangedAreaClassifierModule {
             fileExists?: (file: string) => boolean;
             hasBurnInChanges?: (file: string) => boolean;
             lanes?: IElectronLane[];
+            provedRust?: IProvedRust | null;
             readCargoWorkspace?: () => {name: string; manifest_path: string; dependencies: {path?: string | null}[]}[];
             reusedBaseline?: {runId: string; attempt: string; wasmAttempt: string; commit: string} | null;
             verifiedTree?: boolean;
@@ -137,6 +145,7 @@ function runClassifierForRange(
         event?: string;
         includeWorktree?: boolean;
         outputFile?: string;
+        provedRustJson?: string;
     } = {},
 ) {
     const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
@@ -145,6 +154,9 @@ function runClassifierForRange(
     }
     if (options.includeWorktree) {
         arguments_.push('--include-worktree');
+    }
+    if (options.provedRustJson !== undefined) {
+        arguments_.push(`--proved-rust=${options.provedRustJson}`);
     }
     const result = spawnSync(process.execPath, arguments_, {
         cwd: root,
@@ -262,6 +274,9 @@ describe('changed-area classifier', () => {
             packaged_smoke: true,
         });
         expect(selectLocalPrelandChecks([desktopManifest]).unit_projects).toEqual(['unit-electron', 'unit-scripts', 'integration-wasm']);
+        expect(selectLocalPrelandChecks([desktopManifest]).commands).toContain(
+            'node scripts/ensure-wasm-artifacts.mjs && node scripts/build-scan-primitives-simd-oracle.mjs && pnpm run build:electron && pnpm exec vitest run --project unit-electron --project unit-scripts --project integration-wasm',
+        );
         expect(classifyChangedFiles([lintPlugin, desktopManifest, 'unknown/new-file.txt'], options).selected).toEqual(ALL_JOBS);
     });
 
@@ -851,16 +866,31 @@ describe('changed-area classifier', () => {
                     'timeout-minutes'?: number;
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
+                    permissions?: Record<string, string>;
                     strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[] | string}};
-                    steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>; with?: Record<string, unknown>}[];
+                    steps: {
+                        name: string;
+                        id?: string;
+                        run?: string;
+                        if?: string;
+                        uses?: string;
+                        env?: Record<string, unknown>;
+                        with?: Record<string, unknown>;
+                    }[];
                 }
             >;
         };
         const gate = jobs.gates_ok!;
         const gateStep = gate.steps.find(({name}) => name === 'Require every applicable gate')!;
 
-        function makeNeeds(files: string[], event = 'pull_request', verifiedTree = false, fastGateOnly = false): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, {...RUST_PR, event, fastGateOnly, verifiedTree});
+        function makeNeeds(
+            files: string[],
+            event = 'pull_request',
+            verifiedTree = false,
+            fastGateOnly = false,
+            provedRust: IProvedRust | null = null,
+        ): IWorkflowNeeds {
+            const selection = classifyChangedFiles(files, {...RUST_PR, event, fastGateOnly, provedRust, verifiedTree});
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
                 changed_areas: {
@@ -873,7 +903,8 @@ describe('changed-area classifier', () => {
                         browser_specs: JSON.stringify(selection.browser_specs),
                         browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
                         rust_crates: JSON.stringify(selection.rust_crates),
-                        rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
+                        rust_shards: JSON.stringify(selection.rust_shards),
+                        rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                     },
@@ -1131,10 +1162,16 @@ describe('changed-area classifier', () => {
             expect(runGate(mixedNeeds).stderr).toContain('Incomplete changed-area job selection');
         });
 
-        it('only bypasses the draft aggregate when the classifier was cancelled', () => {
-            expect(gate.if).toContain("needs.changed_areas.result == 'cancelled'");
-            expect(gate.if).toContain("github.event_name == 'pull_request'");
-            expect(gate.if).toContain("!contains(github.event.pull_request.labels.*.name, 'land')");
+        it('skips only cancelled draft verdicts without failures, even after classification succeeds', () => {
+            expect(gate.if?.replace(/\s+/gu, ' ')).toContain(
+                "!(github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && !failure() && (cancelled() || contains(needs.*.result, 'cancelled')))",
+            );
+            const superseded = makeNeeds(['app/app.vue'], 'pull_request', false, true);
+            for (const job of ['lint', 'typecheck', 'unit_app', 'unit']) {
+                superseded[job] = {result: 'cancelled'};
+            }
+            // The gate itself must still reject these results whenever it runs.
+            expect(runGate(superseded).status).toBe(1);
             const needs = makeNeeds([OPTIMIZE_PREVIEW]);
             needs.changed_areas.result = 'cancelled';
             expect(runGate(needs).status).toBe(1);
@@ -1161,6 +1198,40 @@ describe('changed-area classifier', () => {
                 }
             },
         );
+
+        it('pins same-run WASM handoffs by digest and attests the transfer only in the verdict job', () => {
+            const buildWasm = jobs.build_wasm!;
+            expect(buildWasm.permissions).toBeUndefined();
+            expect(buildWasm.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
+            expect(buildWasm.steps.find(({id}) => id === 'pack')?.run).toContain('sha256sum browser-wasm.tar');
+            expect(buildWasm.steps.some(({uses}) => uses?.startsWith('actions/attest-build-provenance@'))).toBe(false);
+            for (const jobName of ['unit_app', 'unit'] as const) {
+                const restoreStep = jobs[jobName]!.steps.find(({name}) => name === 'Verify and restore browser WASM')!;
+                expect(restoreStep.env, jobName).toMatchObject({
+                    EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.build_wasm.outputs.attempt }}',
+                    EVB_WASM_ARCHIVE_SHA256: '${{ needs.build_wasm.outputs.sha256 }}',
+                });
+            }
+
+            expect(gate.permissions).toEqual({
+                actions: 'read',
+                attestations: 'write',
+                contents: 'read',
+                'id-token': 'write',
+                'pull-requests': 'read',
+            });
+            const attestSteps = Object.values(jobs).flatMap(({steps}) =>
+                steps.filter(({uses}) => uses?.startsWith('actions/attest-build-provenance@')),
+            );
+            expect(attestSteps).toHaveLength(1);
+            const attestStep = gate.steps.find(({name}) => name === 'Attest browser WASM transfer')!;
+            expect(attestSteps[0]).toBe(attestStep);
+            expect(attestStep.if).toBe("${{ needs.build_wasm.result == 'success' }}");
+            expect(attestStep.with).toEqual({
+                'subject-name': 'browser-wasm.tar',
+                'subject-digest': 'sha256:${{ needs.build_wasm.outputs.sha256 }}',
+            });
+        });
 
         it('wires baseline reuse, cross-run WASM transfer, and exact-head receipt upload into ci.yml and requireWorkflowGates', () => {
             expect(jobs.changed_areas?.outputs?.reused_baseline_run_id).toBe('${{ steps.classify.outputs.reused_baseline_run_id }}');
@@ -1194,17 +1265,31 @@ describe('changed-area classifier', () => {
                     EVB_WASM_PRODUCER_ATTEMPT:
                         '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
                     EVB_WASM_PRODUCER_COMMIT: "${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}",
+                    EVB_WASM_ARCHIVE_SHA256:
+                        "${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}",
                 });
             }
 
             const reverifyStep = gate.steps.find(({name}) => name === 'Re-verify reused baseline')!;
+            const stepNames = gate.steps.map(({name}) => name);
+            expect(stepNames.indexOf('Attest browser WASM transfer')).toBe(stepNames.indexOf('Require every applicable gate') + 1);
+            expect(stepNames.indexOf('Attest browser WASM transfer')).toBeLessThan(stepNames.indexOf('Write exact-head CI receipt'));
             expect(reverifyStep.if).toBe("${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}");
             expect(reverifyStep.run).toContain('--verify-reused-baseline');
             expect(reverifyStep.run).toContain('--wasm-attempt "$REUSED_WASM_ATTEMPT"');
             const writeReceiptStep = gate.steps.find(({name}) => name === 'Write exact-head CI receipt')!;
+            expect(writeReceiptStep.env).toMatchObject({
+                RUST_SHARDS_JSON: "${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}",
+            });
             expect(writeReceiptStep.run).toContain('scripts/ci/exact-head-receipt.mjs --write');
             expect(writeReceiptStep.run).toContain('--lanes-json "$lanes_json"');
             expect(writeReceiptStep.run).toContain('--browser-specs-json "$BROWSER_SPECS_JSON"');
+            expect(writeReceiptStep.run).toContain('--rust-shards-json "$RUST_SHARDS_JSON"');
+            expect(jobs.changed_areas?.outputs?.rust_proved_shards).toBe('${{ steps.classify.outputs.rust_proved_shards }}');
+            const classifyStep = jobs.changed_areas!.steps.find(({id}) => id === 'classify')!;
+            expect(classifyStep.run).toContain('push-diff-base.sh --proof-file "$proof_file"');
+            expect(classifyStep.run).toContain('exact-head-receipt.mjs --read-rust-proof');
+            expect(classifyStep.run).toContain('--proved-rust=$proved_rust_json');
             const uploadReceiptStep = gate.steps.find(({name}) => name === 'Upload exact-head CI receipt')!;
             expect(uploadReceiptStep.with).toMatchObject({
                 name: 'ci-exact-head-receipt-attempt-${{ github.run_attempt }}',
@@ -1228,7 +1313,8 @@ describe('changed-area classifier', () => {
                         browser_specs: JSON.stringify(selection.browser_specs),
                         browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
                         rust_crates: JSON.stringify(selection.rust_crates),
-                        rust_shards: JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates)),
+                        rust_shards: JSON.stringify(selection.rust_shards),
+                        rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
                         rust_catastrophe: JSON.stringify(selection.rust_catastrophe),
                         unit_app_shards: JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))),
                         reused_baseline_run_id: reusedBaseline.runId,
@@ -1317,6 +1403,99 @@ describe('changed-area classifier', () => {
             expect(runGate(docsNeeds).stderr).toContain('Invalid unit_app selection matrix');
         });
 
+        it('validates verified-tree Rust proof subsets and rejects inconsistent rust_shards or rust_proved_shards', () => {
+            const fullShards = expandRustShardMatrix(true, []);
+            const scanCleanupShards = expandRustShardMatrix(true, ['evb-scan-cleanup']);
+            const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
+
+            // All 4 verified-tree subsets of {rust, scan_cleanup_catastrophe} are accepted when consistent.
+            const fullProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+                rustShards: fullShards,
+                catastrophe: true,
+            });
+            expect(JSON.parse(fullProved.changed_areas.outputs.selected!)).toEqual(['publication_policy', 'build_wasm']);
+            expect(runGate(fullProved, 'push').status).toBe(0);
+
+            const fullShardsNoCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+                rustShards: fullShards,
+                catastrophe: false,
+            });
+            expect(JSON.parse(fullShardsNoCatastrophe.changed_areas.outputs.selected!)).toEqual([
+                'publication_policy',
+                'build_wasm',
+                'scan_cleanup_catastrophe',
+            ]);
+            expect(runGate(fullShardsNoCatastrophe, 'push').status).toBe(0);
+
+            const partialWithCatastrophe = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'push', true, false, {
+                rustShards: scanCleanupShards,
+                catastrophe: true,
+            });
+            expect(JSON.parse(partialWithCatastrophe.changed_areas.outputs.selected!)).toEqual([
+                'publication_policy',
+                'build_wasm',
+                'rust',
+            ]);
+            expect(runGate(partialWithCatastrophe, 'push').status).toBe(0);
+
+            const partialNoCatastrophe = makeNeeds(['native/pdf-page-ops/src/lib.rs'], 'push', true, false, {
+                rustShards: pdfPageOpsShards,
+                catastrophe: false,
+            });
+            expect(JSON.parse(partialNoCatastrophe.changed_areas.outputs.selected!)).toEqual([
+                'publication_policy',
+                'build_wasm',
+                'rust',
+                'scan_cleanup_catastrophe',
+            ]);
+            expect(runGate(partialNoCatastrophe, 'push').status).toBe(0);
+
+            // Rejects missing remaining shard in rust_shards.
+            const missingShard = structuredClone(partialWithCatastrophe);
+            missingShard.changed_areas.outputs.rust_shards = JSON.stringify([fullShards.find((s) => s.shard === 'pdf-page-ops')]);
+            expect(runGate(missingShard, 'push').stderr).toContain('Invalid rust selection matrix');
+
+            // Rejects non-empty rust_shards when rust is unselected.
+            const extraShard = structuredClone(fullProved);
+            extraShard.changed_areas.outputs.rust_shards = JSON.stringify([fullShards[0]]);
+            expect(runGate(extraShard, 'push').stderr).toContain('Invalid rust selection matrix');
+
+            // Rejects partial rust_proved_shards when rust is unselected.
+            const incompleteProved = structuredClone(fullProved);
+            incompleteProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib']);
+            expect(runGate(incompleteProved, 'push').stderr).toContain('Invalid rust selection matrix');
+
+            // Rejects unknown or duplicate rust_proved_shards names.
+            const unknownProved = structuredClone(partialWithCatastrophe);
+            unknownProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib', 'bogus-shard']);
+            expect(runGate(unknownProved, 'push').stderr).toContain('Invalid rust selection matrix');
+
+            const duplicateProved = structuredClone(partialWithCatastrophe);
+            duplicateProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib', 'scan-cleanup-lib']);
+            expect(runGate(duplicateProved, 'push').stderr).toContain('Invalid rust selection matrix');
+
+            // Rejects non-empty rust_proved_shards on non-verified-tree PR runs.
+            const prWithProved = makeNeeds(['native/scan-cleanup/src/lib.rs'], 'pull_request', false, false);
+            prWithProved.changed_areas.outputs.rust_proved_shards = JSON.stringify(['scan-cleanup-lib']);
+            expect(runGate(prWithProved, 'pull_request').stderr).toContain('Invalid rust selection matrix');
+
+            // Rejects extra non-verified-tree jobs (e.g. lint) on verified tree.
+            const extraJob = structuredClone(fullProved);
+            extraJob.changed_areas.outputs.selected = JSON.stringify(['publication_policy', 'lint', 'build_wasm']);
+            extraJob.lint = {result: 'success'};
+            expect(runGate(extraJob, 'push').stderr).toContain('Incomplete changed-area job selection');
+
+            // Rejects rust_catastrophe=true when scan_cleanup_catastrophe is omitted from selected on a verified tree.
+            const missingCatastrophe = structuredClone(fullProved);
+            missingCatastrophe.changed_areas.outputs.rust_catastrophe = 'true';
+            expect(runGate(missingCatastrophe, 'push').stderr).toContain('Incomplete changed-area job selection');
+
+            // Rejects non-boolean rust_catastrophe on a verified tree.
+            const invalidCatastrophe = structuredClone(fullProved);
+            invalidCatastrophe.changed_areas.outputs.rust_catastrophe = '';
+            expect(runGate(invalidCatastrophe, 'push').stderr).toContain('Incomplete changed-area job selection');
+        });
+
         it('passes the presentation selection from GITHUB_OUTPUT to the aggregate', () => {
             const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-output-'));
             try {
@@ -1385,6 +1564,7 @@ describe('changed-area classifier', () => {
                 'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_shards=[]',
+                'rust_proved_shards=[]',
                 'rust_catastrophe=true',
                 `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(true))}`,
                 'reused_baseline_run_id=',
@@ -1431,6 +1611,163 @@ describe('changed-area classifier', () => {
             expect(classification.selected).toContain('scan_cleanup_oracles');
             expect(classification.selected).toContain('rust');
             expect(classification.verifiedTree).toBe(false);
+        } finally {
+            removeTemporaryDirectorySync(root);
+        }
+    });
+
+    it('runs only unproven Rust shards and catastrophe oracle on verified-tree pushes and blocks reuse on workspace changes', () => {
+        const fullShards = expandRustShardMatrix(true, []);
+        const scanCleanupShards = expandRustShardMatrix(true, ['evb-scan-cleanup']);
+        const pdfPageOpsShards = expandRustShardMatrix(true, ['evb-pdf-page-ops']);
+        const pdfSearchShards = expandRustShardMatrix(true, ['evb-pdf-search']);
+
+        // Full proof (all 4 shards + catastrophe) skips both rust and scan_cleanup_catastrophe.
+        expect(
+            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {rustShards: fullShards, catastrophe: true},
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm'],
+            rust_shards: [],
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other'],
+            rust_catastrophe: false,
+            verifiedTree: true,
+        });
+
+        // Full Rust shards without catastrophe skips rust and runs scan_cleanup_catastrophe.
+        expect(
+            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {rustShards: fullShards, catastrophe: false},
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'scan_cleanup_catastrophe'],
+            rust_shards: [],
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other'],
+            rust_catastrophe: true,
+        });
+
+        // Scoped scan-cleanup PR proof runs only the complement (pdf-page-ops + full other) and skips catastrophe.
+        expect(
+            classifyChangedFiles(['native/scan-cleanup/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {rustShards: scanCleanupShards, catastrophe: true},
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'rust'],
+            rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
+            rust_catastrophe: false,
+        });
+
+        // Scoped pdf-page-ops PR proof runs scan-cleanup + full other + catastrophe.
+        expect(
+            classifyChangedFiles(['native/pdf-page-ops/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {rustShards: pdfPageOpsShards, catastrophe: false},
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+            rust_shards: fullShards.filter((s) => s.shard !== 'pdf-page-ops'),
+            rust_proved_shards: ['pdf-page-ops'],
+            rust_catastrophe: true,
+        });
+
+        // Scoped other shard (explicit crates, empty exclude) never matches full other, so full matrix runs.
+        expect(
+            classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {rustShards: pdfSearchShards, catastrophe: false},
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+            rust_shards: fullShards,
+            rust_proved_shards: [],
+            rust_catastrophe: true,
+        });
+
+        // Full other shard without workspace_checks: true does not satisfy required full other.
+        expect(
+            classifyChangedFiles(['native/pdf-search/src/lib.rs'], {
+                event: 'push',
+                verifiedTree: true,
+                provedRust: {
+                    rustShards: fullShards.map((s) => (s.shard === 'other' ? {...s, workspace_checks: false} : s)),
+                    catastrophe: true,
+                },
+            }),
+        ).toMatchObject({
+            selected: ['publication_policy', 'build_wasm', 'rust'],
+            rust_shards: fullShards.filter((s) => s.shard === 'other'),
+            rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops'],
+            rust_catastrophe: false,
+        });
+
+        // Workspace/dependency files block BOTH Rust shard reuse and catastrophe reuse so main caches stay warm.
+        for (const workspaceFile of [
+            'native/Cargo.lock',
+            'native/Cargo.toml',
+            'rust-toolchain.toml',
+            'native/.config/nextest.toml',
+            'native/.cargo/config.toml',
+        ]) {
+            expect(
+                classifyChangedFiles(['native/scan-cleanup/src/lib.rs', workspaceFile], {
+                    event: 'push',
+                    verifiedTree: true,
+                    provedRust: {rustShards: fullShards, catastrophe: true},
+                }),
+                workspaceFile,
+            ).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                rust_shards: fullShards,
+                rust_proved_shards: [],
+                rust_catastrophe: true,
+            });
+        }
+
+        // CLI --proved-rust integration on verified-tree push and malformed JSON fail-closed fallback.
+        const root = createTempRepository();
+        try {
+            writeFileSync(join(root, 'README.md'), '# Fixture\n');
+            commitAll(root, 'add repository fixture');
+            const rustFile = 'native/scan-cleanup/src/lib.rs';
+            mkdirSync(resolve(root, rustFile, '..'), {recursive: true});
+            writeFileSync(join(root, rustFile), 'pub const CLEANUP: bool = true;\n');
+            const head = commitAll(root, 'change scan-cleanup');
+
+            expect(
+                runClassifierForRange(root, head, head, {
+                    event: 'push',
+                    provedRustJson: JSON.stringify({rustShards: scanCleanupShards, catastrophe: true}),
+                }),
+            ).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust'],
+                rust_shards: fullShards.filter((s) => s.shard === 'pdf-page-ops' || s.shard === 'other'),
+                rust_proved_shards: ['scan-cleanup-lib', 'scan-cleanup-suite'],
+                rust_catastrophe: false,
+                verifiedTree: true,
+            });
+
+            expect(
+                runClassifierForRange(root, head, head, {
+                    event: 'push',
+                    provedRustJson: '{not-json',
+                }),
+            ).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                rust_shards: fullShards,
+                rust_proved_shards: [],
+                rust_catastrophe: true,
+                verifiedTree: true,
+            });
         } finally {
             removeTemporaryDirectorySync(root);
         }
@@ -1713,6 +2050,267 @@ exit 1
                 const renameResult = runWithStub(renameBeforeSha, renameHeadSha);
                 expect(renameResult.status, renameResult.stderr).toBe(0);
                 expect(renameResult.stdout.trim()).toBe(renameBeforeSha);
+            } finally {
+                removeTemporaryDirectorySync(root);
+            }
+        });
+
+        it('accepts single-parent squash merges via matching PR receipt, writes --proof-file on PR reuse, and falls back on mismatch or ambiguity', () => {
+            const root = createTempRepository();
+            const fakeBin = join(root, '.fake-bin');
+            const writeReceiptZip = (zipPath: string, content: string) => {
+                const stageDir = mkdtempSync(join(root, '.zip-stage-'));
+                try {
+                    const entryPath = join(stageDir, 'ci-exact-head-receipt.json');
+                    writeFileSync(entryPath, content, 'utf8');
+                    rmSync(zipPath, {force: true});
+                    execFileSync('zip', ['-q', '-j', zipPath, entryPath]);
+                } finally {
+                    removeTemporaryDirectorySync(stageDir);
+                }
+            };
+            try {
+                mkdirSync(fakeBin, {recursive: true});
+                mkdirSync(join(root, 'docs'), {recursive: true});
+                writeFileSync(join(root, 'docs/base.md'), '# Base\n', 'utf8');
+                const beforeSha = commitAll(root, 'base docs');
+
+                // Single-parent squash merge commit on main; PR head SHA does not exist locally.
+                writeFileSync(join(root, 'docs/squash.md'), '# Squash PR\n', 'utf8');
+                const squashHeadSha = commitAll(root, 'squash PR into main');
+                const squashHeadTreeSha = runGit(root, ['rev-parse', 'HEAD^{tree}']);
+                const missingLocalPrHeadSha = 'a'.repeat(40);
+                expect(spawnSync('git', ['rev-parse', '--verify', '--quiet', `${squashHeadSha}^2`], {cwd: root}).status).not.toBe(0);
+
+                const zipPath = join(fakeBin, 'receipt.zip');
+                const pullsPayloadPath = join(fakeBin, 'pulls-slurped.json');
+                const ghStubPath = join(fakeBin, 'gh');
+                const writeSquashGhStub = (runsLine: string) => {
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
+  echo "${beforeSha}"
+  exit 0
+fi
+if [[ "$args" == *"commits/${squashHeadSha}/pulls"* ]]; then
+  if [[ "$args" == *"--slurp"* && "$args" == *"--jq"* ]]; then
+    echo "cannot use --slurp with --jq" >&2
+    exit 1
+  fi
+  cat "${pullsPayloadPath}"
+  exit 0
+fi
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${missingLocalPrHeadSha}"* ]]; then
+  echo "${runsLine}"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/88001/attempts/2/jobs"* && "$args" == *"--jq"* ]]; then
+  echo "2"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/88001/attempts/2/jobs"* ]]; then
+  echo '{"jobs":[{"name":"Changed Area Detection (base:main)","conclusion":"success"},{"name":"gates_ok","conclusion":"success"}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/88001/artifacts"* ]]; then
+  echo '{"artifacts":[{"id":9101,"name":"ci-exact-head-receipt-attempt-2","expired":false,"workflow_run":{"id":88001}}]}'
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/88001"* ]]; then
+  echo '{"id":88001,"run_attempt":2,"status":"completed","conclusion":"success","event":"pull_request","head_sha":"${missingLocalPrHeadSha}","repository":{"id":55},"head_repository":{"id":55}}'
+  exit 0
+fi
+if [[ "$args" == *"actions/artifacts/9101/zip"* ]]; then
+  cat "${zipPath}"
+  exit 0
+fi
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+                writeSquashGhStub('pull_request 88001 2');
+
+                const receiptV2 = {
+                    schemaVersion: 2,
+                    repository: 'evb0110/evb-viewer',
+                    workflow: 'ci.yml',
+                    event: 'pull_request',
+                    baseRef: 'main',
+                    baseSha: beforeSha,
+                    prHeadSha: missingLocalPrHeadSha,
+                    testedCommitSha: 'b'.repeat(40),
+                    testedTreeSha: squashHeadTreeSha,
+                    runId: '88001',
+                    runAttempt: '2',
+                    gateMode: 'gates_ok',
+                    nodeVersion: '26.13.0',
+                    selectedJobs: ['publication_policy', 'lint'],
+                    passedJobs: ['publication_policy', 'lint'],
+                    lanes: [],
+                    browserSpecs: [],
+                    rustShards: [],
+                    wasmProducerRunId: '',
+                    wasmProducerAttempt: '',
+                    createdAt: '2026-12-11T12:00:00.000Z',
+                };
+                const proofFile = join(root, 'push-proof');
+                const runSquash = (extraArgs: string[] = []) =>
+                    spawnSync('bash', [pushDiffBasePath, ...extraArgs, beforeSha, squashHeadSha, 'ci.yml'], {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    });
+
+                // Multi-page slurped response with one matching PR on page 2 and unrelated PR on page 1.
+                writeFileSync(
+                    pullsPayloadPath,
+                    JSON.stringify([
+                        [
+                            {
+                                merged_at: '2026-12-10T10:00:00Z',
+                                merge_commit_sha: '0'.repeat(40),
+                                base: {ref: 'main'},
+                                head: {sha: 'c'.repeat(40)},
+                            },
+                        ],
+                        [
+                            {
+                                merged_at: '2026-12-11T12:00:00Z',
+                                merge_commit_sha: squashHeadSha,
+                                base: {ref: 'main'},
+                                head: {sha: missingLocalPrHeadSha},
+                            },
+                        ],
+                    ]),
+                    'utf8',
+                );
+                writeReceiptZip(zipPath, JSON.stringify(receiptV2));
+
+                const squashOk = runSquash(['--proof-file', proofFile]);
+                expect(squashOk.status, squashOk.stderr).toBe(0);
+                expect(squashOk.stdout.trim()).toBe(squashHeadSha);
+                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`88001 2 ${missingLocalPrHeadSha}`);
+
+                // --ancestor-only stays unchanged and clears/skips the proof file.
+                const ancestorOnly = runSquash(['--ancestor-only', '--proof-file', proofFile]);
+                expect(ancestorOnly.status, ancestorOnly.stderr).toBe(0);
+                expect(ancestorOnly.stdout.trim()).toBe(beforeSha);
+                expect(existsSync(proofFile)).toBe(false);
+
+                // Wrong testedTreeSha falls back to beforeSha and writes no proof file.
+                writeReceiptZip(zipPath, JSON.stringify({...receiptV2, testedTreeSha: 'd'.repeat(40)}));
+                const wrongTree = runSquash(['--proof-file', proofFile]);
+                expect(wrongTree.status, wrongTree.stderr).toBe(0);
+                expect(wrongTree.stdout.trim()).toBe(beforeSha);
+                expect(existsSync(proofFile)).toBe(false);
+
+                // Ambiguous 2 matching PRs fall back to beforeSha and write no proof file.
+                writeReceiptZip(zipPath, JSON.stringify(receiptV2));
+                writeFileSync(
+                    pullsPayloadPath,
+                    JSON.stringify([
+                        [
+                            {
+                                merged_at: '2026-12-11T12:00:00Z',
+                                merge_commit_sha: squashHeadSha,
+                                base: {ref: 'main'},
+                                head: {sha: missingLocalPrHeadSha},
+                            },
+                            {
+                                merged_at: '2026-12-11T12:01:00Z',
+                                merge_commit_sha: squashHeadSha,
+                                base: {ref: 'main'},
+                                head: {sha: 'e'.repeat(40)},
+                            },
+                        ],
+                    ]),
+                    'utf8',
+                );
+                const ambiguous = runSquash(['--proof-file', proofFile]);
+                expect(ambiguous.status, ambiguous.stderr).toBe(0);
+                expect(ambiguous.stdout.trim()).toBe(beforeSha);
+                expect(existsSync(proofFile)).toBe(false);
+
+                // Fast-forward 2-parent merge: PR run writes proof file, push run writes nothing.
+                runGit(root, ['checkout', '-b', 'ff-pr']);
+                writeFileSync(join(root, 'docs/ff.md'), '# FF PR\n', 'utf8');
+                const ffPrHead = commitAll(root, 'ff pr commit');
+                runGit(root, ['checkout', '-']);
+                runGit(root, ['merge', '--no-ff', ffPrHead, '-m', 'Merge ff pr']);
+                const ffMergeHead = runGit(root, ['rev-parse', 'HEAD']);
+
+                const writeFfGhStub = (runsLine: string) => {
+                    writeFileSync(
+                        ghStubPath,
+                        `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"event=push"* ]]; then
+  echo "${squashHeadSha}"
+  exit 0
+fi
+if [[ "$args" == *"commits/${ffMergeHead}/pulls"* ]]; then
+  echo "1"
+  exit 0
+fi
+if [[ "$args" == *"actions/workflows/ci.yml/runs"* && "$args" == *"head_sha=${ffPrHead}"* ]]; then
+  echo "${runsLine}"
+  exit 0
+fi
+if [[ "$args" == *"actions/runs/99001/attempts/1/jobs"* && "$args" == *"--jq"* ]]; then
+  echo "2"
+  exit 0
+fi
+exit 1
+`,
+                        'utf8',
+                    );
+                    chmodSync(ghStubPath, 0o755);
+                };
+
+                writeFfGhStub('pull_request 99001 1');
+                const ffPrResult = spawnSync('bash', [pushDiffBasePath, '--proof-file', proofFile, squashHeadSha, ffMergeHead, 'ci.yml'], {
+                    cwd: root,
+                    encoding: 'utf8',
+                    env: {
+                        ...process.env,
+                        GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                        GITHUB_REF_NAME: 'main',
+                        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                    },
+                });
+                expect(ffPrResult.status, ffPrResult.stderr).toBe(0);
+                expect(ffPrResult.stdout.trim()).toBe(ffMergeHead);
+                expect(readFileSync(proofFile, 'utf8').trim()).toBe(`99001 1 ${ffPrHead}`);
+
+                writeFfGhStub('push 99002 1');
+                const ffPushResult = spawnSync(
+                    'bash',
+                    [pushDiffBasePath, '--proof-file', proofFile, squashHeadSha, ffMergeHead, 'ci.yml'],
+                    {
+                        cwd: root,
+                        encoding: 'utf8',
+                        env: {
+                            ...process.env,
+                            GITHUB_REPOSITORY: 'evb0110/evb-viewer',
+                            GITHUB_REF_NAME: 'main',
+                            PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+                        },
+                    },
+                );
+                expect(ffPushResult.status, ffPushResult.stderr).toBe(0);
+                expect(ffPushResult.stdout.trim()).toBe(ffMergeHead);
+                expect(existsSync(proofFile)).toBe(false);
             } finally {
                 removeTemporaryDirectorySync(root);
             }

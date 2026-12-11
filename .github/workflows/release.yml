@@ -1,5 +1,5 @@
 name: Release
-run-name: Release ${{ inputs.tag || github.ref_name }}
+run-name: Release ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}
 
 concurrency:
   group: release-${{ github.repository }}
@@ -12,6 +12,14 @@ on:
     inputs:
       tag:
         description: Existing tag to recover. Leave empty for a drill run.
+        required: false
+        type: string
+      candidate_sha:
+        description: Exact 40-hex commit SHA on protected main to package as a release candidate.
+        required: false
+        type: string
+      version:
+        description: Target MAJOR.MINOR.PATCH version for a release candidate dispatch.
         required: false
         type: string
       dry_run:
@@ -30,11 +38,10 @@ env:
 
 jobs:
   gate:
-    name: Validate tag and exact-SHA CI
+    name: Validate release target and credentials
     runs-on: ubuntu-latest
     environment: release
     permissions:
-      actions: read
       contents: read
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
@@ -52,6 +59,8 @@ jobs:
         id: resolve
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
           RUN_ID: ${{ github.run_id }}
@@ -63,6 +72,30 @@ jobs:
             TAG="v0.0.0-drill.${RUN_ID}"
             TARGET_SHA="${GITHUB_SHA}"
             drill=true
+          elif [ -n "$INPUT_CANDIDATE_SHA" ] || [ -n "$INPUT_VERSION" ]; then
+            if [ "${GITHUB_REF:-}" != 'refs/heads/main' ]; then
+              echo "::error::Candidate releases must be dispatched from refs/heads/main (saw ${GITHUB_REF:-unset})."
+              exit 1
+            fi
+            if [ -n "$INPUT_TAG" ]; then
+              echo '::error::Candidate release inputs cannot be combined with tag.'
+              exit 1
+            fi
+            if [ -z "$INPUT_CANDIDATE_SHA" ] || [ -z "$INPUT_VERSION" ]; then
+              echo '::error::Candidate releases require both candidate_sha and version.'
+              exit 1
+            fi
+            if [[ ! "$INPUT_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Candidate SHA must be a 40-character lowercase hex SHA (saw $INPUT_CANDIDATE_SHA)."
+              exit 1
+            fi
+            if [[ ! "$INPUT_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Candidate version must be canonical MAJOR.MINOR.PATCH without leading zeroes (saw $INPUT_VERSION)."
+              exit 1
+            fi
+            TAG="v${INPUT_VERSION}"
+            TARGET_SHA="$INPUT_CANDIDATE_SHA"
+            node scripts/release/cut-release.mjs --assert-candidate "$TARGET_SHA" "$INPUT_VERSION"
           elif [[ "$REF" == refs/tags/* ]]; then
             TAG="${REF#refs/tags/}"
             TARGET_SHA="$(git rev-parse "${REF}^{commit}")"
@@ -153,15 +186,6 @@ jobs:
             echo '::error::Public releases require S3 mirror credentials.'
             exit 1
           fi
-      - name: Require exact-SHA push CI verdict
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
-        run: |
-          args=("$TARGET_SHA")
-          if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
-          node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
 
   prepare_shared:
     name: Build shared WASM, renderer, and Electron JS
@@ -172,10 +196,9 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     outputs:
       attempt: ${{ steps.pack.outputs.attempt }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     env:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       SENTRY_DESKTOP_DSN: ${{ secrets.SENTRY_DESKTOP_DSN }}
@@ -238,25 +261,26 @@ jobs:
         run: |
           node --import tsx scripts/run-wasm-transfer.mjs pack release release-shared-build.tar "$TAG"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-
-      - name: Attest shared build
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-shared-build.tar
+          echo "sha256=$(sha256sum release-shared-build.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload shared build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: release-shared-build
+          name: release-shared-build.tar
           path: release-shared-build.tar
+          archive: false
 
   package:
     name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
-    needs: [gate, prepare_shared]
+    needs: [gate]
     if: ${{ needs.gate.outputs.public_release != 'true' }}
     runs-on: ${{ matrix.os }}
     environment: release
     timeout-minutes: 60
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -303,23 +327,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
 
-      - name: Download shared build
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: release-shared-build
-
-      - name: Verify and restore shared build
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.gate.outputs.tag }}
-          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
-          EVB_RELEASE_BUNDLED_TESSDATA: '1'
-        run: |
-          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
-          rm release-shared-build.tar
-          pnpm run generate:build-artifacts
-
       - name: Build macOS PDF print dialog helper
         if: runner.os == 'macOS'
         shell: bash
@@ -335,7 +342,7 @@ jobs:
             node scripts/run-build-strict.mjs --steps build:native
           else
             # Older unpublished tags predate --steps; avoid invoking build:desktop
-            # which would overwrite the Sentry-enabled shared bundle unpacked above.
+            # which would overwrite the Sentry-enabled shared bundle unpacked later.
             mkdir -p .tmp
             set -o pipefail
             pnpm run build:native 2>&1 | tee .tmp/build.log
@@ -349,6 +356,35 @@ jobs:
           name: build-log-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.run_attempt }}
           path: .tmp/build.log
           if-no-files-found: ignore
+
+      - name: Wait for shared build
+        id: shared-build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: node scripts/release/wait-for-shared-build.mjs
+
+      - name: Download shared build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          artifact-ids: ${{ steps.shared-build.outputs.artifact_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and restore shared build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ steps.shared-build.outputs.sha256 }}
+          EVB_RELEASE_BUNDLED_TESSDATA: '1'
+        run: |
+          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
+          rm release-shared-build.tar
+          pnpm run generate:build-artifacts
 
       - name: Configure optional macOS signing and notarization
         if: runner.os == 'macOS'
@@ -804,6 +840,25 @@ jobs:
           rm -f release/latest*.yml
           rm -f release/*.blockmap
 
+      - name: Record verified shared build binding
+        shell: bash
+        env:
+          BINDING_PLATFORM: ${{ matrix.platform }}
+          BINDING_ARCH: ${{ matrix.arch }}
+          BINDING_SHA256: ${{ steps.shared-build.outputs.sha256 }}
+          BINDING_ATTEMPT: ${{ steps.shared-build.outputs.attempt }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const payload = {
+              platform: process.env.BINDING_PLATFORM,
+              arch: process.env.BINDING_ARCH,
+              sha256: process.env.BINDING_SHA256,
+              attempt: process.env.BINDING_ATTEMPT,
+            };
+            fs.writeFileSync("release/shared-build-binding-" + payload.platform + "-" + payload.arch + ".json", JSON.stringify(payload, null, 2) + "\n");
+          '
+
       - name: Upload artifacts
         id: upload_artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -817,6 +872,7 @@ jobs:
             release/latest*.yml
             release/*.blockmap
             release/*-provenance.json
+            release/shared-build-binding-*.json
           if-no-files-found: error
 
   finalize:
@@ -831,6 +887,7 @@ jobs:
       # resolves @contracts/* and @scripts/* through tsconfig.scripts.json.
       TSX_TSCONFIG_PATH: tsconfig.scripts.json
     permissions:
+      actions: read
       attestations: write
       contents: write
       id-token: write
@@ -838,6 +895,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.target_sha }}
+          fetch-depth: 2
           persist-credentials: false
       - name: Setup finalize environment
         uses: ./.github/actions/setup-ci-env
@@ -858,11 +916,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir final-assets
+          rm -rf final-assets shared-bindings
+          mkdir final-assets shared-bindings
           while IFS= read -r -d '' file; do
             name="$(basename "$file")"
-            test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
-            cp "$file" "final-assets/$name"
+            if [[ "$name" == shared-build-binding-*.json ]]; then
+              test ! -e "shared-bindings/$name" || { echo "::error::Duplicate shared build binding $name"; exit 1; }
+              cp "$file" "shared-bindings/$name"
+            else
+              test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
+              cp "$file" "final-assets/$name"
+            fi
           done < <(find artifacts -type f -print0)
           rm -rf artifacts
           mv final-assets artifacts
@@ -870,7 +934,7 @@ jobs:
         if: ${{ needs.package.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: release-shared-build
+          name: release-shared-build.tar
           path: artifacts
       - name: Verify shared Store inputs before publication
         if: ${{ needs.package.result == 'success' }}
@@ -878,8 +942,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
+          PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
-        run: node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [ "$PREPARE_SHARED_RESULT" != 'success' ]; then
+            echo "::error::Shared build job must succeed before publication (saw $PREPARE_SHARED_RESULT)."
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
+            const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
+            const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            for (const leg of expectedLegs) {
+              const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
+              if (!fs.existsSync(file)) {
+                throw new Error("Missing shared build binding for " + leg + ": " + file);
+              }
+              const binding = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (binding.sha256 !== expectedSha || String(binding.attempt) !== expectedAttempt) {
+                throw new Error(
+                  "Package leg " + leg + " consumed shared build " + binding.sha256 + " (attempt " + binding.attempt + "), expected " + expectedSha + " (attempt " + expectedAttempt + ").",
+                );
+              }
+            }
+          '
+          node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
       - name: Download published release assets
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
@@ -902,6 +993,52 @@ jobs:
           fi
           node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
         shell: bash
+      - name: Require exact-SHA push CI verdict before publication
+        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+        shell: bash
+        run: |
+          args=("$TARGET_SHA")
+          if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
+          node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
+      - name: Create release tag for the verified candidate
+        if: ${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" \
+            -f "sha=${TARGET_SHA}" >/dev/null 2>"$RUNNER_TEMP/tag-create.err"; then
+            existing_sha=""
+            if ref_json="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null)"; then
+              ref_type="$(jq -r '.object.type // empty' <<< "$ref_json")"
+              ref_sha="$(jq -r '.object.sha // empty' <<< "$ref_json")"
+              if [ "$ref_type" = "commit" ]; then
+                existing_sha="$ref_sha"
+              elif [ "$ref_type" = "tag" ] && [ -n "$ref_sha" ]; then
+                existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${ref_sha}" --jq 'select(.object.type == "commit") | .object.sha' 2>/dev/null || true)"
+              fi
+            fi
+            if [ "$existing_sha" != "$TARGET_SHA" ]; then
+              cat "$RUNNER_TEMP/tag-create.err" >&2
+              if [ -z "$existing_sha" ] && grep -q 'HTTP 403' "$RUNNER_TEMP/tag-create.err"; then
+                echo "::notice::GitHub can reject tagging a past commit after workflow changes on main. Check the tag and current main before starting a new cut. Never move an existing release tag."
+              fi
+              echo "::error::Failed to create tag ${TAG} at ${TARGET_SHA} (existing ref commit: ${existing_sha:-none})."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already points to ${TARGET_SHA}; continuing publication."
+          else
+            echo "Created release tag ${TAG} at ${TARGET_SHA}."
+          fi
       - name: Create or reuse draft release and upload immutable assets
         if: ${{ needs.package.result == 'success' }}
         env:
@@ -919,11 +1056,13 @@ jobs:
               exit 1
             fi
           else
-            args=("$TAG" --draft --generate-notes)
+            args=("$TAG" --draft)
             if [ "$DRILL" = true ]; then
-              args+=(--prerelease --target "$TARGET_SHA")
+              # A drill never publishes or tags. GitHub may reject a draft targeting
+              # a branch SHA with workflow changes. Record the tested SHA in the draft.
+              args+=(--prerelease --target main --notes "Isolated release drill for $TARGET_SHA")
             else
-              args+=(--verify-tag)
+              args+=(--verify-tag --generate-notes)
             fi
             gh release create "${args[@]}"
           fi

@@ -332,11 +332,13 @@ const PRESENTATION_LEAVES = new Map([
 ]);
 
 /** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
+/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib-bins' | 'suite', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
+/** @typedef {{rustShards: IRustShard[], catastrophe: boolean}} IProvedRust */
 /** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -429,14 +431,81 @@ function applyReusedBaseline(selection, reusedBaseline) {
     };
 }
 
-/** @param {unknown} values @param {readonly string[]} allowed */
+/** @param {unknown} values @param {readonly string[]} allowed @returns {values is string[]} */
 function isUniqueSubset(values, allowed) {
     return Array.isArray(values) && new Set(values).size === values.length && values.every((value) => allowed.includes(value));
 }
 
-/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib-bins' | 'suite', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
-
 const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
+const RUST_SHARD_TARGETS = new Set(['all', 'lib-bins', 'suite']);
+const VERIFIED_TREE_ALLOWED_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
+
+/** @param {unknown} value */
+function isArrayOfNonEmptyStrings(value) {
+    return Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.length > 0);
+}
+
+/** @param {unknown} value @returns {value is IRustShard} */
+export function isValidRustShard(value) {
+    if (!value || typeof value !== 'object') {
+        return false;
+    }
+    const candidate = /** @type {Record<string, unknown>} */ (value);
+    return (
+        typeof candidate.shard === 'string' &&
+        candidate.shard.length > 0 &&
+        typeof candidate.cache_key === 'string' &&
+        candidate.cache_key.length > 0 &&
+        typeof candidate.save_cache === 'boolean' &&
+        isArrayOfNonEmptyStrings(candidate.crates) &&
+        isArrayOfNonEmptyStrings(candidate.exclude) &&
+        typeof candidate.targets === 'string' &&
+        RUST_SHARD_TARGETS.has(candidate.targets) &&
+        typeof candidate.clippy === 'boolean' &&
+        typeof candidate.workspace_checks === 'boolean' &&
+        typeof candidate.needs_pdf_tools === 'boolean'
+    );
+}
+
+/** @param {unknown} value @returns {IProvedRust} */
+function normalizeProvedRust(value) {
+    if (!value || typeof value !== 'object') {
+        return {rustShards: [], catastrophe: false};
+    }
+    const candidate = /** @type {Record<string, unknown>} */ (value);
+    if (!Array.isArray(candidate.rustShards) || !candidate.rustShards.every(isValidRustShard)) {
+        return {rustShards: [], catastrophe: false};
+    }
+    return {
+        rustShards: candidate.rustShards,
+        catastrophe: candidate.catastrophe === true,
+    };
+}
+
+/** @param {string | undefined} raw @returns {IProvedRust | null} */
+function parseProvedRustArg(raw) {
+    if (!raw) {
+        return null;
+    }
+    try {
+        return normalizeProvedRust(JSON.parse(raw));
+    } catch {
+        return null;
+    }
+}
+
+/** @param {IRustShard} required @param {IRustShard} proven @returns {boolean} */
+function isProvenRustShardMatch(required, proven) {
+    return (
+        proven.shard === required.shard &&
+        proven.targets === required.targets &&
+        proven.clippy === required.clippy &&
+        proven.needs_pdf_tools === required.needs_pdf_tools &&
+        isDeepStrictEqual(proven.crates, required.crates) &&
+        isDeepStrictEqual(proven.exclude, required.exclude) &&
+        (!required.workspace_checks || proven.workspace_checks === true)
+    );
+}
 
 /**
  * Splits Rust compilation and test execution into balanced parallel shards
@@ -519,6 +588,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
     return shards;
 }
 
+const CANONICAL_RUST_SHARD_NAMES = Object.freeze(expandRustShardMatrix(true, []).map((entry) => entry.shard));
+
 /**
  * @param {Set<string>} jobs
  * @param {unknown} lanes
@@ -528,6 +599,8 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
  * @param {unknown} [rustShards]
  * @param {unknown} [unitAppShards]
  * @param {unknown} [browserShards]
+ * @param {unknown} [rustProvedShards]
+ * @param {boolean} [verifiedTree]
  */
 function validateRequiredMatrices(
     jobs,
@@ -538,6 +611,8 @@ function validateRequiredMatrices(
     rustShards = undefined,
     unitAppShards = undefined,
     browserShards = undefined,
+    rustProvedShards = [],
+    verifiedTree = false,
 ) {
     const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
     if (
@@ -563,9 +638,25 @@ function validateRequiredMatrices(
         }
     }
     if (rustShards !== undefined) {
-        if (
+        if (!isUniqueSubset(rustProvedShards, CANONICAL_RUST_SHARD_NAMES)) {
+            throw new Error('Invalid rust selection matrix');
+        }
+        if (verifiedTree) {
+            if (!Array.isArray(rustCrates) || rustCrates.length > 0 || !Array.isArray(rustShards)) {
+                throw new Error('Invalid rust selection matrix');
+            }
+            const provedSet = new Set(rustProvedShards);
+            const expectedRustShards =
+                rustProvedShards.length > 0
+                    ? expandRustShardMatrix(true, []).filter((entry) => !provedSet.has(entry.shard))
+                    : expandRustShardMatrix(jobs.has('rust'), []);
+            if (Boolean(expectedRustShards.length) !== jobs.has('rust') || !isDeepStrictEqual(rustShards, expectedRustShards)) {
+                throw new Error('Invalid rust selection matrix');
+            }
+        } else if (
             !Array.isArray(rustCrates) ||
             !rustCrates.every((crate) => typeof crate === 'string' && crate.length > 0) ||
+            rustProvedShards.length > 0 ||
             !isDeepStrictEqual(rustShards, expandRustShardMatrix(jobs.has('rust'), rustCrates))
         ) {
             throw new Error('Invalid rust selection matrix');
@@ -613,16 +704,21 @@ function requireWorkflowGates(needs, event) {
     const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly;
     const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : reusedBaseline ? [] : ['lint', 'typecheck', 'unit_app', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
+    const verifiedTreeCatastropheValid =
+        !verifiedTree ||
+        ((outputs.rust_catastrophe === 'true' || outputs.rust_catastrophe === 'false') &&
+            jobs.has('scan_cleanup_catastrophe') === (outputs.rust_catastrophe === 'true'));
     const expectedClosureSize = reusedBaseline
         ? finalizeSelectedJobs(new Set([...jobs, 'build_wasm'])).filter((job) => job !== 'build_wasm').length
         : finalizeSelectedJobs(jobs).length;
     if (
         jobs.has('publication_policy') !== publicationRequired ||
-        jobs.has('scan_cleanup_catastrophe') !== catastropheRequired ||
+        (!verifiedTree && jobs.has('scan_cleanup_catastrophe') !== catastropheRequired) ||
+        !verifiedTreeCatastropheValid ||
         coreJobs.some((job) => !jobs.has(job)) ||
         (reusedBaseline && REUSABLE_BASELINE_JOBS.some((job) => jobs.has(job))) ||
         expectedClosureSize !== jobs.size ||
-        (verifiedTree && (docsOnly || event !== 'push' || jobs.size !== (jobs.has('rust') ? 4 : 2))) ||
+        (verifiedTree && (docsOnly || event !== 'push' || [...jobs].some((job) => !VERIFIED_TREE_ALLOWED_JOBS.has(job)))) ||
         (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
         (event === 'workflow_dispatch' && jobs.size !== ALL_GATED_JOBS.length)
     ) {
@@ -638,6 +734,8 @@ function requireWorkflowGates(needs, event) {
         JSON.parse(outputs.rust_shards ?? 'null'),
         JSON.parse(outputs.unit_app_shards ?? 'null'),
         JSON.parse(outputs.browser_shards ?? 'null'),
+        JSON.parse(outputs.rust_proved_shards ?? 'null'),
+        verifiedTree,
     );
 
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
@@ -724,6 +822,8 @@ export function classifyChangedFiles(files, options = {}) {
         return {
             ...changedTests,
             ...fullRustTests,
+            rust_proved_shards: [],
+            rust_shards: [],
             browser_specs: [],
             docsOnly,
             fallback_reasons: [],
@@ -742,6 +842,8 @@ export function classifyChangedFiles(files, options = {}) {
         return {
             ...changedTests,
             ...fullRustTests,
+            rust_proved_shards: [],
+            rust_shards: expandRustShardMatrix(true, []),
             browser_specs: listBrowserSpecs(),
             docsOnly,
             fallback_reasons: [],
@@ -758,14 +860,47 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
-        // A passing PR can have scoped Rust tests. Run the full suite on the merge
-        // whenever its diff would select Rust, while reusing the other PR gates.
+        /** @type {IRustShard[]} */
+        let rustShards = [];
+        /** @type {string[]} */
+        let rustProvedShards = [];
+        let rustCatastrophe = false;
+        // A passing PR can have scoped Rust tests. On a verified tree, run only
+        // the Rust shards (and catastrophe oracle) not identically proved by the
+        // PR run, and always run the full matrix when workspace or dependency
+        // files changed so main's Rust dependency caches stay warm.
         if (classifyChangedFiles(files, {lanes: availableLanes}).selected.includes('rust')) {
-            addJobs(selected, ['rust', 'scan_cleanup_catastrophe']);
+            const required = expandRustShardMatrix(true, []);
+            const reuseAllowed =
+                Array.isArray(normalizedFiles) && !normalizedFiles.some((file) => matchesAny(file, RUST_WORKSPACE_PATTERNS));
+            const proof = reuseAllowed ? normalizeProvedRust(options.provedRust) : {rustShards: [], catastrophe: false};
+            /** @type {IRustShard[]} */
+            const remaining = [];
+            /** @type {string[]} */
+            const provedShardNames = [];
+            for (const shard of required) {
+                if (proof.rustShards.some((proven) => isProvenRustShardMatch(shard, proven))) {
+                    provedShardNames.push(shard.shard);
+                } else {
+                    remaining.push(shard);
+                }
+            }
+            rustShards = remaining;
+            rustProvedShards = provedShardNames;
+            if (remaining.length > 0) {
+                selected.add('rust');
+            }
+            rustCatastrophe = !(reuseAllowed && proof.catastrophe === true);
+            if (rustCatastrophe) {
+                selected.add('scan_cleanup_catastrophe');
+            }
         }
         return {
             ...changedTests,
-            ...fullRustTests,
+            rust_crates: [],
+            rust_proved_shards: rustProvedShards,
+            rust_shards: rustShards,
+            rust_catastrophe: rustCatastrophe,
             browser_specs: [],
             docsOnly,
             fallback_reasons: [],
@@ -806,6 +941,8 @@ export function classifyChangedFiles(files, options = {}) {
             {
                 ...changedTests,
                 ...fullRustTests,
+                rust_proved_shards: [],
+                rust_shards: expandRustShardMatrix(true, []),
                 browser_specs: listBrowserSpecs(),
                 docsOnly,
                 fallback_reasons: [...fallbackReasons, {file, pattern, selected: 'all_gated_jobs'}],
@@ -1052,10 +1189,13 @@ export function classifyChangedFiles(files, options = {}) {
     if (selected.has('rust') && rustTests.rust_catastrophe) {
         selected.add('scan_cleanup_catastrophe');
     }
+    const finalSelected = finalizeSelectedJobs(selected);
     return applyReusedBaseline(
         {
             ...changedTests,
             ...rustTests,
+            rust_proved_shards: [],
+            rust_shards: expandRustShardMatrix(finalSelected.includes('rust'), rustTests.rust_crates),
             browser_specs:
                 allBrowserSpecsRequired || (event !== 'pull_request' && selected.has('browser_integration'))
                     ? listBrowserSpecs()
@@ -1065,7 +1205,7 @@ export function classifyChangedFiles(files, options = {}) {
             lanes: [...selectedLanes].sort(),
             packaged_smoke: packagedSmoke,
             reusedBaseline: null,
-            selected: finalizeSelectedJobs(selected),
+            selected: finalSelected,
             verifiedTree: false,
         },
         activeReusedBaseline,
@@ -1205,11 +1345,17 @@ export function selectLocalPrelandChecks(files, options = {}) {
     }
     if (sortedUnitProjects.length > 0) {
         const projectFlags = sortedUnitProjects.map((project) => `--project ${project}`).join(' ');
-        commands.push(
-            needsWasm
-                ? `node scripts/ensure-wasm-artifacts.mjs && pnpm exec vitest run ${projectFlags}`
-                : `pnpm exec vitest run ${projectFlags}`,
-        );
+        const preparation = [];
+        if (needsWasm) {
+            preparation.push('node scripts/ensure-wasm-artifacts.mjs');
+        }
+        if (unitProjects.has('integration-wasm')) {
+            preparation.push('node scripts/build-scan-primitives-simd-oracle.mjs');
+        }
+        if (unitProjects.has('unit-electron')) {
+            preparation.push('pnpm run build:electron');
+        }
+        commands.push([...preparation, `pnpm exec vitest run ${projectFlags}`].join(' && '));
     }
     if (needsElectronBundleStaticIntegrity) {
         commands.push('pnpm run test:electron-bundle-static-integrity');
@@ -1623,10 +1769,13 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
             ? {runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit}
             : null;
 
+    const provedRust = isVerifiedTree ? parseProvedRustArg(readSingleArg(argv, 'proved-rust')) : null;
+
     const selection = classifyChangedFiles(files, {
         event,
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
+        provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
     });
@@ -1643,7 +1792,8 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
-        `rust_shards=${JSON.stringify(expandRustShardMatrix(selection.selected.includes('rust'), selection.rust_crates))}`,
+        `rust_shards=${JSON.stringify(selection.rust_shards)}`,
+        `rust_proved_shards=${JSON.stringify(selection.rust_proved_shards)}`,
         `rust_catastrophe=${JSON.stringify(selection.rust_catastrophe)}`,
         `unit_app_shards=${JSON.stringify(expandUnitAppShardMatrix(selection.selected.includes('unit_app')))}`,
         `reused_baseline_run_id=${reusedBaseline?.runId ?? ''}`,

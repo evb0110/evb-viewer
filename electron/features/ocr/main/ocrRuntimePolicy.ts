@@ -3,7 +3,7 @@ import {join} from 'node:path';
 import {clamp} from 'es-toolkit/math';
 import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
 import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {HOST_TIER_LOW_RAM_MAX_GIB} from '@contracts/hostResourceProfile';
+import {HOST_TIER_LOW_RAM_MAX_GIB, isConstrainedHostMemory} from '@contracts/hostResourceProfile';
 import {type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
 import {parseBoundedEnvInt} from '@contracts/resourcePolicies';
 import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
@@ -27,6 +27,8 @@ const LOW_MEMORY_BYTES = HOST_TIER_LOW_RAM_MAX_GIB * GIB;
 const SINGLE_LANE_MAX_MEMORY_BYTES = 4 * GIB;
 const BASE_NORMAL_PAGE_SLOTS = 3;
 const LOW_MEMORY_PAGE_SLOTS = 2;
+const LOW_TIER_AUTO_PAGE_SLOTS = 2;
+const LOW_TIER_MULTI_LANE_MIN_CPUS = 4;
 const NORMAL_RENDERED_PAGE_BYTES = 33_660_000;
 /**
  * A warm engine keeps each model it read about two and a half times over:
@@ -71,6 +73,14 @@ function getMemorySlotCount(memoryBytes: number) {
     return Math.max(1, Math.floor((memoryBytes * memoryBudgetRatio) / NORMAL_RENDERED_PAGE_BYTES));
 }
 
+function getLowTierPageSlots(profile: IHostResourceProfileSnapshot) {
+    return profile.performanceMode === 'auto' &&
+        !isConstrainedHostMemory(profile.totalRamBytes) &&
+        profile.logicalCpus >= LOW_TIER_MULTI_LANE_MIN_CPUS
+        ? Math.min(LOW_TIER_AUTO_PAGE_SLOTS, getCpuSlotCount(profile.logicalCpus))
+        : 1;
+}
+
 function getLaneCeiling(profile: IHostResourceProfileSnapshot) {
     return profile.totalRamBytes > 0 && profile.totalRamBytes <= SINGLE_LANE_MAX_MEMORY_BYTES ? 1 : Math.max(1, profile.logicalCpus);
 }
@@ -78,12 +88,17 @@ function getLaneCeiling(profile: IHostResourceProfileSnapshot) {
 /**
  * Page lanes scale with cores and memory alone; the job broker then charges
  * each lane what its engine really holds, so lanes that do not fit wait.
+ *
+ * A low tier gets 2 lanes only when Performance mode is Auto, RAM is above
+ * 4 GiB and the host has at least 4 logical CPUs; any other low tier,
+ * including an explicit Low mode, gets 1. Hosts with at most 4 GiB stay at
+ * 1 lane through the lane ceiling, which also bounds `OCR_GLOBAL_PAGE_SLOTS`.
  */
 export function resolveOcrRuntimePolicy(profile: IHostResourceProfileSnapshot, env: NodeJS.ProcessEnv): IOcrRuntimePolicy {
     const isLowTier = profile.tier === 'low';
     const laneCeiling = getLaneCeiling(profile);
     const defaultGlobalPageSlots = isLowTier
-        ? 1
+        ? getLowTierPageSlots(profile)
         : profile.totalRamBytes > 0 && profile.totalRamBytes < LOW_MEMORY_BYTES
           ? LOW_MEMORY_PAGE_SLOTS
           : Math.min(getCpuSlotCount(profile.logicalCpus), getMemorySlotCount(profile.totalRamBytes));

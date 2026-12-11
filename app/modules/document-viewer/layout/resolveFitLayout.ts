@@ -28,6 +28,8 @@ export interface IPdfFitHeightTrackOverflowSummary {
      * row overflows horizontally. `Infinity` when no row can overflow.
      */
     readonly minCriticalAvailableHeight: number;
+    /** Uniform Fit Height row base when page widths are equalized. */
+    readonly uniformRowHeight?: number | undefined;
 }
 
 export function resolveFitAvailableWidth(rawWidth: number, columns: number, gutter = DOCUMENT_PAGE_GUTTER_PX) {
@@ -43,6 +45,59 @@ export function resolveFitHeightRowScale(targetRowHeight: number, rowBaseHeight:
         return fallbackScale;
     }
     return clampDocumentFitScale(targetRowHeight / rowBaseHeight);
+}
+
+/**
+ * Resolves a uniform Fit Height row base when page widths are equalized.
+ * Uses the upper median of known row heights so portrait pages fit the viewport
+ * height while landscape pages stay aligned at the same width, and extreme
+ * aspect-ratio outliers cannot crush the document scale.
+ */
+export function resolveEqualizedFitHeightBaseDimension(options: {
+    readonly metrics: IPdfPageMetric[];
+    readonly viewMode: TPdfViewMode;
+    readonly totalPages: number;
+    readonly fallbackHeight: number;
+}): number {
+    if (options.totalPages <= 0) {
+        return options.fallbackHeight;
+    }
+
+    const rowHeights: number[] = [];
+    const visited = new Set<number>();
+    const samplePages: Iterable<number> = isSparsePageMetricCollection(options.metrics)
+        ? options.metrics.knownIndices.length > 0
+            ? options.metrics.knownIndices.map((index) => index + 1)
+            : [1]
+        : Array.from({length: options.totalPages}, (_, index) => index + 1);
+
+    for (const pageNumber of samplePages) {
+        if (pageNumber < 1 || pageNumber > options.totalPages) {
+            continue;
+        }
+        const row = getPageRowBoundsForViewMode({
+            pageNumber: requirePageNumber(pageNumber, options.totalPages),
+            viewMode: options.viewMode,
+            totalPages: options.totalPages,
+        });
+        if (visited.has(row.start)) {
+            continue;
+        }
+        visited.add(row.start);
+        let rowHeight = 0;
+        for (let rowPage = Number(row.start); rowPage <= row.end; rowPage += 1) {
+            rowHeight = Math.max(rowHeight, options.metrics[rowPage - 1]?.height ?? 0);
+        }
+        if (Number.isFinite(rowHeight) && rowHeight > 0) {
+            rowHeights.push(rowHeight);
+        }
+    }
+
+    if (rowHeights.length === 0) {
+        return options.fallbackHeight;
+    }
+    rowHeights.sort((left, right) => left - right);
+    return rowHeights[Math.floor(rowHeights.length / 2)] ?? options.fallbackHeight;
 }
 
 export function resolveRowBaseDimensions(options: {
@@ -168,12 +223,23 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
     readonly totalPages: number;
     readonly rawWidth: number;
     readonly gutter?: number | undefined;
+    readonly equalizeWidths?: boolean | undefined;
 }): IPdfFitHeightTrackOverflowSummary {
     const gutter = options.gutter ?? DOCUMENT_PAGE_GUTTER_PX;
+    const equalizedHeight = options.equalizeWidths
+        ? resolveEqualizedFitHeightBaseDimension({
+              metrics: options.metrics,
+              viewMode: options.viewMode,
+              totalPages: options.totalPages,
+              fallbackHeight: 0,
+          })
+        : 0;
+    const uniformRowHeight = equalizedHeight > 0 ? equalizedHeight : undefined;
     if (options.totalPages <= 0 || !Number.isFinite(options.rawWidth) || options.rawWidth <= 0) {
         return {
             alwaysOverflows: false,
             minCriticalAvailableHeight: Number.POSITIVE_INFINITY,
+            ...(uniformRowHeight !== undefined ? {uniformRowHeight} : {}),
         };
     }
 
@@ -201,9 +267,11 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
         if (!rowWidth || rowWidth <= 0) {
             continue;
         }
-        let rowHeight = 0;
-        for (let pageNumber = Number(row.start); pageNumber <= row.end; pageNumber += 1) {
-            rowHeight = Math.max(rowHeight, options.metrics[pageNumber - 1]?.height ?? 0);
+        let rowHeight = uniformRowHeight ?? 0;
+        if (rowHeight <= 0) {
+            for (let pageNumber = Number(row.start); pageNumber <= row.end; pageNumber += 1) {
+                rowHeight = Math.max(rowHeight, options.metrics[pageNumber - 1]?.height ?? 0);
+            }
         }
         if (rowHeight <= 0) {
             continue;
@@ -224,6 +292,7 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
     return {
         alwaysOverflows,
         minCriticalAvailableHeight,
+        ...(uniformRowHeight !== undefined ? {uniformRowHeight} : {}),
     };
 }
 

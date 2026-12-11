@@ -10,6 +10,8 @@ import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from '@
 import {
     computeWasmCacheKey,
     ensureWasmArtifacts,
+    findWasmArtifactsToBuild,
+    partitionWasmBuildLanes,
     restoreCachedWasmArtifact,
     storeCachedWasmArtifact,
 } from '@scripts/ensure-wasm-artifacts.mjs';
@@ -276,5 +278,83 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         });
         expect(existsSync(path.join(tempWorktree, VERIFIED_WASM_RECEIPT))).toBe(false);
         expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe(expectedSha256ById.get('pdf-page-ops'));
+    });
+
+    it('selects every Cargo WASM artifact under --rebuild-all and skips the local cache restore', async () => {
+        const localCacheDir = mkdtempSync(path.join(tmpdir(), 'evb-rebuild-all-cache-'));
+        const tempWorktree = mkdtempSync(path.join(tmpdir(), 'evb-rebuild-all-wt-'));
+        tempRoots.push(localCacheDir, tempWorktree);
+
+        for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
+            const dest = path.join(tempWorktree, rel);
+            mkdirSync(path.dirname(dest), {recursive: true});
+            symlinkSync(path.join(process.cwd(), rel), dest);
+        }
+        for (const file of PREBUILT_WASM_FILES) {
+            const bytes = fakeBytes(file.label);
+            writeFixtureFile(tempWorktree, path.join('.cache', 'prebuilt-wasm', file.sha256), bytes);
+            for (const publicPath of getPrebuiltWasmPublicPaths(file)) {
+                writeFixtureFile(tempWorktree, publicPath, bytes);
+            }
+        }
+        const localEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir};
+        delete localEnv.EVB_CONSUME_WASM_TRANSFER;
+        for (const artifact of WASM_ARTIFACTS) {
+            const bytes = readFileSync(path.join(process.cwd(), artifact.publicRelativePath));
+            storeCachedWasmArtifact({
+                artifact,
+                bytes,
+                cacheDir: localCacheDir,
+                cacheKey: computeWasmCacheKey(tempWorktree, artifact, localEnv),
+                sha256: createHash('sha256').update(bytes).digest('hex'),
+            });
+        }
+        await ensureWasmArtifacts({env: localEnv, restoreOnly: true, root: tempWorktree});
+        expect(findWasmArtifactsToBuild(tempWorktree, {env: localEnv})).toEqual([]);
+
+        const allIds = WASM_ARTIFACTS.map(({id}) => id);
+        expect(findWasmArtifactsToBuild(tempWorktree, {env: localEnv, rebuildAll: true}).map(({artifact}) => artifact.id)).toEqual(allIds);
+        // The cache holds every artifact, so only skipping the restore leaves all of them to build.
+        const missing = WASM_ARTIFACTS.map(({label}) => label).join(', ');
+        await expect(ensureWasmArtifacts({env: localEnv, rebuildAll: true, restoreOnly: true, root: tempWorktree})).rejects.toThrow(
+            `WASM cache miss in --restore-only mode for: ${missing}.`,
+        );
+    });
+});
+
+describe('ensure-wasm-artifacts build lanes', () => {
+    const entry = (id: string) => ({artifact: WASM_ARTIFACTS.find((artifact) => artifact.id === id)!});
+
+    it('builds each Cargo target directory in its own lane and batches artifacts that share flags', () => {
+        const root = '/repo';
+        const lanes = partitionWasmBuildLanes(
+            ['pdf-image-combine-host', 'pdf-page-ops', 'pdf-search', 'evb-raster-io', 'scan-cleanup', 'scan-cleanup-threads'].map(entry),
+            {defaultTargetDirectory: '/repo/native/target', root},
+        );
+        expect(
+            lanes.map(({groups, targetDirectory}) => [targetDirectory, groups.map((group) => group.map(({artifact}) => artifact.id))]),
+        ).toEqual([
+            ['/repo/native/target/wasm-host', [['pdf-image-combine-host']]],
+            ['/repo/native/target', [['pdf-page-ops', 'pdf-search', 'scan-cleanup'], ['evb-raster-io']]],
+            ['/repo/native/target/wasm-threads', [['scan-cleanup-threads']]],
+        ]);
+    });
+
+    it('shares a lane when an explicit target directory resolves to the default one', () => {
+        const explicit = {artifact: {...entry('evb-raster-io').artifact, cargoTargetDir: 'native/target'}};
+        const lanes = partitionWasmBuildLanes([entry('pdf-search'), explicit], {
+            defaultTargetDirectory: '/repo/native/target',
+            root: '/repo',
+        });
+        expect(lanes).toEqual([{groups: [[entry('pdf-search')], [explicit]], targetDirectory: '/repo/native/target'}]);
+    });
+
+    it('needs the default target directory only for artifacts without their own', () => {
+        expect(partitionWasmBuildLanes([entry('scan-cleanup-threads')], {defaultTargetDirectory: null, root: '/repo'})).toEqual([
+            {groups: [[entry('scan-cleanup-threads')]], targetDirectory: '/repo/native/target/wasm-threads'},
+        ]);
+        expect(() => partitionWasmBuildLanes([entry('scan-cleanup')], {defaultTargetDirectory: null, root: '/repo'})).toThrow(
+            'No Cargo target directory for Scan cleanup WASM',
+        );
     });
 });

@@ -28,6 +28,8 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {requireRequestId} from '@contracts/shared';
 import {
     JobBroker,
+    JobBrokerLowMemoryAdmissionError,
+    JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
     MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
     MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES,
@@ -36,14 +38,21 @@ import {
     type IJobBrokerLease,
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
+import * as systemMemory from '@electron/resources/systemMemoryInfo';
+import {classifyScanCleanupNativeError} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits} from '@electron/pdf/pdfRasterHost';
 import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
-import {resolveScanCleanupConversionLeaseResidentBytes} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
-import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import {resolveScanCleanupConversionPlan} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
+    createScanCleanupDetectionService,
+    defaultScanCleanupDetectionDependencies,
+} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import {resolvePdfImageCombineLeaseResources, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import {
+    resolveScanCleanupDetectionAdmissionPlan,
     resolveScanCleanupHostLeaseResidentBytes,
     resolveScanCleanupHostRasterAdmissionPolicy,
+    resolveScanCleanupLiveBulkHeadroomBytes,
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
@@ -51,6 +60,7 @@ import {RENDERER_HEAVY_WORK_RESOURCES, RendererHeavyWorkController} from '@elect
 import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
+    resolveScanCleanupCombineLeaseResources,
     runScanCleanupPipeline,
     runWithScanCleanupConversionPhaseBroker,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
@@ -328,6 +338,79 @@ async function createConversionHarness(input: {
 }
 
 describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-combine', () => {
+    it('ends a memory-starved detection wait without starting a page below its raster floor', async () => {
+        vi.useFakeTimers();
+        const original = Object.getOwnPropertyDescriptor(process, 'getSystemMemoryInfo');
+        const controller = new AbortController();
+        try {
+            Object.defineProperty(process, 'getSystemMemoryInfo', {
+                configurable: true,
+                value: () => ({total: (8 * GIB) / 1024, free: (400 * MIB) / 1024}),
+            });
+            const work = vi.fn(async () => true);
+            const outcome = defaultScanCleanupDetectionDependencies.runWithDetectionLease!(
+                'starved-detection',
+                controller.signal,
+                {rasterConcurrency: 1},
+                baseCleanupOptions,
+                work,
+            ).catch((error: unknown) => error);
+            await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS);
+            expect(mainJobBroker.getSnapshot().queued).toBe(0);
+            const error = await outcome;
+            expect(error).toBeInstanceOf(JobBrokerLowMemoryAdmissionError);
+            expect(classifyScanCleanupNativeError(error, false)).toBe('timeout');
+            expect(work).not.toHaveBeenCalled();
+        } finally {
+            controller.abort();
+            if (original) {
+                Object.defineProperty(process, 'getSystemMemoryInfo', original);
+            } else {
+                Reflect.deleteProperty(process, 'getSystemMemoryInfo');
+            }
+            vi.useRealTimers();
+        }
+    });
+
+    it('resizes conversion after memory drops during combine', async () => {
+        const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB});
+        const capacity = resolveMainJobBrokerCapacity(profile);
+        const broker = new JobBroker(capacity);
+        const signal = new AbortController().signal;
+        let availableBytes = 8 * GIB;
+        const memory = vi.spyOn(systemMemory, 'readSystemMemoryInfo').mockImplementation(() => ({
+            totalBytes: profile.totalRamBytes,
+            freeBytes: availableBytes,
+            availableBytes,
+        }));
+        try {
+            await runWithScanCleanupConversionPhaseBroker(
+                {
+                    broker,
+                    ownerId: 'readmission',
+                    logicalCpus: 16,
+                    signal,
+                    resolveConversionResources: (headroom) => ({
+                        cpuTokens: 2,
+                        nativeProcesses: 1,
+                        ioWeight: 1,
+                        estimatedResidentBytes: Math.min(3 * GIB, headroom ?? capacity.estimatedResidentBytes),
+                    }),
+                },
+                async (phase) => {
+                    expect(phase.getCurrentBrokerRun()?.lease.resources.estimatedResidentBytes).toBe(3 * GIB);
+                    await phase.runWithCombineLease(10, signal, async () => {
+                        availableBytes = 2 * GIB;
+                    });
+                    expect(phase.getCurrentBrokerRun()?.lease.resources.estimatedResidentBytes).toBe(960 * MIB);
+                },
+            );
+            expect(broker.getSnapshot().active).toBe(0);
+        } finally {
+            memory.mockRestore();
+        }
+    });
+
     it('releases the conversion lease before acquiring a multi-thread combine lease without nesting', async () => {
         const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB});
         const capacity = resolveMainJobBrokerCapacity(profile);
@@ -347,12 +430,12 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             {
                 broker,
                 ownerId: 'scan-cleanup:1:doc',
-                conversionResources: {
+                resolveConversionResources: () => ({
                     cpuTokens: 12,
                     estimatedResidentBytes: 7 * 180 * MIB,
                     nativeProcesses: 7,
                     ioWeight: 4,
-                },
+                }),
                 logicalCpus: profile.logicalCpus,
                 signal: controller.signal,
             },
@@ -514,12 +597,12 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             {
                 broker,
                 ownerId: 'scan-cleanup:1:abort-transition',
-                conversionResources: {
+                resolveConversionResources: () => ({
                     cpuTokens: 1,
                     estimatedResidentBytes: 180 * MIB,
                     nativeProcesses: 1,
                     ioWeight: 1,
-                },
+                }),
                 logicalCpus: profile.logicalCpus,
                 signal: abortWhileWaitingForCombine.signal,
             },
@@ -546,12 +629,12 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
                 {
                     broker,
                     ownerId: 'scan-cleanup:1:abort-combine',
-                    conversionResources: {
+                    resolveConversionResources: () => ({
                         cpuTokens: 2,
                         estimatedResidentBytes: 360 * MIB,
                         nativeProcesses: 2,
                         ioWeight: 2,
-                    },
+                    }),
                     logicalCpus: profile.logicalCpus,
                     signal: abortInsideCombine.signal,
                 },
@@ -686,7 +769,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     saveLease.release();
                 }
             };
-            const conversionResidentBytes = resolveScanCleanupConversionLeaseResidentBytes({
+            const conversionPlan = resolveScanCleanupConversionPlan({
                 capacity,
                 rasterConcurrency: policy.rasterConcurrency,
                 rasterSlotResidentBytes: slotBytes,
@@ -701,12 +784,12 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     {
                         broker,
                         ownerId: 'scan-cleanup:1:conversion',
-                        conversionResources: {
+                        resolveConversionResources: () => ({
                             cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
-                            estimatedResidentBytes: conversionResidentBytes,
+                            estimatedResidentBytes: conversionPlan.estimatedResidentBytes,
                             nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
                             ioWeight: policy.ioWeight ?? 1,
-                        },
+                        }),
                         logicalCpus: profile.logicalCpus,
                         signal: new AbortController().signal,
                     },
@@ -725,32 +808,27 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 );
 
                 // Detection phase must also preserve visible preview, OCR raster, and save headroom.
-                const detectionPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+                const requestedPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
                     capacity,
                     baseCleanupOptions,
                     profile.logicalCpus,
                     profile.totalRamBytes,
                 );
-                const detectionSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
-                    capacityBytes: capacity.estimatedResidentBytes,
-                    options: baseCleanupOptions,
-                    rasterMaxPixels: detectionPolicy.rasterMaxPixels,
-                });
-                const detectionSlots = Math.max(
-                    1,
-                    detectionPolicy.rasterConcurrency,
-                    detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
-                );
-                const detectionMaxBulkBytes = Math.max(detectionSlotBytes, capacity.estimatedResidentBytes - detectionSlotBytes);
+                const {estimatedResidentBytes: detectionResidentBytes, rasterPolicy: detectionPolicy} =
+                    resolveScanCleanupDetectionAdmissionPlan({
+                        capacity,
+                        rasterPolicy: requestedPolicy,
+                        options: baseCleanupOptions,
+                    });
                 await broker.run(
                     {
                         ownerId: 'scan-cleanup:1:detection',
                         kind: 'scan-cleanup-detect-all',
                         priority: 'user',
-                        memoryAdmissionTimeoutMs: null,
+                        memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
                         resources: {
                             cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
-                            estimatedResidentBytes: Math.min(detectionMaxBulkBytes, detectionSlots * detectionSlotBytes),
+                            estimatedResidentBytes: detectionResidentBytes,
                             nativeProcesses: detectionPolicy.nativeProcesses ?? detectionPolicy.rasterConcurrency,
                             ioWeight: Math.min(2, detectionPolicy.ioWeight ?? 1),
                         },
@@ -798,12 +876,12 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 {
                     broker,
                     ownerId: 'scan-cleanup:1:conversion',
-                    conversionResources: {
+                    resolveConversionResources: () => ({
                         cpuTokens: policy.cpuTokens ?? policy.rasterConcurrency,
                         estimatedResidentBytes: policy.rasterConcurrency * slotBytes,
                         nativeProcesses: policy.nativeProcesses ?? policy.rasterConcurrency,
                         ioWeight: policy.ioWeight ?? 3,
-                    },
+                    }),
                     logicalCpus: twoCoreProfile.logicalCpus,
                     signal: new AbortController().signal,
                 },
@@ -948,12 +1026,12 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 {
                     broker,
                     ownerId: 'scan-cleanup:1:mrc-unproven',
-                    conversionResources: {
+                    resolveConversionResources: () => ({
                         cpuTokens: 2,
                         estimatedResidentBytes: 512 * MIB,
                         nativeProcesses: 2,
                         ioWeight: 3,
-                    },
+                    }),
                     logicalCpus: 8,
                     signal: phaseController.signal,
                 },
@@ -1018,12 +1096,12 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 {
                     broker: mrcBroker,
                     ownerId: 'scan-cleanup:1:mrc-fallback',
-                    conversionResources: {
+                    resolveConversionResources: () => ({
                         cpuTokens: 2,
                         estimatedResidentBytes: 512 * MIB,
                         nativeProcesses: 2,
                         ioWeight: 3,
-                    },
+                    }),
                     logicalCpus: 8,
                     signal: new AbortController().signal,
                 },
@@ -1189,5 +1267,211 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         });
         expect(overlapPolicy.rasterConcurrency).toBeGreaterThanOrEqual(3);
         expect(overlapPolicy.nativeProcesses).toBe(overlapPolicy.rasterConcurrency + 1);
+    });
+
+    it('sizes detection, conversion, and combine leases to live OS memory so busy Windows-class hosts do not stall in queued state', async () => {
+        // Reproduces 8c/8GiB and 16c/16GiB Windows 10 hosts with Chrome/Adobe apps open:
+        // a multi-GiB worst-case detection lease would sit in `queued` ("Waiting to start")
+        // indefinitely behind `memoryAdmissionTimeoutMs: null`, while reduced leases must
+        // still cover a worst-case 45 MP PDF.js fallback page (S1) and survive live OS
+        // memory jitter between sizing and broker admission (S2).
+        const worstCaseDetectionPageBytes = estimatePdfRasterPageResources(
+            resolvePdfRasterOpenLimits({maxPixels: 45_000_000, maxDimensionPx: 20_000}),
+            {
+                pagePixels: 45_000_000,
+                hasTransparencyGroup: true,
+                inventoryComplete: false,
+                largestImagesDecodedBytes: [128 * MIB, 128 * MIB],
+            },
+        ).estimatedResidentBytes;
+        const hostScenarios = [
+            {
+                label: '8c/8GiB with 2.0 GiB available RAM',
+                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                availableBytes: 2 * GIB,
+                dropBeforeAcquireBytes: 32 * MIB,
+            },
+            {
+                label: '16c/16GiB with 3.0 GiB available RAM',
+                profile: createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+                availableBytes: 3 * GIB,
+                dropBeforeAcquireBytes: 64 * MIB,
+            },
+            {
+                label: '8c/8GiB under heavy load (1.0 GiB available; zero bulk headroom, fits idle)',
+                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                availableBytes: 1 * GIB,
+                dropBeforeAcquireBytes: 32 * MIB,
+            },
+        ];
+
+        for (const scenario of hostScenarios) {
+            const capacity = resolveMainJobBrokerCapacity(scenario.profile);
+            const sampledMemoryInfo = {
+                totalBytes: scenario.profile.totalRamBytes,
+                availableBytes: scenario.availableBytes,
+                freeBytes: scenario.availableBytes,
+            };
+            const acquireMemoryInfo = {
+                totalBytes: scenario.profile.totalRamBytes,
+                availableBytes: scenario.availableBytes - scenario.dropBeforeAcquireBytes,
+                freeBytes: scenario.availableBytes - scenario.dropBeforeAcquireBytes,
+            };
+            const basePolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+                capacity,
+                baseCleanupOptions,
+                scenario.profile.logicalCpus,
+                scenario.profile.totalRamBytes,
+            );
+            const totalCpuTokens = basePolicy.cpuTokens ?? basePolicy.rasterConcurrency;
+            const requestedPolicy =
+                basePolicy.serializeStages === true || totalCpuTokens <= 2
+                    ? basePolicy
+                    : {
+                          ...basePolicy,
+                          rasterConcurrency: Math.min(2, basePolicy.rasterConcurrency),
+                          sidecarThreads: Math.max(basePolicy.sidecarThreads ?? 1, totalCpuTokens - 1),
+                      };
+            const {estimatedResidentBytes: detectionBytes, rasterPolicy: detectionPolicy} = resolveScanCleanupDetectionAdmissionPlan({
+                capacity,
+                rasterPolicy: requestedPolicy,
+                options: baseCleanupOptions,
+                liveMemoryInfo: sampledMemoryInfo,
+            });
+            // S1: Detection must never drop below the complexity-aware single-page host raster budget.
+            expect(detectionBytes).toBeGreaterThanOrEqual(worstCaseDetectionPageBytes);
+
+            const broker = new JobBroker(capacity, {
+                maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
+                interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
+                readSystemMemoryInfo: () => acquireMemoryInfo,
+                memoryPressurePollIntervalMs: 0,
+            });
+            const controller = new AbortController();
+            const leasePromise = broker.acquire({
+                ownerId: `scan-cleanup:1:detect:${scenario.label}`,
+                kind: 'scan-cleanup-detect-all',
+                priority: 'user',
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
+                resources: {
+                    cpuTokens: detectionPolicy.cpuTokens ?? detectionPolicy.rasterConcurrency,
+                    estimatedResidentBytes: detectionBytes,
+                    nativeProcesses: detectionPolicy.nativeProcesses ?? detectionPolicy.rasterConcurrency,
+                    ioWeight: Math.min(2, detectionPolicy.ioWeight ?? 1),
+                },
+                perOwnerLimit: 1,
+                signal: controller.signal,
+            });
+            if (broker.getSnapshot().queued > 0) {
+                controller.abort(new Error(`Detection stalled in queued state on ${scenario.label} (requested ${detectionBytes} B)`));
+            }
+            const lease = await leasePromise;
+            expect(lease.resources.estimatedResidentBytes).toBe(detectionBytes);
+            lease.release();
+        }
+
+        // S1: Even when live RAM is severely constrained (800 MiB or 400 MiB available on 8 GiB),
+        // detection preserves the single-page host-raster estimate instead of admitting an
+        // under-budgeted lease that `pdfRasterHost` would reject with `COMPLEXITY_BUDGET_EXCEEDED`.
+        const constrainedProfile = createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB});
+        const constrainedCapacity = resolveMainJobBrokerCapacity(constrainedProfile);
+        const constrainedPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
+            constrainedCapacity,
+            baseCleanupOptions,
+            constrainedProfile.logicalCpus,
+            constrainedProfile.totalRamBytes,
+        );
+        const expectedDetectionSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+            capacityBytes: constrainedCapacity.estimatedResidentBytes,
+            options: baseCleanupOptions,
+            rasterMaxPixels: 45_000_000,
+        });
+        expect(expectedDetectionSlotBytes).toBe(worstCaseDetectionPageBytes);
+        for (const availableBytes of [800 * MIB, 400 * MIB]) {
+            expect(
+                resolveScanCleanupDetectionAdmissionPlan({
+                    capacity: constrainedCapacity,
+                    rasterPolicy: constrainedPolicy,
+                    options: baseCleanupOptions,
+                    liveMemoryInfo: {totalBytes: 8 * GIB, availableBytes, freeBytes: availableBytes},
+                }).estimatedResidentBytes,
+            ).toBe(expectedDetectionSlotBytes);
+        }
+
+        // S3: On a 16 GiB host with 1 GiB available RAM (zero bulk headroom, 768 MiB idle headroom),
+        // a 300-DPI Letter conversion with a same-size soft mask must still reserve the shared
+        // host-raster estimate so PDF.js fallback (~462.2 MiB, up to 654 MiB) does not fail with
+        // `COMPLEXITY_BUDGET_EXCEEDED`, while still fitting in the idle broker (768 MiB).
+        const highCapacity = resolveMainJobBrokerCapacity(
+            createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+        );
+        const letter300Pixels = 2550 * 3300;
+        const letter300HostSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+            capacityBytes: highCapacity.estimatedResidentBytes,
+            options: baseCleanupOptions,
+            rasterMaxPixels: letter300Pixels,
+        });
+        const letterSoftMaskPdfjsBytes = estimatePdfRasterPageResources(
+            resolvePdfRasterOpenLimits({maxPixels: letter300Pixels, maxDimensionPx: 20_000}),
+            {
+                pagePixels: letter300Pixels,
+                hasTransparencyGroup: true,
+                inventoryComplete: true,
+                largestImagesDecodedBytes: [letter300Pixels * 4, letter300Pixels * 4],
+            },
+        ).estimatedResidentBytes;
+        const staticPlan = resolveScanCleanupConversionPlan({
+            capacity: highCapacity,
+            rasterConcurrency: 2,
+            rasterSlotResidentBytes: letter300HostSlotBytes,
+            rasterMaxPixels: letter300Pixels,
+            wasmLanes: 8,
+            mayProduceLayeredFinalOutput: true,
+            serializeStages: false,
+            pageCount: 40,
+        });
+        const zeroBulkHeadroom = resolveScanCleanupLiveBulkHeadroomBytes({
+            totalBytes: 16 * GIB,
+            availableBytes: 1 * GIB,
+            freeBytes: 1 * GIB,
+        });
+        expect(zeroBulkHeadroom).toBe(0);
+        const constrainedPlan = resolveScanCleanupConversionPlan({
+            capacity: highCapacity,
+            rasterConcurrency: 2,
+            rasterSlotResidentBytes: letter300HostSlotBytes,
+            rasterMaxPixels: letter300Pixels,
+            wasmLanes: 8,
+            mayProduceLayeredFinalOutput: true,
+            serializeStages: false,
+            pageCount: 40,
+            liveMemoryHeadroomBytes: zeroBulkHeadroom!,
+        });
+        expect(staticPlan).toMatchObject({
+            rasterConcurrency: 2,
+            serializeStages: false,
+            overlappingProducerResidentBytes: 2 * letter300HostSlotBytes,
+        });
+        expect(constrainedPlan).toMatchObject({rasterConcurrency: 1, serializeStages: true, overlappingProducerResidentBytes: 0});
+        const zeroHeadroomConversionBytes = constrainedPlan.estimatedResidentBytes;
+        expect(zeroHeadroomConversionBytes).toBeLessThan(staticPlan.estimatedResidentBytes);
+        expect(zeroHeadroomConversionBytes).toBeGreaterThanOrEqual(letterSoftMaskPdfjsBytes);
+        expect(zeroHeadroomConversionBytes).toBe(letter300HostSlotBytes);
+        expect(zeroHeadroomConversionBytes).toBeLessThanOrEqual(768 * MIB);
+
+        // Combine must scale its worker count (and 512 MiB/worker lease) to live headroom
+        // instead of stalling at 2 GiB on hosts with ~1.1 GiB or 0 MiB bulk headroom.
+        const tightCombine = resolvePdfImageCombineLeaseResources({
+            capacity: highCapacity,
+            pageCount: 40,
+            logicalCpus: 16,
+            liveMemoryHeadroomBytes: 1100 * MIB,
+        });
+        expect(tightCombine.workerCount).toBe(2);
+        expect(tightCombine.resources.estimatedResidentBytes).toBe(2 * 512 * MIB);
+
+        const minimalCombine = resolveScanCleanupCombineLeaseResources(highCapacity, 40, 16, 0);
+        expect(minimalCombine.estimatedResidentBytes).toBe(512 * MIB);
+        expect(minimalCombine.cpuTokens).toBe(1);
     });
 });

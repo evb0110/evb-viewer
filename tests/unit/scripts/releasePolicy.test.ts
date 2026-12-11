@@ -489,6 +489,38 @@ describe('release policy', () => {
         expect(runStep(signing, mirrorOnly)).toBe(1);
     });
 
+    it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
+        const source = readFileSync('.github/workflows/release.yml', 'utf8');
+        const workflow = cast<{jobs: {finalize: {steps: IWorkflowStep[]}}}>(getStaticYAMLValue(parseYAML(source)));
+        const step = workflow.jobs.finalize.steps.find((item) => item.name?.startsWith('Create or reuse draft release'));
+        const createDraft = (drill: boolean) => {
+            const result = spawnSync(
+                'bash',
+                [
+                    '-c',
+                    `
+                gh() { [[ "$2" != view ]] || return 1; printf '%s\\n' "$@"; }
+                node() { :; }
+                ${step?.run}
+            `,
+                ],
+                {
+                    encoding: 'utf8',
+                    env: {DRILL: String(drill), TAG: drill ? 'v0.0.0-drill.42' : 'v1.2.3', TARGET_SHA: 'tested-commit'},
+                },
+            );
+            expect(result.status, result.stderr).toBe(0);
+            return result.stdout.trim().split('\n');
+        };
+        const drill = createDraft(true);
+        expect(drill).toContain('--prerelease');
+        expect(drill[drill.indexOf('--target') + 1]).toBe('main');
+        expect(drill.join(' ')).toContain('tested-commit');
+        const production = createDraft(false);
+        expect(production).toContain('--verify-tag');
+        expect(production).not.toContain('--target');
+    });
+
     it('fails closed instead of rebuilding when an all-gates receipt is stale', () => {
         expect(() =>
             runLocalReleaseChecks({
@@ -602,21 +634,38 @@ describe('release policy', () => {
     it('keeps release workflow lean finalization, tag cache cleanup, macOS notarization join, and protected cut-release dispatch', () => {
         const releaseSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
         const releaseWorkflow = cast<{
+            'run-name'?: string;
             jobs: {
                 cleanup_tag_caches: {steps: IWorkflowStep[]};
                 finalize: {
                     env?: Record<string, string>;
+                    permissions?: Record<string, string>;
                     steps: Array<IWorkflowStep & {uses?: string; with?: Record<string, string>}>;
                 };
                 gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
-                package: {steps: IWorkflowStep[]};
+                package: {
+                    needs?: string[];
+                    permissions?: Record<string, string>;
+                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                };
             };
         }>(getStaticYAMLValue(parseYAML(releaseSource)));
 
+        expect(releaseWorkflow['run-name']).toBe(
+            "Release ${{ inputs.tag || (inputs.version && format('v{0}', inputs.version)) || github.ref_name }}",
+        );
+
         const gateCheckout = releaseWorkflow.jobs.gate.steps[0];
         expect(gateCheckout?.with?.filter).toBe('blob:none');
+        expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
 
         expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBe('tsconfig.scripts.json');
+        expect(releaseWorkflow.jobs.finalize.permissions).toMatchObject({
+            actions: 'read',
+            contents: 'write',
+        });
+        const finalizeCheckout = releaseWorkflow.jobs.finalize.steps[0];
+        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(2);
         const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
         expect(finalizeSetup?.with).toMatchObject({
             electron: 'false',
@@ -624,10 +673,78 @@ describe('release policy', () => {
             'skip-install-scripts': 'true',
         });
 
+        const finalizeSteps = releaseWorkflow.jobs.finalize.steps;
+        const validateIdx = finalizeSteps.findIndex((step) => step.name === 'Validate final updater artifacts');
+        const verdictIdx = finalizeSteps.findIndex((step) => step.name === 'Require exact-SHA push CI verdict before publication');
+        const createTagIdx = finalizeSteps.findIndex((step) => step.name === 'Create release tag for the verified candidate');
+        const draftIdx = finalizeSteps.findIndex((step) => step.name === 'Create or reuse draft release and upload immutable assets');
+        expect(validateIdx).toBeGreaterThan(-1);
+        expect(verdictIdx).toBeGreaterThan(validateIdx);
+        expect(createTagIdx).toBe(verdictIdx + 1);
+        expect(draftIdx).toBeGreaterThan(createTagIdx);
+        expect(finalizeSteps[verdictIdx]?.if).toBe(
+            "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
+        );
+        expect(finalizeSteps[verdictIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
+        expect(finalizeSteps[createTagIdx]?.if).toBe(
+            "${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
+        );
+        expect(finalizeSteps[createTagIdx]?.run).toContain('repos/${GITHUB_REPOSITORY}/git/refs');
+
         const cleanupRun = releaseWorkflow.jobs.cleanup_tag_caches.steps[0]?.run ?? '';
         expect(cleanupRun).toContain('refs/heads/$REF');
 
+        expect(releaseWorkflow.jobs.package.needs).toEqual(['gate']);
+        expect(releaseWorkflow.jobs.package.permissions).toEqual({
+            actions: 'read',
+            attestations: 'read',
+            contents: 'read',
+        });
+
         const packageSteps = releaseWorkflow.jobs.package.steps;
+        const expectedPackagePrefix = [
+            'Checkout',
+            'Setup release environment',
+            'Set application version from release tag',
+            'Build macOS PDF print dialog helper',
+            'Build native tools',
+            'Upload strict build log on failure',
+            'Wait for shared build',
+            'Download shared build',
+            'Verify and restore shared build',
+        ];
+        expect(packageSteps.slice(0, expectedPackagePrefix.length).map((step) => step.name)).toEqual(expectedPackagePrefix);
+
+        const configureMacSigningIdx = packageSteps.findIndex((step) => step.name === 'Configure optional macOS signing and notarization');
+        expect(configureMacSigningIdx).toBe(expectedPackagePrefix.length);
+
+        const waitSharedStep = packageSteps.find((step) => step.name === 'Wait for shared build');
+        expect(waitSharedStep?.id).toBe('shared-build');
+        expect(waitSharedStep?.run).toContain('wait-for-shared-build.mjs');
+        expect(waitSharedStep?.env).toMatchObject({
+            GH_TOKEN: '${{ github.token }}',
+            GITHUB_REPOSITORY: '${{ github.repository }}',
+            GITHUB_RUN_ATTEMPT: '${{ github.run_attempt }}',
+            GITHUB_RUN_ID: '${{ github.run_id }}',
+        });
+
+        const downloadSharedStep = packageSteps.find((step) => step.name === 'Download shared build');
+        expect(downloadSharedStep?.with).toEqual({
+            'artifact-ids': '${{ steps.shared-build.outputs.artifact_id }}',
+            'github-token': '${{ github.token }}',
+        });
+
+        const recordBindingStep = packageSteps.find((step) => step.name === 'Record verified shared build binding');
+        expect(recordBindingStep?.env).toMatchObject({
+            BINDING_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
+            BINDING_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
+        });
+        const verifyStoreStep = finalizeSteps.find((step) => step.name === 'Verify shared Store inputs before publication');
+        expect(verifyStoreStep?.env).toMatchObject({
+            PREPARE_SHARED_RESULT: '${{ needs.prepare_shared.result }}',
+        });
+        expect(verifyStoreStep?.run).toContain('shared-build-binding-');
+
         const startNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Start macOS DMG notarization and stapling');
         const appSmokeIdx = packageSteps.findIndex((step) => step.name === 'Verify packaged macOS arm64 core PDF journey');
         const waitNotarizeIdx = packageSteps.findIndex((step) => step.name === 'Wait for macOS DMG notarization');
@@ -641,10 +758,60 @@ describe('release policy', () => {
 
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         const cutWorkflow = cast<{
+            permissions?: Record<string, string>;
             jobs: {cut: {environment?: unknown; steps: IWorkflowStep[]}};
         }>(getStaticYAMLValue(parseYAML(cutSource)));
+        expect(cutWorkflow.permissions).toEqual({
+            actions: 'write',
+            contents: 'read',
+        });
         expect(cutWorkflow.jobs.cut.environment).toBeUndefined();
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('refs/heads/main'))).toBe(true);
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('--candidate --plan-json'))).toBe(true);
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('gh workflow run release.yml'))).toBe(true);
+        expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('git/refs'))).toBe(false);
+    });
+
+    it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
+        type TJob = {
+            needs?: string | string[];
+            outputs?: Record<string, string>;
+            permissions?: Record<string, string>;
+            steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+        };
+        const releaseWorkflow = cast<{jobs: Record<string, TJob>}>(
+            getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
+        );
+        const {prepare_shared: prepareShared, package: packageJob, finalize} = releaseWorkflow.jobs;
+        expect(prepareShared?.permissions).toEqual({contents: 'read'});
+        expect(prepareShared?.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
+        expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
+        expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
+            archive: false,
+            name: 'release-shared-build.tar',
+            path: 'release-shared-build.tar',
+        });
+
+        expect(packageJob?.steps.find((step) => step.name === 'Verify and restore shared build')?.env).toMatchObject({
+            EVB_WASM_ARCHIVE_SHA256: '${{ steps.shared-build.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
+        });
+
+        expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared']);
+        expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
+            name: 'release-shared-build.tar',
+            path: 'artifacts',
+        });
+        expect(finalize?.steps.find((step) => step.name === 'Verify shared Store inputs before publication')?.env).toMatchObject({
+            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+        });
+
+        const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, {steps}]) =>
+            steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({jobName, step})),
+        );
+        expect(attestSteps.map(({jobName, step}) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
+        expect(attestSteps[0]?.step.with).toEqual({'subject-path': 'artifacts/*'});
+        expect(finalize?.permissions).toMatchObject({attestations: 'write', 'id-token': 'write'});
     });
 });

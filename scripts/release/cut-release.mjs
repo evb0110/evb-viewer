@@ -15,7 +15,11 @@ import {
 const LEVELS = new Set(['patch', 'minor', 'major']);
 const ACTIVE_RELEASE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 const DEFAULT_MAX_WAIT_ATTEMPTS = 5;
-const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json']);
+const KNOWN_FLAGS = new Set(['--preflight', '--wait', '--plan-json', '--candidate', '--assert-candidate']);
+const SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
+const USAGE =
+    'Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json] [--candidate] | --assert-candidate <sha> <version>';
 
 /** @param {string} command @param {string[]} args */
 export function run(command, args) {
@@ -48,22 +52,51 @@ export function bumpReleaseVersion(version, level) {
 /** @typedef {{runCommand?: typeof run, listRuns?: typeof listSuccessfulMainPushRuns, findRun?: typeof findLatestMatchingRun, gates?: typeof readGatesOkConclusion}} ICandidateOptions */
 /** @typedef {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns, waitForCiFn?: typeof waitForExactShaCiGates, maxWaitAttempts?: number, stderr?: {write: (chunk: string) => unknown}}} IWaitPlanOptions */
 
+/** @param {number[]} left @param {number[]} right */
+function compareVersionParts(left, right) {
+    return (left[0] ?? 0) - (right[0] ?? 0) || (left[1] ?? 0) - (right[1] ?? 0) || (left[2] ?? 0) - (right[2] ?? 0);
+}
+
 /** @param {typeof run} runCommand */
-function readLatestStableTag(runCommand) {
-    const tags = runCommand('git', ['tag', '--list', 'v[0-9]*'])
+function readStableTags(runCommand) {
+    return runCommand('git', ['tag', '--list', 'v[0-9]*'])
         .split('\n')
         .filter(Boolean)
         .filter((tag) => /^v\d+\.\d+\.\d+$/u.test(tag))
-        .sort((a, b) => {
-            const x = releaseVersionParts(a);
-            const y = releaseVersionParts(b);
-            return (x[0] ?? 0) - (y[0] ?? 0) || (x[1] ?? 0) - (y[1] ?? 0) || (x[2] ?? 0) - (y[2] ?? 0);
-        });
+        .sort((a, b) => compareVersionParts(releaseVersionParts(a), releaseVersionParts(b)));
+}
+
+/** @param {typeof run} runCommand */
+function readLatestStableTag(runCommand) {
+    const tags = readStableTags(runCommand);
     const lastTag = tags.at(-1) ?? null;
     const lastTagSha = lastTag ? runCommand('git', ['rev-parse', `${lastTag}^{commit}`]) : null;
     return {
         lastTag,
         lastTagSha,
+    };
+}
+
+/** @param {typeof run} runCommand */
+function readMainReleaseTip(runCommand) {
+    runCommand('git', ['fetch', '--tags', 'origin', 'main']);
+    const mainSha = runCommand('git', ['rev-parse', 'origin/main']);
+    const {lastTag, lastTagSha} = readLatestStableTag(runCommand);
+    if (!lastTag || !lastTagSha) {
+        throw new Error('No stable release tag exists to derive the next version from.');
+    }
+    if (mainSha === lastTagSha) {
+        throw new Error(`origin/main (${mainSha}) is already tagged as ${lastTag}; nothing newer to release.`);
+    }
+    try {
+        runCommand('git', ['merge-base', '--is-ancestor', lastTagSha, mainSha]);
+    } catch {
+        throw new Error(`Last release tag ${lastTag} (${lastTagSha}) is not an ancestor of origin/main (${mainSha}).`);
+    }
+    return {
+        lastTag,
+        lastTagSha,
+        mainSha,
     };
 }
 
@@ -154,6 +187,88 @@ export function planRelease(level, {runCommand = run, ...candidateOptions} = {})
 }
 
 /**
+ * Plans the current origin/main tip as a release candidate without looking up
+ * or waiting for CI. Finalize requires the exact-SHA CI verdict before creating
+ * the tag or publishing.
+ * @param {'patch'|'minor'|'major'} level
+ * @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options]
+ */
+export function planReleaseCandidate(level, {runCommand = run, listWorkflowRunsFn = listWorkflowRuns} = {}) {
+    if (!LEVELS.has(level)) {
+        throw new Error('Expected release level: patch, minor, or major');
+    }
+    assertNoReleaseInFlight({
+        runCommand,
+        listWorkflowRunsFn,
+    });
+    const {mainSha, lastTag} = readMainReleaseTip(runCommand);
+    const current = releaseVersionParts(lastTag);
+    const nextVersion = bumpReleaseVersion(current, level);
+    return {
+        candidateSha: mainSha,
+        currentVersion: current.join('.'),
+        nextVersion,
+        tag: `v${nextVersion}`,
+    };
+}
+
+/**
+ * Validates a release candidate dispatched to release.yml before its tag exists.
+ * If v<version> already exists (re-dispatch after partial finalize), its peeled
+ * commit must equal candidateSha. Otherwise version must be strictly greater
+ * than the latest stable tag and that tag's commit must be an ancestor of
+ * candidateSha.
+ * @param {{candidateSha: string, version: string}} candidate
+ * @param {{runCommand?: typeof run}} [options]
+ */
+export function assertReleaseCandidate({candidateSha, version}, {runCommand = run} = {}) {
+    if (!SHA_PATTERN.test(candidateSha)) {
+        throw new Error(`Invalid release candidate SHA: ${candidateSha}`);
+    }
+    if (!VERSION_PATTERN.test(version)) {
+        throw new Error(`Invalid release candidate version: ${version}`);
+    }
+    runCommand('git', ['fetch', '--tags', 'origin']);
+    const tag = `v${version}`;
+    const tags = readStableTags(runCommand);
+    if (tags.includes(tag)) {
+        const existingSha = runCommand('git', ['rev-parse', `refs/tags/${tag}^{commit}`]);
+        if (existingSha !== candidateSha) {
+            throw new Error(`Release tag ${tag} already exists at ${existingSha}, not candidate ${candidateSha}.`);
+        }
+        return {
+            candidateSha,
+            existingTag: true,
+            tag,
+            version,
+        };
+    }
+
+    const lastTag = tags.at(-1) ?? null;
+    const lastTagSha = lastTag ? runCommand('git', ['rev-parse', `${lastTag}^{commit}`]) : null;
+    if (!lastTag || !lastTagSha) {
+        throw new Error('No stable release tag exists to validate the candidate version against.');
+    }
+    if (compareVersionParts(releaseVersionParts(tag), releaseVersionParts(lastTag)) <= 0) {
+        throw new Error(`Candidate version ${version} must be greater than the latest stable release tag ${lastTag}.`);
+    }
+    if (candidateSha === lastTagSha) {
+        throw new Error(`Candidate ${candidateSha} is already tagged as ${lastTag}; nothing newer to release.`);
+    }
+    try {
+        runCommand('git', ['merge-base', '--is-ancestor', lastTagSha, candidateSha]);
+    } catch {
+        throw new Error(`Last release tag ${lastTag} (${lastTagSha}) is not an ancestor of candidate ${candidateSha}.`);
+    }
+    return {
+        candidateSha,
+        existingTag: false,
+        tag,
+        version,
+    };
+}
+
+/**
  * Pins origin/main, waits for its exact-SHA ci.yml push run to reach a green
  * gates_ok verdict (re-resolving origin/main if a newer push superseded and
  * cancelled the previous run), and refreshes tags before deriving the next tag.
@@ -180,20 +295,7 @@ export async function planReleaseWithWait(
     });
 
     for (let attempt = 1; attempt <= maxWaitAttempts; attempt += 1) {
-        runCommand('git', ['fetch', '--tags', 'origin', 'main']);
-        const mainSha = runCommand('git', ['rev-parse', 'origin/main']);
-        const {lastTag, lastTagSha} = readLatestStableTag(runCommand);
-        if (!lastTag || !lastTagSha) {
-            throw new Error('No stable release tag exists to derive the next version from.');
-        }
-        if (mainSha === lastTagSha) {
-            throw new Error(`origin/main (${mainSha}) is already tagged as ${lastTag}; nothing newer to release.`);
-        }
-        try {
-            runCommand('git', ['merge-base', '--is-ancestor', lastTagSha, mainSha]);
-        } catch {
-            throw new Error(`Last release tag ${lastTag} (${lastTagSha}) is not an ancestor of origin/main (${mainSha}).`);
-        }
+        const {mainSha} = readMainReleaseTip(runCommand);
 
         let verdict;
         try {
@@ -254,29 +356,58 @@ export async function planReleaseWithWait(
     );
 }
 
-/** @param {string[]} argv @returns {{level: 'patch'|'minor'|'major', preflight: boolean, wait: boolean, planJson: boolean}} */
+/**
+ * @param {string[]} argv
+ * @returns {{mode: 'assert-candidate', candidateSha: string, version: string} | {mode: 'cut', level: 'patch'|'minor'|'major', preflight: boolean, wait: boolean, planJson: boolean, candidate: boolean}}
+ */
 export function parseCutReleaseArgs(argv) {
     const args = argv[0] === '--' ? argv.slice(1) : argv;
     /** @type {string[]} */
     const positional = [];
+    /** @type {string[]} */
+    const flags = [];
     for (const argument of args) {
         if (argument.startsWith('--')) {
             if (!KNOWN_FLAGS.has(argument)) {
-                throw new Error('Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json]');
+                throw new Error(USAGE);
             }
+            flags.push(argument);
             continue;
         }
         positional.push(argument);
     }
+    if (flags.includes('--assert-candidate')) {
+        if (flags.length !== 1 || positional.length !== 2) {
+            throw new Error(USAGE);
+        }
+        const [candidateSha, version] = positional;
+        if (!candidateSha || !version) {
+            throw new Error(USAGE);
+        }
+        return {
+            mode: 'assert-candidate',
+            candidateSha,
+            version,
+        };
+    }
     const level = positional[0];
     if (positional.length !== 1 || !LEVELS.has(/** @type {'patch'|'minor'|'major'} */ (level))) {
-        throw new Error('Usage: pnpm run release:cut -- <patch|minor|major> [--preflight] [--wait] [--plan-json]');
+        throw new Error(USAGE);
+    }
+    const preflight = flags.includes('--preflight');
+    const wait = flags.includes('--wait');
+    const planJson = flags.includes('--plan-json');
+    const candidate = flags.includes('--candidate');
+    if (candidate && (!planJson || wait || preflight)) {
+        throw new Error(USAGE);
     }
     return {
+        mode: 'cut',
         level: /** @type {'patch'|'minor'|'major'} */ (level),
-        preflight: args.includes('--preflight'),
-        wait: args.includes('--wait'),
-        planJson: args.includes('--plan-json'),
+        preflight,
+        wait,
+        planJson,
+        candidate,
     };
 }
 
@@ -287,10 +418,28 @@ export async function main(
         runCommand = run,
         planReleaseFn = planRelease,
         planReleaseWithWaitFn = planReleaseWithWait,
+        planReleaseCandidateFn = planReleaseCandidate,
+        assertReleaseCandidateFn = assertReleaseCandidate,
         assertNoReleaseInFlightFn = assertNoReleaseInFlight,
     } = {},
 ) {
-    const {level, preflight, wait, planJson} = parseCutReleaseArgs(argv);
+    const parsed = parseCutReleaseArgs(argv);
+    if (parsed.mode === 'assert-candidate') {
+        assertReleaseCandidateFn(
+            {
+                candidateSha: parsed.candidateSha,
+                version: parsed.version,
+            },
+            {runCommand},
+        );
+        return;
+    }
+    const {level, preflight, wait, planJson, candidate} = parsed;
+    if (candidate) {
+        const plan = planReleaseCandidateFn(level, {runCommand});
+        process.stdout.write(`${JSON.stringify(plan)}\n`);
+        return;
+    }
     if (!preflight && !wait) {
         assertNoReleaseInFlightFn({runCommand});
     }

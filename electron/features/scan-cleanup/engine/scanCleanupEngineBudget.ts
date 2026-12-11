@@ -293,7 +293,7 @@ export function resolveScanCleanupEngineMemoryBoundedConcurrency(input: {
  * conversion broker lease, bounded cleanly to broker capacity while preserving
  * one visible-preview raster slot of bulk memory headroom.
  */
-export function resolveScanCleanupConversionLeaseResidentBytes(input: {
+export function resolveScanCleanupConversionPlan(input: {
     capacity: Readonly<IJobResourceVector>;
     rasterConcurrency: number;
     rasterSlotResidentBytes: number;
@@ -303,7 +303,7 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
     serializeStages: boolean;
     pageCount?: number;
     liveMemoryHeadroomBytes?: number;
-}): number {
+}) {
     const pageLimit =
         input.pageCount !== undefined && Number.isFinite(input.pageCount) && input.pageCount > 0
             ? Math.max(1, Math.floor(input.pageCount))
@@ -335,21 +335,23 @@ export function resolveScanCleanupConversionLeaseResidentBytes(input: {
         rasterSlotBytes,
         Math.min(batchCeiling.estimatedResidentBytes, input.capacity.estimatedResidentBytes - rasterSlotBytes),
     );
-    const staticBounded = Math.min(input.capacity.estimatedResidentBytes, Math.min(maxBulkResidentBytes, combinedBytes));
-    if (
-        input.liveMemoryHeadroomBytes !== undefined &&
-        Number.isFinite(input.liveMemoryHeadroomBytes) &&
-        input.liveMemoryHeadroomBytes > 0 &&
-        staticBounded > input.liveMemoryHeadroomBytes
-    ) {
-        const overlappingSinglePageBytes = rasterSlotBytes + wasmPerLaneBytes;
-        const minimumSinglePageBytes = Math.max(rasterSlotBytes, wasmPerLaneBytes);
-        if (input.liveMemoryHeadroomBytes >= overlappingSinglePageBytes) {
-            return Math.floor(input.liveMemoryHeadroomBytes);
-        }
-        return Math.min(staticBounded, minimumSinglePageBytes);
-    }
-    return staticBounded;
+    const staticBounded = Math.min(input.capacity.estimatedResidentBytes, maxBulkResidentBytes, combinedBytes);
+    const headroom = input.liveMemoryHeadroomBytes;
+    const estimatedResidentBytes =
+        headroom !== undefined && Number.isFinite(headroom) && headroom >= 0
+            ? Math.min(staticBounded, Math.max(Math.floor(headroom), rasterSlotBytes, wasmPerLaneBytes))
+            : staticBounded;
+    // Never overlap a host renderer and a WASM worker on a single-stage budget.
+    const serializeStages = input.serializeStages || estimatedResidentBytes < rasterSlotBytes + wasmPerLaneBytes;
+    const producers = serializeStages
+        ? 1
+        : Math.min(rasterConcurrency, Math.floor((estimatedResidentBytes - wasmPerLaneBytes) / Math.max(1, rasterSlotBytes)));
+    return {
+        estimatedResidentBytes,
+        rasterConcurrency: producers,
+        serializeStages,
+        overlappingProducerResidentBytes: serializeStages ? 0 : producers * rasterSlotBytes,
+    };
 }
 
 /**

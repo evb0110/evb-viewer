@@ -12,7 +12,7 @@ import {
 } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 import {resolveScanCleanupEnginePath} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {
-    resolveScanCleanupHostLeaseResidentBytes,
+    resolveScanCleanupDetectionAdmissionPlan,
     resolveScanCleanupHostRasterAdmissionPolicy,
     type IScanCleanupRasterAdmissionPolicy,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
@@ -31,8 +31,9 @@ import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
 import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {createPdfJobDecryptScope, detectSourceDpiDetails, verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
 import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {chainJobBrokerRunContext, mainJobBroker, resolveBatchLeaseCeiling} from '@electron/resources/jobBroker';
+import {chainJobBrokerRunContext, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker} from '@electron/resources/jobBroker';
 import {hasActiveRendererHeavyWork} from '@electron/resources/rendererHeavyWork';
+import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {atomicReplace} from '@electron/utils/atomicReplace';
 import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
@@ -218,32 +219,29 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
     },
     runWithDetectionLease: (ownerId, signal, rasterPolicy: IScanCleanupRasterAdmissionPolicy, options, work) => {
         const capacity = mainJobBroker.getSnapshot().capacity;
-        const capacityBytes = capacity.estimatedResidentBytes;
-        const slotBytes = resolveScanCleanupHostLeaseResidentBytes({
-            capacityBytes,
+        const admissionPlan = resolveScanCleanupDetectionAdmissionPlan({
+            capacity,
+            rasterPolicy,
             options,
-            rasterMaxPixels: rasterPolicy.rasterMaxPixels,
+            liveMemoryInfo: readSystemMemoryInfo(),
         });
-        const totalSlots = Math.max(1, rasterPolicy.rasterConcurrency, rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency);
-        const batchCeiling = resolveBatchLeaseCeiling(capacity);
-        const maxBulkResidentBytes = Math.max(slotBytes, Math.min(batchCeiling.estimatedResidentBytes, capacityBytes - slotBytes));
-        const estimatedResidentBytes = Math.min(capacityBytes, Math.min(maxBulkResidentBytes, totalSlots * slotBytes));
+        const effectiveRasterPolicy = admissionPlan.rasterPolicy;
         return mainJobBroker.run(
             {
                 ownerId,
                 kind: 'scan-cleanup-detect-all',
                 priority: 'user',
-                memoryAdmissionTimeoutMs: null,
+                memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
                 resources: {
-                    cpuTokens: rasterPolicy.cpuTokens ?? rasterPolicy.rasterConcurrency,
-                    estimatedResidentBytes,
-                    nativeProcesses: rasterPolicy.nativeProcesses ?? rasterPolicy.rasterConcurrency,
-                    ioWeight: Math.min(2, rasterPolicy.ioWeight ?? 1),
+                    cpuTokens: effectiveRasterPolicy.cpuTokens ?? effectiveRasterPolicy.rasterConcurrency,
+                    estimatedResidentBytes: admissionPlan.estimatedResidentBytes,
+                    nativeProcesses: effectiveRasterPolicy.nativeProcesses ?? effectiveRasterPolicy.rasterConcurrency,
+                    ioWeight: Math.min(2, effectiveRasterPolicy.ioWeight ?? 1),
                 },
                 perOwnerLimit: 1,
                 signal,
             },
-            (brokerRun) => work(brokerRun),
+            (brokerRun) => work(brokerRun, effectiveRasterPolicy),
         );
     },
     getSourceStatIdentity: async (sourcePdfPath) => {

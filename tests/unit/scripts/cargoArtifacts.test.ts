@@ -226,10 +226,21 @@ describe('Cargo artifact staging', () => {
                 'native/target/wasm-host',
             ],
         ]);
-        expect(getWasmArtifactsByCrateName('scan-cleanup').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
-            ['public/wasm/evb-scan-cleanup.wasm', 'wasm32-unknown-unknown'],
-            ['public/wasm/evb-scan-cleanup-threads.wasm', 'wasm32-wasip1-threads'],
+        expect(
+            getWasmArtifactsByCrateName('scan-cleanup').map((artifact) => [
+                artifact.publicRelativePath,
+                artifact.rustTarget,
+                artifact.cargoTargetDir ?? null,
+            ]),
+        ).toEqual([
+            ['public/wasm/evb-scan-cleanup.wasm', 'wasm32-unknown-unknown', null],
+            // Its own target directory lets it build concurrently with the default one.
+            ['public/wasm/evb-scan-cleanup-threads.wasm', 'wasm32-wasip1-threads', 'native/target/wasm-threads'],
         ]);
+        const [, threads] = getWasmArtifactsByCrateName('scan-cleanup');
+        expect(createWasmToolBuildPlan({artifact: threads!, env: {}, projectRoot: '/repo'}).cargoArgs).toEqual(
+            expect.arrayContaining(['--target-dir', 'native/target/wasm-threads']),
+        );
         expect(getWasmArtifactsByCrateName('pdf-search').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
             ['public/wasm/evb-pdf-search.wasm', 'wasm32-unknown-unknown'],
         ]);

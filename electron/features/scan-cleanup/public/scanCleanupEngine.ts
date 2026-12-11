@@ -1,5 +1,7 @@
 export {
+    getScanCleanupEngineHostIdleSnapshot,
     getScanCleanupEngineIdentity,
+    holdScanCleanupEngineHostKeepalive,
     probeScanCleanupRasterPixelCount,
     releaseScanCleanupEngineLeaseWorkers,
     runScanCleanupEngineCall,
@@ -12,7 +14,7 @@ export {
     decideScanCleanupEngineWorkerRecycling,
     estimateScanCleanupEnginePageResidentBytes,
     predictScanCleanupEngineLinearMemoryBytes,
-    resolveScanCleanupConversionLeaseResidentBytes,
+    resolveScanCleanupConversionPlan,
     resolveScanCleanupEngineLayeredRenderResources,
     resolveScanCleanupEngineMemoryBoundedConcurrency,
     resolveScanCleanupEngineOcrPreprocessResources,

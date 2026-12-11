@@ -70,13 +70,14 @@ import {
 } from '@electron/pdf/pdfRasterHost';
 import {readAvailableScratchBytes, resolveRasterBudgetBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {isAbortError} from '@electron/utils/abort';
+import {isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {readFileIdentity} from '@electron/utils/fileIdentity';
 import {getOcrConcurrency} from '@electron/utils/concurrency';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {createOcrPageSizeSource, readPhysicalOcrSourceDpi} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import {getScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
@@ -96,6 +97,7 @@ import {
     resolveOcrPageConcurrency,
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import {holdScanCleanupEngineHostKeepalive} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 
 interface IOcrJobProgress {
@@ -1547,6 +1549,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             ...extra,
         });
     let releaseCheckpointDir: (() => void) | undefined;
+    let releaseScanCleanupKeepalive: (() => void) | undefined;
     let unprovenTerminationFailure: unknown;
     let jobFailure: unknown;
     let resultPath: string | undefined;
@@ -1572,15 +1575,20 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         }
 
         const activeRasterBackend: TOcrRasterBackend = 'pdf-raster-host';
+        throwIfAborted(jobSignal);
+        const scanCleanup = await raceWithAbortSignal(getScanCleanupEngineIdentity(), jobSignal);
+        throwIfAborted(jobSignal);
         const checkpoint = await claimOcrCheckpointDir(
             join(paths.tempDir, 'ocr-checkpoints'),
             createOcrCheckpointFingerprint({
                 ...job,
                 pages: requestedSelection,
                 raster: job.rasterRecipeIdentity ?? resolveOcrRasterRecipeIdentity(),
+                scanCleanup,
             }),
         );
         releaseCheckpointDir = checkpoint.release;
+        releaseScanCleanupKeepalive = holdScanCleanupEngineHostKeepalive();
         const checkpointDir = checkpoint.dir;
         publish(firstPage, 0, {phase: 'pdf-prep'});
 
@@ -1701,6 +1709,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
         return {success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? {omittedCount} : {})};
     } finally {
+        releaseScanCleanupKeepalive?.();
         releaseCheckpointDir?.();
         if (getUnprovenNativeTerminationDetail(jobFailure) === undefined) {
             await removeSessionFiles(paths.tempDir, sessionId, resultPath);

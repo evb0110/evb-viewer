@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import type {IHostResourceProfileSnapshot, THostResourceTier} from '@contracts/hostResourceProfile';
+import type {IHostResourceProfileSnapshot, THostResourceTier, TPerformanceMode} from '@contracts/hostResourceProfile';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {
     resolveOcrLaneResources,
@@ -10,13 +10,18 @@ import {
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 
-function createResourceProfile(logicalCpus: number, totalRamBytes: number, tier: THostResourceTier): IHostResourceProfileSnapshot {
+function createResourceProfile(
+    logicalCpus: number,
+    totalRamBytes: number,
+    tier: THostResourceTier,
+    performanceMode: TPerformanceMode = 'auto',
+): IHostResourceProfileSnapshot {
     return {
         logicalCpus,
         totalRamBytes,
         safeMode: false,
         detectedTier: tier,
-        performanceMode: 'auto',
+        performanceMode,
         tier,
     };
 }
@@ -25,6 +30,32 @@ describe('resolveOcrRuntimePolicy', () => {
     it('keeps a 4 GiB host to one lane whatever its tier or override', () => {
         expect(resolveOcrRuntimePolicy(createResourceProfile(16, 4 * GIB, 'high'), {}).globalPageSlots).toBe(1);
         expect(resolveOcrRuntimePolicy(createResourceProfile(16, 4 * GIB, 'high'), {OCR_GLOBAL_PAGE_SLOTS: '6'}).globalPageSlots).toBe(1);
+    });
+
+    it.each([
+        {gib: 8, cpus: 4},
+        {gib: 7.8, cpus: 8},
+        {gib: 12, cpus: 4},
+        {gib: 6, cpus: 4},
+    ])('gives an auto low tier with $gib GiB and $cpus CPUs two lanes', ({gib, cpus}) => {
+        expect(resolveOcrRuntimePolicy(createResourceProfile(cpus, Math.round(gib * GIB), 'low'), {}).globalPageSlots).toBe(2);
+    });
+
+    it.each([
+        {gib: 8, cpus: 3},
+        {gib: 8, cpus: 2},
+        {gib: 16, cpus: 2},
+        {gib: 4, cpus: 8},
+    ])('keeps an auto low tier with $gib GiB and $cpus CPUs to one lane', ({gib, cpus}) => {
+        expect(resolveOcrRuntimePolicy(createResourceProfile(cpus, gib * GIB, 'low'), {}).globalPageSlots).toBe(1);
+    });
+
+    it('keeps an explicit Low performance mode to one lane', () => {
+        expect(resolveOcrRuntimePolicy(createResourceProfile(8, 8 * GIB, 'low', 'low'), {}).globalPageSlots).toBe(1);
+    });
+
+    it('lets OCR_GLOBAL_PAGE_SLOTS hold a qualified low tier to one lane', () => {
+        expect(resolveOcrRuntimePolicy(createResourceProfile(4, 8 * GIB, 'low'), {OCR_GLOBAL_PAGE_SLOTS: '1'}).globalPageSlots).toBe(1);
     });
 });
 

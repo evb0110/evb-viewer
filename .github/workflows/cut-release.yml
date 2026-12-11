@@ -20,7 +20,7 @@ on:
 
 permissions:
   actions: write
-  contents: write
+  contents: read
 
 env:
   NODE_VERSION: '26.13.0'
@@ -28,7 +28,7 @@ env:
 
 jobs:
   cut:
-    name: Wait for main CI and dispatch release
+    name: Plan candidate and dispatch release
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
@@ -52,7 +52,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Wait for exact-SHA main CI and plan release tag
+      - name: Plan release candidate from main
         id: plan
         shell: bash
         env:
@@ -61,39 +61,25 @@ jobs:
           LEVEL: ${{ inputs.level }}
         run: |
           set -euo pipefail
-          plan="$(node scripts/release/cut-release.mjs "$LEVEL" --wait --plan-json)"
-          echo "Planned release: $plan"
+          plan="$(node scripts/release/cut-release.mjs "$LEVEL" --candidate --plan-json)"
+          echo "Planned release candidate: $plan"
           {
             echo "tag=$(jq -r .tag <<< "$plan")"
             echo "candidate_sha=$(jq -r .candidateSha <<< "$plan")"
-            echo "ci_run_url=$(jq -r .candidateCiRunUrl <<< "$plan")"
+            echo "next_version=$(jq -r .nextVersion <<< "$plan")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Create release tag and dispatch release workflow
+      - name: Dispatch release workflow for candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.plan.outputs.tag }}
           CANDIDATE_SHA: ${{ steps.plan.outputs.candidate_sha }}
-          CI_RUN_URL: ${{ steps.plan.outputs.ci_run_url }}
+          NEXT_VERSION: ${{ steps.plan.outputs.next_version }}
         run: |
           set -euo pipefail
-          if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-            -f "ref=refs/tags/${TAG}" \
-            -f "sha=${CANDIDATE_SHA}" >/dev/null 2>"$RUNNER_TEMP/tag-create.err"; then
-            existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object.sha' 2>/dev/null || true)"
-            if [ "$existing_sha" != "$CANDIDATE_SHA" ]; then
-              cat "$RUNNER_TEMP/tag-create.err" >&2
-              echo "::error::Failed to create tag ${TAG} at ${CANDIDATE_SHA} (existing ref sha: ${existing_sha:-none})."
-              exit 1
-            fi
-            echo "::notice::Tag ${TAG} already points to ${CANDIDATE_SHA}; dispatching release workflow."
-          fi
-
-          # GITHUB_TOKEN tag creation does not trigger on: push: tags, so
-          # dispatch release.yml explicitly on the tag ref. Passing --ref "$TAG"
-          # keeps github.ref = refs/tags/$TAG so release.yml's tag gate,
-          # attestations, and tag-cache cleanup match a pushed tag identically.
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
-          echo "Tagged ${CANDIDATE_SHA} as ${TAG} and dispatched release.yml (CI: ${CI_RUN_URL})."
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f "candidate_sha=${CANDIDATE_SHA}" \
+            -f "version=${NEXT_VERSION}"
+          echo "Dispatched release.yml on main for candidate ${CANDIDATE_SHA} (${TAG}); finalize will create the tag after exact-SHA CI passes."

@@ -94,27 +94,28 @@ function createWorkspaceFileSwitch(deps: {
     }
 
     async function closeFileWithViewerLifecycle() {
-        const {identity, activeTransaction: initialTransaction} = deps.readDocument();
+        const {identity} = deps.readDocument();
         // Only another document's commit replaces the instance; a claim alone does not.
         const isSameDocument = () => deps.readDocument().identity.documentInstanceId === identity.documentInstanceId;
         const hasNewerOpenClaim = () => {
             const currentTransaction = deps.readDocument().activeTransaction;
-            return currentTransaction !== null && currentTransaction.kind !== 'close' && currentTransaction.id !== initialTransaction?.id;
+            return currentTransaction !== null && currentTransaction.kind !== 'close';
         };
+        if (hasNewerOpenClaim()) {
+            return;
+        }
         deps.onPendingOpenSuperseded();
         await deps.cancelActiveDjvuWork();
-        if (!isSameDocument()) {
+        if (!isSameDocument() || hasNewerOpenClaim()) {
             return;
         }
         for (const hooks of deps.getViewerLifecycleHooks()) {
             await hooks.beforeClose?.();
-            if (!isSameDocument()) {
+            if (!isSameDocument() || hasNewerOpenClaim()) {
                 return;
             }
         }
-        if (!hasNewerOpenClaim()) {
-            deps.onPendingOpenSuperseded();
-        }
+        deps.onPendingOpenSuperseded();
         deps.onActiveDjvuSourceReleased();
         await deps.closeFile();
     }

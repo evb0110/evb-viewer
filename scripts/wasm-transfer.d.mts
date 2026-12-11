@@ -33,6 +33,8 @@ export interface IExpectedTransfer {
     runId?: string | undefined;
     attempt?: string | undefined;
     sourceRefs?: string[];
+    /** Same-run producer job's archive SHA-256; replaces provenance verification. */
+    archiveSha256?: string | undefined;
 }
 
 export interface IRestoreTransferOptions {
