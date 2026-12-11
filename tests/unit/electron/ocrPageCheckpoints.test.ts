@@ -15,6 +15,12 @@ import {
     persistOcrPageCheckpoint,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import {
+    clearScanCleanupEngineIdentityCacheForTests,
+    setScanCleanupEngineThreadsWasmPathOverrideForTests,
+    setScanCleanupEngineWasmPathOverrideForTests,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
+import {getScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {afterEach, describe, expect, it} from 'vitest';
 
@@ -206,6 +212,82 @@ describe('createOcrCheckpointFingerprint', () => {
         expect(mixedLatinGreek).not.toHaveProperty('earlyPrint');
         expect(mixedLatinGreek).toHaveProperty('multilingualFusion');
         expect(mixedLatinGreek!.passes.map((pass) => pass.languages)).toEqual([['lat'], ['grc']]);
+    });
+
+    it('matches the synchronous scan-cleanup probe when given the async engine identity', async () => {
+        clearScanCleanupEngineIdentityCacheForTests();
+        const withAsync = createOcrCheckpointFingerprint({
+            ...job,
+            scanCleanup: await getScanCleanupEngineIdentity(),
+        });
+        const withSync = createOcrCheckpointFingerprint(job);
+
+        clearScanCleanupEngineIdentityCacheForTests();
+        const withUncachedSync = createOcrCheckpointFingerprint(job);
+
+        clearScanCleanupEngineIdentityCacheForTests();
+        const withUncachedAsync = createOcrCheckpointFingerprint({
+            ...job,
+            scanCleanup: await getScanCleanupEngineIdentity(),
+        });
+
+        expect(withAsync).toBe(withSync);
+        expect(withAsync).toBe(withUncachedSync);
+        expect(withUncachedAsync).toBe(withUncachedSync);
+    });
+
+    it('matches the synchronous scan-cleanup probe when modules are missing or unreadable', async () => {
+        const dir = await makeCheckpointDir();
+        const missingPath = join(dir, 'missing-scan-cleanup.wasm');
+        const singleFixturePath = join(dir, 'single-fixture.wasm');
+        await writeFile(singleFixturePath, new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
+
+        try {
+            // Missing single and threads modules yield null on both async and sync paths.
+            setScanCleanupEngineWasmPathOverrideForTests(null);
+            setScanCleanupEngineThreadsWasmPathOverrideForTests(null);
+            const missingAsyncIdentity = await getScanCleanupEngineIdentity();
+            expect(missingAsyncIdentity).toBeNull();
+            const missingAsync = createOcrCheckpointFingerprint({...job, scanCleanup: missingAsyncIdentity});
+            clearScanCleanupEngineIdentityCacheForTests();
+            expect(missingAsync).toBe(createOcrCheckpointFingerprint(job));
+            expect(missingAsync).toBe(createOcrCheckpointFingerprint({...job, scanCleanup: null}));
+
+            // Nonexistent file path (ENOENT) yields null on both paths.
+            setScanCleanupEngineWasmPathOverrideForTests(missingPath);
+            setScanCleanupEngineThreadsWasmPathOverrideForTests(missingPath);
+            const enoentAsyncIdentity = await getScanCleanupEngineIdentity();
+            expect(enoentAsyncIdentity).toBeNull();
+            const enoentAsync = createOcrCheckpointFingerprint({...job, scanCleanup: enoentAsyncIdentity});
+            clearScanCleanupEngineIdentityCacheForTests();
+            expect(enoentAsync).toBe(createOcrCheckpointFingerprint(job));
+            expect(enoentAsync).toBe(missingAsync);
+
+            // Directory path (non-file) yields null on both paths.
+            setScanCleanupEngineWasmPathOverrideForTests(dir);
+            setScanCleanupEngineThreadsWasmPathOverrideForTests(dir);
+            const dirAsyncIdentity = await getScanCleanupEngineIdentity();
+            expect(dirAsyncIdentity).toBeNull();
+            const dirAsync = createOcrCheckpointFingerprint({...job, scanCleanup: dirAsyncIdentity});
+            clearScanCleanupEngineIdentityCacheForTests();
+            expect(dirAsync).toBe(createOcrCheckpointFingerprint(job));
+            expect(dirAsync).toBe(missingAsync);
+
+            // Present single module with missing threads module stays byte-identical across async and uncached sync.
+            setScanCleanupEngineWasmPathOverrideForTests(singleFixturePath);
+            setScanCleanupEngineThreadsWasmPathOverrideForTests(null);
+            const singleOnlyIdentity = await getScanCleanupEngineIdentity();
+            expect(singleOnlyIdentity).not.toBeNull();
+            expect(singleOnlyIdentity?.modules.threads).toBeNull();
+            const singleOnlyAsync = createOcrCheckpointFingerprint({...job, scanCleanup: singleOnlyIdentity});
+            clearScanCleanupEngineIdentityCacheForTests();
+            expect(singleOnlyAsync).toBe(createOcrCheckpointFingerprint(job));
+            expect(singleOnlyAsync).not.toBe(missingAsync);
+        } finally {
+            setScanCleanupEngineWasmPathOverrideForTests(undefined);
+            setScanCleanupEngineThreadsWasmPathOverrideForTests(undefined);
+            clearScanCleanupEngineIdentityCacheForTests();
+        }
     });
 });
 
