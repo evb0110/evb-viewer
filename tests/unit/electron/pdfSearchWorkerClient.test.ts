@@ -491,7 +491,17 @@ describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index pu
         }
     });
 
-    it('places search spools in managed scratch dirs swept on startup while retaining the reader-exit fence (S2)', async () => {
+    it('places search spools in managed scratch dirs swept on startup while retaining the reader-exit fence (S2)', async ({
+        onTestFinished,
+    }) => {
+        // A zero-age sweep must only inspect this test's spools.
+        const stateDir = mkdtempSync(join(tmpdir(), 'evb-search-state-'));
+        vi.stubEnv('EVB_APP_STATE_DIR', stateDir);
+        onTestFinished(() => {
+            vi.unstubAllEnvs();
+            rmSync(stateDir, {recursive: true, force: true});
+        });
+
         const terminateGate = Promise.withResolvers<number>();
         let observedSpoolDir: string | null = null;
         mockState.onPost = (_lane, message) => {
@@ -521,27 +531,29 @@ describe('pdfSearchWorkerClient hosted lane pool, deadlines, and staged index pu
             {signal: controller.signal},
         );
 
-        await vi.waitFor(() => expect(observedSpoolDir).not.toBeNull(), {interval: 2});
-        const spoolDir = observedSpoolDir!;
-        expect(dirname(spoolDir)).toBe(getAppTempDir());
-        expect(basename(spoolDir).startsWith('pdf-page-ops-')).toBe(true);
-        const marker = JSON.parse(readFileSync(join(spoolDir, '.evb-managed-scratch.json'), 'utf8')) as {
-            pid: number;
-            prefix: string;
-        };
-        expect(marker).toMatchObject({pid: process.pid, prefix: 'pdf-page-ops-'});
+        try {
+            await vi.waitFor(() => expect(observedSpoolDir).not.toBeNull(), {interval: 2});
+            const spoolDir = observedSpoolDir!;
+            expect(dirname(spoolDir)).toBe(getAppTempDir());
+            expect(basename(spoolDir).startsWith('pdf-page-ops-')).toBe(true);
+            const marker = JSON.parse(readFileSync(join(spoolDir, '.evb-managed-scratch.json'), 'utf8')) as {
+                pid: number;
+                prefix: string;
+            };
+            expect(marker).toMatchObject({pid: process.pid, prefix: 'pdf-page-ops-'});
 
-        // Abort keeps the spool dir alive until the worker lane exit proof settles.
-        controller.abort();
-        await expect(searchPromise).rejects.toMatchObject({name: 'AbortError'});
-        await Promise.resolve();
-        expect(existsSync(spoolDir)).toBe(true);
+            // Abort keeps the spool dir alive until the worker lane exit proof settles.
+            controller.abort();
+            await expect(searchPromise).rejects.toMatchObject({name: 'AbortError'});
+            await Promise.resolve();
+            expect(existsSync(spoolDir)).toBe(true);
 
-        // Live-PID marker is not swept prematurely by startup sweep.
-        expect(await sweepStaleManagedScratchTempDirs(getAppTempDir(), 0)).toBe(0);
-        expect(existsSync(spoolDir)).toBe(true);
-
-        terminateGate.resolve(0);
-        await vi.waitFor(() => expect(existsSync(spoolDir)).toBe(false), {interval: 2});
+            // Live-PID marker is not swept prematurely by startup sweep.
+            expect(await sweepStaleManagedScratchTempDirs(getAppTempDir(), 0)).toBe(0);
+            expect(existsSync(spoolDir)).toBe(true);
+        } finally {
+            terminateGate.resolve(0);
+        }
+        await vi.waitFor(() => expect(existsSync(observedSpoolDir!)).toBe(false), {interval: 2});
     });
 });
