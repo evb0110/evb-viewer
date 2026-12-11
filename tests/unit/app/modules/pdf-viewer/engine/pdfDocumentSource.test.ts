@@ -160,15 +160,23 @@ describe('createPdfjsDocumentSourceLoader', () => {
         expect(firstTask?.destroy).toHaveBeenCalledOnce();
         expect(mocks.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
 
-        const secondTask = pendingTasks[1]?.task;
-        expect(secondTask).toBeDefined();
-
+        // A worker may still request the PDF while its asynchronous teardown
+        // is in progress. The URL has to outlive that final read.
+        const secondTask = pendingTasks[1]!.task;
+        const teardown = Promise.withResolvers<void>();
+        secondTask.destroy.mockReturnValueOnce(teardown.promise);
         renderVersion = 3;
         const thirdOpen = loader.open(createPathSource('/tmp/latest.pdf'), renderVersion);
-        await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(3));
-        await pdfjsDocumentTeardownCoordinator.waitForIdle('');
+        try {
+            await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(3));
+            expect(secondTask.destroy).toHaveBeenCalledOnce();
+            expect(mocks.revokeObjectURL).not.toHaveBeenCalled();
+        } finally {
+            teardown.resolve();
+            await pdfjsDocumentTeardownCoordinator.waitForIdle('');
+        }
 
-        expect(secondTask?.destroy).toHaveBeenCalledOnce();
+        expect(mocks.revokeObjectURL).toHaveBeenCalledOnce();
         expect(mocks.revokeObjectURL).toHaveBeenCalledWith('blob:overlap');
 
         const latestOptions = mocks.getDocument.mock.calls[2]?.[0] as IPdfjsDocumentOptions;
