@@ -437,7 +437,8 @@ export function scanCleanupDetectionOwner(
                             job.signal,
                             rasterPolicy,
                             request.options,
-                            async (brokerRun) => {
+                            async (brokerRun, admittedRasterPolicy) => {
+                                const effectiveRasterPolicy = admittedRasterPolicy ?? rasterPolicy;
                                 const materializedRequest = await dependencies.materializeRequest(
                                     request,
                                     sender.id,
@@ -469,12 +470,13 @@ export function scanCleanupDetectionOwner(
                                         return undefined;
                                     }
                                 };
-                                const leasedNativeProcesses = rasterPolicy.nativeProcesses ?? rasterPolicy.rasterConcurrency;
+                                const leasedNativeProcesses =
+                                    effectiveRasterPolicy.nativeProcesses ?? effectiveRasterPolicy.rasterConcurrency;
                                 // Pooling keeps one hidden Chromium renderer open across pages alongside
                                 // Scan Cleanup analysis and any Op 47 worker, so only enable it when the
                                 // broker lease allows at least 3 concurrent native processes.
                                 const allowSharedHostJobPool =
-                                    usesHostRaster && rasterPolicy.serializeStages !== true && leasedNativeProcesses >= 3;
+                                    usesHostRaster && effectiveRasterPolicy.serializeStages !== true && leasedNativeProcesses >= 3;
                                 const sharedHostJobPool = allowSharedHostJobPool
                                     ? createScanCleanupSharedHostJobPool({signal: job.signal})
                                     : undefined;
@@ -623,22 +625,7 @@ export function scanCleanupDetectionOwner(
                                                           }),
                                                     onResultStoreReady: (store) => detectionLifecycle.ownResultStore(jobId, store),
                                                 },
-                                                {
-                                                    rasterConcurrency: rasterPolicy.rasterConcurrency,
-                                                    ...(rasterPolicy.sidecarThreads === undefined
-                                                        ? {}
-                                                        : {sidecarThreads: rasterPolicy.sidecarThreads}),
-                                                    ...(rasterPolicy.cpuTokens === undefined ? {} : {cpuTokens: rasterPolicy.cpuTokens}),
-                                                    ...(rasterPolicy.serializeStages === undefined
-                                                        ? {}
-                                                        : {serializeStages: rasterPolicy.serializeStages}),
-                                                    ...(rasterPolicy.rasterMaxPixels === undefined
-                                                        ? {}
-                                                        : {rasterMaxPixels: rasterPolicy.rasterMaxPixels}),
-                                                    ...(rasterPolicy.totalRamBytes === undefined
-                                                        ? {}
-                                                        : {totalRamBytes: rasterPolicy.totalRamBytes}),
-                                                },
+                                                effectiveRasterPolicy,
                                                 (nextResults, progress, documentCanvasSignature) => {
                                                     job.publish(
                                                         runningScanCleanupDetectionJobState(
