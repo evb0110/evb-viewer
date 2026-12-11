@@ -429,9 +429,10 @@ async function immutableUploadState(client, bucket, key, expectedSize, expectedS
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, size: number}} file @param {{partBytes: number, retryDelayMs: number}} upload @returns {Promise<IMirrorAsset>} */
 async function mirrorImmutableAsset(client, bucket, key, {filePath, name, size}, upload) {
     const sha256 = await hashFile(filePath);
+    const checkStartedAt = Date.now();
     const existingState = await immutableUploadState(client, bucket, key, size, sha256, upload.retryDelayMs);
     if (existingState === 'match') {
-        console.log(`Already verified ${name} (${size} bytes)`);
+        console.log(`Already verified ${name} (${size} bytes, read-back ${elapsedSeconds(checkStartedAt)}s)`);
     } else if (existingState === 'mismatch') {
         throw new Error(`Immutable mirror object mismatch for ${key}`);
     } else {
@@ -456,20 +457,32 @@ async function mirrorImmutableAsset(client, bucket, key, {filePath, name, size},
     };
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {() => Promise<unknown>} upload @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<void>} */
+// The upload and the read-back are timed apart so a stalled release log
+// names the phase that stalled.
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {() => Promise<unknown>} upload @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<{uploadSeconds: string, readBackSeconds: string}>} */
 async function putImmutableObject(client, bucket, key, upload, expectedSize, expectedSha256, retryDelayMs) {
+    const uploadStartedAt = Date.now();
+    /** @type {unknown} */
+    let conflict = null;
     try {
         await upload();
     } catch (error) {
         if (!isConditionalWriteConflict(error)) {
             throw error;
         }
-        if (await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs)) {
-            return;
-        }
-        throw new Error(`Immutable mirror object mismatch for ${key}`, {cause: error});
+        conflict = error;
     }
-    await verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs);
+    const uploadSeconds = elapsedSeconds(uploadStartedAt);
+    const readBackStartedAt = Date.now();
+    if (conflict === null) {
+        await verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs);
+    } else if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs))) {
+        throw new Error(`Immutable mirror object mismatch for ${key}`, {cause: conflict});
+    }
+    return {
+        uploadSeconds,
+        readBackSeconds: elapsedSeconds(readBackStartedAt),
+    };
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} file @param {{partBytes: number, retryDelayMs: number}} upload @returns {Promise<void>} */
@@ -478,7 +491,7 @@ async function putImmutableFile(client, bucket, key, {filePath, name, sha256, si
     for (let attempt = 1; attempt <= UPLOAD_ATTEMPTS; attempt += 1) {
         const startedAt = Date.now();
         try {
-            await putImmutableObject(
+            const {uploadSeconds, readBackSeconds} = await putImmutableObject(
                 client,
                 bucket,
                 key,
@@ -503,7 +516,10 @@ async function putImmutableFile(client, bucket, key, {filePath, name, sha256, si
                 sha256,
                 retryDelayMs,
             );
-            console.log(`Uploaded ${name} in ${elapsedSeconds(startedAt)}s${partCount > 1 ? ` (${partCount} parts)` : ''}`);
+            console.log(
+                `Uploaded ${name} in ${elapsedSeconds(startedAt)}s ` +
+                    `(upload ${uploadSeconds}s, read-back ${readBackSeconds}s${partCount > 1 ? `, ${partCount} parts` : ''})`,
+            );
             return;
         } catch (error) {
             if (attempt === UPLOAD_ATTEMPTS || !isTransientTransferError(error)) {
