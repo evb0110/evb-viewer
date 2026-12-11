@@ -1,15 +1,31 @@
 import type {IScanCleanupOptions, TScanCleanupOutputModeSetting} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
-import {mainJobBroker, resolveBatchLeaseCeiling, type IJobResourceVector} from '@electron/resources/jobBroker';
+import {
+    mainJobBroker,
+    resolveBatchLeaseCeiling,
+    resolveLiveMemoryReserveBytes,
+    type IJobResourceVector,
+} from '@electron/resources/jobBroker';
 import {
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
     resolveScanCleanupMatchedCanvasMaxPixels,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {partitionScanCleanupCpuBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 
+const MIB = 1024 * 1024;
 const SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL = 4;
-const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * 1024 * 1024;
+const HOST_RASTER_MAX_DECODED_IMAGE_SURCHARGE_BYTES = 128 * MIB;
+/** Per-lane resident budget for 150-DPI WASM layout/mode analysis workers. */
+const SCAN_CLEANUP_DETECTION_WASM_LANE_RESIDENT_BYTES = 256 * MIB;
+/**
+ * Floor for tight-RAM detection admission, matching conversion's host-raster
+ * floor (448 MiB: base host + transparency surcharge + margin) so detection
+ * still admits when idle RAM cannot hold a full worst-case multi-image slot.
+ */
+const SCAN_CLEANUP_DETECTION_MIN_RESIDENT_BYTES = 448 * MIB;
 
 export type TScanCleanupRasterBudgetOptions = Pick<
     IScanCleanupOptions,
@@ -164,6 +180,77 @@ export function resolveScanCleanupHostLeaseResidentBytes(input: {
     });
     const slotBytes = Math.max(resolveScanCleanupRasterSlotResidentBytes(input.options, effectiveRasterMaxPixels), hostPageBytes);
     return Math.min(input.capacityBytes, slotBytes);
+}
+
+/**
+ * Sizes the broker memory reservation for desktop full-document detection.
+ *
+ * Detection renders 150-DPI analysis rasters (capped at `SCAN_CLEANUP_RASTER_MAX_PIXELS`,
+ * never 600-DPI bilevel conversion sizes) with at most `rasterConcurrency`
+ * host-raster producers alongside `sidecarThreads` lightweight WASM analysis
+ * lanes. When live OS memory is tighter than the full multi-lane reservation,
+ * the lease scales down to live headroom (matching conversion's admission
+ * strategy) so detection starts and runs at memory-bounded WASM concurrency
+ * instead of queuing indefinitely behind `memoryAdmissionTimeoutMs: null`.
+ */
+export function resolveScanCleanupDetectionLeaseResidentBytes(input: {
+    capacity: Readonly<IJobResourceVector>;
+    rasterPolicy: Pick<
+        IScanCleanupRasterAdmissionPolicy,
+        'rasterConcurrency' | 'sidecarThreads' | 'cpuTokens' | 'serializeStages' | 'rasterMaxPixels'
+    >;
+    options?: IScanCleanupOptions | undefined;
+    liveMemoryInfo?: ISystemMemoryInfo | null | undefined;
+}): number {
+    const capacityBytes = input.capacity.estimatedResidentBytes;
+    const detectionRasterMaxPixels = Math.min(
+        input.rasterPolicy.rasterMaxPixels ?? SCAN_CLEANUP_RASTER_MAX_PIXELS,
+        SCAN_CLEANUP_RASTER_MAX_PIXELS,
+    );
+    const rasterSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
+        capacityBytes,
+        options: input.options,
+        rasterMaxPixels: detectionRasterMaxPixels,
+    });
+    const rasterConcurrency = Number.isFinite(input.rasterPolicy.rasterConcurrency)
+        ? Math.max(1, Math.floor(input.rasterPolicy.rasterConcurrency))
+        : 1;
+    const rawWasmLanes = input.rasterPolicy.sidecarThreads ?? input.rasterPolicy.cpuTokens ?? rasterConcurrency;
+    const wasmLanes = Number.isFinite(rawWasmLanes) ? Math.max(1, Math.floor(rawWasmLanes)) : 1;
+    const wasmTotalBytes = wasmLanes * SCAN_CLEANUP_DETECTION_WASM_LANE_RESIDENT_BYTES;
+    const overlappingProducers = Math.max(1, rasterConcurrency - 1);
+    const combinedBytes =
+        input.rasterPolicy.serializeStages === true
+            ? Math.max(rasterSlotBytes, wasmTotalBytes)
+            : Math.max(rasterConcurrency * rasterSlotBytes, overlappingProducers * rasterSlotBytes + wasmTotalBytes);
+    const batchCeiling = resolveBatchLeaseCeiling(input.capacity);
+    const maxBulkResidentBytes = Math.max(rasterSlotBytes, Math.min(batchCeiling.estimatedResidentBytes, capacityBytes - rasterSlotBytes));
+    const staticBounded = Math.min(capacityBytes, Math.min(maxBulkResidentBytes, combinedBytes));
+    const liveMemoryInfo = input.liveMemoryInfo;
+    if (
+        liveMemoryInfo === undefined ||
+        liveMemoryInfo === null ||
+        !Number.isFinite(liveMemoryInfo.totalBytes) ||
+        liveMemoryInfo.totalBytes <= 0 ||
+        !Number.isFinite(liveMemoryInfo.availableBytes) ||
+        liveMemoryInfo.availableBytes < 0
+    ) {
+        return staticBounded;
+    }
+    const bulkReserveBytes = resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes);
+    const liveBulkHeadroomBytes = Math.max(0, liveMemoryInfo.availableBytes - bulkReserveBytes);
+    if (staticBounded <= liveBulkHeadroomBytes) {
+        return staticBounded;
+    }
+    if (liveBulkHeadroomBytes >= rasterSlotBytes) {
+        return Math.floor(liveBulkHeadroomBytes);
+    }
+    const liveIdleHeadroomBytes = Math.max(0, liveMemoryInfo.availableBytes - Math.floor(bulkReserveBytes / 4));
+    if (liveIdleHeadroomBytes >= rasterSlotBytes) {
+        return Math.min(staticBounded, rasterSlotBytes);
+    }
+    const minFloorBytes = Math.min(staticBounded, rasterSlotBytes, SCAN_CLEANUP_DETECTION_MIN_RESIDENT_BYTES);
+    return Math.min(staticBounded, Math.max(minFloorBytes, Math.floor(liveIdleHeadroomBytes)));
 }
 
 export function resolveScanCleanupHostRasterAdmissionPolicy(

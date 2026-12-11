@@ -25,12 +25,14 @@ import {
     mainJobBroker,
     mergeTerminationProofSinks,
     resolveBatchLeaseCeiling,
+    resolveLiveMemoryReserveBytes,
     type IJobBrokerRequest,
     type IJobBrokerRunContext,
     type IJobResourceVector,
     type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
+import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
 import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
@@ -123,6 +125,7 @@ export function resolveScanCleanupCombineLeaseResources(
     capacity: IJobResourceVector,
     outputPageCount: number,
     logicalCpus: number,
+    liveMemoryHeadroomBytes?: number,
 ): IJobResourceVector {
     const batchCeiling = resolveBatchLeaseCeiling(capacity);
     const ioCap = Math.min(4, batchCeiling.ioWeight);
@@ -132,6 +135,7 @@ export function resolveScanCleanupCombineLeaseResources(
         logicalCpus,
         reserveCpuTokens: MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.cpuTokens,
         reserveResidentBytes: resolveScanCleanupPreviewRasterSlotResidentBytes(),
+        ...(liveMemoryHeadroomBytes === undefined ? {} : {liveMemoryHeadroomBytes}),
         ioWeight: ioCap,
     }).resources;
 }
@@ -238,12 +242,22 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
                 }
             }
             effectiveSignal.throwIfAborted();
+            const liveMemoryInfo = readSystemMemoryInfo();
+            const liveMemoryHeadroomBytes =
+                liveMemoryInfo === null
+                    ? undefined
+                    : Math.max(0, liveMemoryInfo.availableBytes - resolveLiveMemoryReserveBytes(liveMemoryInfo.totalBytes));
             const combinePhase = await acquireBrokerPhase(broker, {
                 ownerId,
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: resolveScanCleanupCombineLeaseResources(broker.getSnapshot().capacity, outputPageCount, logicalCpus),
+                resources: resolveScanCleanupCombineLeaseResources(
+                    broker.getSnapshot().capacity,
+                    outputPageCount,
+                    logicalCpus,
+                    liveMemoryHeadroomBytes,
+                ),
                 perOwnerLimit: 1,
                 signal: effectiveSignal,
             });
