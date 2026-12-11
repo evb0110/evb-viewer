@@ -244,9 +244,9 @@ pub fn parse_index<R: Read + Seek>(
     let mut records = Vec::with_capacity(record_count);
     let mut offset = HEADER_SIZE + revision_len + record_count * RECORD_SIZE;
     let mut previous_page = 0;
-    let mut table_bytes = vec![0u8; record_count * RECORD_SIZE];
-    data.read_exact(&mut table_bytes)?;
-    for bytes in table_bytes.chunks_exact(RECORD_SIZE) {
+    for _ in 0..record_count {
+        let mut bytes = [0u8; RECORD_SIZE];
+        data.read_exact(&mut bytes)?;
         let page_number = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let byte_len = u32::from_le_bytes(bytes[4..].try_into().unwrap()) as usize;
         if page_number <= previous_page

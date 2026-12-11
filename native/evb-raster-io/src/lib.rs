@@ -756,47 +756,37 @@ fn write_png_impl<W: Write>(
     if data.len() < required {
         return Err(RasterError::invalid("PNG pixel buffer is too short"));
     }
-    const DEFLATE_STAGING_BYTES: usize = 64 * 1024;
-    let scanline_bytes = row_bytes
-        .checked_add(1)
-        .ok_or_else(|| RasterError::invalid("PNG scanline length overflow"))?;
-    let staging_cap = DEFLATE_STAGING_BYTES.max(scanline_bytes);
-    let mut staging = Vec::new();
-    staging
-        .try_reserve_exact(staging_cap)
-        .map_err(|_| RasterError::too_large("Unable to allocate PNG filter staging buffer"))?;
-    let raw_len = scanline_bytes.saturating_mul(height);
+    let raw_len = row_bytes.saturating_add(1).saturating_mul(height);
     let initial_compressed_cap = (raw_len / 4).clamp(256, 4 * 1024 * 1024);
     let mut encoder = ZlibEncoder::new(Vec::with_capacity(initial_compressed_cap), compression);
+    let mut filtered_row = if filter_up {
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(row_bytes)
+            .map_err(|_| RasterError::too_large("Unable to allocate PNG filter row buffer"))?;
+        buf.resize(row_bytes, 0);
+        buf
+    } else {
+        Vec::new()
+    };
     for y in 0..height {
-        if !staging.is_empty() && staging.len() + scanline_bytes > staging_cap {
-            encoder.write_all(&staging)?;
-            staging.clear();
-        }
         let start = y * stride;
         let current = &data[start..start + row_bytes];
         if filter_up {
-            staging.push(2);
+            encoder.write_all(&[2])?;
             if y == 0 {
-                staging.extend_from_slice(current);
+                encoder.write_all(current)?;
             } else {
                 let previous_start = (y - 1) * stride;
                 let previous = &data[previous_start..previous_start + row_bytes];
-                let out_start = staging.len();
-                staging.resize(out_start + row_bytes, 0);
-                for ((dst, &cur), &prev) in
-                    staging[out_start..].iter_mut().zip(current).zip(previous)
-                {
+                for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(current).zip(previous) {
                     *dst = cur.wrapping_sub(prev);
                 }
+                encoder.write_all(&filtered_row)?;
             }
         } else {
-            staging.push(0);
-            staging.extend_from_slice(current);
+            encoder.write_all(&[0])?;
+            encoder.write_all(current)?;
         }
-    }
-    if !staging.is_empty() {
-        encoder.write_all(&staging)?;
     }
     let compressed = encoder.finish()?;
     writer.write_all(PNG_SIGNATURE)?;
@@ -847,12 +837,11 @@ pub fn encode_tiff_rgba_strip_deflate(
             "TIFF strip RGBA payload length does not match dimensions",
         ));
     }
-    const DEFLATE_STAGING_BYTES: usize = 64 * 1024;
-    let staging_cap = DEFLATE_STAGING_BYTES.max(row_bytes);
-    let mut staging = Vec::new();
-    staging
-        .try_reserve_exact(staging_cap)
-        .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip staging buffer"))?;
+    let mut predicted_row = Vec::new();
+    predicted_row
+        .try_reserve_exact(row_bytes)
+        .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip row buffer"))?;
+    predicted_row.resize(row_bytes, 0);
 
     let initial_compressed_cap = (expected_len / 4).clamp(256, 4 * 1024 * 1024);
     let mut encoder = ZlibEncoder::new(
@@ -860,24 +849,15 @@ pub fn encode_tiff_rgba_strip_deflate(
         Compression::fast(),
     );
     for row in rgba.chunks_exact(row_bytes) {
-        if !staging.is_empty() && staging.len() + row_bytes > staging_cap {
-            encoder.write_all(&staging)?;
-            staging.clear();
-        }
-        let out_start = staging.len();
-        staging.resize(out_start + row_bytes, 0);
-        let dst = &mut staging[out_start..];
-        dst[..4].copy_from_slice(&row[..4]);
-        for ((out, &cur), &prev) in dst[4..]
+        predicted_row[..4].copy_from_slice(&row[..4]);
+        for ((out, &cur), &prev) in predicted_row[4..]
             .iter_mut()
             .zip(&row[4..])
             .zip(&row[..row_bytes - 4])
         {
             *out = cur.wrapping_sub(prev);
         }
-    }
-    if !staging.is_empty() {
-        encoder.write_all(&staging)?;
+        encoder.write_all(&predicted_row)?;
     }
     Ok(encoder.finish()?)
 }

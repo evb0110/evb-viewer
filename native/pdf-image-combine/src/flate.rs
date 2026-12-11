@@ -171,20 +171,20 @@ fn write_up_filtered_slices<W: Write>(
 ) -> io::Result<W> {
     let mut guard = CompressGuard::acquire();
     let (compress, out_buf) = guard.parts_mut();
-    let mut filtered_row = vec![0u8; bytes_per_row + 1];
-    filtered_row[0] = 2;
+    let mut filtered_row = vec![0u8; bytes_per_row];
     for y in 0..height {
         let src_row = y * bytes_per_row;
         let current = &pixels[src_row..src_row + bytes_per_row];
+        compress_chunk(compress, out_buf, &mut writer, &[2])?;
         if y == 0 {
-            filtered_row[1..].copy_from_slice(current);
+            compress_chunk(compress, out_buf, &mut writer, current)?;
         } else {
             let previous = &pixels[src_row - bytes_per_row..src_row];
-            for ((dst, &cur), &prev) in filtered_row[1..].iter_mut().zip(current).zip(previous) {
+            for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(current).zip(previous) {
                 *dst = cur.wrapping_sub(prev);
             }
+            compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
         }
-        compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
     }
     finish_compress(compress, out_buf, &mut writer)?;
     Ok(writer)
@@ -200,8 +200,7 @@ fn write_up_filtered_rgb_grayscale<W: Write>(
     let (compress, out_buf) = guard.parts_mut();
     let mut current_row = vec![0u8; width];
     let mut previous_row = vec![0u8; width];
-    let mut filtered_row = vec![0u8; width + 1];
-    filtered_row[0] = 2;
+    let mut filtered_row = vec![0u8; width];
 
     for y in 0..height {
         let src_row = &pixels[y * width * 3..(y + 1) * width * 3];
@@ -209,18 +208,16 @@ fn write_up_filtered_rgb_grayscale<W: Write>(
             *gray = rgb[0];
         }
 
+        compress_chunk(compress, out_buf, &mut writer, &[2])?;
         if y == 0 {
-            filtered_row[1..].copy_from_slice(&current_row);
+            compress_chunk(compress, out_buf, &mut writer, &current_row)?;
         } else {
-            for ((dst, &cur), &prev) in filtered_row[1..]
-                .iter_mut()
-                .zip(&current_row)
-                .zip(&previous_row)
+            for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(&current_row).zip(&previous_row)
             {
                 *dst = cur.wrapping_sub(prev);
             }
+            compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
         }
-        compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
 
         std::mem::swap(&mut current_row, &mut previous_row);
     }
@@ -364,6 +361,39 @@ mod tests {
             .as_deref(),
             Some(uncapped_gray.as_slice())
         );
+    }
+
+    #[test]
+    fn reusable_up_filter_matches_zlib_encoder_write_boundaries_byte_for_byte() {
+        let width = 256usize;
+        let height = 2343usize;
+        let mut pixels = vec![0u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                pixels[y * width + x] =
+                    ((17 * x + 13 * y + (x % 4 + y % 7) * (x % 7 + y % 9)) & 255) as u8;
+            }
+        }
+
+        let mut reference = flate2::write::ZlibEncoder::new(Vec::new(), Compression::default());
+        let mut filtered_row = vec![0u8; width];
+        for y in 0..height {
+            let src_row = y * width;
+            let current = &pixels[src_row..src_row + width];
+            reference.write_all(&[2]).unwrap();
+            if y == 0 {
+                reference.write_all(current).unwrap();
+            } else {
+                let previous = &pixels[src_row - width..src_row];
+                for ((dst, &cur), &prev) in filtered_row.iter_mut().zip(current).zip(previous) {
+                    *dst = cur.wrapping_sub(prev);
+                }
+                reference.write_all(&filtered_row).unwrap();
+            }
+        }
+        let expected = reference.finish().unwrap();
+        let actual = deflate_up_filtered_slices(&pixels, width, height).unwrap();
+        assert_eq!(actual, expected);
     }
 
     fn inflate(bytes: &[u8]) -> Vec<u8> {
