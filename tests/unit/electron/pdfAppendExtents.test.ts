@@ -21,6 +21,7 @@ import {
     AppendExtentUnsupportedError,
     openAppendExtentChain,
     readExtentWitness,
+    readExtentWitnessAsync,
     type IAppendExtentManifest,
 } from '@node-runtime/pdfAppendExtents';
 import {isForcedCloneCapabilityMiss} from '@node-runtime/pdfPageOpsWasmRunner';
@@ -124,7 +125,10 @@ describe('append extent chain', () => {
 
         writeFileSync(base, 'EVIL-BYTES');
         utimesSync(base, restoredSeconds, restoredSeconds);
-        expect(readExtentWitness(base).mtimeNs).toBe(expected.segments[0]!.witness.mtimeNs);
+        const current = readExtentWitness(base);
+        expect(current.mtimeNs).toBe(expected.segments[0]!.witness.mtimeNs);
+        // Model two writes within one filesystem clock tick even on high-resolution hosts.
+        expected.segments[0]!.witness.ctimeNs = current.ctimeNs;
         expect(() => chain.assertUnchanged()).toThrow('changed on disk');
         chain.close();
         expect(() => openAppendExtentChain(expected)).toThrow('changed on disk');
@@ -133,6 +137,22 @@ describe('append extent chain', () => {
         const second = manifest(replaced);
         renameSync(file('same-size', 'OTHER-BYTE'), replaced);
         expect(() => openAppendExtentChain(second)).toThrow('changed on disk');
+    });
+
+    it('uses the same main and worker witness for a sparse PDF and detects a middle edit within one tick', async () => {
+        const path = file('large', '');
+        const fd = openSync(path, 'r+');
+        try {
+            ftruncateSync(fd, FIVE_GIB);
+            const witness = await readExtentWitnessAsync(path);
+            expect(witness).toEqual(readExtentWitness(path));
+            writeSync(fd, Buffer.from('X'), 0, 1, FIVE_GIB / 2);
+            const now = await readExtentWitnessAsync(path);
+            const sameTick = {...witness, mtimeNs: now.mtimeNs, ctimeNs: now.ctimeNs};
+            expect(() => openAppendExtentChain({segments: [{path, witness: sameTick}]})).toThrow('changed on disk');
+        } finally {
+            closeSync(fd);
+        }
     });
 
     it('rejects aliased segments, hard-linked tails and symlink substitutions', () => {
