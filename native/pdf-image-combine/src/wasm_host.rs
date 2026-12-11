@@ -690,19 +690,19 @@ impl<'a> BinReader<'a> {
         Ok(f64::from_le_bytes(bytes))
     }
 
-    fn bytes_vec(&mut self) -> Result<Vec<u8>> {
+    fn bytes_slice(&mut self) -> Result<&'a [u8]> {
         let len = usize::try_from(self.u32()?).map_err(|_| {
             NativeError::new(
                 NativeErrorCode::TooLarge,
                 "Prepared page field exceeds address space",
             )
         })?;
-        Ok(self.take(len)?.to_vec())
+        self.take(len)
     }
 
-    fn string(&mut self) -> Result<String> {
-        let bytes = self.bytes_vec()?;
-        String::from_utf8(bytes).map_err(|error| {
+    fn str_slice(&mut self) -> Result<&'a str> {
+        let bytes = self.bytes_slice()?;
+        std::str::from_utf8(bytes).map_err(|error| {
             Box::new(NativeError::new(
                 NativeErrorCode::InvalidRequest,
                 format!("Invalid UTF-8 in prepared page payload: {error}"),
@@ -717,7 +717,7 @@ impl<'a> BinReader<'a> {
         })
     }
 
-    fn bilevel(&mut self) -> Result<BilevelStream> {
+    fn bilevel_ref(&mut self) -> Result<BilevelStreamRef<'a>> {
         let width = self.u32()?;
         let height = self.u32()?;
         let payload = match self.u8()? {
@@ -732,14 +732,14 @@ impl<'a> BinReader<'a> {
                         )))
                     }
                 };
-                BilevelPayload::PdfJbig2 {
-                    data: self.bytes_vec()?,
+                BilevelPayloadRef::PdfJbig2 {
+                    data: self.bytes_slice()?,
                     decode,
                 }
             }
-            2 => BilevelPayload::Jbig2(self.bytes_vec()?),
-            3 => BilevelPayload::CcittG4(self.bytes_vec()?),
-            4 => BilevelPayload::Flate(self.bytes_vec()?),
+            2 => BilevelPayloadRef::Jbig2(self.bytes_slice()?),
+            3 => BilevelPayloadRef::CcittG4(self.bytes_slice()?),
+            4 => BilevelPayloadRef::Flate(self.bytes_slice()?),
             other => {
                 return Err(Box::new(NativeError::new(
                     NativeErrorCode::InvalidRequest,
@@ -747,31 +747,31 @@ impl<'a> BinReader<'a> {
                 )))
             }
         };
-        Ok(BilevelStream {
+        Ok(BilevelStreamRef {
             width,
             height,
             payload,
         })
     }
 
-    fn layered_image(&mut self) -> Result<LayeredPdfImage> {
+    fn layered_image_ref(&mut self) -> Result<LayeredPdfImageRef<'a>> {
         let width = self.u32()?;
         let height = self.u32()?;
         let color_space = tag_to_color_space(self.u8()?)?;
         let payload = match self.u8()? {
             1 => {
-                let decode_params = self.string()?;
-                let data = self.bytes_vec()?;
-                LayeredImagePayload::RawFlate {
+                let decode_params = self.str_slice()?;
+                let data = self.bytes_slice()?;
+                LayeredImagePayloadRef::RawFlate {
                     data,
                     decode_params,
                 }
             }
-            2 => LayeredImagePayload::Jpeg {
-                data: self.bytes_vec()?,
+            2 => LayeredImagePayloadRef::Jpeg {
+                data: self.bytes_slice()?,
             },
-            3 => LayeredImagePayload::Jpx {
-                data: self.bytes_vec()?,
+            3 => LayeredImagePayloadRef::Jpx {
+                data: self.bytes_slice()?,
             },
             other => {
                 return Err(Box::new(NativeError::new(
@@ -780,7 +780,7 @@ impl<'a> BinReader<'a> {
                 )))
             }
         };
-        Ok(LayeredPdfImage {
+        Ok(LayeredPdfImageRef {
             width,
             height,
             color_space,
@@ -915,9 +915,246 @@ pub(crate) fn encode_prepared_page_batch(
     Ok(writer.buf)
 }
 
-pub(crate) fn decode_prepared_page_batch(
+enum BilevelPayloadRef<'a> {
+    PdfJbig2 {
+        data: &'a [u8],
+        decode: PdfBilevelDecode,
+    },
+    Jbig2(&'a [u8]),
+    CcittG4(&'a [u8]),
+    Flate(&'a [u8]),
+}
+
+struct BilevelStreamRef<'a> {
+    width: u32,
+    height: u32,
+    payload: BilevelPayloadRef<'a>,
+}
+
+impl BilevelStreamRef<'_> {
+    fn to_owned_stream(&self) -> BilevelStream {
+        let payload = match self.payload {
+            BilevelPayloadRef::PdfJbig2 { data, decode } => BilevelPayload::PdfJbig2 {
+                data: data.to_vec(),
+                decode,
+            },
+            BilevelPayloadRef::Jbig2(data) => BilevelPayload::Jbig2(data.to_vec()),
+            BilevelPayloadRef::CcittG4(data) => BilevelPayload::CcittG4(data.to_vec()),
+            BilevelPayloadRef::Flate(data) => BilevelPayload::Flate(data.to_vec()),
+        };
+        BilevelStream {
+            width: self.width,
+            height: self.height,
+            payload,
+        }
+    }
+}
+
+enum LayeredImagePayloadRef<'a> {
+    RawFlate {
+        data: &'a [u8],
+        decode_params: &'a str,
+    },
+    Jpeg {
+        data: &'a [u8],
+    },
+    Jpx {
+        data: &'a [u8],
+    },
+}
+
+struct LayeredPdfImageRef<'a> {
+    width: u32,
+    height: u32,
+    color_space: &'static str,
+    payload: LayeredImagePayloadRef<'a>,
+}
+
+impl LayeredPdfImageRef<'_> {
+    fn to_owned_image(&self) -> LayeredPdfImage {
+        let payload = match self.payload {
+            LayeredImagePayloadRef::RawFlate {
+                data,
+                decode_params,
+            } => LayeredImagePayload::RawFlate {
+                data: data.to_vec(),
+                decode_params: decode_params.to_owned(),
+            },
+            LayeredImagePayloadRef::Jpeg { data } => LayeredImagePayload::Jpeg {
+                data: data.to_vec(),
+            },
+            LayeredImagePayloadRef::Jpx { data } => LayeredImagePayload::Jpx {
+                data: data.to_vec(),
+            },
+        };
+        LayeredPdfImage {
+            width: self.width,
+            height: self.height,
+            color_space: self.color_space,
+            payload,
+        }
+    }
+}
+
+enum ImagePayloadRef<'a> {
+    RawFlate {
+        data: &'a [u8],
+        decode_params: &'a str,
+    },
+    Jpeg {
+        data: &'a [u8],
+    },
+    Jpx {
+        data: &'a [u8],
+    },
+    Bilevel(BilevelStreamRef<'a>),
+}
+
+struct ImagePageRef<'a> {
+    width: u32,
+    height: u32,
+    dpi_x: u32,
+    dpi_y: u32,
+    color_space: &'static str,
+    icc_profile: Option<&'a [u8]>,
+    payload: ImagePayloadRef<'a>,
+}
+
+struct SoftMaskStreamRef<'a> {
+    width: u32,
+    height: u32,
+    data: &'a [u8],
+    decode_params: &'a str,
+}
+
+enum PreparedPageRef<'a> {
+    Image {
+        page: ImagePageRef<'a>,
+        page_size: Option<PdfPageSize>,
+        placement: Option<PdfImagePlacement>,
+        rotation_degrees: u16,
+    },
+    Layered {
+        page_size: PdfPageSize,
+        background: LayeredPdfImageRef<'a>,
+        foreground_mask: BilevelStreamRef<'a>,
+        foreground_color: Option<[u8; 3]>,
+    },
+    SoftLayered {
+        page_size: PdfPageSize,
+        background: LayeredPdfImageRef<'a>,
+        foreground_alpha: SoftMaskStreamRef<'a>,
+        foreground_color: Option<[u8; 3]>,
+    },
+    AffineMaskedLayered {
+        page_size: PdfPageSize,
+        background: LayeredPdfImageRef<'a>,
+        foreground: LayeredPdfImageRef<'a>,
+        foreground_mask: BilevelStreamRef<'a>,
+        foreground_matrix: [f64; 6],
+    },
+    Mask {
+        page_size: PdfPageSize,
+        foreground_mask: BilevelStreamRef<'a>,
+    },
+}
+
+impl PreparedPageRef<'_> {
+    fn to_owned_page(&self) -> PreparedPage {
+        match self {
+            Self::Image {
+                page,
+                page_size,
+                placement,
+                rotation_degrees,
+            } => {
+                let payload = match &page.payload {
+                    ImagePayloadRef::RawFlate {
+                        data,
+                        decode_params,
+                    } => ImagePayload::RawFlate {
+                        data: data.to_vec(),
+                        decode_params: (*decode_params).to_owned(),
+                    },
+                    ImagePayloadRef::Jpeg { data } => ImagePayload::Jpeg {
+                        data: data.to_vec(),
+                    },
+                    ImagePayloadRef::Jpx { data } => ImagePayload::Jpx {
+                        data: data.to_vec(),
+                    },
+                    ImagePayloadRef::Bilevel(stream) => {
+                        ImagePayload::Bilevel(stream.to_owned_stream())
+                    }
+                };
+                PreparedPage::Image {
+                    page: ImagePage {
+                        width: page.width,
+                        height: page.height,
+                        dpi_x: page.dpi_x,
+                        dpi_y: page.dpi_y,
+                        color_space: page.color_space,
+                        icc_profile: page.icc_profile.map(<[u8]>::to_vec),
+                        payload,
+                    },
+                    page_size: *page_size,
+                    placement: *placement,
+                    rotation_degrees: *rotation_degrees,
+                }
+            }
+            Self::Layered {
+                page_size,
+                background,
+                foreground_mask,
+                foreground_color,
+            } => PreparedPage::Layered(Box::new(LayeredPdfPage {
+                page_size: *page_size,
+                background: background.to_owned_image(),
+                foreground_mask: foreground_mask.to_owned_stream(),
+                foreground_color: *foreground_color,
+            })),
+            Self::SoftLayered {
+                page_size,
+                background,
+                foreground_alpha,
+                foreground_color,
+            } => PreparedPage::SoftLayered(Box::new(SoftLayeredPdfPage {
+                page_size: *page_size,
+                background: background.to_owned_image(),
+                foreground_alpha: SoftMaskStream {
+                    width: foreground_alpha.width,
+                    height: foreground_alpha.height,
+                    data: foreground_alpha.data.to_vec(),
+                    decode_params: foreground_alpha.decode_params.to_owned(),
+                },
+                foreground_color: *foreground_color,
+            })),
+            Self::AffineMaskedLayered {
+                page_size,
+                background,
+                foreground,
+                foreground_mask,
+                foreground_matrix,
+            } => PreparedPage::AffineMaskedLayered(Box::new(AffineMaskedLayeredPdfPage {
+                page_size: *page_size,
+                background: background.to_owned_image(),
+                foreground: foreground.to_owned_image(),
+                foreground_mask: foreground_mask.to_owned_stream(),
+                foreground_matrix: *foreground_matrix,
+            })),
+            Self::Mask {
+                page_size,
+                foreground_mask,
+            } => PreparedPage::Mask(MaskPdfPage {
+                page_size: *page_size,
+                foreground_mask: foreground_mask.to_owned_stream(),
+            }),
+        }
+    }
+}
+
+fn decode_prepared_page_batch_ref(
     bytes: &[u8],
-) -> Result<(Vec<PreparedPage>, PipelineMetrics)> {
+) -> Result<(Vec<PreparedPageRef<'_>>, PipelineMetrics)> {
     let mut reader = BinReader::new(bytes);
     let magic = reader.take(PREPARED_PAGE_MAGIC.len())?;
     if magic != PREPARED_PAGE_MAGIC {
@@ -941,7 +1178,7 @@ pub(crate) fn decode_prepared_page_batch(
                 let color_space = tag_to_color_space(reader.u8()?)?;
                 let icc_profile = match reader.u8()? {
                     0 => None,
-                    1 => Some(reader.bytes_vec()?),
+                    1 => Some(reader.bytes_slice()?),
                     other => {
                         return Err(Box::new(NativeError::new(
                             NativeErrorCode::InvalidRequest,
@@ -951,20 +1188,20 @@ pub(crate) fn decode_prepared_page_batch(
                 };
                 let payload = match reader.u8()? {
                     1 => {
-                        let decode_params = reader.string()?;
-                        let data = reader.bytes_vec()?;
-                        ImagePayload::RawFlate {
+                        let decode_params = reader.str_slice()?;
+                        let data = reader.bytes_slice()?;
+                        ImagePayloadRef::RawFlate {
                             data,
                             decode_params,
                         }
                     }
-                    2 => ImagePayload::Jpeg {
-                        data: reader.bytes_vec()?,
+                    2 => ImagePayloadRef::Jpeg {
+                        data: reader.bytes_slice()?,
                     },
-                    3 => ImagePayload::Jpx {
-                        data: reader.bytes_vec()?,
+                    3 => ImagePayloadRef::Jpx {
+                        data: reader.bytes_slice()?,
                     },
-                    4 => ImagePayload::Bilevel(reader.bilevel()?),
+                    4 => ImagePayloadRef::Bilevel(reader.bilevel_ref()?),
                     other => {
                         return Err(Box::new(NativeError::new(
                             NativeErrorCode::InvalidRequest,
@@ -998,8 +1235,8 @@ pub(crate) fn decode_prepared_page_batch(
                     }
                 };
                 let rotation_degrees = reader.u16()?;
-                PreparedPage::Image {
-                    page: ImagePage {
+                PreparedPageRef::Image {
+                    page: ImagePageRef {
                         width,
                         height,
                         dpi_x,
@@ -1015,41 +1252,41 @@ pub(crate) fn decode_prepared_page_batch(
             }
             2 => {
                 let page_size = reader.page_size()?;
-                let background = reader.layered_image()?;
-                let foreground_mask = reader.bilevel()?;
+                let background = reader.layered_image_ref()?;
+                let foreground_mask = reader.bilevel_ref()?;
                 let foreground_color = reader.opt_rgb()?;
-                PreparedPage::Layered(Box::new(LayeredPdfPage {
+                PreparedPageRef::Layered {
                     page_size,
                     background,
                     foreground_mask,
                     foreground_color,
-                }))
+                }
             }
             3 => {
                 let page_size = reader.page_size()?;
-                let background = reader.layered_image()?;
+                let background = reader.layered_image_ref()?;
                 let width = reader.u32()?;
                 let height = reader.u32()?;
-                let decode_params = reader.string()?;
-                let data = reader.bytes_vec()?;
+                let decode_params = reader.str_slice()?;
+                let data = reader.bytes_slice()?;
                 let foreground_color = reader.opt_rgb()?;
-                PreparedPage::SoftLayered(Box::new(SoftLayeredPdfPage {
+                PreparedPageRef::SoftLayered {
                     page_size,
                     background,
-                    foreground_alpha: SoftMaskStream {
+                    foreground_alpha: SoftMaskStreamRef {
                         width,
                         height,
                         data,
                         decode_params,
                     },
                     foreground_color,
-                }))
+                }
             }
             4 => {
                 let page_size = reader.page_size()?;
-                let background = reader.layered_image()?;
-                let foreground = reader.layered_image()?;
-                let foreground_mask = reader.bilevel()?;
+                let background = reader.layered_image_ref()?;
+                let foreground = reader.layered_image_ref()?;
+                let foreground_mask = reader.bilevel_ref()?;
                 let foreground_matrix = [
                     reader.f64()?,
                     reader.f64()?,
@@ -1058,21 +1295,21 @@ pub(crate) fn decode_prepared_page_batch(
                     reader.f64()?,
                     reader.f64()?,
                 ];
-                PreparedPage::AffineMaskedLayered(Box::new(AffineMaskedLayeredPdfPage {
+                PreparedPageRef::AffineMaskedLayered {
                     page_size,
                     background,
                     foreground,
                     foreground_mask,
                     foreground_matrix,
-                }))
+                }
             }
             5 => {
                 let page_size = reader.page_size()?;
-                let foreground_mask = reader.bilevel()?;
-                PreparedPage::Mask(MaskPdfPage {
+                let foreground_mask = reader.bilevel_ref()?;
+                PreparedPageRef::Mask {
                     page_size,
                     foreground_mask,
-                })
+                }
             }
             other => {
                 return Err(Box::new(NativeError::new(
@@ -1159,7 +1396,7 @@ impl<W: SparseZeroFillWrite> HostPdfSession<W> {
     }
 
     pub(crate) fn write_prepared_batch(&mut self, batch_bytes: &[u8]) -> Result<()> {
-        let (pages, metrics) = decode_prepared_page_batch(batch_bytes)?;
+        let (pages, metrics) = decode_prepared_page_batch_ref(batch_bytes)?;
         if let Some(filler) = self.sparse_filler {
             if filler.after_page_specs == self.processed_specs {
                 self.writer
@@ -1167,7 +1404,8 @@ impl<W: SparseZeroFillWrite> HostPdfSession<W> {
                     .map_err(map_output_limit_error)?;
             }
         }
-        for page in pages {
+        for page_ref in &pages {
+            let page = page_ref.to_owned_page();
             write_counted_page(&mut self.writer, page, &mut self.page_count, &self.options)
                 .map_err(map_output_limit_error)?;
         }
@@ -2936,6 +3174,58 @@ mod tests {
             session_pdf, baseline_pdf,
             "HostPdfSession output must be byte-for-byte identical to BuildPdf"
         );
+    }
+
+    #[test]
+    fn decode_prepared_page_batch_ref_borrows_payloads_zero_copy() {
+        let batch = encode_prepared_page_batch(
+            &[PreparedPage::Image {
+                page: ImagePage {
+                    width: 4,
+                    height: 3,
+                    dpi_x: 150,
+                    dpi_y: 150,
+                    color_space: "DeviceRGB",
+                    icc_profile: None,
+                    payload: ImagePayload::Jpeg {
+                        data: vec![0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9],
+                    },
+                },
+                page_size: None,
+                placement: None,
+                rotation_degrees: 0,
+            }],
+            PipelineMetrics {
+                peak_open_fds: 1,
+                peak_in_flight_bytes: 6,
+                peak_concurrent_decodes: 0,
+                peak_concurrent_prepares: 0,
+                exclusive_admissions: 0,
+            },
+        )
+        .unwrap();
+
+        let (pages, metrics) = decode_prepared_page_batch_ref(&batch).unwrap();
+        assert_eq!(metrics.peak_open_fds, 1);
+        assert_eq!(pages.len(), 1);
+        let range = batch.as_ptr_range();
+        match &pages[0] {
+            PreparedPageRef::Image {
+                page:
+                    ImagePageRef {
+                        payload: ImagePayloadRef::Jpeg { data },
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*data, &[0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9]);
+                assert!(
+                    range.contains(&data.as_ptr()),
+                    "decoded payload must borrow directly from batch_bytes"
+                );
+            }
+            _ => panic!("expected borrowed JPEG image page"),
+        }
     }
 
     fn decode_base64_for_test(input: &str) -> Vec<u8> {

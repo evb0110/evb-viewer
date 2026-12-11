@@ -183,15 +183,32 @@ fn decode_one_dimensional_row<R: BitReader>(
 /// The first change on `reference` after `a0` (at or after the row start for
 /// the imaginary `a0` before it) that turns the line `to_black` or white,
 /// and the change after it. Changes alternate, starting with a turn to black.
-fn reference_changes(reference: &[u32], a0: Option<u32>, to_black: bool, width: u32) -> (u32, u32) {
-    let start = reference.partition_point(|&change| a0.is_some_and(|a0| change <= a0));
-    let b1_index = (start..reference.len()).find(|index| (index % 2 == 0) == to_black);
-    match b1_index {
-        Some(index) => (
-            reference[index],
-            reference.get(index + 1).copied().unwrap_or(width),
-        ),
-        None => (width, width),
+///
+/// `ref_idx` advances monotonically across a row because `a0` never moves
+/// backward.
+fn reference_changes(
+    reference: &[u32],
+    ref_idx: &mut usize,
+    a0: Option<u32>,
+    to_black: bool,
+    width: u32,
+) -> (u32, u32) {
+    if let Some(a0) = a0 {
+        while *ref_idx < reference.len() && reference[*ref_idx] <= a0 {
+            *ref_idx += 1;
+        }
+    }
+    let mut b1_index = *ref_idx;
+    if b1_index < reference.len() && (b1_index % 2 == 0) != to_black {
+        b1_index += 1;
+    }
+    if b1_index < reference.len() {
+        (
+            reference[b1_index],
+            reference.get(b1_index + 1).copied().unwrap_or(width),
+        )
+    } else {
+        (width, width)
     }
 }
 
@@ -204,8 +221,9 @@ fn decode_two_dimensional_row<R: BitReader>(
     // `None` is the imaginary white pixel in front of the row.
     let mut a0: Option<u32> = None;
     let mut black = false;
+    let mut ref_idx = 0usize;
     loop {
-        let (b1, b2) = reference_changes(reference, a0, !black, width);
+        let (b1, b2) = reference_changes(reference, &mut ref_idx, a0, !black, width);
         let start = a0.unwrap_or(0);
         match mode::decode(reader).ok_or("Invalid CCITT Group 3 mode code")? {
             Mode::Pass => a0 = Some(b2),
@@ -242,14 +260,65 @@ fn decode_two_dimensional_row<R: BitReader>(
     }
 }
 
+#[inline]
+fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
+    debug_assert!(start < end);
+    let start_byte = start >> 3;
+    let end_minus_one = end - 1;
+    let end_byte = end_minus_one >> 3;
+    let head_mask = 0xFFu8 >> (start & 7);
+    let tail_mask = 0xFFu8 << (7 - (end_minus_one & 7));
+    if start_byte == end_byte {
+        row[start_byte] |= head_mask & tail_mask;
+    } else {
+        row[start_byte] |= head_mask;
+        row[start_byte + 1..end_byte].fill(0xFF);
+        row[end_byte] |= tail_mask;
+    }
+}
+
 /// Sets the bits of the black runs that `changes` describe. Changes
 /// alternate between turning the row black and white, starting white.
 fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
+    let width_usize = width as usize;
     for run in changes.chunks(2) {
-        let start = run[0] as usize;
-        let end = run.get(1).map_or(width, |end| (*end).min(width)) as usize;
-        for x in start..end {
-            row[x / 8] |= 0x80 >> (x % 8);
+        let start = (run[0] as usize).min(width_usize);
+        let end = run
+            .get(1)
+            .map_or(width_usize, |&end| (end as usize).min(width_usize));
+        if start < end {
+            fill_bit_span(row, start, end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_black_runs_matches_scalar_across_byte_boundaries() {
+        let width = 37u32;
+        let stride = (width as usize).div_ceil(8);
+        for changes in [
+            vec![0, 1],
+            vec![3, 7],
+            vec![0, 8],
+            vec![7, 17],
+            vec![1, 36],
+            vec![2, 5, 8, 24, 31],
+        ] {
+            let mut fast = vec![0u8; stride];
+            let mut scalar = vec![0u8; stride];
+            fill_black_runs(&mut fast, &changes, width);
+            for run in changes.chunks(2) {
+                let start = run[0] as usize;
+                let end = run.get(1).map_or(width, |e| (*e).min(width)) as usize;
+                for x in start..end {
+                    scalar[x / 8] |= 0x80 >> (x % 8);
+                }
+            }
+            assert_eq!(fast, scalar, "changes={changes:?}");
         }
     }
 }

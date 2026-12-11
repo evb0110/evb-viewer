@@ -1,10 +1,97 @@
-use flate2::{write::ZlibEncoder, Compression};
+use flate2::{Compress, Compression, FlushCompress, Status};
 use std::{
+    cell::RefCell,
     fmt,
     io::{self, Write},
 };
 
 use crate::Result;
+
+const COMPRESS_OUT_BUF_BYTES: usize = 32 * 1024;
+
+struct ReusableCompress {
+    compress: Compress,
+    out_buf: Vec<u8>,
+}
+
+thread_local! {
+    static ZLIB_COMPRESS: RefCell<Option<ReusableCompress>> = const { RefCell::new(None) };
+}
+
+struct CompressGuard(Option<ReusableCompress>);
+
+impl CompressGuard {
+    fn acquire() -> Self {
+        let mut state = ZLIB_COMPRESS
+            .with(|slot| slot.borrow_mut().take())
+            .unwrap_or_else(|| ReusableCompress {
+                compress: Compress::new(Compression::default(), true),
+                out_buf: vec![0u8; COMPRESS_OUT_BUF_BYTES],
+            });
+        state.compress.reset();
+        Self(Some(state))
+    }
+
+    fn parts_mut(&mut self) -> (&mut Compress, &mut [u8]) {
+        let state = self.0.as_mut().expect("compress state present until drop");
+        (&mut state.compress, &mut state.out_buf)
+    }
+}
+
+impl Drop for CompressGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.0.take() {
+            let _ = ZLIB_COMPRESS.try_with(|slot| {
+                *slot.borrow_mut() = Some(state);
+            });
+        }
+    }
+}
+
+fn compress_chunk<W: Write>(
+    compress: &mut Compress,
+    out_buf: &mut [u8],
+    writer: &mut W,
+    mut input: &[u8],
+) -> io::Result<()> {
+    while !input.is_empty() {
+        let before_in = compress.total_in();
+        let before_out = compress.total_out();
+        let status = compress
+            .compress(input, out_buf, FlushCompress::None)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        let consumed = (compress.total_in() - before_in) as usize;
+        let produced = (compress.total_out() - before_out) as usize;
+        if produced > 0 {
+            writer.write_all(&out_buf[..produced])?;
+        }
+        input = &input[consumed..];
+        if consumed == 0 && produced == 0 && matches!(status, Status::StreamEnd) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn finish_compress<W: Write>(
+    compress: &mut Compress,
+    out_buf: &mut [u8],
+    writer: &mut W,
+) -> io::Result<()> {
+    loop {
+        let before_out = compress.total_out();
+        let status = compress
+            .compress(&[], out_buf, FlushCompress::Finish)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        let produced = (compress.total_out() - before_out) as usize;
+        if produced > 0 {
+            writer.write_all(&out_buf[..produced])?;
+        }
+        if matches!(status, Status::StreamEnd) || produced == 0 {
+            return Ok(());
+        }
+    }
+}
 
 #[derive(Debug)]
 struct FlateBudgetExceeded;
@@ -77,70 +164,69 @@ fn finish_bounded(
 }
 
 fn write_up_filtered_slices<W: Write>(
-    writer: W,
+    mut writer: W,
     pixels: &[u8],
     bytes_per_row: usize,
     height: usize,
 ) -> io::Result<W> {
-    let mut encoder = ZlibEncoder::new(writer, Compression::default());
-    let mut filtered_row = Vec::with_capacity(bytes_per_row + 1);
+    let mut guard = CompressGuard::acquire();
+    let (compress, out_buf) = guard.parts_mut();
+    let mut filtered_row = vec![0u8; bytes_per_row + 1];
+    filtered_row[0] = 2;
     for y in 0..height {
         let src_row = y * bytes_per_row;
         let current = &pixels[src_row..src_row + bytes_per_row];
-        encoder.write_all(&[2])?;
-
         if y == 0 {
-            encoder.write_all(current)?;
+            filtered_row[1..].copy_from_slice(current);
         } else {
             let previous = &pixels[src_row - bytes_per_row..src_row];
-            filtered_row.clear();
-            filtered_row.extend(
-                current
-                    .iter()
-                    .zip(previous)
-                    .map(|(current, previous)| current.wrapping_sub(*previous)),
-            );
-            encoder.write_all(&filtered_row)?;
+            for ((dst, &cur), &prev) in filtered_row[1..].iter_mut().zip(current).zip(previous) {
+                *dst = cur.wrapping_sub(prev);
+            }
         }
+        compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
     }
-    encoder.finish()
+    finish_compress(compress, out_buf, &mut writer)?;
+    Ok(writer)
 }
 
 fn write_up_filtered_rgb_grayscale<W: Write>(
-    writer: W,
+    mut writer: W,
     pixels: &[u8],
     width: usize,
     height: usize,
 ) -> io::Result<W> {
-    let mut encoder = ZlibEncoder::new(writer, Compression::default());
+    let mut guard = CompressGuard::acquire();
+    let (compress, out_buf) = guard.parts_mut();
     let mut current_row = vec![0u8; width];
     let mut previous_row = vec![0u8; width];
-    let mut filtered_row = Vec::with_capacity(width);
+    let mut filtered_row = vec![0u8; width + 1];
+    filtered_row[0] = 2;
 
     for y in 0..height {
-        let src_row = y * width * 3;
-        for (index, gray) in current_row.iter_mut().enumerate() {
-            *gray = pixels[src_row + index * 3];
+        let src_row = &pixels[y * width * 3..(y + 1) * width * 3];
+        for (gray, rgb) in current_row.iter_mut().zip(src_row.chunks_exact(3)) {
+            *gray = rgb[0];
         }
 
-        encoder.write_all(&[2])?;
         if y == 0 {
-            encoder.write_all(&current_row)?;
+            filtered_row[1..].copy_from_slice(&current_row);
         } else {
-            filtered_row.clear();
-            filtered_row.extend(
-                current_row
-                    .iter()
-                    .zip(&previous_row)
-                    .map(|(current, previous)| current.wrapping_sub(*previous)),
-            );
-            encoder.write_all(&filtered_row)?;
+            for ((dst, &cur), &prev) in filtered_row[1..]
+                .iter_mut()
+                .zip(&current_row)
+                .zip(&previous_row)
+            {
+                *dst = cur.wrapping_sub(prev);
+            }
         }
+        compress_chunk(compress, out_buf, &mut writer, &filtered_row)?;
 
         std::mem::swap(&mut current_row, &mut previous_row);
     }
 
-    encoder.finish()
+    finish_compress(compress, out_buf, &mut writer)?;
+    Ok(writer)
 }
 
 pub(crate) fn deflate_up_filtered_slices(

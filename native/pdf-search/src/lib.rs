@@ -84,30 +84,42 @@ pub struct Coverage {
     pub missing_text_page_sample: Vec<u32>,
 }
 
+fn build_coverage(
+    page_count: u32,
+    pages_scanned: u32,
+    truncated: bool,
+    record_count: usize,
+    written_pages: impl Iterator<Item = u32>,
+) -> Coverage {
+    let mut written = written_pages.peekable();
+    let missing_text_page_sample = (1..=pages_scanned)
+        .filter(|page_number| {
+            while written
+                .next_if(|written_page| written_page < page_number)
+                .is_some()
+            {}
+            written.next_if_eq(page_number).is_none()
+        })
+        .take(MISSING_TEXT_PAGE_SAMPLE)
+        .collect();
+    Coverage {
+        page_count,
+        pages_scanned,
+        pages_written: u32::try_from(record_count).unwrap_or(u32::MAX),
+        truncated,
+        missing_text_page_sample,
+    }
+}
+
 impl<R: Read + Seek> SearchIndex<R> {
     pub fn coverage(&self) -> Coverage {
-        let mut written = self
-            .records
-            .iter()
-            .map(|record| record.page_number)
-            .peekable();
-        let missing_text_page_sample = (1..=self.pages_scanned)
-            .filter(|page_number| {
-                while written
-                    .next_if(|written_page| written_page < page_number)
-                    .is_some()
-                {}
-                written.next_if_eq(page_number).is_none()
-            })
-            .take(MISSING_TEXT_PAGE_SAMPLE)
-            .collect();
-        Coverage {
-            page_count: self.page_count,
-            pages_scanned: self.pages_scanned,
-            pages_written: u32::try_from(self.records.len()).unwrap_or(u32::MAX),
-            truncated: self.truncated,
-            missing_text_page_sample,
-        }
+        build_coverage(
+            self.page_count,
+            self.pages_scanned,
+            self.truncated,
+            self.records.len(),
+            self.records.iter().map(|record| record.page_number),
+        )
     }
 
     /// Visits the text of the given records, in increasing record order. Page
@@ -162,6 +174,38 @@ impl<R: Read + Seek> SearchIndex<R> {
     }
 }
 
+impl<T: AsRef<[u8]>> SearchIndex<Cursor<T>> {
+    /// Zero-copy visitor over in-memory indexes (`Cursor<&[u8]>` or
+    /// `Cursor<Vec<u8>>`), avoiding the 4 MiB read buffer used for generic
+    /// readers.
+    fn visit_pages_borrowed(
+        &self,
+        record_indices: &[usize],
+        mut visit: impl FnMut(usize, u32, &str) -> Result<bool, NativeError>,
+    ) -> Result<(), NativeError> {
+        let slice = self.data.get_ref().as_ref();
+        for &index in record_indices {
+            let record = self.records[index];
+            let end = record.offset.checked_add(record.byte_len).ok_or_else(|| {
+                NativeError::new(NativeErrorCode::Io, "Search index page range overflow")
+            })?;
+            let bytes = slice.get(record.offset..end).ok_or_else(|| {
+                NativeError::new(NativeErrorCode::Io, "failed to fill whole buffer")
+            })?;
+            let text = std::str::from_utf8(bytes).map_err(|_| {
+                NativeError::new(
+                    NativeErrorCode::CorruptXref,
+                    "Search index text is not UTF-8",
+                )
+            })?;
+            if !visit(index, record.page_number, text)? {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads only the header and table; page bytes stay in the reader.
 pub fn parse_index<R: Read + Seek>(
     mut data: R,
@@ -200,9 +244,9 @@ pub fn parse_index<R: Read + Seek>(
     let mut records = Vec::with_capacity(record_count);
     let mut offset = HEADER_SIZE + revision_len + record_count * RECORD_SIZE;
     let mut previous_page = 0;
-    for _ in 0..record_count {
-        let mut bytes = [0; RECORD_SIZE];
-        data.read_exact(&mut bytes)?;
+    let mut table_bytes = vec![0u8; record_count * RECORD_SIZE];
+    data.read_exact(&mut table_bytes)?;
+    for bytes in table_bytes.chunks_exact(RECORD_SIZE) {
         let page_number = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let byte_len = u32::from_le_bytes(bytes[4..].try_into().unwrap()) as usize;
         if page_number <= previous_page
@@ -295,17 +339,32 @@ impl TextBudget {
     }
 }
 
-/// Reads binary page records `[page_number: u32 LE][flags: u32 LE][byte_len: u32 LE][utf8]`
-/// and builds the index in memory. Pages must arrive in increasing order; a
-/// page with no text is scanned but not stored. The first page over the budget,
-/// received or reported, ends what is stored; a reported one is the producer's
-/// last record, so anything after it is refused.
-pub fn read_binary_pages(
-    payload: &[u8],
+struct ParsedBinaryPages<'a> {
+    page_count: u32,
+    pages_scanned: u32,
+    truncated: bool,
+    pages: Vec<(u32, &'a str)>,
+    total_text_bytes: usize,
+}
+
+impl ParsedBinaryPages<'_> {
+    fn coverage(&self) -> Coverage {
+        build_coverage(
+            self.page_count,
+            self.pages_scanned,
+            self.truncated,
+            self.pages.len(),
+            self.pages.iter().map(|&(page_number, _)| page_number),
+        )
+    }
+}
+
+fn parse_binary_pages<'a>(
+    payload: &'a [u8],
     page_count: Option<u32>,
     revision: &str,
     budget: TextBudget,
-) -> Result<SearchIndex, NativeError> {
+) -> Result<ParsedBinaryPages<'a>, NativeError> {
     if revision.is_empty() || revision.len() > MAX_DOCUMENT_REVISION_BYTES {
         return Err(invalid_request(
             "Search index document revision has an invalid length",
@@ -314,8 +373,8 @@ pub fn read_binary_pages(
     if page_count == Some(0) {
         return Err(invalid_request("Invalid pageCount: 0"));
     }
-    let mut records = Vec::new();
-    let mut data = Vec::new();
+    let mut pages = Vec::new();
+    let mut total_text_bytes = 0usize;
     let mut pages_seen = 0u32;
     let mut pages_scanned = 0u32;
     let mut truncated = false;
@@ -352,7 +411,7 @@ pub fn read_binary_pages(
         }
         pages_seen = page_number;
 
-        match flags {
+        let text = match flags {
             PAGE_RECORD_FLAG_OVER_BUDGET => {
                 if text_len != 0 {
                     return Err(invalid_request(format!(
@@ -362,69 +421,108 @@ pub fn read_binary_pages(
                 (truncated, reported_over_budget) = (true, true);
                 continue;
             }
-            PAGE_RECORD_FLAG_TEXT => {
-                if std::str::from_utf8(text_bytes).is_err() {
-                    return Err(invalid_request(format!(
-                        "Invalid search index input page {page_number}: text is not UTF-8"
-                    )));
-                }
-            }
+            PAGE_RECORD_FLAG_TEXT => std::str::from_utf8(text_bytes).map_err(|_| {
+                invalid_request(format!(
+                    "Invalid search index input page {page_number}: text is not UTF-8"
+                ))
+            })?,
             _ => {
                 return Err(invalid_request(format!(
                     "Invalid search index input page {page_number}: unknown record flags {flags}"
                 )));
             }
-        }
+        };
         if truncated {
             continue;
         }
-        if text_len > budget.page || data.len() + text_len > budget.total {
+        if text_len > budget.page || total_text_bytes + text_len > budget.total {
             truncated = true;
             continue;
         }
         pages_scanned = page_number;
         if text_len > 0 {
-            records.push(PageRecord {
-                page_number,
-                offset: data.len(),
-                byte_len: text_len,
-            });
-            data.extend_from_slice(text_bytes);
+            pages.push((page_number, text));
+            total_text_bytes += text_len;
         }
     }
 
-    Ok(SearchIndex {
+    Ok(ParsedBinaryPages {
         page_count: page_count.unwrap_or(pages_seen),
         pages_scanned,
         truncated,
+        pages,
+        total_text_bytes,
+    })
+}
+
+/// Reads binary page records `[page_number: u32 LE][flags: u32 LE][byte_len: u32 LE][utf8]`
+/// and builds the index in memory. Pages must arrive in increasing order; a
+/// page with no text is scanned but not stored. The first page over the budget,
+/// received or reported, ends what is stored; a reported one is the producer's
+/// last record, so anything after it is refused.
+pub fn read_binary_pages(
+    payload: &[u8],
+    page_count: Option<u32>,
+    revision: &str,
+    budget: TextBudget,
+) -> Result<SearchIndex, NativeError> {
+    let parsed = parse_binary_pages(payload, page_count, revision, budget)?;
+    let mut records = Vec::with_capacity(parsed.pages.len());
+    let mut data = Vec::with_capacity(parsed.total_text_bytes);
+    for (page_number, text) in parsed.pages {
+        records.push(PageRecord {
+            page_number,
+            offset: data.len(),
+            byte_len: text.len(),
+        });
+        data.extend_from_slice(text.as_bytes());
+    }
+    Ok(SearchIndex {
+        page_count: parsed.page_count,
+        pages_scanned: parsed.pages_scanned,
+        truncated: parsed.truncated,
         records,
         data: Cursor::new(data),
     })
 }
 
-/// Serializes an in-memory `SearchIndex` into `EVBSIDX4` bytes.
-pub fn serialize_index(index: &SearchIndex, revision: &str) -> Result<Vec<u8>, NativeError> {
+fn validate_serialized_index_layout(
+    revision: &str,
+    record_count: usize,
+    total_text_bytes: usize,
+) -> Result<(u32, u32, usize), NativeError> {
     let revision_len = u32::try_from(revision.len())
         .map_err(|_| invalid_request("Search index document revision exceeds u32 length"))?;
-    let record_count = u32::try_from(index.records.len())
+    let record_count_u32 = u32::try_from(record_count)
         .map_err(|_| too_large("Search index record count exceeds u32 limit"))?;
-    let text_bytes = index.data.get_ref();
     let total_len = HEADER_SIZE
         .checked_add(revision.len())
-        .and_then(|len| len.checked_add(index.records.len().checked_mul(RECORD_SIZE)?))
-        .and_then(|len| len.checked_add(text_bytes.len()))
+        .and_then(|len| len.checked_add(record_count.checked_mul(RECORD_SIZE)?))
+        .and_then(|len| len.checked_add(total_text_bytes))
         .ok_or_else(|| too_large("Search index size overflow"))?;
     if total_len > MAX_INDEX_BYTES {
         return Err(too_large(format!(
             "Search index exceeds the {MAX_INDEX_BYTES}-byte admission ceiling"
         )));
     }
-    let mut output = Vec::with_capacity(total_len);
+    Ok((revision_len, record_count_u32, total_len))
+}
+
+fn write_index_header_and_records(
+    output: &mut Vec<u8>,
+    page_count: u32,
+    pages_scanned: u32,
+    truncated: bool,
+    revision: &str,
+    revision_len: u32,
+    record_count: u32,
+    records: impl Iterator<Item = (u32, usize)>,
+) -> Result<(), NativeError> {
     output.extend_from_slice(MAGIC);
     for value in [
-        index.page_count,
-        index.pages_scanned,
-        if index.truncated { FLAG_TRUNCATED } else { 0 },
+        page_count,
+        pages_scanned,
+        if truncated { FLAG_TRUNCATED } else { 0 },
         revision_len,
         record_count,
         0,
@@ -432,12 +530,34 @@ pub fn serialize_index(index: &SearchIndex, revision: &str) -> Result<Vec<u8>, N
         output.extend_from_slice(&value.to_le_bytes());
     }
     output.extend_from_slice(revision.as_bytes());
-    for record in &index.records {
-        output.extend_from_slice(&record.page_number.to_le_bytes());
-        let byte_len = u32::try_from(record.byte_len)
+    for (page_number, byte_len) in records {
+        output.extend_from_slice(&page_number.to_le_bytes());
+        let byte_len = u32::try_from(byte_len)
             .map_err(|_| too_large("Search index page exceeds u32 byte length"))?;
         output.extend_from_slice(&byte_len.to_le_bytes());
     }
+    Ok(())
+}
+
+/// Serializes an in-memory `SearchIndex` into `EVBSIDX4` bytes.
+pub fn serialize_index(index: &SearchIndex, revision: &str) -> Result<Vec<u8>, NativeError> {
+    let text_bytes = index.data.get_ref();
+    let (revision_len, record_count, total_len) =
+        validate_serialized_index_layout(revision, index.records.len(), text_bytes.len())?;
+    let mut output = Vec::with_capacity(total_len);
+    write_index_header_and_records(
+        &mut output,
+        index.page_count,
+        index.pages_scanned,
+        index.truncated,
+        revision,
+        revision_len,
+        record_count,
+        index
+            .records
+            .iter()
+            .map(|record| (record.page_number, record.byte_len)),
+    )?;
     output.extend_from_slice(text_bytes);
     Ok(output)
 }
@@ -829,14 +949,16 @@ impl Matcher {
     /// word and open the next.
     fn matches<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mut position = 0usize;
+        let mut locations = self.bounded.then(|| self.regex.capture_locations());
         std::iter::from_fn(move || {
             while position <= text.len() {
-                let found = if self.bounded {
-                    self.regex.captures_at(text, position)?.get(1)?
+                let (start, end) = if let Some(locations) = locations.as_mut() {
+                    self.regex.captures_read_at(locations, text, position)?;
+                    locations.get(1)?
                 } else {
-                    self.regex.find_at(text, position)?
+                    let found = self.regex.find_at(text, position)?;
+                    (found.start(), found.end())
                 };
-                let (start, end) = (found.start(), found.end());
                 if start == end {
                     position = start + text[start..].chars().next().map_or(1, char::len_utf8);
                     continue;
@@ -914,9 +1036,15 @@ fn build_excerpt(
     }
 }
 
-pub fn search_index<R: Read + Seek>(
-    index: &mut SearchIndex<R>,
+fn search_with_visitor(
+    page_count: u32,
+    coverage: Coverage,
+    selected: &[usize],
     options: &SearchOptions,
+    mut visit_pages: impl FnMut(
+        &[usize],
+        &mut dyn FnMut(usize, u32, &str) -> Result<bool, NativeError>,
+    ) -> Result<(), NativeError>,
 ) -> Result<SearchResponse, NativeError> {
     let matcher = Matcher::new(
         &options.query,
@@ -927,15 +1055,7 @@ pub fn search_index<R: Read + Seek>(
     let mut results = VecDeque::new();
     let mut truncated = false;
     let mut match_count = 0;
-    let selected: Vec<usize> = (0..index.records.len())
-        .filter(|&record_index| {
-            options
-                .pages
-                .as_ref()
-                .is_none_or(|pages| pages.contains(&index.records[record_index].page_number))
-        })
-        .collect();
-    index.visit_pages(&selected, |record_index, _, text| {
+    visit_pages(selected, &mut |record_index, _, text| {
         let normalized = needs_normalization(text, matcher.mark_folds)
             .then(|| NormalizedText::new(text, matcher.mark_folds));
         let haystack = normalized
@@ -983,7 +1103,7 @@ pub fn search_index<R: Read + Seek>(
     kept_pages.dedup();
     let mut kept = Vec::with_capacity(results.len());
     let mut results = results.into_iter().peekable();
-    index.visit_pages(&kept_pages, |record_index, page_number, text| {
+    visit_pages(&kept_pages, &mut |record_index, page_number, text| {
         while let Some((_, page_match_index, match_index, utf16, bytes)) =
             results.next_if(|result| result.0 == record_index)
         {
@@ -1001,9 +1121,58 @@ pub fn search_index<R: Read + Seek>(
     Ok(SearchResponse {
         results: kept,
         truncated,
-        page_count: index.page_count,
-        coverage: index.coverage(),
+        page_count,
+        coverage,
     })
+}
+
+pub fn search_index<R: Read + Seek>(
+    index: &mut SearchIndex<R>,
+    options: &SearchOptions,
+) -> Result<SearchResponse, NativeError> {
+    let selected: Vec<usize> = (0..index.records.len())
+        .filter(|&record_index| {
+            options
+                .pages
+                .as_ref()
+                .is_none_or(|pages| pages.contains(&index.records[record_index].page_number))
+        })
+        .collect();
+    let page_count = index.page_count;
+    let coverage = index.coverage();
+    search_with_visitor(
+        page_count,
+        coverage,
+        &selected,
+        options,
+        |indices, visit| index.visit_pages(indices, visit),
+    )
+}
+
+/// Zero-copy search over an in-memory `SearchIndex<Cursor<T>>` (`Cursor<&[u8]>`
+/// or `Cursor<Vec<u8>>`), avoiding the 4 MiB chunk buffer used for generic
+/// readers.
+pub fn search_index_borrowed<T: AsRef<[u8]>>(
+    index: &SearchIndex<Cursor<T>>,
+    options: &SearchOptions,
+) -> Result<SearchResponse, NativeError> {
+    let selected: Vec<usize> = (0..index.records.len())
+        .filter(|&record_index| {
+            options
+                .pages
+                .as_ref()
+                .is_none_or(|pages| pages.contains(&index.records[record_index].page_number))
+        })
+        .collect();
+    let page_count = index.page_count;
+    let coverage = index.coverage();
+    search_with_visitor(
+        page_count,
+        coverage,
+        &selected,
+        options,
+        |indices, visit| index.visit_pages_borrowed(indices, visit),
+    )
 }
 
 /// Matches a single page's UTF-8 text into a bounded UTF-16 range window.
@@ -1262,15 +1431,38 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
             max_total_text_bytes,
         } => {
             let budget = TextBudget::validated(max_page_text_bytes, max_total_text_bytes)?;
-            let index = read_binary_pages(payload, page_count, &document_revision, budget)?;
-            let coverage_json = encode_json(&index.coverage())?;
-            let index_bytes = serialize_index(&index, &document_revision)?;
+            let parsed = parse_binary_pages(payload, page_count, &document_revision, budget)?;
+            let coverage_json = encode_json(&parsed.coverage())?;
+            let (revision_len, record_count, index_len) = validate_serialized_index_layout(
+                &document_revision,
+                parsed.pages.len(),
+                parsed.total_text_bytes,
+            )?;
             let coverage_len = u32::try_from(coverage_json.len())
                 .map_err(|_| too_large("Search coverage JSON exceeds u32 length"))?;
-            let mut output = Vec::with_capacity(4 + coverage_json.len() + index_bytes.len());
+            let total_output_len = 4usize
+                .checked_add(coverage_json.len())
+                .and_then(|len| len.checked_add(index_len))
+                .ok_or_else(|| too_large("Search index output size overflow"))?;
+            let mut output = Vec::with_capacity(total_output_len);
             output.extend_from_slice(&coverage_len.to_le_bytes());
             output.extend_from_slice(&coverage_json);
-            output.extend_from_slice(&index_bytes);
+            write_index_header_and_records(
+                &mut output,
+                parsed.page_count,
+                parsed.pages_scanned,
+                parsed.truncated,
+                &document_revision,
+                revision_len,
+                record_count,
+                parsed
+                    .pages
+                    .iter()
+                    .map(|&(page_number, text)| (page_number, text.len())),
+            )?;
+            for &(_, text) in &parsed.pages {
+                output.extend_from_slice(text.as_bytes());
+            }
             Ok(output)
         }
         WasmRequestHeader::Stat { document_revision } => {
@@ -1298,7 +1490,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
             let options = search.into_options()?;
             match load_index_bytes(payload, &document_revision)? {
                 None => encode_json(&serde_json::json!({ "stale": true })),
-                Some(mut index) => encode_json(&search_index(&mut index, &options)?),
+                Some(index) => encode_json(&search_index_borrowed(&index, &options)?),
             }
         }
         WasmRequestHeader::SearchPages {
@@ -1316,8 +1508,31 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 ));
             }
             let budget = TextBudget::validated(max_page_text_bytes, max_total_text_bytes)?;
-            let mut index = read_binary_pages(payload, page_count, &document_revision, budget)?;
-            encode_json(&search_index(&mut index, &options)?)
+            let parsed = parse_binary_pages(payload, page_count, &document_revision, budget)?;
+            let selected: Vec<usize> = (0..parsed.pages.len())
+                .filter(|&record_index| {
+                    options
+                        .pages
+                        .as_ref()
+                        .is_none_or(|pages| pages.contains(&parsed.pages[record_index].0))
+                })
+                .collect();
+            let response = search_with_visitor(
+                parsed.page_count,
+                parsed.coverage(),
+                &selected,
+                &options,
+                |indices, visit| {
+                    for &index in indices {
+                        let (page_number, text) = parsed.pages[index];
+                        if !visit(index, page_number, text)? {
+                            return Ok(());
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            encode_json(&response)
         }
         WasmRequestHeader::MatchPage {
             query,

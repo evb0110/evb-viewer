@@ -169,6 +169,57 @@ pub fn read_png_passthrough<R: Read>(
         transparency: parsed.transparency,
     })
 }
+#[derive(Debug)]
+pub enum PngPassthroughOrMetadata {
+    Passthrough(CompressedPng),
+    Metadata(PngMetadata),
+}
+
+pub fn read_png_passthrough_or_metadata<R: Read>(
+    reader: R,
+    limits: PassthroughLimits,
+) -> Result<PngPassthroughOrMetadata, RasterError> {
+    let parsed = walk_chunks(reader, WalkMode::PassthroughOrMetadata(limits))?;
+    let can_passthrough = parsed.header.bit_depth == 8
+        && parsed.header.interlace_method == 0
+        && matches!(
+            parsed.header.color_type,
+            PngColorType::Gray8 | PngColorType::Rgb8
+        )
+        && parsed.transparency.is_none();
+    if can_passthrough {
+        let row_bytes = (parsed.header.width as usize)
+            .checked_mul(parsed.header.color_type.channels())
+            .ok_or_else(|| RasterError::invalid("PNG row overflow"))?;
+        if validate_inflated_rows(
+            &parsed.idat,
+            parsed.header.expected_data_len()?,
+            row_bytes,
+            parsed.header.height as usize,
+        )
+        .is_ok()
+        {
+            return Ok(PngPassthroughOrMetadata::Passthrough(CompressedPng {
+                width: parsed.header.width,
+                height: parsed.header.height,
+                color_type: parsed.header.color_type,
+                density: parsed.density,
+                idat: parsed.idat,
+                icc_profile: parsed.icc_profile,
+                transparency: parsed.transparency,
+            }));
+        }
+    }
+    Ok(PngPassthroughOrMetadata::Metadata(PngMetadata {
+        width: parsed.header.width,
+        height: parsed.header.height,
+        color_type: parsed.header.color_type,
+        density: parsed.density,
+        icc_profile: parsed.icc_profile,
+        transparency: parsed.transparency,
+    }))
+}
+
 pub fn read_png_metadata<R: Read>(
     reader: R,
     limits: PassthroughLimits,
@@ -705,36 +756,47 @@ fn write_png_impl<W: Write>(
     if data.len() < required {
         return Err(RasterError::invalid("PNG pixel buffer is too short"));
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), compression);
-    let mut filtered_row = Vec::new();
-    if filter_up {
-        filtered_row
-            .try_reserve_exact(row_bytes)
-            .map_err(|_| RasterError::too_large("Unable to allocate PNG filter row buffer"))?;
-    }
+    const DEFLATE_STAGING_BYTES: usize = 64 * 1024;
+    let scanline_bytes = row_bytes
+        .checked_add(1)
+        .ok_or_else(|| RasterError::invalid("PNG scanline length overflow"))?;
+    let staging_cap = DEFLATE_STAGING_BYTES.max(scanline_bytes);
+    let mut staging = Vec::new();
+    staging
+        .try_reserve_exact(staging_cap)
+        .map_err(|_| RasterError::too_large("Unable to allocate PNG filter staging buffer"))?;
+    let raw_len = scanline_bytes.saturating_mul(height);
+    let initial_compressed_cap = (raw_len / 4).clamp(256, 4 * 1024 * 1024);
+    let mut encoder = ZlibEncoder::new(Vec::with_capacity(initial_compressed_cap), compression);
     for y in 0..height {
+        if !staging.is_empty() && staging.len() + scanline_bytes > staging_cap {
+            encoder.write_all(&staging)?;
+            staging.clear();
+        }
         let start = y * stride;
         let current = &data[start..start + row_bytes];
         if filter_up {
-            encoder.write_all(&[2])?;
+            staging.push(2);
             if y == 0 {
-                encoder.write_all(current)?;
+                staging.extend_from_slice(current);
             } else {
                 let previous_start = (y - 1) * stride;
                 let previous = &data[previous_start..previous_start + row_bytes];
-                filtered_row.clear();
-                filtered_row.extend(
-                    current
-                        .iter()
-                        .zip(previous)
-                        .map(|(current, previous)| current.wrapping_sub(*previous)),
-                );
-                encoder.write_all(&filtered_row)?;
+                let out_start = staging.len();
+                staging.resize(out_start + row_bytes, 0);
+                for ((dst, &cur), &prev) in
+                    staging[out_start..].iter_mut().zip(current).zip(previous)
+                {
+                    *dst = cur.wrapping_sub(prev);
+                }
             }
         } else {
-            encoder.write_all(&[0])?;
-            encoder.write_all(current)?;
+            staging.push(0);
+            staging.extend_from_slice(current);
         }
+    }
+    if !staging.is_empty() {
+        encoder.write_all(&staging)?;
     }
     let compressed = encoder.finish()?;
     writer.write_all(PNG_SIGNATURE)?;
@@ -785,23 +847,37 @@ pub fn encode_tiff_rgba_strip_deflate(
             "TIFF strip RGBA payload length does not match dimensions",
         ));
     }
-    let mut predicted_row = Vec::new();
-    predicted_row
-        .try_reserve_exact(row_bytes)
-        .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip row buffer"))?;
-    predicted_row.resize(row_bytes, 0);
+    const DEFLATE_STAGING_BYTES: usize = 64 * 1024;
+    let staging_cap = DEFLATE_STAGING_BYTES.max(row_bytes);
+    let mut staging = Vec::new();
+    staging
+        .try_reserve_exact(staging_cap)
+        .map_err(|_| RasterError::too_large("Unable to allocate TIFF strip staging buffer"))?;
 
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let initial_compressed_cap = (expected_len / 4).clamp(256, 4 * 1024 * 1024);
+    let mut encoder = ZlibEncoder::new(
+        Vec::with_capacity(initial_compressed_cap),
+        Compression::fast(),
+    );
     for row in rgba.chunks_exact(row_bytes) {
-        predicted_row[..4].copy_from_slice(&row[..4]);
-        for ((dst, &cur), &prev) in predicted_row[4..]
+        if !staging.is_empty() && staging.len() + row_bytes > staging_cap {
+            encoder.write_all(&staging)?;
+            staging.clear();
+        }
+        let out_start = staging.len();
+        staging.resize(out_start + row_bytes, 0);
+        let dst = &mut staging[out_start..];
+        dst[..4].copy_from_slice(&row[..4]);
+        for ((out, &cur), &prev) in dst[4..]
             .iter_mut()
             .zip(&row[4..])
             .zip(&row[..row_bytes - 4])
         {
-            *dst = cur.wrapping_sub(prev);
+            *out = cur.wrapping_sub(prev);
         }
-        encoder.write_all(&predicted_row)?;
+    }
+    if !staging.is_empty() {
+        encoder.write_all(&staging)?;
     }
     Ok(encoder.finish()?)
 }
@@ -850,11 +926,19 @@ pub fn decode_p4(
         return Err(RasterError::invalid("PBM P4 payload length mismatch"));
     }
     let mut image = GrayImage::new(width, height, 255);
-    for y in 0..height {
-        for x in 0..width {
-            if bitmap[y * row_stride + x / 8] & (1 << (7 - x % 8)) != 0 {
-                image.set(x, y, 0);
-            }
+    let full_bytes = width / 8;
+    let tail_bits = width % 8;
+    for (y, src_row) in bitmap.chunks_exact(row_stride).enumerate() {
+        let dst_row = image.row_mut(y);
+        for (dst_chunk, &byte) in dst_row[..full_bytes * 8]
+            .chunks_exact_mut(8)
+            .zip(&src_row[..full_bytes])
+        {
+            dst_chunk.copy_from_slice(&UNPACK_LUT[usize::from(byte)]);
+        }
+        if tail_bits != 0 {
+            let unpacked = &UNPACK_LUT[usize::from(src_row[full_bytes])];
+            dst_row[full_bytes * 8..].copy_from_slice(&unpacked[..tail_bits]);
         }
     }
     Ok(image)
@@ -879,21 +963,79 @@ pub fn encode_p4_bilevel(image: &BinaryImage) -> Result<Vec<u8>, RasterError> {
     }
     Ok(bytes)
 }
+const UNPACK_LUT: [[u8; 8]; 256] = {
+    let mut table = [[255u8; 8]; 256];
+    let mut byte = 0usize;
+    while byte < 256 {
+        let mut bit = 0usize;
+        while bit < 8 {
+            if (byte & (0x80 >> bit)) != 0 {
+                table[byte][bit] = 0;
+            }
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
 pub fn encode_p4(image: &GrayImage) -> Result<Vec<u8>, RasterError> {
     let (mut bytes, row_stride) = start_p4(image.width(), image.height())?;
+    let full_bytes = image.width() / 8;
     for y in 0..image.height() {
         let row_start = bytes.len();
         bytes.resize(row_start + row_stride, 0);
-        for (x, pixel) in image.row(y).iter().copied().enumerate() {
-            match pixel {
-                0 => bytes[row_start + x / 8] |= 1 << (7 - x % 8),
-                255 => {}
-                value => {
-                    return Err(RasterError::invalid(format!(
-                        "PBM P4 source contains non-binary sample {value} at ({x}, {y})"
-                    )));
+        let dst_row = &mut bytes[row_start..row_start + row_stride];
+        let mut chunks = image.row(y).chunks_exact(8);
+        for (chunk_idx, (chunk, dst_byte)) in
+            chunks.by_ref().zip(&mut dst_row[..full_bytes]).enumerate()
+        {
+            // A u8 sample is 0 or 255 iff (sample.wrapping_add(1) & 0xFE) == 0.
+            let invalid = (chunk[0].wrapping_add(1)
+                | chunk[1].wrapping_add(1)
+                | chunk[2].wrapping_add(1)
+                | chunk[3].wrapping_add(1)
+                | chunk[4].wrapping_add(1)
+                | chunk[5].wrapping_add(1)
+                | chunk[6].wrapping_add(1)
+                | chunk[7].wrapping_add(1))
+                & 0xFE;
+            if invalid != 0 {
+                for (bit, &value) in chunk.iter().enumerate() {
+                    if value != 0 && value != 255 {
+                        let x = chunk_idx * 8 + bit;
+                        return Err(RasterError::invalid(format!(
+                            "PBM P4 source contains non-binary sample {value} at ({x}, {y})"
+                        )));
+                    }
                 }
             }
+            *dst_byte = ((!chunk[0]) & 0x80)
+                | ((!chunk[1]) & 0x40)
+                | ((!chunk[2]) & 0x20)
+                | ((!chunk[3]) & 0x10)
+                | ((!chunk[4]) & 0x08)
+                | ((!chunk[5]) & 0x04)
+                | ((!chunk[6]) & 0x02)
+                | ((!chunk[7]) & 0x01);
+        }
+        let remainder = chunks.remainder();
+        if !remainder.is_empty() {
+            let mut tail_byte = 0u8;
+            let base_x = full_bytes * 8;
+            for (bit, &pixel) in remainder.iter().enumerate() {
+                match pixel {
+                    0 => tail_byte |= 0x80 >> bit,
+                    255 => {}
+                    value => {
+                        return Err(RasterError::invalid(format!(
+                            "PBM P4 source contains non-binary sample {value} at ({}, {y})",
+                            base_x + bit
+                        )));
+                    }
+                }
+            }
+            dst_row[full_bytes] = tail_byte;
         }
     }
     Ok(bytes)
@@ -1146,6 +1288,7 @@ enum WalkMode {
     Dimensions(DecodeLimits),
     Metadata(PassthroughLimits),
     Passthrough(PassthroughLimits),
+    PassthroughOrMetadata(PassthroughLimits),
     Decode(DecodeLimits),
 }
 #[derive(Clone, Copy)]
@@ -1278,7 +1421,12 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
             b"pHYs" if length == 9 => {
                 let mut data = [0u8; 9];
                 read_chunk_bytes(&mut reader, &mut data, &mut hasher)?;
-                if matches!(mode, WalkMode::Passthrough(_) | WalkMode::Metadata(_)) {
+                if matches!(
+                    mode,
+                    WalkMode::Passthrough(_)
+                        | WalkMode::Metadata(_)
+                        | WalkMode::PassthroughOrMetadata(_)
+                ) {
                     density = read_phys_density(&data);
                 }
             }
@@ -1301,14 +1449,21 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 transparency = parse_transparency_key(parsed_header, &data)?;
                 trns = Some(data);
             }
-            b"iCCP" if matches!(mode, WalkMode::Passthrough(_) | WalkMode::Metadata(_)) => {
+            b"iCCP"
+                if matches!(
+                    mode,
+                    WalkMode::Passthrough(_)
+                        | WalkMode::Metadata(_)
+                        | WalkMode::PassthroughOrMetadata(_)
+                ) =>
+            {
                 if icc_profile.is_some() {
                     return Err(RasterError::invalid("Duplicate PNG iCCP profile"));
                 }
                 let max_icc_profile_bytes = match mode {
-                    WalkMode::Passthrough(limits) | WalkMode::Metadata(limits) => {
-                        limits.max_icc_profile_bytes
-                    }
+                    WalkMode::Passthrough(limits)
+                    | WalkMode::Metadata(limits)
+                    | WalkMode::PassthroughOrMetadata(limits) => limits.max_icc_profile_bytes,
                     _ => unreachable!(),
                 };
                 if length > max_icc_profile_bytes {
@@ -1359,10 +1514,9 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 let parsed_header =
                     header.ok_or_else(|| RasterError::invalid("PNG IDAT appeared before IHDR"))?;
                 let compressed_limit = match mode {
-                    WalkMode::Metadata(_) => {
-                        max_png_compressed_length(parsed_header.expected_data_len()?)?
-                    }
-                    WalkMode::Passthrough(_) => {
+                    WalkMode::Metadata(_)
+                    | WalkMode::Passthrough(_)
+                    | WalkMode::PassthroughOrMetadata(_) => {
                         max_png_compressed_length(parsed_header.expected_data_len()?)?
                     }
                     WalkMode::Decode(limits) => limits.max_compressed_bytes,
@@ -1380,7 +1534,21 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                         "PNG compressed image data exceeds the {compressed_limit}-byte safety limit"
                     )));
                 }
-                if matches!(mode, WalkMode::Metadata(_)) {
+                let skip_idat = match mode {
+                    WalkMode::Metadata(_) => true,
+                    WalkMode::PassthroughOrMetadata(_) => {
+                        parsed_header.bit_depth != 8
+                            || parsed_header.interlace_method != 0
+                            || !matches!(
+                                parsed_header.color_type,
+                                PngColorType::Gray8 | PngColorType::Rgb8
+                            )
+                            || transparency.is_some()
+                    }
+                    WalkMode::Passthrough(_) | WalkMode::Decode(_) => false,
+                    WalkMode::Dimensions(_) => unreachable!(),
+                };
+                if skip_idat {
                     skip_chunk_bytes(&mut reader, length, &mut hasher)?;
                 } else {
                     idat.try_reserve_exact(length)
@@ -1486,9 +1654,9 @@ fn parse_header(data: &[u8; 13], mode: WalkMode) -> Result<PngHeader, RasterErro
         }
     };
     let (max_pixels, max_dimension) = match mode {
-        WalkMode::Metadata(limits) | WalkMode::Passthrough(limits) => {
-            (limits.max_pixels, limits.max_dimension)
-        }
+        WalkMode::Metadata(limits)
+        | WalkMode::Passthrough(limits)
+        | WalkMode::PassthroughOrMetadata(limits) => (limits.max_pixels, limits.max_dimension),
         WalkMode::Dimensions(limits) | WalkMode::Decode(limits) => {
             (limits.max_pixels, limits.max_dimension)
         }
@@ -1857,5 +2025,70 @@ mod tests {
             max_png_compressed_length(1 << 14).unwrap(),
             (1 << 14) + 4 + 1 + 64
         );
+    }
+
+    #[test]
+    fn p4_encode_decode_round_trips_and_reports_exact_non_binary_coordinates() {
+        let mut image = GrayImage::new(19, 5, 255);
+        for y in 0..5 {
+            for x in 0..19 {
+                if (x * 3 + y * 5) % 4 == 0 {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+        let encoded = encode_p4(&image).unwrap();
+        let decoded = decode_p4(&encoded, 1024, 1024).unwrap();
+        assert_eq!(decoded, image);
+
+        // Non-binary pixel inside an 8-pixel chunk reports exact (x, y).
+        let mut bad_chunk = image.clone();
+        bad_chunk.set(11, 2, 128);
+        let err = encode_p4(&bad_chunk).unwrap_err().to_string();
+        assert!(err.contains("128 at (11, 2)"), "unexpected error: {err}");
+
+        // Non-binary pixel in the tail remainder reports exact (x, y).
+        let mut bad_tail = image;
+        bad_tail.set(18, 4, 1);
+        let err = encode_p4(&bad_tail).unwrap_err().to_string();
+        assert!(err.contains("1 at (18, 4)"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn staged_png_and_tiff_deflate_round_trip_beyond_64k_staging_buffer() {
+        let width = 128usize;
+        let height = 200usize;
+        let mut rgb = vec![0u8; width * height * 3];
+        for (i, byte) in rgb.iter_mut().enumerate() {
+            *byte = ((i * 37 + i / 17) & 0xFF) as u8;
+        }
+        let png = encode_png(PixelBuffer::Rgb {
+            width,
+            height,
+            stride: width * 3,
+            data: &rgb,
+        })
+        .unwrap();
+        let decoded = decode_png(
+            png.as_slice(),
+            DecodeLimits {
+                max_pixels: (width * height) as u64,
+                max_dimension: 1024,
+                max_compressed_bytes: png.len(),
+            },
+        )
+        .unwrap();
+        assert_eq!(decoded.rgb.data(), rgb.as_slice());
+
+        let mut rgba = vec![0u8; width * height * 4];
+        for (i, byte) in rgba.iter_mut().enumerate() {
+            *byte = ((i * 29 + i / 13) & 0xFF) as u8;
+        }
+        let strip = encode_tiff_rgba_strip_deflate(width, height, &rgba).unwrap();
+        let mut inflated = Vec::new();
+        ZlibDecoder::new(strip.as_slice())
+            .read_to_end(&mut inflated)
+            .unwrap();
+        assert_eq!(inflated.len(), rgba.len());
     }
 }
