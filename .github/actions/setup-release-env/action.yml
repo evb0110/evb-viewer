@@ -56,5 +56,7 @@ runs:
       shell: bash
       # Pin the gem so packaging tooling cannot drift under a release.
       run: |
-        scripts/ci/apt-install.sh ruby-dev build-essential
-        sudo gem install fpm -v 1.15.1
+        if ! dpkg -s ruby-dev build-essential >/dev/null 2>&1; then
+          scripts/ci/apt-install.sh ruby-dev build-essential
+        fi
+        sudo gem install --no-document fpm -v 1.15.1

@@ -1,11 +1,36 @@
-import {describe, expect, it} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {verify, verifyMirrorObjects} from '@scripts/release/verifyReleaseMirror.mjs';
 
 function response(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), {status});
 }
 
+const mirrorChannel = {
+    release: {tag: 'v1.2.3'},
+    assets: [{name: 'package.deb'}],
+};
+
+function recordDelays() {
+    const delays: number[] = [];
+    return {
+        delays,
+        delayFn: async (milliseconds: number) => {
+            delays.push(milliseconds);
+        },
+    };
+}
+
 describe('public release mirror verification', () => {
+    let stderr: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+        stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    });
+
+    afterEach(() => {
+        stderr.mockRestore();
+    });
+
     it('requires GitHub latest, the updater channel and a served release asset to match', async () => {
         const requests: Array<[string, RequestInit | undefined]> = [];
         const fetchFn: typeof fetch = async (url, init) => {
@@ -80,5 +105,78 @@ describe('public release mirror verification', () => {
             ['second.exe', {method: 'HEAD'}],
             ['second.exe', {headers: {Range: 'bytes=0-0'}}],
         ]);
+    });
+
+    it('retries a rejected mirror read and then verifies the release', async () => {
+        const {delays, delayFn} = recordDelays();
+        const requests: string[] = [];
+        const fetchFn: typeof fetch = async (url) => {
+            const requestUrl = String(url);
+            requests.push(requestUrl);
+            if (requests.length === 1) {
+                throw new TypeError('fetch failed', {cause: new Error('Connect Timeout Error')});
+            }
+            return response(mirrorChannel);
+        };
+
+        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).resolves.toMatchObject({publicRoute: true});
+        expect(requests).toHaveLength(4);
+        expect(requests[0]).toBe(requests[1]);
+        expect(delays).toEqual([5_000]);
+        expect(stderr).toHaveBeenCalledTimes(1);
+        expect(String(stderr.mock.calls[0]?.[0])).toBe(
+            `GET ${requests[0]} failed (fetch failed: Connect Timeout Error); retrying in 5s (2/3).\n`,
+        );
+    });
+
+    it('fails with the network reason after three rejected mirror reads', async () => {
+        const {delays, delayFn} = recordDelays();
+        const requests: string[] = [];
+        const fetchFn: typeof fetch = async (url) => {
+            requests.push(String(url));
+            throw new TypeError('fetch failed', {cause: new Error('read ECONNRESET')});
+        };
+
+        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).rejects.toThrow(
+            /^GET https:\/\/\S+\/stable\.json failed: fetch failed: read ECONNRESET$/u,
+        );
+        expect(requests).toHaveLength(3);
+        expect(delays).toEqual([5_000, 15_000]);
+        expect(stderr).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([502, 503, 504])('retries a gateway status from the mirror (status=%s)', async (status) => {
+        const {delays, delayFn} = recordDelays();
+        let channelReads = 0;
+        const fetchFn: typeof fetch = async (url) => {
+            if (String(url).endsWith('stable.json')) {
+                channelReads += 1;
+                return channelReads < 3 ? response({}, status) : response(mirrorChannel);
+            }
+            return response(mirrorChannel);
+        };
+
+        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).resolves.toMatchObject({publicRoute: true});
+        expect(channelReads).toBe(3);
+        expect(delays).toEqual([5_000, 15_000]);
+        expect(String(stderr.mock.calls[0]?.[0])).toContain(`failed (HTTP ${status}); retrying in 5s (2/3).`);
+    });
+
+    it.each([
+        ['a missing channel', response({}, 404), 'returned HTTP 404'],
+        ['a server error', response({}, 500), 'returned HTTP 500'],
+        ['a channel naming another tag', response({release: {tag: 'v1.2.2'}}), 'Mirror channel points to v1.2.2, expected v1.2.3'],
+    ])('fails on %s without retrying', async (_case, channel, message) => {
+        const {delays, delayFn} = recordDelays();
+        const requests: string[] = [];
+        const fetchFn: typeof fetch = async (url) => {
+            requests.push(String(url));
+            return channel.clone();
+        };
+
+        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).rejects.toThrow(message);
+        expect(requests).toHaveLength(1);
+        expect(delays).toEqual([]);
+        expect(stderr).not.toHaveBeenCalled();
     });
 });
