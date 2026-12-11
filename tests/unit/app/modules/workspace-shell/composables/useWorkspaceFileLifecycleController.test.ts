@@ -376,4 +376,41 @@ describe('useWorkspaceFileLifecycleController', () => {
             await closing;
         }
     });
+
+    it('does not let a delayed close wipe a newer open claim that has not committed yet', async () => {
+        const beforeCloseStarted = createDeferred();
+        const resumeBeforeClose = createDeferred();
+        const reopenedWorkingPath = requireDocumentRef('/tmp/reopened.pdf');
+        mocks.closeFile.mockImplementation(async () => {
+            state.workingCopyPath.value = null;
+        });
+
+        const controller = createController(() => [
+            {
+                beforeClose: async () => {
+                    beforeCloseStarted.resolve();
+                    await resumeBeforeClose.promise;
+                },
+            },
+        ]);
+
+        const closing = controller.closeFileWithViewerLifecycle();
+        try {
+            await beforeCloseStarted.promise;
+            // After onCloseCommit reveals Start, a reopen can claim the tab and start
+            // loading its working copy before committing a new documentInstanceId.
+            controller.document.claimOpen({kind: 'open', target: null});
+            state.workingCopyPath.value = reopenedWorkingPath;
+
+            resumeBeforeClose.resolve();
+            await closing;
+
+            expect(mocks.closeFile).not.toHaveBeenCalled();
+            expect(mocks.releaseActiveSource).not.toHaveBeenCalled();
+            expect(state.workingCopyPath.value).toBe(reopenedWorkingPath);
+        } finally {
+            resumeBeforeClose.resolve();
+            await closing;
+        }
+    });
 });
