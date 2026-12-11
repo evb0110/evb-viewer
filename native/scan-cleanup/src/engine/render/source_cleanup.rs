@@ -300,22 +300,31 @@ fn certify_cut(
         to_analysis(fold_right.round()),
     );
     let cut = to_analysis(rounded);
-    // Auto and the planner's force-two-page pin of an Auto-detected spread
-    // are automatic cuts; only a manual split or a layout the operator chose
-    // without automatic evidence owns its position.
-    let automatic = options.pins_automatic_spread_split()
-        || matches!(options.layout, crate::LayoutMode::Auto)
-            && options.manual_split_x.is_none()
-            && !options.ocr_mode;
-    let operator_cut = !automatic;
-    if operator_cut {
-        // The operator owns the cut; the automatic fold inset may still not
-        // discard protected print.
+    // Only a manual split (or OCR mode) owns its cut coordinate. Both Auto
+    // and an explicit force-two-page request without a manual split rely on an
+    // automatic cut position that must be certified against protected source
+    // support. An explicit force-two-page layout without an Auto-pinned split
+    // never withdraws a spread back into a single page when no clean corridor
+    // exists (for example, a full-bleed continuous-tone spread).
+    let operator_cut = options.manual_split_x.is_some()
+        || options.ocr_mode
+        || !matches!(
+            options.layout,
+            crate::LayoutMode::Auto | crate::LayoutMode::TwoPage
+        );
+    let collapse_unsafe_fold = |split: &mut SplitResult| {
         if fold.1 - fold.0 > 0.5 && !support.clean(cut_columns(fold.0), cut_columns(fold.1) + 1) {
             split.collapse_fold_band(full_width, full_height);
         }
+    };
+    if operator_cut {
+        // The operator owns the cut; the automatic fold inset may still not
+        // discard protected print.
+        collapse_unsafe_fold(split);
         return None;
     }
+    let can_withdraw =
+        options.pins_automatic_spread_split() || matches!(options.layout, crate::LayoutMode::Auto);
     let width = analysis_width as f64;
     let cohort = split.decision_basis == LayoutDecisionBasis::CohortReconciled;
     let prior_corridor = document_prior.filter(|_| cohort).and_then(|prior| {
@@ -345,7 +354,11 @@ fn certify_cut(
     let certify = |support: &ProtectedSupport| support.certify(cut, fold, corridor, expected);
     let Some(certified) = certify(support).or_else(|| scanner_support().as_ref().and_then(certify))
     else {
-        split.withdraw_uncertified_cut(full_width, full_height, document_prior);
+        if can_withdraw {
+            split.withdraw_uncertified_cut(full_width, full_height, document_prior);
+        } else {
+            collapse_unsafe_fold(split);
+        }
         return None;
     };
     match certified.certification {
