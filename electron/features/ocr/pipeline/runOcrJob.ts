@@ -70,13 +70,14 @@ import {
 } from '@electron/pdf/pdfRasterHost';
 import {readAvailableScratchBytes, resolveRasterBudgetBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {isAbortError} from '@electron/utils/abort';
+import {isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {readFileIdentity} from '@electron/utils/fileIdentity';
 import {getOcrConcurrency} from '@electron/utils/concurrency';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {hashFileSha256} from '@electron/utils/hashFileSha256';
 import {createOcrPageSizeSource, readPhysicalOcrSourceDpi} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import {getScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
@@ -1572,12 +1573,16 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         }
 
         const activeRasterBackend: TOcrRasterBackend = 'pdf-raster-host';
+        throwIfAborted(jobSignal);
+        const scanCleanup = await raceWithAbortSignal(getScanCleanupEngineIdentity(), jobSignal);
+        throwIfAborted(jobSignal);
         const checkpoint = await claimOcrCheckpointDir(
             join(paths.tempDir, 'ocr-checkpoints'),
             createOcrCheckpointFingerprint({
                 ...job,
                 pages: requestedSelection,
                 raster: job.rasterRecipeIdentity ?? resolveOcrRasterRecipeIdentity(),
+                scanCleanup,
             }),
         );
         releaseCheckpointDir = checkpoint.release;
