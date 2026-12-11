@@ -1,9 +1,11 @@
 import {describe, expect, it} from 'vitest';
 import {
     assertNoReleaseInFlight,
+    assertReleaseCandidate,
     bumpReleaseVersion,
     main,
     parseCutReleaseArgs,
+    planReleaseCandidate,
     planReleaseWithWait,
     releaseVersionParts,
     selectReleaseCandidate,
@@ -122,19 +124,42 @@ describe('tag release cutter', () => {
         expect(commands).toContainEqual(['merge-base', '--is-ancestor', 'tag-sha', 'new']);
     });
 
-    it('parses wait, preflight, and plan-json flags while rejecting unknown arguments', () => {
+    it('parses wait, preflight, plan-json, candidate, and assert-candidate arguments while rejecting invalid combinations', () => {
+        const candidateSha = 'a'.repeat(40);
         expect(parseCutReleaseArgs(['patch'])).toEqual({
+            mode: 'cut',
             level: 'patch',
             preflight: false,
             wait: false,
             planJson: false,
+            candidate: false,
         });
         expect(parseCutReleaseArgs(['--', 'minor', '--wait', '--plan-json'])).toEqual({
+            mode: 'cut',
             level: 'minor',
             preflight: false,
             wait: true,
             planJson: true,
+            candidate: false,
         });
+        expect(parseCutReleaseArgs(['patch', '--candidate', '--plan-json'])).toEqual({
+            mode: 'cut',
+            level: 'patch',
+            preflight: false,
+            wait: false,
+            planJson: true,
+            candidate: true,
+        });
+        expect(parseCutReleaseArgs(['--assert-candidate', candidateSha, '1.2.4'])).toEqual({
+            mode: 'assert-candidate',
+            candidateSha,
+            version: '1.2.4',
+        });
+        expect(() => parseCutReleaseArgs(['patch', '--candidate'])).toThrow('Usage:');
+        expect(() => parseCutReleaseArgs(['patch', '--candidate', '--wait', '--plan-json'])).toThrow('Usage:');
+        expect(() => parseCutReleaseArgs(['patch', '--candidate', '--preflight', '--plan-json'])).toThrow('Usage:');
+        expect(() => parseCutReleaseArgs(['--assert-candidate', candidateSha])).toThrow('Usage:');
+        expect(() => parseCutReleaseArgs(['--assert-candidate', candidateSha, '1.2.4', '--plan-json'])).toThrow('Usage:');
         expect(() => parseCutReleaseArgs(['patch', '--unknown'])).toThrow('Usage:');
         expect(() => parseCutReleaseArgs(['patch', 'minor'])).toThrow('Usage:');
     });
@@ -285,6 +310,254 @@ describe('tag release cutter', () => {
         expect(JSON.parse(stdoutChunks.join(''))).toMatchObject({
             candidateSha: 'sha-99',
             tag: 'v1.2.4',
+        });
+    });
+
+    it('plans a main-tip release candidate without looking up CI and fails closed on invalid states', () => {
+        const commands: Array<[string, string[]]> = [];
+        const mainSha = 'b'.repeat(40);
+        const tagSha = 'a'.repeat(40);
+        const makeRunCommand =
+            ({mainTip = mainSha, lastTagSha = tagSha, isAncestor = true} = {}) =>
+            (command: string, args: string[]) => {
+                commands.push([command, args]);
+                if (args[0] === 'fetch') {
+                    return '';
+                }
+                if (args[0] === 'tag') {
+                    return 'v1.2.3';
+                }
+                if (args[0] === 'rev-parse') {
+                    return args[1] === 'origin/main' ? mainTip : lastTagSha;
+                }
+                if (args[0] === 'merge-base') {
+                    if (!isAncestor) {
+                        throw new Error('not an ancestor');
+                    }
+                    return '';
+                }
+                throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+            };
+
+        const plan = planReleaseCandidate('minor', {
+            runCommand: makeRunCommand(),
+            listWorkflowRunsFn: () => [],
+        });
+        expect(plan).toEqual({
+            candidateSha: mainSha,
+            currentVersion: '1.2.3',
+            nextVersion: '1.3.0',
+            tag: 'v1.3.0',
+        });
+        expect(commands.some(([command]) => command === 'gh')).toBe(false);
+        expect(commands).toContainEqual(['git', ['fetch', '--tags', 'origin', 'main']]);
+        expect(commands).toContainEqual(['git', ['merge-base', '--is-ancestor', tagSha, mainSha]]);
+
+        expect(() =>
+            planReleaseCandidate('patch', {
+                runCommand: makeRunCommand({mainTip: tagSha, lastTagSha: tagSha}),
+                listWorkflowRunsFn: () => [],
+            }),
+        ).toThrow('already tagged as v1.2.3');
+
+        expect(() =>
+            planReleaseCandidate('patch', {
+                runCommand: makeRunCommand({isAncestor: false}),
+                listWorkflowRunsFn: () => [],
+            }),
+        ).toThrow('not an ancestor of origin/main');
+
+        expect(() =>
+            planReleaseCandidate('patch', {
+                runCommand: makeRunCommand(),
+                listWorkflowRunsFn: () => [
+                    {
+                        displayTitle: 'Release v1.2.4',
+                        status: 'queued',
+                        url: 'https://github.com/evb0110/evb-viewer/actions/runs/3',
+                    },
+                ],
+            }),
+        ).toThrow('Release workflow already has an active run');
+    });
+
+    it('validates candidate dispatches against existing tags, semver order, and ancestry', () => {
+        const candidateSha = 'c'.repeat(40);
+        const lastTagSha = 'a'.repeat(40);
+        const otherSha = 'd'.repeat(40);
+        const makeRunCommand =
+            ({
+                tags = ['v1.2.3', 'v1.9.0'],
+                tagCommits = {
+                    'v1.2.3': '1'.repeat(40),
+                    'v1.9.0': lastTagSha,
+                } as Record<string, string>,
+                isAncestor = true,
+            } = {}) =>
+            (_command: string, args: string[]) => {
+                if (args[0] === 'fetch') {
+                    return '';
+                }
+                if (args[0] === 'tag') {
+                    return tags.join('\n');
+                }
+                if (args[0] === 'rev-parse') {
+                    const ref = args[1] ?? '';
+                    const tagName = ref.replace(/^refs\/tags\//u, '').replace(/\^\{commit\}$/u, '');
+                    const sha = tagCommits[tagName];
+                    if (!sha) {
+                        throw new Error(`Unknown tag ${ref}`);
+                    }
+                    return sha;
+                }
+                if (args[0] === 'merge-base') {
+                    if (!isAncestor) {
+                        throw new Error('not an ancestor');
+                    }
+                    return '';
+                }
+                throw new Error(`Unexpected git args: ${args.join(' ')}`);
+            };
+
+        expect(
+            assertReleaseCandidate(
+                {candidateSha, version: '1.10.0'},
+                {
+                    runCommand: makeRunCommand(),
+                },
+            ),
+        ).toEqual({
+            candidateSha,
+            existingTag: false,
+            tag: 'v1.10.0',
+            version: '1.10.0',
+        });
+
+        expect(
+            assertReleaseCandidate(
+                {candidateSha, version: '1.10.0'},
+                {
+                    runCommand: makeRunCommand({
+                        tags: ['v1.9.0', 'v1.10.0'],
+                        tagCommits: {'v1.9.0': lastTagSha, 'v1.10.0': candidateSha},
+                    }),
+                },
+            ),
+        ).toEqual({
+            candidateSha,
+            existingTag: true,
+            tag: 'v1.10.0',
+            version: '1.10.0',
+        });
+
+        expect(() =>
+            assertReleaseCandidate(
+                {candidateSha, version: '1.10.0'},
+                {
+                    runCommand: makeRunCommand({
+                        tags: ['v1.9.0', 'v1.10.0'],
+                        tagCommits: {'v1.9.0': lastTagSha, 'v1.10.0': otherSha},
+                    }),
+                },
+            ),
+        ).toThrow(`Release tag v1.10.0 already exists at ${otherSha}, not candidate ${candidateSha}`);
+
+        expect(() =>
+            assertReleaseCandidate(
+                {candidateSha, version: '1.8.9'},
+                {
+                    runCommand: makeRunCommand(),
+                },
+            ),
+        ).toThrow('must be greater than the latest stable release tag v1.9.0');
+
+        expect(() =>
+            assertReleaseCandidate(
+                {candidateSha, version: '1.10.0'},
+                {
+                    runCommand: makeRunCommand({isAncestor: false}),
+                },
+            ),
+        ).toThrow('is not an ancestor of candidate');
+
+        expect(() =>
+            assertReleaseCandidate(
+                {candidateSha: lastTagSha, version: '1.10.0'},
+                {
+                    runCommand: makeRunCommand(),
+                },
+            ),
+        ).toThrow('already tagged as v1.9.0');
+
+        expect(() => assertReleaseCandidate({candidateSha: 'not-a-sha', version: '1.10.0'}, {runCommand: makeRunCommand()})).toThrow(
+            'Invalid release candidate SHA',
+        );
+        expect(() => assertReleaseCandidate({candidateSha, version: 'v1.10.0'}, {runCommand: makeRunCommand()})).toThrow(
+            'Invalid release candidate version',
+        );
+        expect(() => assertReleaseCandidate({candidateSha, version: '0.01.573'}, {runCommand: makeRunCommand()})).toThrow(
+            'Invalid release candidate version',
+        );
+    });
+
+    it('dispatches candidate planning and candidate assertion modes through main without pushing tags', async () => {
+        const candidateSha = 'e'.repeat(40);
+        const commands: string[][] = [];
+        const stdoutChunks: string[] = [];
+        let asserted: {candidateSha: string; version: string} | null = null;
+        let checkedInFlight = false;
+        const originalWrite = process.stdout.write.bind(process.stdout);
+        process.stdout.write = ((chunk: string | Uint8Array) => {
+            stdoutChunks.push(String(chunk));
+            return true;
+        }) as typeof process.stdout.write;
+        try {
+            await main(['patch', '--candidate', '--plan-json'], {
+                runCommand: (_command, args) => {
+                    commands.push(args);
+                    return '';
+                },
+                planReleaseCandidateFn: () => ({
+                    candidateSha,
+                    currentVersion: '1.2.3',
+                    nextVersion: '1.2.4',
+                    tag: 'v1.2.4',
+                }),
+                assertNoReleaseInFlightFn: () => {
+                    checkedInFlight = true;
+                },
+            });
+            await main(['--assert-candidate', candidateSha, '1.2.4'], {
+                runCommand: (_command, args) => {
+                    commands.push(args);
+                    return '';
+                },
+                assertReleaseCandidateFn: (candidate) => {
+                    asserted = candidate;
+                    return {
+                        ...candidate,
+                        existingTag: false,
+                        tag: `v${candidate.version}`,
+                    };
+                },
+                assertNoReleaseInFlightFn: () => {
+                    checkedInFlight = true;
+                },
+            });
+        } finally {
+            process.stdout.write = originalWrite;
+        }
+        expect(commands).toEqual([]);
+        expect(checkedInFlight).toBe(false);
+        expect(JSON.parse(stdoutChunks.join(''))).toEqual({
+            candidateSha,
+            currentVersion: '1.2.3',
+            nextVersion: '1.2.4',
+            tag: 'v1.2.4',
+        });
+        expect(asserted).toEqual({
+            candidateSha,
+            version: '1.2.4',
         });
     });
 });
