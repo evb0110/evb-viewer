@@ -232,7 +232,11 @@ export function createElectronApi(
         await options.waitForDocumentOpenDirect?.(path);
         return request === undefined ? documentOpenFeature.openDocumentDirect(path) : documentOpenFeature.openDocumentDirect(path, request);
     };
-    const openDocumentDirectBatch = async (paths: TDocumentRef[], requestId?: TRequestId, options?: {forceCombine?: boolean}) => {
+    const openDocumentDirectBatch = async (
+        paths: TDocumentRef[],
+        requestId?: TRequestId,
+        options?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+    ) => {
         const allowed = await Promise.all(
             paths.map(async (path) => {
                 const pendingAllow = pendingRendererFileOpenAllows.get(path)?.promise;

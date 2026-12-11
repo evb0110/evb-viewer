@@ -1698,6 +1698,9 @@ export default {
         }),
         discardPending: 'Ausstehendes Ergebnis verwerfen',
         leaveWhileRunning: 'Brechen Sie das Zusammenführen ab oder warten Sie, bis es abgeschlossen ist.',
+        matchImagePageWidths: 'Bildseiten auf gleiche Breite bringen',
+        matchImagePageWidthsHint:
+            'Jedes Bild wird zu einer 210 mm breiten Seite (A4-Breite). Es werden keine Pixel verändert. PDF- und DjVu-Seiten behalten ihre Größe.',
     },
     viewerInvariants: {
         bugReportSaved: 'Fehlerbericht gespeichert',

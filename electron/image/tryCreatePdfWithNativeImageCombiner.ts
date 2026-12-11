@@ -44,6 +44,8 @@ interface INativePdfImageCombineOptions {
     outputMode?: 'memory' | 'file-backed';
     /** Optional provenance stamp hex embedded into the PDF trailer/metadata. */
     provenanceStampHex?: string;
+    /** Target displayed page width in PDF points for image pages. */
+    imagePageWidthPoints?: number;
     onProgress?: (progress: TPdfImageCombineProgress) => void;
     signal?: AbortSignal;
     /** Execution deadline in milliseconds enforced after broker admission. Defaults to 5 minutes. */
@@ -473,6 +475,7 @@ async function runHostWasmPdfCombine(
                 ...(options.inputPaths === undefined ? {} : {inputPaths: options.inputPaths}),
                 ...(options.compactManifestPath === undefined ? {} : {compactManifestPath: options.compactManifestPath}),
                 ...(options.provenanceStampHex === undefined ? {} : {provenanceStampHex: options.provenanceStampHex}),
+                ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
                 ...(options.rotationDegrees === undefined ? {} : {rotationDegrees: options.rotationDegrees}),
                 ...(options.defaultDpi === undefined ? {} : {defaultDpi: options.defaultDpi}),
                 ...(maxPages === undefined ? {} : {maxPages}),

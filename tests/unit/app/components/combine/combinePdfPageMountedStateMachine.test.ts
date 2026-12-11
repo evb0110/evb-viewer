@@ -7,6 +7,7 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TTranslateFn} from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
 import {CombinePdfError} from '@app/modules/combine/combinePdfFiles';
+import CombinePdfPage from '@app/modules/combine/components/CombinePdfPage.vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
 import {useCombinePdfQueue} from '@app/modules/combine/useCombinePdfQueue';
@@ -57,6 +58,23 @@ const platformApi = createElectronPlatformApiFixture({
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
     hasElectronAPI: mocks.hasElectronAPI,
+}));
+vi.mock('@app/composables/useTypedI18n', () => ({
+    useTypedI18n: () => ({
+        t: (key: string) => key,
+        locale: ref('en'),
+    }),
+}));
+vi.mock('@app/modules/combine/components/CombinePdfFileList.vue', () => ({
+    default: defineComponent({
+        props: {
+            files: {type: Array, default: () => []},
+            queueMutationLocked: {type: Boolean, default: false},
+        },
+        setup() {
+            return () => h('div', {'data-combine-file-list-stub': ''});
+        },
+    }),
 }));
 vi.stubGlobal('useToast', () => ({add: vi.fn()}));
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {error: mocks.logError}}));
@@ -475,5 +493,166 @@ describe('mounted Combine PDF page state machine', () => {
         await flushUpdates();
 
         expect(mocks.cleanupFile).not.toHaveBeenCalled();
+    });
+
+    it('keeps the match-image-widths switch enabled while a result is pending and discards the pending result on toggle', async () => {
+        const host = document.createElement('div');
+        document.body.append(host);
+        const firstCombine = deferred<TOpenFileResult>();
+        const secondCombine = deferred<TOpenFileResult>();
+        mocks.combinePdfFiles.mockReturnValueOnce(firstCombine.promise).mockReturnValueOnce(secondCombine.promise);
+        const openResult = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+        const app = createApp({
+            render: () => h(CombinePdfPage, {openResult}),
+        });
+        app.component(
+            'AppToolPageShell',
+            defineComponent({
+                setup(_props, {slots}) {
+                    return () => h('div', slots.default?.());
+                },
+            }),
+        );
+        app.component(
+            'AppProgressBar',
+            defineComponent({
+                props: {value: {type: Number, default: null}},
+                setup() {
+                    return () => h('div');
+                },
+            }),
+        );
+        app.component(
+            'UProgress',
+            defineComponent({
+                props: {modelValue: {type: Number, default: null}},
+                setup() {
+                    return () => h('div');
+                },
+            }),
+        );
+        app.component(
+            'UIcon',
+            defineComponent({
+                props: {name: {type: String, default: ''}},
+                setup() {
+                    return () => h('span');
+                },
+            }),
+        );
+        app.component(
+            'UButton',
+            defineComponent({
+                props: {
+                    label: {type: String, default: ''},
+                    disabled: {type: Boolean, default: false},
+                    loading: {type: Boolean, default: false},
+                },
+                emits: ['click'],
+                setup(props, {emit}) {
+                    return () =>
+                        h(
+                            'button',
+                            {
+                                type: 'button',
+                                disabled: props.disabled,
+                                'data-label': props.label,
+                                onClick: () => emit('click'),
+                            },
+                            props.label,
+                        );
+                },
+            }),
+        );
+        app.component(
+            'USwitch',
+            defineComponent({
+                props: {
+                    modelValue: {type: Boolean, default: false},
+                    disabled: {type: Boolean, default: false},
+                    label: {type: String, default: ''},
+                    description: {type: String, default: ''},
+                },
+                emits: ['update:modelValue'],
+                setup(props, {emit}) {
+                    return () =>
+                        h('input', {
+                            type: 'checkbox',
+                            role: 'switch',
+                            checked: props.modelValue,
+                            disabled: props.disabled,
+                            'aria-label': props.label,
+                            onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).checked),
+                        });
+                },
+            }),
+        );
+        app.mount(host);
+        try {
+            // Switch is hidden when queue is empty.
+            expect(host.querySelector('input[role="switch"]')).toBeNull();
+
+            const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
+            const file = new File([new Uint8Array([1])], 'scan.pdf', {type: 'application/pdf'});
+            Object.defineProperty(fileInput, 'files', {value: [file], configurable: true});
+            fileInput.dispatchEvent(new Event('change'));
+            await flushUpdates();
+
+            const toggle = host.querySelector('input[role="switch"]') as HTMLInputElement;
+            expect(toggle).not.toBeNull();
+            expect(toggle.checked).toBe(false);
+            expect(toggle.disabled).toBe(false);
+
+            const findCombineButton = () =>
+                Array.from(host.querySelectorAll('button')).find(
+                    (button) =>
+                        button.dataset.label === 'combinePdf.combineCountAction' ||
+                        button.dataset.label === 'common.retry' ||
+                        button.dataset.label === 'combinePdf.combining',
+                ) as HTMLButtonElement;
+
+            findCombineButton().click();
+            await flushUpdates();
+            expect(toggle.disabled).toBe(true);
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.not.objectContaining({matchImagePageWidths: true}));
+
+            firstCombine.resolve({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/first-combined.pdf'),
+                originalPath: requireDocumentRef('/tmp/first-combined.pdf'),
+                isGenerated: true,
+            });
+            await flushUpdates();
+
+            // Open failed -> pendingCombinedResult is held, queue mutation is locked, but the switch stays enabled.
+            expect(findCombineButton().dataset.label).toBe('common.retry');
+            expect(toggle.disabled).toBe(false);
+            expect(mocks.cleanupFile).not.toHaveBeenCalled();
+
+            toggle.checked = true;
+            toggle.dispatchEvent(new Event('change'));
+            await flushUpdates();
+
+            // Toggling while pending discards the pending result and unlocks re-combining with the new setting.
+            expect(mocks.cleanupFile).toHaveBeenCalledWith('/tmp/first-combined.pdf');
+            expect(findCombineButton().dataset.label).toBe('combinePdf.combineCountAction');
+
+            findCombineButton().click();
+            await flushUpdates();
+            expect(mocks.combinePdfFiles).toHaveBeenCalledTimes(2);
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.objectContaining({matchImagePageWidths: true}));
+
+            secondCombine.resolve({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/second-combined.pdf'),
+                originalPath: requireDocumentRef('/tmp/second-combined.pdf'),
+                isGenerated: true,
+            });
+            await flushUpdates();
+        } finally {
+            app.unmount();
+            host.remove();
+        }
     });
 });

@@ -23,6 +23,7 @@ export const useCombinePdfOperation = <
     },
 >(options: {
     files: Ref<T[]>;
+    matchImagePageWidths?: Ref<boolean>;
     openResult?: (result: TOpenFileResult) => Promise<boolean>;
     emitOpenResult: (result: TOpenFileResult) => void;
     translate: TTranslateFn;
@@ -65,6 +66,7 @@ export const useCombinePdfOperation = <
                         progress.value = next;
                     },
                     signal: abortController.signal,
+                    ...(options.matchImagePageWidths?.value ? {matchImagePageWidths: true} : {}),
                 }));
             if (result.kind !== 'pdf') {
                 throw new Error('ERR_COMBINE_RESULT_OPEN_FAILED');
@@ -175,6 +177,14 @@ export const useCombinePdfOperation = <
     function discardPendingResult() {
         releasePendingResult();
         clearError();
+    }
+
+    if (options.matchImagePageWidths) {
+        watch(options.matchImagePageWidths, () => {
+            if (pendingCombinedResult.value !== null && !isCombining.value) {
+                discardPendingResult();
+            }
+        });
     }
 
     let disposed = false;

@@ -132,6 +132,17 @@
                     <AppProgressBar :value="phase === 'opening' ? null : progress.percent" />
                 </div>
 
+                <div class="combine-option">
+                    <USwitch
+                        v-model="matchImagePageWidths"
+                        size="sm"
+                        :label="t('combinePdf.matchImagePageWidths')"
+                        :description="t('combinePdf.matchImagePageWidthsHint')"
+                        :disabled="isCombining"
+                        data-combine-match-image-widths
+                    />
+                </div>
+
                 <footer class="combine-actions">
                     <p>{{ t('combinePdf.outputHint') }}</p>
                     <UButton
@@ -197,6 +208,7 @@ const {t} = useTypedI18n();
 const listTitleId = useId();
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const files = ref<ICombineFile[]>([]);
+const matchImagePageWidths = ref(false);
 const reorderAnnouncement = ref('');
 const isDraggingOver = ref(false);
 const dragDepth = ref(0);
@@ -235,6 +247,7 @@ const {
     discardPendingResult,
 } = useCombinePdfOperation({
     files,
+    matchImagePageWidths,
     ...(openResult ? {openResult} : {}),
     emitOpenResult: (result) => emit('open-result', result),
     translate: t,
@@ -575,6 +588,12 @@ onBeforeUnmount(() => {
 .combine-progress-copy span:first-child {
     color: var(--ui-text);
     font-weight: var(--app-font-weight-semibold);
+}
+
+.combine-option {
+    flex-shrink: 0;
+    border-top: 1px solid var(--app-start-row-divider);
+    padding-top: var(--app-combine-actions-padding-top);
 }
 
 .combine-actions {

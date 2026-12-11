@@ -17,6 +17,7 @@ import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/br
 import {isNativeLegacyDocumentRef, parseDocumentRef} from '@contracts/documentRef';
 import {createJobId, parseRequestId} from '@contracts/shared';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
 import {
     BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
@@ -40,6 +41,7 @@ export interface IBrowserBatchOpenProgressOptions {
     operation?: TOpenBatchProgressOperation;
     onProgress?: (progress: IBrowserBatchOpenProgress) => void;
     signal?: AbortSignal;
+    matchImagePageWidths?: boolean;
 }
 
 function throwIfCombineAborted(signal: AbortSignal | undefined) {
@@ -223,7 +225,7 @@ function toCombineCapabilityError(error: unknown) {
 }
 
 /** Combines images in memory, in one wasm32 request: their total stays within what one request holds. */
-async function combineImages(paths: string[], signal: AbortSignal | undefined) {
+async function combineImages(paths: string[], signal: AbortSignal | undefined, imagePageWidthPoints?: number) {
     const imageBytes = (await Promise.all(paths.map((path) => browserDocumentStore.stat(path)))).reduce((total, {size}) => total + size, 0);
     if (imageBytes > BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES) {
         throw buildBrowserByteLimitError('Combining these images', BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES, 'inputs');
@@ -239,7 +241,14 @@ async function combineImages(paths: string[], signal: AbortSignal | undefined) {
         );
     }
     try {
-        const result = await runBrowserPdfCombineWorkerRequest('combinePdfs', {inputs}, signal);
+        const result = await runBrowserPdfCombineWorkerRequest(
+            'combinePdfs',
+            {
+                inputs,
+                ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
+            },
+            signal,
+        );
         assertBrowserCombinedPdfOutputBytes(result.data);
         return result.data;
     } catch (error) {
@@ -263,6 +272,7 @@ async function combineImagesIntoStoredDocument(
     options: ICreateStoredDocumentOptions,
     signal: AbortSignal | undefined,
     onProgress?: (processed: number, total: number) => void,
+    imagePageWidthPoints?: number,
 ) {
     const fileNames = paths.map((path) => getBrowserDocumentFileName(path));
     if (!canCombineImageFilesFromStore(fileNames)) {
@@ -286,6 +296,7 @@ async function combineImagesIntoStoredDocument(
                 const result = await combineBrowserImageFilesIntoStoreFile(inputs, output, {
                     ...(signal ? {signal} : {}),
                     ...(onProgress ? {onProgress} : {}),
+                    ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
                 });
                 if (result.status === 'unavailable') {
                     throw new FileBackedCombineUnavailableError(result.reason);
@@ -339,12 +350,18 @@ async function createCombinedPdfFromPreparedPaths(
         return extension === '.tif' || extension === '.tiff';
     };
     const images = paths.filter((path) => !isPdf(path));
+    const imagePageWidthPoints = progressOptions?.matchImagePageWidths === true ? PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS : undefined;
     const {fileName, ...stored} = output;
     const options = {...stored, ...PDF_DOCUMENT_OPTIONS};
     if (images.length === paths.length) {
         // The file-backed engine takes TIFF frames and EXIF-rotated JPEGs in one request, as desktop does.
-        const ref = await combineImagesIntoStoredDocument(paths, fileName, options, signal, (processed, total) =>
-            emitBatchOpenProgress(progressOptions, processed, total, startedAt, 95),
+        const ref = await combineImagesIntoStoredDocument(
+            paths,
+            fileName,
+            options,
+            signal,
+            (processed, total) => emitBatchOpenProgress(progressOptions, processed, total, startedAt, 95),
+            imagePageWidthPoints,
         );
         if (ref !== null) {
             emitBatchOpenProgress(progressOptions, paths.length, paths.length, startedAt, 95);
@@ -355,7 +372,7 @@ async function createCombinedPdfFromPreparedPaths(
     // without breaking TIFF frame streaming (V1).
     const splitsTiffFromOtherImages = images.some(isTiff) && images.some((path) => !isTiff(path));
     if (images.length === paths.length && !splitsTiffFromOtherImages) {
-        const data = await combineImages(paths, signal);
+        const data = await combineImages(paths, signal, imagePageWidthPoints);
         emitBatchOpenProgress(progressOptions, paths.length, paths.length, startedAt, 95);
         return browserDocumentStore.createStoredDocument(fileName, data, options);
     }
@@ -380,9 +397,11 @@ async function createCombinedPdfFromPreparedPaths(
                     'combined-images.pdf',
                     {kind: 'output', retention: 'transient', ...PDF_DOCUMENT_OPTIONS},
                     signal,
+                    undefined,
+                    imagePageWidthPoints,
                 );
                 if (runRef === null) {
-                    sources.push(new Blob([(await combineImages(run, signal)) as Uint8Array<ArrayBuffer>]));
+                    sources.push(new Blob([(await combineImages(run, signal, imagePageWidthPoints)) as Uint8Array<ArrayBuffer>]));
                 } else {
                     runRefs.push(runRef);
                     sources.push(await browserDocumentStore.readableBlob(runRef));

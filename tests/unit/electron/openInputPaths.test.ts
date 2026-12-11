@@ -1,12 +1,15 @@
 import {EventEmitter} from 'node:events';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
+import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     broker: {current: null as TJobBrokerModule.JobBroker | null},
     readPdfNativePageGeometry: vi.fn(),
     openFileAsDocument: vi.fn(),
+    createDocumentFromFile: vi.fn(async (..._args: unknown[]) => ({ref: '/tmp/working-combined.pdf'})),
+    createPdfFileFromInputPaths: vi.fn(async (..._args: unknown[]) => '/tmp/combined.pdf'),
     getWorkingCopyBackingEntry: vi.fn(),
     addRecentInputs: vi.fn(async (..._args: unknown[]) => undefined),
     findKeptOriginal: vi.fn(async (..._args: unknown[]) => undefined),
@@ -30,8 +33,18 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     };
 });
 vi.mock('@electron/features/documents/main/documentWorkingCopyHandlers', () => ({
-    createDocumentFromFile: vi.fn(),
+    createDocumentFromFile: (...args: unknown[]) => mocks.createDocumentFromFile(...args),
     openFileAsDocument: (...args: unknown[]) => mocks.openFileAsDocument(...args),
+}));
+vi.mock('@electron/image/pdfConversion', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/image/pdfConversion')>();
+    return {
+        ...actual,
+        createPdfFileFromInputPaths: (...args: unknown[]) => mocks.createPdfFileFromInputPaths(...args),
+    };
+});
+vi.mock('@electron/utils/managedScratchTemp', () => ({
+    usingManagedScratchScope: async <T>(_prefix: string, _root: string, work: (tempDir: string) => Promise<T>) => work('/tmp/scratch'),
 }));
 vi.mock('@electron/file-access/documentStore', () => ({
     cleanupWorkingCopy: vi.fn(async () => undefined),
@@ -252,5 +265,21 @@ describe('openInputPaths broker admission', () => {
             originalPath: '/tmp/signed-repaired.pdf',
             requiresSaveAsOnFirstSave: true,
         });
+    });
+
+    it('maps matchImagePageWidths to the target width constant only when forceCombine is true', async () => {
+        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], {forceCombine: true, matchImagePageWidths: true}, createMockSender(7));
+
+        expect(mocks.createPdfFileFromInputPaths).toHaveBeenCalledWith(
+            ['/tmp/a.png', '/tmp/b.png'],
+            expect.any(String),
+            expect.objectContaining({imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS}),
+        );
+
+        mocks.createPdfFileFromInputPaths.mockClear();
+        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], {matchImagePageWidths: true}, createMockSender(7));
+
+        expect(mocks.createPdfFileFromInputPaths).toHaveBeenCalledOnce();
+        expect(mocks.createPdfFileFromInputPaths.mock.calls[0]?.[2]).not.toHaveProperty('imagePageWidthPoints');
     });
 });

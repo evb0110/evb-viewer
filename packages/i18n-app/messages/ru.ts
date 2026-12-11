@@ -1715,6 +1715,9 @@ export default {
         }),
         discardPending: 'Отбросить ожидающий результат',
         leaveWhileRunning: 'Отмените объединение или дождитесь его завершения.',
+        matchImagePageWidths: 'Сделать страницы-изображения одной ширины',
+        matchImagePageWidthsHint:
+            'Каждое изображение становится страницей шириной 210 мм (ширина A4). Пиксели не изменяются. Страницы PDF и DjVu сохраняют размер.',
     },
     viewerInvariants: {
         bugReportSaved: 'Отчёт об ошибке сохранён',

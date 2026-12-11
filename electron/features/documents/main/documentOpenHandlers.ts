@@ -208,7 +208,7 @@ export async function handleOpenPdfDirectBatch(
     context: IDocumentsWebContentsContext,
     filePaths: unknown,
     requestId?: string,
-    batchOptions?: {forceCombine?: boolean},
+    batchOptions?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
 ): Promise<TOpenFileResult | null> {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
         return null;
@@ -239,6 +239,7 @@ export async function handleOpenPdfDirectBatch(
                 {
                     ...options,
                     forceCombine: batchOptions?.forceCombine === true,
+                    ...(batchOptions?.matchImagePageWidths === true ? {matchImagePageWidths: true} : {}),
                     ...(abortController ? {signal: abortController.signal} : {}),
                 },
                 context.sender,

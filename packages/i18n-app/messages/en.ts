@@ -1659,6 +1659,9 @@ export default {
         }),
         discardPending: 'Discard pending result',
         leaveWhileRunning: 'Cancel the combine or wait for it to finish first.',
+        matchImagePageWidths: 'Make image pages the same width',
+        matchImagePageWidthsHint:
+            'Each image becomes a page 210 mm wide (A4 width). No pixels are changed. PDF and DjVu pages keep their size.',
     },
     viewerInvariants: {
         bugReportSaved: 'Bug report saved',

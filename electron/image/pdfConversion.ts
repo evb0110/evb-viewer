@@ -16,6 +16,7 @@ export interface ICreatePdfFromInputPathsProgress {
 
 interface ICreatePdfFromInputPathsOptions {
     brokerRun?: IJobBrokerRunContext;
+    imagePageWidthPoints?: number;
     onProgress?: (progress: ICreatePdfFromInputPathsProgress) => void;
     signal?: AbortSignal;
 }

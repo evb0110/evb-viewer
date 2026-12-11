@@ -131,6 +131,7 @@ const combinePayloadSchema = v.pipe(
     v.object({
         inputs: v.array(inputSchema),
         wasmImagePreprocessing: v.optional(imagePreprocessingSchema),
+        imagePageWidthPoints: v.optional(positiveFiniteNumber),
     }),
     v.check((value) => value.inputs.length > 0 || (value.wasmImagePreprocessing?.pageSpecs?.length ?? 0) > 0),
 );
@@ -157,6 +158,7 @@ const combineImageFilesPayloadSchema = v.object({
     ),
     /** The store file the PDF is written into; this request is its one writer until it answers. */
     output: storePathSchema,
+    imagePageWidthPoints: v.optional(positiveFiniteNumber),
 });
 
 const requestSchema = v.variant('type', [

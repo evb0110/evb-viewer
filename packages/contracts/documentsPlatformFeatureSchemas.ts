@@ -160,7 +160,10 @@ const optionalPathPrintOptionsSchema = v.optional(
         v.transform((value) => value ?? undefined),
     ),
 );
-const optionsForceCombineSchema = v.object({forceCombine: v.exactOptional(v.boolean())});
+const optionsForceCombineSchema = v.object({
+    forceCombine: v.exactOptional(v.boolean()),
+    matchImagePageWidths: v.exactOptional(v.boolean()),
+});
 
 // A strict object alone admits an array or a Map: every key is optional.
 export const DOCUMENT_DIRECT_OPEN_REQUEST_SCHEMA = v.pipe(
@@ -176,7 +179,10 @@ const openDocumentDirectArgs = v.pipe(
 );
 const openDocumentDirectBatchArgs = v.pipe(
     v.strictTuple([v.array(documentRefSchema), optionalRequestIdSchema, v.optional(optionsForceCombineSchema)]),
-    v.transform((args) => args as [TDocumentRef[], (TRequestId | undefined)?, ({forceCombine?: boolean} | undefined)?]),
+    v.transform(
+        (args) =>
+            args as [TDocumentRef[], (TRequestId | undefined)?, ({forceCombine?: boolean; matchImagePageWidths?: boolean} | undefined)?],
+    ),
 );
 const createWorkingCopyFromDataArgs = v.strictTuple([v.string(), uint8ArraySchema, optionalDocumentRefSchema, optionalPasswordSchema]);
 const createWorkingCopyFromPathArgs = v.strictTuple([documentRefSchema, optionalDocumentRefSchema, optionalPasswordSchema]);

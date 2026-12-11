@@ -368,8 +368,12 @@ export const documentsMainBindings = {
         }),
     openDocumentDirect: (context, filePath, request?: IDocumentDirectOpenRequest) =>
         request === undefined ? handleOpenPdfDirect(context, filePath) : handleOpenPdfDirect(context, filePath, request),
-    openDocumentDirectBatch: (context, filePaths, requestId?: TRequestId, batchOptions?: {forceCombine?: boolean}) =>
-        handleOpenPdfDirectBatch(context, filePaths, requestId, batchOptions),
+    openDocumentDirectBatch: (
+        context,
+        filePaths,
+        requestId?: TRequestId,
+        batchOptions?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+    ) => handleOpenPdfDirectBatch(context, filePaths, requestId, batchOptions),
     cancelOpenDocumentDirectBatch: (context, requestId) => handleCancelOpenDocumentDirectBatch(context, requestId),
     forgetKeptOriginal: (originalPath) => forgetKeptOriginal(originalPath).then(() => undefined),
     createWorkingCopyFromData: (context, fileName, data, originalPath?, password?) =>

@@ -1684,6 +1684,9 @@ export default {
         }),
         discardPending: 'Wachtend resultaat verwijderen',
         leaveWhileRunning: 'Annuleer het samenvoegen of wacht tot het klaar is.',
+        matchImagePageWidths: "Afbeeldingspagina's even breed maken",
+        matchImagePageWidthsHint:
+            "Elke afbeelding wordt een pagina van 210 mm breed (A4-breedte). Er worden geen pixels gewijzigd. PDF- en DjVu-pagina's behouden hun formaat.",
     },
     viewerInvariants: {
         bugReportSaved: 'Foutrapport opgeslagen',

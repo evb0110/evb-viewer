@@ -13,6 +13,9 @@ export const PDF_COMBINE_OUTPUT_POLICY = Object.freeze({
 
 export const PDF_COMBINE_MAX_OUTPUT_BYTES = PDF_COMBINE_OUTPUT_POLICY.maxBytes;
 
+/** Target width in PDF points (210 mm, A4 width) for image pages when matching Combine image page widths. */
+export const PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS = 595.276;
+
 /** Native output mode for a combine that writes a file path and never returns its bytes. */
 export const PDF_COMBINE_FILE_BACKED_OUTPUT_MODE = 'file-backed';
 

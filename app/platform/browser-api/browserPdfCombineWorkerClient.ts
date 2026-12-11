@@ -377,11 +377,25 @@ export function cloneCombineWorkerInput(fileName: string, data: Uint8Array): IBr
 export async function combineBrowserImageFilesIntoStoreFile(
     inputs: IBrowserPdfCombineFileInput[],
     output: string,
-    options: {signal?: AbortSignal; onProgress?: (processed: number, total: number) => void; timeoutMs?: number} = {},
+    options: {
+        signal?: AbortSignal;
+        onProgress?: (processed: number, total: number) => void;
+        timeoutMs?: number;
+        imagePageWidthPoints?: number;
+    } = {},
 ) {
-    const result = await runBrowserPdfCombineWorkerRequest('combineImageFiles', {inputs, output}, options.signal, {
-        ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
-        ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
-    });
+    const result = await runBrowserPdfCombineWorkerRequest(
+        'combineImageFiles',
+        {
+            inputs,
+            output,
+            ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
+        },
+        options.signal,
+        {
+            ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+            ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+        },
+    );
     return result.data;
 }

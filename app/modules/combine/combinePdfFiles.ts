@@ -116,6 +116,7 @@ export interface ICombinePdfFilesOptions {
     openErrorMessage: string;
     onProgress?: (progress: IDocumentsBatchProgress) => void;
     signal?: AbortSignal;
+    matchImagePageWidths?: boolean;
 }
 
 function emitCompleteProgress(options: ICombinePdfFilesOptions, previousProgress?: IDocumentsBatchProgress | null) {
@@ -174,7 +175,10 @@ async function combineElectronFiles(options: ICombinePdfFilesOptions): Promise<T
     options.signal?.addEventListener('abort', abort, {once: true});
 
     try {
-        const result = await documentOpen.openDocumentDirectBatch(inputPaths, requestId, {forceCombine: true});
+        const result = await documentOpen.openDocumentDirectBatch(inputPaths, requestId, {
+            forceCombine: true,
+            ...(options.matchImagePageWidths ? {matchImagePageWidths: true} : {}),
+        });
         if (!result) {
             throw new Error(options.openErrorMessage);
         }
@@ -213,6 +217,7 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
                 options.onProgress?.(latestProgress);
             },
             ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.matchImagePageWidths ? {matchImagePageWidths: true} : {}),
         },
     );
     if (options.signal?.aborted) {

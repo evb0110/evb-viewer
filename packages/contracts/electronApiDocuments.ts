@@ -200,6 +200,7 @@ export interface IDocumentsBatchProgress {
 export interface ICreateCombinedPdfFromFilesOptions {
     onProgress?: (progress: IDocumentsBatchProgress) => void;
     signal?: AbortSignal;
+    matchImagePageWidths?: boolean;
 }
 
 export type TShowItemInFolderResult = {readonly ok: true} | IPlatformUnsupportedResult;
@@ -595,7 +596,7 @@ export interface IDocumentsFileCapability {
     openDocumentDirectBatch: (
         paths: TDocumentRef[],
         requestId?: TRequestId,
-        options?: {forceCombine?: boolean},
+        options?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
     ) => Promise<TOpenFileResult | null>;
     cancelOpenDocumentDirectBatch?: (requestId: TRequestId) => Promise<boolean>;
     /** Dismisses the notice that a file was kept beside this PDF, so later opens stop showing it. */

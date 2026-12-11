@@ -6,7 +6,9 @@ import {createCanvas} from '@napi-rs/canvas';
 import {PDFDict, PDFDocument, PDFName, PDFRawStream} from 'pdf-lib';
 import {expect, it, onTestFinished, vi} from 'vitest';
 import {combineImageFilesIntoStoreFile, PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
-import {createPdfImageCombineHostWasmRunner} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {tryCombineImageInputsWithWasm} from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
+import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
+import {createPdfImageCombineHostWasmRunner, runPdfImageCombineHostInWorker} from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {loadStagedWasmFixture} from '../stagedWasmFixture';
 import {installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
 
@@ -113,4 +115,81 @@ it('keeps the previous PDF after a post-write flush fails and combines complete 
     expect((await readFile(desktopPath)).equals(desktopClean)).toBe(true);
     expect(await combineImageFilesIntoStoreFile(browserInputs, 'browser-retry.pdf')).toMatchObject({status: 'written', pageCount: 2});
     expect((await readFile(join(root, 'browser-retry.pdf'))).equals(browserClean)).toBe(true);
+});
+
+it('matches image page widths identically across desktop single, desktop parallel session-begin, browser file-backed, and browser V7 in-memory', async () => {
+    const {module, path: wasmPath} = loadStagedWasmFixture('public/wasm/evb-pdf-image-combine-host.wasm');
+    const root = await mkdtemp(join(tmpdir(), 'evb-combine-host-matched-width-'));
+    const desktop = createPdfImageCombineHostWasmRunner(module);
+    const browser = installBrowserWasmHostShim(() => root, [PDF_IMAGE_COMBINE_HOST_WASM_PATH]);
+    onTestFinished(async () => {
+        vi.restoreAllMocks();
+        desktop.dispose();
+        browser.dispose();
+        await rm(root, {recursive: true, force: true});
+    });
+
+    // 6 inputs so parallel worker path (>4 specs, maxWorkers: 2) exercises pdf-session-begin with imagePageWidthPoints.
+    const dimensions = [
+        [18, 10],
+        [12, 24],
+        [30, 15],
+        [16, 16],
+        [20, 10],
+        [10, 20],
+    ] as const;
+    const inputs = dimensions.map(([w, h], index) => jpeg(w, h, index % 2 === 0 ? 'red' : 'blue'));
+    const browserFileInputs = inputs.map((bytes, index) => ({fileName: `page-${index}.jpg`, blob: new SyncBlob(bytes)}));
+    const inputPaths = browserFileInputs.map(({fileName}) => join(root, fileName));
+    await Promise.all(inputPaths.map((path, index) => writeFile(path, inputs[index]!)));
+
+    const W = PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS;
+    const desktopSinglePath = join(root, 'desktop-single.pdf');
+    expect(desktop.combineImagesToFile({inputPaths, outputPath: desktopSinglePath, imagePageWidthPoints: W}).pageCount).toBe(6);
+    const desktopSingleBytes = await readFile(desktopSinglePath);
+
+    const desktopParallelPath = join(root, 'desktop-parallel.pdf');
+    const parallelResult = await runPdfImageCombineHostInWorker({
+        wasmPath,
+        inputPaths,
+        outputPath: desktopParallelPath,
+        imagePageWidthPoints: W,
+        maxWorkers: 2,
+    });
+    expect(parallelResult.pageCount).toBe(6);
+    expect(parallelResult.workerCount).toBeGreaterThanOrEqual(2);
+    const desktopParallelBytes = await readFile(desktopParallelPath);
+
+    expect(await combineImageFilesIntoStoreFile(browserFileInputs, 'browser-file.pdf', {imagePageWidthPoints: W})).toMatchObject({
+        status: 'written',
+        pageCount: 6,
+    });
+    const browserFileBytes = await readFile(join(root, 'browser-file.pdf'));
+
+    const inMemoryOutcome = await tryCombineImageInputsWithWasm(
+        inputs.map((data, index) => ({fileName: `page-${index}.jpg`, data})),
+        {imagePageWidthPoints: W},
+    );
+    expect(inMemoryOutcome.status).toBe('success');
+    const browserMemoryBytes = Buffer.from((inMemoryOutcome as {status: 'success'; data: Uint8Array}).data);
+
+    // Desktop single, desktop parallel session-begin, and browser file-backed emit byte-identical PDFs.
+    expect(desktopParallelBytes.equals(desktopSingleBytes)).toBe(true);
+    expect(browserFileBytes.equals(desktopSingleBytes)).toBe(true);
+
+    for (const pdfBytes of [desktopSingleBytes, browserMemoryBytes]) {
+        const pdf = await PDFDocument.load(pdfBytes, {updateMetadata: false});
+        const pages = pdf.getPages();
+        expect(pages).toHaveLength(6);
+        for (const [index, page] of pages.entries()) {
+            const [w, h] = dimensions[index]!;
+            const box = page.getMediaBox();
+            expect(box.width).toBeCloseTo(W, 3);
+            expect(box.height).toBeCloseTo((W * h) / w, 2);
+            const resources = page.node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+            const stream = pdf.context.lookup(resources.entries()[0]![1]);
+            expect(stream).toBeInstanceOf(PDFRawStream);
+            expect(Buffer.from((stream as PDFRawStream).getContents()).equals(inputs[index]!)).toBe(true);
+        }
+    }
 });

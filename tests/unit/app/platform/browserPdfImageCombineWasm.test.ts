@@ -143,6 +143,7 @@ async function runBrowserPdfCombineWorker(
         data: Uint8Array;
     }>,
     wasmImagePreprocessing?: Record<string, unknown>,
+    imagePageWidthPoints?: number,
 ) {
     let messageListener: ((event: MessageEvent<unknown>) => void | Promise<void>) | undefined;
     const postedMessages: unknown[] = [];
@@ -165,6 +166,7 @@ async function runBrowserPdfCombineWorker(
             payload: {
                 inputs,
                 ...(wasmImagePreprocessing ? {wasmImagePreprocessing} : {}),
+                ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
             },
         },
     } as MessageEvent<unknown>);
@@ -918,5 +920,107 @@ describe('tryCombineImageInputsWithWasm', () => {
             expect(response).not.toHaveProperty('data');
             expect(fetchMock).toHaveBeenCalledOnce();
         }
+    });
+
+    it('emits unchanged V1 bytes when imagePageWidthPoints is unset and wraps V1, V2, and EXIF V5 in V7 when set', async () => {
+        const loadFixture = async (name: string) => ({
+            fileName: name,
+            data: new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/image-combine-w01', name))),
+        });
+
+        // Verify binary framing directly: unset emits V1 (version 1 at offset 4), set wraps in V7 (7, innerVersion, f64 width, then identical header/body).
+        const wasmMock = createWasmExportsMock({output: new TextEncoder().encode('%PDF-1.4\n%%EOF\n')});
+        vi.resetModules();
+        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('fetch', createFetchMock());
+        vi.stubGlobal('WebAssembly', {
+            ...wasmGlobalMockBase,
+            instantiate: vi.fn(async () => ({
+                instance: {
+                    exports: wasmMock.exports,
+                },
+            })),
+        });
+        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const pngInput = {fileName: 'tiny.png', data: createPngBytes(4, 2, 0x80)};
+        const plainOutcome = await tryCombineImageInputsWithWasm([pngInput]);
+        expect(plainOutcome.status).toBe('success');
+        const plainReq = wasmMock.capturedRequest();
+        const matchedOutcome = await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: 595.276});
+        expect(matchedOutcome.status).toBe('success');
+        const v7Req = wasmMock.capturedRequest();
+
+        const plainView = new DataView(plainReq.buffer, plainReq.byteOffset, plainReq.byteLength);
+        const v7View = new DataView(v7Req.buffer, v7Req.byteOffset, v7Req.byteLength);
+        expect(new TextDecoder().decode(plainReq.subarray(0, 4))).toBe('EPIC');
+        expect(plainView.getUint32(4, true)).toBe(1);
+        expect(new TextDecoder().decode(v7Req.subarray(0, 4))).toBe('EPIC');
+        expect(v7View.getUint32(4, true)).toBe(7);
+        expect(v7View.getUint32(8, true)).toBe(1);
+        expect(v7View.getFloat64(12, true)).toBe(595.276);
+        expect(v7Req.byteLength).toBe(plainReq.byteLength + 12);
+        expect(Array.from(v7Req.subarray(20))).toEqual(Array.from(plainReq.subarray(8)));
+
+        // V6 compact manifest cannot carry imagePageWidthPoints; invalid widths fail as invalid-request.
+        expect(
+            await tryCombineImageInputsWithWasm([pngInput], {
+                compactManifestLines: ['image\t10\t10\ttiny.png'],
+                imagePageWidthPoints: 595.276,
+            }),
+        ).toEqual({status: 'unsupported'});
+        expect(await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: 0})).toMatchObject({
+            status: 'fatal',
+            error: {code: 'invalid-request'},
+        });
+        expect(await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: Number.NaN})).toMatchObject({
+            status: 'fatal',
+            error: {code: 'invalid-request'},
+        });
+
+        // End-to-end against real shipped WASM through the worker for V1, V2 (BMP+TIFF), and V5 (BMP+EXIF-rotated JPEG).
+        vi.resetModules();
+        await stubSuccessfulImageCombineWasmFetch();
+        const v1Res = await runBrowserPdfCombineWorker([pngInput], undefined, 595.276);
+        expect(v1Res).toMatchObject({ok: true});
+        const v1Pdf = await PDFDocument.load((v1Res as {data: Uint8Array}).data);
+        expect(v1Pdf.getPage(0).getSize()).toEqual({
+            width: expect.closeTo(595.276, 3),
+            height: expect.closeTo(297.638, 3),
+        });
+
+        vi.resetModules();
+        await stubSuccessfulImageCombineWasmFetch();
+        const v2Res = await runBrowserPdfCombineWorker(
+            [await loadFixture('bmp-24-300dpi.bmp'), await loadFixture('tiff-two-frame.tif')],
+            undefined,
+            595.276,
+        );
+        expect(v2Res).toMatchObject({ok: true});
+        const v2Pdf = await PDFDocument.load((v2Res as {data: Uint8Array}).data);
+        expect(v2Pdf.getPages().map((page) => page.getSize())).toEqual([
+            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2)},
+            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 12) / 20, 2)},
+            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 18) / 14, 2)},
+        ]);
+
+        vi.resetModules();
+        await stubSuccessfulImageCombineWasmFetch();
+        const v5Res = await runBrowserPdfCombineWorker(
+            [await loadFixture('bmp-24-300dpi.bmp'), await loadFixture('jpeg-exif-orient6.jpg')],
+            undefined,
+            595.276,
+        );
+        expect(v5Res).toMatchObject({ok: true});
+        const v5Pdf = await PDFDocument.load((v5Res as {data: Uint8Array}).data);
+        expect(
+            v5Pdf.getPages().map((page) => ({
+                size: page.getSize(),
+                rotate: page.getRotation().angle,
+            })),
+        ).toEqual([
+            {size: {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2)}, rotate: 0},
+            // Orientation 6 rotates 90 degrees so displayed width is unrotated height (595.276) and unrotated width is 2 * 595.276.
+            {size: {width: expect.closeTo(595.276 * 2, 2), height: expect.closeTo(595.276, 3)}, rotate: 90},
+        ]);
     });
 });

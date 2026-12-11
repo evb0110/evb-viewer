@@ -117,6 +117,43 @@ describe('combinePdfFiles', () => {
         });
     });
 
+    it('forwards matchImagePageWidths to both desktop and browser combine capabilities only when enabled', async () => {
+        const firstFile = createFile('photo.jpg');
+        mocks.documentPicker.getPathsForFiles.mockReturnValue(['/tmp/photo.jpg']);
+
+        await combinePdfFiles({
+            files: [{file: firstFile}],
+            outputName: 'photo.pdf',
+            openErrorMessage: 'open failed',
+            matchImagePageWidths: true,
+        });
+        expect(mocks.documentOpen.openDocumentDirectBatch).toHaveBeenLastCalledWith(['/tmp/photo.jpg'], 'pdf-combine-combine-request-1', {
+            forceCombine: true,
+            matchImagePageWidths: true,
+        });
+
+        await combinePdfFiles({
+            files: [{file: firstFile}],
+            outputName: 'photo.pdf',
+            openErrorMessage: 'open failed',
+        });
+        expect(mocks.documentOpen.openDocumentDirectBatch).toHaveBeenLastCalledWith(['/tmp/photo.jpg'], 'pdf-combine-combine-request-1', {
+            forceCombine: true,
+        });
+
+        mocks.hasElectronAPI.mockReturnValue(false);
+        await combinePdfFiles({
+            files: [{file: firstFile}],
+            outputName: 'photo.pdf',
+            openErrorMessage: 'open failed',
+            matchImagePageWidths: true,
+        });
+        expect(mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles).toHaveBeenLastCalledWith([firstFile], 'photo.pdf', {
+            onProgress: expect.any(Function),
+            matchImagePageWidths: true,
+        });
+    });
+
     it('keeps fallback progress monotonic and reserves 100 percent for completion', async () => {
         const onProgress = vi.fn<(progress: IDocumentsBatchProgress) => void>();
         mocks.documentPicker.getPathsForFiles.mockReturnValue(['/tmp/first.pdf']);

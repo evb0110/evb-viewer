@@ -122,7 +122,8 @@ const combinedFilesOptionsSchema = v.custom<ICreateCombinedPdfFromFilesOptions>(
     (value) =>
         isRecord(value) &&
         (value.onProgress === undefined || typeof value.onProgress === 'function') &&
-        (value.signal === undefined || (typeof AbortSignal !== 'undefined' && value.signal instanceof AbortSignal)),
+        (value.signal === undefined || (typeof AbortSignal !== 'undefined' && value.signal instanceof AbortSignal)) &&
+        (value.matchImagePageWidths === undefined || typeof value.matchImagePageWidths === 'boolean'),
 );
 const combinedFilesArgs = v.strictTuple([v.array(fileSchema), v.string(), v.optional(combinedFilesOptionsSchema)]);
 
