@@ -337,7 +337,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         expect(fakeServer.requests).toEqual(expect.arrayContaining(['GET /latest', `GET /v${targetVersion}/update-${targetVersion}.zip`]));
     });
 
-    it('restores the idle app version without shifting the status slot after a no-update check', async () => {
+    it('triggers a manual check from the status bar button and restores the idle version without shifting the slot', async () => {
         const expectedVersionLabel = `v${resolveExpectedAppVersion()}`;
         fakeServer = await startFakeUpdateServer({
             version: '0.0.1',
@@ -353,17 +353,37 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         const initialSnapshot = await evaluateInPage(page, () => {
             const status = document.querySelector<HTMLElement>('.update-status');
             const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+            const checkButton = status?.querySelector<HTMLButtonElement>('button.update-status-check-button') ?? null;
             return {
                 versionVisible: Boolean(version?.checkVisibility()),
                 versionText: version?.textContent?.trim() ?? null,
+                checkButtonVisible: Boolean(checkButton?.checkVisibility()),
+                checkButtonLabel: checkButton?.getAttribute('aria-label') ?? null,
+                checkButtonText: checkButton?.textContent?.trim() ?? null,
                 slotWidth: status?.getBoundingClientRect().width ?? 0,
             };
         });
         expect(initialSnapshot.versionVisible).toBe(true);
         expect(initialSnapshot.versionText).toBe(expectedVersionLabel);
+        expect(initialSnapshot.checkButtonVisible).toBe(true);
+        expect(initialSnapshot.checkButtonLabel).toBe('Check for Updates');
+        expect(initialSnapshot.checkButtonText).toBe('');
         expect(initialSnapshot.slotWidth).toBeGreaterThan(0);
 
-        await openSettingsAndClickCheckForUpdates(page);
+        await page.hover('.update-status-check-button');
+        await expect
+            .poll(
+                () =>
+                    evaluateInPage(page, () =>
+                        Array.from(document.querySelectorAll<HTMLElement>('[role="tooltip"], .app-tooltip-content'))
+                            .filter((node) => node.checkVisibility())
+                            .map((node) => node.textContent?.trim() ?? ''),
+                    ),
+                {timeout: 5_000},
+            )
+            .toContain('Check for Updates');
+
+        await clickAsUser(page, '.update-status-check-button');
         await fakeServer.waitForMetadataRequest();
 
         await expect
@@ -374,6 +394,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                         return {
                             checkingVisible: Boolean(status?.checkVisibility()),
                             hasVersionElement: Boolean(status?.querySelector('.update-status-version')),
+                            hasCheckButton: Boolean(status?.querySelector('.update-status-check-button')),
                             slotWidth: status?.getBoundingClientRect().width ?? 0,
                         };
                     }),
@@ -382,6 +403,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             .toEqual({
                 checkingVisible: true,
                 hasVersionElement: false,
+                hasCheckButton: false,
                 slotWidth: initialSnapshot.slotWidth,
             });
 
@@ -393,12 +415,13 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                     evaluateInPage(page, () => {
                         const status = document.querySelector<HTMLElement>('.update-status');
                         const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
+                        const checkButton = status?.querySelector<HTMLButtonElement>('button.update-status-check-button') ?? null;
                         const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
                         return {
                             isVisible: Boolean(status?.classList.contains('is-visible')),
-                            hasVersion: Boolean(status?.classList.contains('has-version')),
                             versionVisible: Boolean(version?.checkVisibility()),
                             versionText: version?.textContent?.trim() ?? null,
+                            checkButtonVisible: Boolean(checkButton?.checkVisibility()),
                             slotWidth: status?.getBoundingClientRect().width ?? 0,
                             upToDateDialogVisible: Boolean(dialog?.checkVisibility() && dialog.textContent?.includes('You are up to date')),
                         };
@@ -407,9 +430,9 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
             )
             .toEqual({
                 isVisible: false,
-                hasVersion: true,
                 versionVisible: true,
                 versionText: expectedVersionLabel,
+                checkButtonVisible: true,
                 slotWidth: initialSnapshot.slotWidth,
                 upToDateDialogVisible: true,
             });

@@ -211,6 +211,7 @@
                 v-if="isUpdateSupported"
                 :status="updatesStatus"
                 :app-version="appVersion"
+                @check="checkForUpdates"
                 @download="updatesDialogBindings.handleDownloadUpdate"
                 @open-ready="showUpdateDialog"
             />
