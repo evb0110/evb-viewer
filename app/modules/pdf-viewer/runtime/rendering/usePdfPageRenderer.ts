@@ -27,6 +27,7 @@ import {isPdfPageBusy, type IPdfLayerHydration} from '@app/modules/pdf-viewer/ru
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import {syncTextLayerSelectionHost} from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
 import {createPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {
     IPdfLayerRenderResult,
@@ -442,6 +443,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     clearSelectionBeforePageLayerTeardown(pageNumber);
                     outgoingText.replaceWith(incomingText);
                     textLayerRenderer.cleanupTextLayerDom(outgoingText);
+                    syncTextLayerSelectionHost(incomingText);
                     container
                         .querySelector('.page_canvas__render-layer, .page_canvas')
                         ?.append(...textHost.querySelectorAll('.structTree'));

@@ -269,20 +269,21 @@ describe('usePdfViewportViewModel', () => {
         )!;
         try {
             // At 53%, visible pages 1-2 fit inside 360px, while off-screen page 3
-            // makes the track 727.36px wide. Horizontal pan stays locked and centered.
-            const trackWidth53 = 1312 * 0.53 + 32;
+            // makes the snapped track 727px wide. Horizontal pan stays locked and centered.
+            const trackWidth53 = Math.floor(1312 * 0.53) + 32;
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(true);
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(true);
             expect(container.scrollLeft).toBeCloseTo((trackWidth53 - 360) / 2, 4);
 
-            // At 63%, page 1 (352.8px + 32px = 384.8px) overflows 360px by 24.8px.
+            // At 63%, page 1 (352px + 32px = 384px) overflows 360px by 24px.
             // Pan unlocks, and scrollLeft clamps strictly to page 1's bounds rather than
-            // exposing empty track space from off-screen page 3 (858.56px wide).
+            // exposing empty track space from off-screen page 3 (858px wide).
             effectiveScale.value = 0.63;
-            const trackWidth63 = 1312 * 0.63 + 32;
-            const page1Left63 = (trackWidth63 - 560 * 0.63) / 2;
+            const page1Width63 = Math.floor(560 * 0.63);
+            const trackWidth63 = Math.floor(1312 * 0.63) + 32;
+            const page1Left63 = (trackWidth63 - page1Width63) / 2;
             const page1MinScrollLeft = page1Left63 - 16;
-            const page1MaxScrollLeft = page1Left63 + 560 * 0.63 + 16 - 360;
+            const page1MaxScrollLeft = page1Left63 + page1Width63 + 16 - 360;
 
             expect(viewModel.isActiveSpreadHorizontalScrollLocked.value).toBe(false);
             container.scrollLeft = 0;
@@ -432,6 +433,66 @@ describe('usePdfViewportViewModel', () => {
             page1.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
             expect(viewModel.viewerClass.value['pdfViewer--active-spread-fits-width']).toBe(false);
             expect(viewModel.resolveHorizontalScrollClampForActiveSpread()?.shouldLock).toBe(false);
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it('forwards outputScale into placeholder pixel-grid sizing and scale-round CSS variables', () => {
+        const scope = effectScope();
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        const outputScale = ref(1.25);
+
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                numPages: ref(1),
+                currentPage: ref(1),
+                continuousScroll: computed(() => true),
+                basePageWidth: ref(595.28),
+                basePageHeight: ref(841.89),
+                pageMetrics: ref([{width: 595.28, height: 841.89}]),
+                pageMetricsVersion: ref(0),
+                doesFitHeightSpreadFitWidth: () => false,
+                effectiveScale: ref(1.39),
+                outputScale,
+                scaledMargin: ref(20),
+                visibleRange: ref({start: 1, end: 1}),
+                navigationAnchorPage: computed(() => null),
+                physicalScrollOrigin: ref(0),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isAnySaving: computed(() => false),
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'width' as const),
+                    zoomMode: computed(() => 'custom' as const),
+                },
+            }),
+        )!;
+        try {
+            expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
+                width: '824px',
+                height: '1168px',
+                '--scale-round-x': '4px',
+                '--scale-round-y': '4px',
+            });
+            outputScale.value = 1.5;
+            expect(viewModel.getPagePlaceholderStyle(1 as never)).toMatchObject({
+                width: '826px',
+                height: '1170px',
+                '--scale-round-x': '2px',
+                '--scale-round-y': '2px',
+            });
         } finally {
             scope.stop();
         }

@@ -1,14 +1,35 @@
 import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import {
+    buildSelectionBandRects,
+    buildSelectionBandsSvgPath,
+    classifySelectionTextAxis,
+    type ISelectionClientRect,
+    type TSelectionTextAxis,
+} from '@app/modules/pdf-viewer/engine/pdf-selection-overlay/buildSelectionBandRects';
 import {useEventListener} from '@vueuse/core';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SELECTION_RENDERING_CLASS = 'selection-rendering';
+const OVERLAY_RESIZE_EPSILON_PX = 0.01;
 
 interface ITextLayerEntry {
     textLayer: HTMLElement;
     endOfContent: HTMLElement;
+    selectionLayerHost: HTMLElement | null;
+    overlaySvg: SVGSVGElement | null;
+    overlayPath: SVGPathElement | null;
+    lastPathD: string;
+    lastOverlayWidth: number;
+    lastOverlayHeight: number;
+    observingResize: boolean;
     stopPointerDown: () => void;
 }
 
 const textLayers = new Map<HTMLElement, ITextLayerEntry>();
+const resizeTargetToEntry = new WeakMap<Element, ITextLayerEntry>();
 let stopGlobalSelectionListeners: (() => void) | null = null;
+let selectionResizeObserver: ResizeObserver | null = null;
+let pendingOverlayFrameId: number | null = null;
 let prevRange: Range | null = null;
 let isPointerDown = false;
 let activeSelectionLayer: HTMLElement | null = null;
@@ -29,6 +50,409 @@ function resolveTextLayerFromNode(node: Node | null) {
 
     const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
     return element?.closest('.text-layer') as HTMLElement | null;
+}
+
+function resolveSelectionLayerHost(textLayerDiv: HTMLElement): HTMLElement | null {
+    const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
+    return pageContainer?.querySelector<HTMLElement>('.page_selection_layer') ?? null;
+}
+
+function resolveLiveSelectionLayerHost(entry: ITextLayerEntry): HTMLElement | null {
+    if (
+        entry.selectionLayerHost?.isConnected &&
+        entry.textLayer.closest<HTMLElement>('.page_container')?.contains(entry.selectionLayerHost)
+    ) {
+        entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
+        return entry.selectionLayerHost;
+    }
+    const host = resolveSelectionLayerHost(entry.textLayer);
+    if (entry.selectionLayerHost !== host) {
+        clearEntryOverlay(entry);
+        entry.selectionLayerHost = host;
+    }
+    if (host) {
+        entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
+    } else {
+        entry.textLayer.classList.remove(SELECTION_RENDERING_CLASS);
+    }
+    return host;
+}
+
+function safeGetRangeAt(selection: Selection, index: number): Range | null {
+    try {
+        return selection.getRangeAt(index);
+    } catch {
+        return null;
+    }
+}
+
+function rangeIntersectsNode(range: Range, node: Node): boolean {
+    try {
+        if (typeof range.intersectsNode === 'function') {
+            return range.intersectsNode(node);
+        }
+    } catch {
+        return false;
+    }
+    return node.contains(range.startContainer) || node.contains(range.endContainer);
+}
+
+function safeComparePoint(range: Range, node: Node, offset: number): number | null {
+    try {
+        return range.comparePoint(node, offset);
+    } catch {
+        return null;
+    }
+}
+
+function isSelectionActive(selection: Selection | null): selection is Selection {
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed === true) {
+        return false;
+    }
+    for (let index = 0; index < selection.rangeCount; index += 1) {
+        const range = safeGetRangeAt(selection, index);
+        if (range && !range.collapsed) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function selectionIntersectsTrackedTextLayer(selection: Selection): boolean {
+    for (let index = 0; index < selection.rangeCount; index += 1) {
+        const range = safeGetRangeAt(selection, index);
+        if (!range || range.collapsed) {
+            continue;
+        }
+        for (const textLayer of textLayers.keys()) {
+            if (textLayer.isConnected && rangeIntersectsNode(range, textLayer)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function parseRotationDegrees(raw: string | null | undefined): number | null {
+    if (!raw) {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    const degMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))deg$/iu.exec(trimmed);
+    if (degMatch?.[1]) {
+        return Number(degMatch[1]);
+    }
+    const radMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))rad$/iu.exec(trimmed);
+    if (radMatch?.[1]) {
+        return (Number(radMatch[1]) * 180) / Math.PI;
+    }
+    const turnMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))turn$/iu.exec(trimmed);
+    if (turnMatch?.[1]) {
+        return Number(turnMatch[1]) * 360;
+    }
+    const bareNumber = Number(trimmed);
+    return Number.isFinite(bareNumber) ? bareNumber : null;
+}
+
+function parseInlineTransformRotateDegrees(transform: string): number | null {
+    if (!transform) {
+        return null;
+    }
+    const match = /rotate\(\s*([^)]+)\s*\)/iu.exec(transform);
+    return match?.[1] ? parseRotationDegrees(match[1]) : null;
+}
+
+function isVerticalWritingMode(writingMode: string): boolean {
+    return writingMode.startsWith('vertical-') || writingMode.startsWith('sideways-');
+}
+
+function resolveLayerMainRotationDegrees(textLayer: HTMLElement): number {
+    const attr = textLayer.getAttribute('data-main-rotation');
+    if (!attr) {
+        return 0;
+    }
+    const parsed = Number(attr);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function resolveTextSpanAxis(node: Node, textLayer: HTMLElement, layerMainRotationDeg: number): TSelectionTextAxis {
+    let angle = layerMainRotationDeg;
+    let verticalWritingMode = isVerticalWritingMode(textLayer.style.writingMode);
+    let current: HTMLElement | null = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+
+    while (current && current !== textLayer) {
+        const rotateVar = parseRotationDegrees(current.style.getPropertyValue('--rotate'));
+        if (rotateVar !== null) {
+            angle += rotateVar;
+        } else {
+            const inlineRotate = parseInlineTransformRotateDegrees(current.style.transform);
+            if (inlineRotate !== null) {
+                angle += inlineRotate;
+            }
+        }
+        if (isVerticalWritingMode(current.style.writingMode)) {
+            verticalWritingMode = true;
+        }
+        current = current.parentElement;
+    }
+
+    return classifySelectionTextAxis(angle, verticalWritingMode);
+}
+
+function appendRangeRects(target: ISelectionClientRect[], range: Range, axis: TSelectionTextAxis) {
+    const rects = range.getClientRects?.();
+    if (!rects || rects.length === 0) {
+        return;
+    }
+    for (let index = 0; index < rects.length; index += 1) {
+        const rect = rects[index];
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+            continue;
+        }
+        const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width;
+        const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height;
+        target.push({
+            left: rect.left,
+            top: rect.top,
+            right,
+            bottom,
+            axis,
+        });
+    }
+}
+
+function collectSelectionClientRectsForTextLayer(selection: Selection, entry: ITextLayerEntry): ISelectionClientRect[] {
+    const {textLayer, endOfContent} = entry;
+    const collected: ISelectionClientRect[] = [];
+    const layerMainRotationDeg = resolveLayerMainRotationDegrees(textLayer);
+    let subRange: Range | null = null;
+
+    for (let rangeIndex = 0; rangeIndex < selection.rangeCount; rangeIndex += 1) {
+        const range = safeGetRangeAt(selection, rangeIndex);
+        if (!range || range.collapsed || !rangeIntersectsNode(range, textLayer)) {
+            continue;
+        }
+
+        // Fast path: selection contained within a single text node in this layer.
+        if (
+            range.startContainer === range.endContainer &&
+            range.startContainer.nodeType === Node.TEXT_NODE &&
+            textLayer.contains(range.startContainer) &&
+            !endOfContent.contains(range.startContainer)
+        ) {
+            const axis = resolveTextSpanAxis(range.startContainer, textLayer, layerMainRotationDeg);
+            appendRangeRects(collected, range, axis);
+            continue;
+        }
+
+        const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode() as Text | null;
+        while (textNode) {
+            const length = textNode.length;
+            if (length > 0 && !endOfContent.contains(textNode)) {
+                const endComparison = safeComparePoint(range, textNode, length);
+                if (endComparison !== null && endComparison >= 0) {
+                    const startComparison = safeComparePoint(range, textNode, 0);
+                    if (startComparison !== null && startComparison > 0) {
+                        break;
+                    }
+                    const nodeStart = textNode === range.startContainer ? Math.max(0, Math.min(length, range.startOffset)) : 0;
+                    const nodeEnd = textNode === range.endContainer ? Math.max(0, Math.min(length, range.endOffset)) : length;
+                    if (nodeEnd > nodeStart) {
+                        if (!subRange) {
+                            subRange = document.createRange();
+                        }
+                        subRange.setStart(textNode, nodeStart);
+                        subRange.setEnd(textNode, nodeEnd);
+                        const axis = resolveTextSpanAxis(textNode, textLayer, layerMainRotationDeg);
+                        appendRangeRects(collected, subRange, axis);
+                    }
+                }
+            }
+            textNode = walker.nextNode() as Text | null;
+        }
+    }
+
+    return collected;
+}
+
+function unobserveEntryResize(entry: ITextLayerEntry) {
+    if (entry.observingResize && entry.selectionLayerHost && selectionResizeObserver) {
+        selectionResizeObserver.unobserve(entry.selectionLayerHost);
+    }
+    entry.observingResize = false;
+}
+
+function ensureSelectionResizeObserver(): ResizeObserver | null {
+    if (typeof ResizeObserver === 'undefined') {
+        return null;
+    }
+    if (!selectionResizeObserver) {
+        selectionResizeObserver = new ResizeObserver((entries) => {
+            for (const resizeEntry of entries) {
+                const tracked = resizeTargetToEntry.get(resizeEntry.target);
+                if (!tracked || !tracked.observingResize) {
+                    continue;
+                }
+                const rect = resizeEntry.target.getBoundingClientRect();
+                if (
+                    Math.abs(rect.width - tracked.lastOverlayWidth) < OVERLAY_RESIZE_EPSILON_PX &&
+                    Math.abs(rect.height - tracked.lastOverlayHeight) < OVERLAY_RESIZE_EPSILON_PX
+                ) {
+                    continue;
+                }
+                scheduleSelectionOverlayUpdate();
+                return;
+            }
+        });
+    }
+    return selectionResizeObserver;
+}
+
+function observeEntryResize(entry: ITextLayerEntry) {
+    if (!entry.selectionLayerHost || entry.observingResize) {
+        return;
+    }
+    const observer = ensureSelectionResizeObserver();
+    if (!observer) {
+        return;
+    }
+    resizeTargetToEntry.set(entry.selectionLayerHost, entry);
+    observer.observe(entry.selectionLayerHost);
+    entry.observingResize = true;
+}
+
+function ensureOverlayPath(entry: ITextLayerEntry): SVGPathElement | null {
+    if (!entry.selectionLayerHost) {
+        return null;
+    }
+    if (!entry.overlaySvg || !entry.overlayPath) {
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('class', 'page_selection_layer__svg');
+        svg.setAttribute('viewBox', '0 0 1 1');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        svg.setAttribute('aria-hidden', 'true');
+
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('class', 'page_selection_layer__path');
+        path.setAttribute('fill-rule', 'nonzero');
+
+        svg.appendChild(path);
+        entry.overlaySvg = svg;
+        entry.overlayPath = path;
+    }
+    if (entry.overlaySvg.parentNode !== entry.selectionLayerHost) {
+        entry.selectionLayerHost.replaceChildren(entry.overlaySvg);
+    }
+    return entry.overlayPath;
+}
+
+function clearEntryOverlay(entry: ITextLayerEntry) {
+    if (entry.overlaySvg?.parentNode) {
+        entry.overlaySvg.remove();
+    }
+    if (entry.overlayPath && entry.lastPathD !== '') {
+        entry.overlayPath.removeAttribute('d');
+    }
+    entry.lastPathD = '';
+    entry.lastOverlayWidth = 0;
+    entry.lastOverlayHeight = 0;
+    unobserveEntryResize(entry);
+}
+
+function clearAllSelectionOverlays() {
+    textLayers.forEach((entry) => {
+        clearEntryOverlay(entry);
+        resolveLiveSelectionLayerHost(entry);
+    });
+}
+
+function cancelScheduledSelectionOverlayUpdate() {
+    if (pendingOverlayFrameId !== null) {
+        cancelAnimationFrame(pendingOverlayFrameId);
+        pendingOverlayFrameId = null;
+    }
+}
+
+function renderSelectionOverlays() {
+    const selection = document.getSelection();
+    if (!isSelectionActive(selection)) {
+        clearAllSelectionOverlays();
+        return;
+    }
+
+    textLayers.forEach((entry) => {
+        const selectionLayerHost = resolveLiveSelectionLayerHost(entry);
+        if (!selectionLayerHost || !entry.textLayer.isConnected || !selectionLayerHost.isConnected) {
+            clearEntryOverlay(entry);
+            return;
+        }
+
+        const clientRects = collectSelectionClientRectsForTextLayer(selection, entry);
+        if (clientRects.length === 0) {
+            entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
+            clearEntryOverlay(entry);
+            return;
+        }
+
+        // Diagonal/oblique text spans return huge axis-aligned bounding boxes
+        // from `getClientRects()`. Fall back to native rotated `::selection`
+        // paint on that page while an oblique run is selected so unrelated
+        // page content is not painted over.
+        if (clientRects.some((rect) => rect.axis === 'oblique')) {
+            clearEntryOverlay(entry);
+            entry.textLayer.classList.remove(SELECTION_RENDERING_CLASS);
+            return;
+        }
+
+        entry.textLayer.classList.add(SELECTION_RENDERING_CLASS);
+        const overlayRect = selectionLayerHost.getBoundingClientRect();
+        const bands = buildSelectionBandRects(clientRects, {
+            left: overlayRect.left,
+            top: overlayRect.top,
+            width: overlayRect.width,
+            height: overlayRect.height,
+        });
+        const pathD = buildSelectionBandsSvgPath(bands);
+        if (!pathD) {
+            clearEntryOverlay(entry);
+            return;
+        }
+
+        const path = ensureOverlayPath(entry);
+        if (!path) {
+            return;
+        }
+        if (entry.lastPathD !== pathD) {
+            path.setAttribute('d', pathD);
+            entry.lastPathD = pathD;
+        }
+        entry.lastOverlayWidth = overlayRect.width;
+        entry.lastOverlayHeight = overlayRect.height;
+        observeEntryResize(entry);
+    });
+}
+
+function scheduleSelectionOverlayUpdate() {
+    if (pendingOverlayFrameId !== null) {
+        return;
+    }
+    pendingOverlayFrameId = requestAnimationFrame(() => {
+        pendingOverlayFrameId = null;
+        renderSelectionOverlays();
+    });
+}
+
+function syncSelectionOverlayForCurrentSelection(selection: Selection | null) {
+    if (!isSelectionActive(selection) || !selectionIntersectsTrackedTextLayer(selection)) {
+        cancelScheduledSelectionOverlayUpdate();
+        clearAllSelectionOverlays();
+        return;
+    }
+    scheduleSelectionOverlayUpdate();
 }
 
 function clearTrackedSelectionLayers() {
@@ -150,6 +574,8 @@ function enableGlobalSelectionListener() {
         const selection = document.getSelection();
         if (!selection || selection.rangeCount === 0) {
             clearTrackedSelectionLayers();
+            cancelScheduledSelectionOverlayUpdate();
+            clearAllSelectionOverlays();
             prevRange = null;
             return;
         }
@@ -182,6 +608,7 @@ function enableGlobalSelectionListener() {
 
         if (!nextActiveLayer) {
             prevRange = range.cloneRange();
+            syncSelectionOverlayForCurrentSelection(selection);
             return;
         }
 
@@ -195,6 +622,7 @@ function enableGlobalSelectionListener() {
         }
 
         prevRange = range.cloneRange();
+        syncSelectionOverlayForCurrentSelection(selection);
     });
 
     stopGlobalSelectionListeners = () => {
@@ -213,6 +641,8 @@ export function teardownTextLayer(textLayerDiv: HTMLElement) {
     if (entry) {
         textLayers.delete(textLayerDiv);
         textLayerDiv.classList.remove('selecting');
+        textLayerDiv.classList.remove(SELECTION_RENDERING_CLASS);
+        clearEntryOverlay(entry);
         entry.endOfContent.remove();
         entry.stopPointerDown();
     }
@@ -224,10 +654,38 @@ export function teardownTextLayer(textLayerDiv: HTMLElement) {
         previousSelectionLayer = null;
     }
 
-    if (textLayers.size === 0 && stopGlobalSelectionListeners) {
-        stopGlobalSelectionListeners();
-        stopGlobalSelectionListeners = null;
+    if (textLayers.size === 0) {
+        cancelScheduledSelectionOverlayUpdate();
+        selectionResizeObserver?.disconnect();
+        selectionResizeObserver = null;
+        if (stopGlobalSelectionListeners) {
+            stopGlobalSelectionListeners();
+            stopGlobalSelectionListeners = null;
+        }
         prevRange = null;
+        return;
+    }
+
+    if (!isSelectionActive(document.getSelection())) {
+        cancelScheduledSelectionOverlayUpdate();
+        clearAllSelectionOverlays();
+    }
+}
+
+/**
+ * Re-binds a tracked text layer to its mounted `.page_selection_layer` host
+ * after staged swap-in or in-place viewport update, and refreshes any active
+ * selection overlay.
+ */
+export function syncTextLayerSelectionHost(textLayerDiv: HTMLElement) {
+    const entry = textLayers.get(textLayerDiv);
+    if (!entry) {
+        return;
+    }
+    const host = resolveLiveSelectionLayerHost(entry);
+    const selection = document.getSelection();
+    if (host && isSelectionActive(selection) && selectionIntersectsTrackedTextLayer(selection)) {
+        scheduleSelectionOverlayUpdate();
     }
 }
 
@@ -237,6 +695,12 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
     const endOfContent = document.createElement('div');
     endOfContent.className = 'end-of-content';
     textLayerDiv.appendChild(endOfContent);
+
+    const selectionLayerHost = resolveSelectionLayerHost(textLayerDiv);
+    if (selectionLayerHost) {
+        textLayerDiv.classList.add(SELECTION_RENDERING_CLASS);
+    }
+
     const stopPointerDown = useEventListener(textLayerDiv, 'pointerdown', (event: PointerEvent) => {
         if (event.pointerType === 'touch') {
             return;
@@ -249,7 +713,19 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
     textLayers.set(textLayerDiv, {
         textLayer: textLayerDiv,
         endOfContent,
+        selectionLayerHost,
+        overlaySvg: null,
+        overlayPath: null,
+        lastPathD: '',
+        lastOverlayWidth: 0,
+        lastOverlayHeight: 0,
+        observingResize: false,
         stopPointerDown,
     });
     enableGlobalSelectionListener();
+
+    const selection = document.getSelection();
+    if (selectionLayerHost && isSelectionActive(selection) && selectionIntersectsTrackedTextLayer(selection)) {
+        scheduleSelectionOverlayUpdate();
+    }
 }

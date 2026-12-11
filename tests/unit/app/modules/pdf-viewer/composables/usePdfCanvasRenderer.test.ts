@@ -1,7 +1,8 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {Ref} from 'vue';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
-import {usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
+import {isNativeCanvas2dContextLost, usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
+import {resolvePdfPagePixelGrid} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {cast} from '@tests/helpers/cast';
 
 vi.mock('@app/services/pdfjs/runtimeLib', () => ({
@@ -172,8 +173,9 @@ describe('usePdfCanvasRenderer', () => {
 
         expect(canvas.width).toBe(200);
         expect(canvas.height).toBe(100);
-        expect(canvas.style.width).toBe('200px');
-        expect(canvas.style.height).toBe('auto');
+        expect(canvas.style.width).toBeUndefined();
+        expect(canvas.style.height).toBeUndefined();
+        expect(canvas.getContext).toHaveBeenCalledWith('2d', {alpha: false});
         expect(result).toMatchObject({
             requestedPixels: 80_000,
             grantedPixels: 20_000,
@@ -290,7 +292,7 @@ describe('usePdfCanvasRenderer', () => {
             expect(prepared).toMatchObject({
                 totalScaleFactor: 10,
                 wasClamped: true,
-                scaleX: 3444 / (595.28 * 10),
+                scaleX: 3444 / 5952.8,
             });
         });
     });
@@ -461,5 +463,159 @@ describe('usePdfCanvasRenderer', () => {
         expect(release).toHaveBeenCalledOnce();
         expect(canvas.width).toBe(0);
         expect(canvas.height).toBe(0);
+    });
+
+    it('creates opaque 2D contexts for whole-page and detail renders while keeping context-loss probes side-effect-free', async () => {
+        const whole = await renderScenario({outputScale: 2});
+        expect(whole.canvas.getContext).toHaveBeenCalledWith('2d', {alpha: false});
+
+        const detail = await renderScenario({
+            outputScale: 2,
+            renderOptions: {
+                region: {
+                    area: {x0: 0.25, y0: 0.25, x1: 0.75, y1: 0.75},
+                    base: cast({}),
+                },
+            },
+        });
+        expect(detail.canvas.getContext).toHaveBeenCalledWith('2d', {alpha: false});
+
+        const probeCanvas = createCanvas();
+        probeCanvas.getContext.mockReturnValue({isContextLost: () => false});
+        expect(isNativeCanvas2dContextLost(probeCanvas as never)).toBe(false);
+        expect(probeCanvas.getContext).toHaveBeenCalledWith('2d');
+    });
+
+    it('aligns unclamped canvas backing stores 1:1 to snapped device pixels across DPRs 1..3 and zoom sweep 87%-212%', async () => {
+        const dprs = [1, 1.25, 1.5, 2, 3];
+        const zooms = [0.87, 1.12, 1.37, 1.39, 1.62, 1.87, 2.12];
+
+        for (const dpr of dprs) {
+            for (const zoom of zooms) {
+                const rawWidth = 595.28 * zoom;
+                const rawHeight = 841.89 * zoom;
+                const expectedGrid = resolvePdfPagePixelGrid(rawWidth, rawHeight, dpr);
+                const {canvas, pdfPage, result} = await renderScenario({
+                    outputScale: dpr,
+                    zoom,
+                    viewport: {
+                        width: rawWidth,
+                        height: rawHeight,
+                        userUnit: 1,
+                        rawDims: {
+                            pageWidth: 595.28,
+                            pageHeight: 841.89,
+                        },
+                    },
+                });
+
+                expect(canvas.width).toBe(expectedGrid.pixelWidth);
+                expect(canvas.height).toBe(expectedGrid.pixelHeight);
+                expect(canvas.width).toBe(expectedGrid.cssWidth * dpr);
+                expect(canvas.height).toBe(expectedGrid.cssHeight * dpr);
+                expect(canvas.style.width).toBeUndefined();
+                expect(canvas.style.height).toBeUndefined();
+                expect(result?.wasClamped).toBe(false);
+                const expectedScaleX = expectedGrid.pixelWidth / rawWidth;
+                const expectedScaleY = expectedGrid.pixelHeight / rawHeight;
+                expect(result?.scaleX).toBeCloseTo(expectedScaleX, 12);
+                expect(result?.scaleY).toBeCloseTo(expectedScaleY, 12);
+                if (expectedScaleX === 1 && expectedScaleY === 1) {
+                    expect(pdfPage.render.mock.calls[0]?.[0].transform).toBeUndefined();
+                } else {
+                    const transform = pdfPage.render.mock.calls[0]?.[0].transform as number[];
+                    expect(transform).toHaveLength(6);
+                    expect(transform[0]).toBeCloseTo(expectedScaleX, 12);
+                    expect(transform[1]).toBe(0);
+                    expect(transform[2]).toBe(0);
+                    expect(transform[3]).toBeCloseTo(expectedScaleY, 12);
+                    expect(transform[4]).toBe(0);
+                    expect(transform[5]).toBe(0);
+                }
+            }
+        }
+    });
+
+    it('aligns detail region backing dimensions and render transforms to the snapped page pixel grid', async () => {
+        // A4 at 1000% zoom, DPR 1.5: raw viewport is 5952.8 x 8418.9 -> snapped page grid is 5952 x 8418 (8928 x 12627 device px).
+        const rawWidth = 595.28 * 10;
+        const rawHeight = 841.89 * 10;
+        const dpr = 1.5;
+        const grid = resolvePdfPagePixelGrid(rawWidth, rawHeight, dpr);
+        // Region aligned to den=2 CSS px steps: x in [2000, 3200], y in [3000, 4200]
+        const area = {
+            x0: 2000 / grid.cssWidth,
+            y0: 3000 / grid.cssHeight,
+            x1: 3200 / grid.cssWidth,
+            y1: 4200 / grid.cssHeight,
+        };
+        const {canvas, pdfPage, result} = await renderScenario({
+            outputScale: dpr,
+            zoom: 10,
+            viewport: {
+                width: rawWidth,
+                height: rawHeight,
+                userUnit: 1,
+                rawDims: {
+                    pageWidth: 595.28,
+                    pageHeight: 841.89,
+                },
+            },
+            renderOptions: {
+                region: {
+                    area,
+                    base: cast({}),
+                },
+            },
+        });
+
+        expect(canvas.width).toBe(1200 * dpr);
+        expect(canvas.height).toBe(1200 * dpr);
+        expect(result?.wasClamped).toBe(false);
+        const expectedRegionScaleX = (1200 * dpr) / (rawWidth * (area.x1 - area.x0));
+        const expectedRegionScaleY = (1200 * dpr) / (rawHeight * (area.y1 - area.y0));
+        expect(result?.scaleX).toBeCloseTo(expectedRegionScaleX, 12);
+        expect(result?.scaleY).toBeCloseTo(expectedRegionScaleY, 12);
+        const transform = pdfPage.render.mock.calls[0]?.[0].transform as number[];
+        expect(transform).toHaveLength(6);
+        expect(transform[0]).toBeCloseTo(expectedRegionScaleX, 12);
+        expect(transform[1]).toBe(0);
+        expect(transform[2]).toBe(0);
+        expect(transform[3]).toBeCloseTo(expectedRegionScaleY, 12);
+        expect(transform[4]).toBeCloseTo(-area.x0 * rawWidth * expectedRegionScaleX, 10);
+        expect(transform[5]).toBeCloseTo(-area.y0 * rawHeight * expectedRegionScaleY, 10);
+        expect(canvas.style.left).toBe(`${String(area.x0 * 100)}%`);
+        expect(canvas.style.top).toBe(`${String(area.y0 * 100)}%`);
+        expect(canvas.style.width).toBe(`${String((area.x1 - area.x0) * 100)}%`);
+        expect(canvas.style.height).toBe(`${String((area.y1 - area.y0) * 100)}%`);
+    });
+
+    it('preserves exact snapped detail region backing width on Windows 225% scaling', async () => {
+        const dpr = 2.25;
+        const grid = resolvePdfPagePixelGrid(595.28 * 4, 841.89 * 4, dpr);
+        const area = {
+            x0: 400 / grid.cssWidth,
+            y0: 200 / grid.cssHeight,
+            x1: 1200 / grid.cssWidth,
+            y1: 1000 / grid.cssHeight,
+        };
+        const {canvas} = await renderScenario({
+            outputScale: dpr,
+            zoom: 4,
+            viewport: {
+                width: 595.28 * 4,
+                height: 841.89 * 4,
+                userUnit: 1,
+                rawDims: {pageWidth: 595.28, pageHeight: 841.89},
+            },
+            renderOptions: {
+                region: {
+                    area,
+                    base: cast({}),
+                },
+            },
+        });
+        expect(canvas.width).toBe(800 * dpr);
+        expect(canvas.height).toBe(800 * dpr);
     });
 });

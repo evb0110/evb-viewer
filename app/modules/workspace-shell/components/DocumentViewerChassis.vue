@@ -88,7 +88,7 @@ import {
 import type {TDocumentPageSourceKind, IDocumentWheelInteraction} from '@app/modules/document-viewer/public';
 import {workspaceViewerFeatureChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
 import DocumentViewerFlingBackdrop from '@app/modules/workspace-shell/components/DocumentViewerFlingBackdrop.vue';
-import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/public';
+import {createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep} from '@app/modules/pdf-viewer/public';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 
 defineOptions({inheritAttrs: false});
@@ -229,6 +229,7 @@ function readOpeningViewportSize() {
         height: hostRect?.height ?? 0,
     };
 }
+const pdfOpeningDimensionRoundStep = usePdfOpeningDimensionRoundStep();
 const openingPageFrameAuthority = createDocumentOpeningPageFrame({
     instanceId: chassisAuthority.instanceId,
     openSurface: documentOpenSurface,
@@ -242,6 +243,7 @@ const openingPageFrameAuthority = createDocumentOpeningPageFrame({
     }),
     readViewportSize: readOpeningViewportSize,
     readViewport: () => chassisAuthority.viewportElement.value,
+    readDimensionRoundStep: () => pdfOpeningDimensionRoundStep.value,
     readZoom,
 });
 const openingFrameResizeTargets = computed(() => {

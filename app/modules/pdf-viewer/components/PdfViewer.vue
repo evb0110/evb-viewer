@@ -339,4 +339,8 @@ defineExpose(pdfViewerPublicApi);
     background: transparent;
     color: inherit;
 }
+
+.is-capture-clean :deep(.page_selection_layer) {
+    visibility: hidden;
+}
 </style>

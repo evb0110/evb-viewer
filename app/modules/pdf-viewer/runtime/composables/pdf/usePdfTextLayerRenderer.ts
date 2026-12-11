@@ -10,7 +10,11 @@ import type {IOcrWord} from '@contracts/shared';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {buildOcrWordKey} from '@contracts/ocrText';
 import {usePdfSearchHighlight} from '@app/modules/pdf-viewer/runtime/composables/usePdfSearchHighlight';
-import {setupTextLayer, teardownTextLayer} from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
+import {
+    setupTextLayer,
+    syncTextLayerSelectionHost,
+    teardownTextLayer,
+} from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
 import {isOcrDebugEnabled, usePdfWordBoxes} from '@app/modules/pdf-viewer/runtime/composables/usePdfWordBoxes';
 import {useOcrTextContent} from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
 import {
@@ -957,6 +961,7 @@ export const usePdfTextLayerRenderer = (deps: {
         if (rendered?.textLayer && canReuseTextLayer(pdfPage, textLayerDiv)) {
             rendered.textLayer.update({viewport});
             rendered.viewport = viewport;
+            syncTextLayerSelectionHost(textLayerDiv);
             return;
         }
 

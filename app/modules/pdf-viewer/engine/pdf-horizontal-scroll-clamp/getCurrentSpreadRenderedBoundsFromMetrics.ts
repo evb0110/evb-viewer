@@ -2,6 +2,7 @@ import type {TPdfViewMode} from '@contracts/shared';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
+import {floorToDivide} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
 import type {IRenderedSpreadHorizontalBounds} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/pdfHorizontalScrollClampTypes';
 
@@ -17,6 +18,7 @@ export function getCurrentSpreadRenderedBoundsFromMetrics(options: {
     getScaleForPage?: ((pageNumber: TPageNumber) => number) | undefined;
     scaledMargin: number;
     trackWidth?: number | undefined;
+    dimensionRoundStep?: number | undefined;
 }): IRenderedSpreadHorizontalBounds | null {
     if (!options.basePageWidth || !options.basePageHeight || options.numPages <= 0) {
         return null;
@@ -37,7 +39,11 @@ export function getCurrentSpreadRenderedBoundsFromMetrics(options: {
         baseSpreadWidth += pageWidth ?? 0;
         const pageScale = options.getScaleForPage?.(normalizedPageNumber) ?? options.effectiveScale;
         if (pageWidth && Number.isFinite(pageScale) && pageScale > 0) {
-            renderedSpreadWidth += pageWidth * pageScale;
+            const rawWidth = pageWidth * pageScale;
+            renderedSpreadWidth +=
+                options.dimensionRoundStep !== undefined && options.dimensionRoundStep >= 1
+                    ? floorToDivide(rawWidth, options.dimensionRoundStep)
+                    : rawWidth;
         }
     }
     if (!baseSpreadWidth) {

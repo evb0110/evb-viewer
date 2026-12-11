@@ -5,6 +5,7 @@ import {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     usePdfViewerVirtualization,
 } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
+import {getLeadingSpacerHeightForPage, getPageHeight, getPageTop} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
 import {setupPagePlaceholderSizes} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
 import {getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin} from '@app/modules/document-viewer/public';
 import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
@@ -89,7 +90,7 @@ describe('usePdfViewerVirtualization', () => {
             visibleRange,
             navigationAnchorPage,
         });
-        const expectedHeight = 241 * 792 * 3.8 + 242 * 20;
+        const expectedHeight = 241 * Math.floor(792 * 3.8) + 242 * 20;
         expect(virtualization.virtualPageSegments.value).toHaveLength(2);
         expect(virtualization.virtualScrollHeight.value).toBeCloseTo(expectedHeight);
         visibleRange.value = {
@@ -258,5 +259,99 @@ describe('usePdfViewerVirtualization', () => {
         expect(page1Style['--scale-factor']).toBe('3');
         expect(page2Style.width).toBe('900px');
         expect(page2Style['--scale-factor']).toBe('1.5');
+    });
+
+    it('snaps placeholder boxes and emits --scale-round-x/y identically across virtualization, setupPagePlaceholderSizes, rotation, UserUnit, and width equalization', () => {
+        const outputScale = ref(1.25);
+        const viewRotation = ref<0 | 90 | 180 | 270>(90);
+        const equalizePageWidths = ref(true);
+        const effectiveScale = ref(1.39);
+        // Raw PDF page 1: 300x400 points with userUnit=2 -> viewport@scale=1 is 600x800.
+        // Page 2: 595.28x841.89 points with userUnit=1.
+        const pageMetrics = ref<IPdfPageMetric[]>([
+            {width: 600, height: 800, userUnit: 2},
+            {width: 595.28, height: 841.89, userUnit: 1},
+        ]);
+        const virtualization = usePdfViewerVirtualization({
+            physicalScrollOrigin: ref(0),
+            performancePolicy: normalPerformancePolicy,
+            bufferPages: computed(() => 2),
+            viewMode: computed(() => 'single'),
+            viewRotation: computed(() => viewRotation.value),
+            equalizePageWidths: computed(() => equalizePageWidths.value),
+            numPages: ref(2),
+            currentPage: ref(1),
+            continuousScroll: computed(() => true),
+            basePageWidth: ref(841.89),
+            basePageHeight: ref(600),
+            pageMetrics,
+            pageMetricsVersion: ref(1),
+            effectiveScale,
+            outputScale,
+            scaledMargin: ref(20),
+            visibleRange: ref({start: 1, end: 2}),
+            navigationAnchorPage: ref(null),
+        });
+
+        for (const dpr of [1, 1.25, 1.5, 2, 3]) {
+            outputScale.value = dpr;
+            const layout = virtualization.pageLayout.value!;
+            for (const pageNum of [1, 2]) {
+                const pageNumber = requirePageNumber(pageNum);
+                const style = virtualization.getPagePlaceholderStyle(pageNumber)!;
+                const metric = virtualization.getPageLayoutMetric(pageNumber)!;
+                const boxScale = virtualization.getPageLayoutScale(pageNumber);
+                const pageScale = virtualization.getPageScale(pageNumber)!;
+
+                const width = Number.parseFloat(style.width!);
+                const height = Number.parseFloat(style.height!);
+                const roundX = Number.parseFloat(style['--scale-round-x']!);
+                const roundY = Number.parseFloat(style['--scale-round-y']!);
+
+                expect(roundX).toBe(pageScale.scaleRoundX);
+                expect(roundY).toBe(pageScale.scaleRoundY);
+                expect(getPageHeight(layout, pageNumber)).toBe(height);
+                expect(width % roundX).toBe(0);
+                expect(height % roundY).toBe(0);
+                expect(Number.isInteger(width * dpr)).toBe(true);
+                expect(Number.isInteger(height * dpr)).toBe(true);
+
+                // Verify PDF.js TextLayer/AnnotationLayer formula round(down, totalScaleFactor * rawDim, scaleRound)
+                // matches the snapped container box (accounting for 90-deg view rotation).
+                const rawUnrotated = pageMetrics.value[pageNum - 1]!;
+                const userUnit = rawUnrotated.userUnit ?? 1;
+                const rawPageWidth = rawUnrotated.height / userUnit; // rotated 90deg -> width came from unrotated height
+                const rawPageHeight = rawUnrotated.width / userUnit;
+                expect(Math.floor((pageScale.totalScaleFactor * rawPageWidth) / roundX) * roundX).toBe(width);
+                expect(Math.floor((pageScale.totalScaleFactor * rawPageHeight) / roundY) * roundY).toBe(height);
+
+                // Verify imperative setupPagePlaceholderSizes matches Vue placeholder style identically.
+                const domStyle: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
+                domStyle.setProperty = (name: string, value: string) => {
+                    domStyle[name] = value;
+                };
+                const root = {
+                    querySelectorAll: () => [{dataset: {page: String(pageNum)}, style: domStyle}],
+                } as unknown as HTMLElement;
+                setupPagePlaceholderSizes(
+                    root,
+                    [],
+                    boxScale,
+                    () => boxScale,
+                    () => metric,
+                    dpr,
+                );
+                expect(domStyle.width).toBe(style.width);
+                expect(domStyle.height).toBe(style.height);
+                expect(domStyle['--scale-factor']).toBe(style['--scale-factor']);
+                expect(domStyle['--user-unit']).toBe(style['--user-unit']);
+                expect(domStyle['--scale-round-x']).toBe(style['--scale-round-x']);
+                expect(domStyle['--scale-round-y']).toBe(style['--scale-round-y']);
+            }
+            // Page 2 top and leading spacer match mounted page 1 height + gap with zero jump.
+            const page1Height = Number.parseFloat(virtualization.getPagePlaceholderStyle(requirePageNumber(1))!.height!);
+            expect(getPageTop(layout, requirePageNumber(2))).toBe(20 + page1Height + 20);
+            expect(getLeadingSpacerHeightForPage(layout, 2)).toBe(page1Height);
+        }
     });
 });

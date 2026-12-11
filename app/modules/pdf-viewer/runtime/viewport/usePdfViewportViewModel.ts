@@ -12,6 +12,7 @@ import {
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
 import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
+import {resolvePdfPageScaleRounding} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {
     HORIZONTAL_SCROLL_CLAMP_EPSILON_PX,
@@ -38,6 +39,7 @@ interface IUsePdfViewportViewModelOptions {
     pageMetrics: Ref<IPdfPageMetric[]>;
     pageMetricsVersion: Ref<number>;
     effectiveScale: Ref<number>;
+    outputScale?: Readonly<Ref<number>> | undefined;
     rowScaleMode?: ComputedRef<TPdfLayoutRowScaleMode> | undefined;
     targetRowHeight?: Readonly<Ref<number | null>> | undefined;
     shouldReserveFitHeightHorizontalScrollbar?: ((container: HTMLElement, page: TPageNumber) => boolean) | undefined;
@@ -147,6 +149,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         pageMetrics: options.pageMetrics,
         pageMetricsVersion: options.pageMetricsVersion,
         effectiveScale: options.effectiveScale,
+        outputScale: options.outputScale,
         rowScaleMode: options.rowScaleMode,
         targetRowHeight: options.targetRowHeight,
         scaledMargin: options.scaledMargin,
@@ -189,6 +192,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                   effectiveScale: options.effectiveScale.value,
                   getScaleForPage: getSpreadMetricScale,
                   scaledMargin: options.scaledMargin.value,
+                  dimensionRoundStep: resolvePdfPageScaleRounding(options.outputScale?.value).scaleRoundX,
               })
             : null;
     });
@@ -233,6 +237,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                 getScaleForPage: getSpreadMetricScale,
                 scaledMargin: margin,
                 trackWidth,
+                dimensionRoundStep: resolvePdfPageScaleRounding(options.outputScale?.value).scaleRoundX,
             });
             if (bounds && (!widest || bounds.width > widest.width)) {
                 widest = {

@@ -27,6 +27,10 @@
                 :class="{'document-page-visual--committed': raster !== null}"
             ></div>
             <div class="page_canvas__detail-layer"></div>
+            <div
+                class="page_selection_layer"
+                aria-hidden="true"
+            ></div>
             <DocumentPageSkeleton
                 v-if="showSkeleton && raster === null && !renderFailed"
                 :deferred="deferSkeleton"
@@ -165,5 +169,49 @@ onBeforeUnmount(() => {
    while keeping the page container laid out for measurement and overlays. */
 .page_canvas--shell-owned {
     visibility: hidden;
+}
+
+.page_selection_layer {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    border-radius: inherit;
+}
+
+.page_container:not(.page_container--rendered) .page_selection_layer {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.page_container[data-page-mutation-preview='rotation'] .page_selection_layer {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.page_selection_layer :deep(.page_selection_layer__svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.page_selection_layer :deep(.page_selection_layer__path) {
+    fill: var(--app-pdf-text-selection-bg);
+    pointer-events: none;
+}
+
+.page_container :deep(.text-layer.selection-rendering ::selection) {
+    background: transparent;
+}
+
+@media (forced-colors: active) {
+    .page_selection_layer {
+        display: none;
+    }
+
+    .page_container :deep(.text-layer.selection-rendering ::selection) {
+        background: var(--app-pdf-text-selection-bg);
+    }
 }
 </style>

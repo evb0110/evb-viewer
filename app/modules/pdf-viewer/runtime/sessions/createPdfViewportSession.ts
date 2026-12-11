@@ -3,7 +3,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 import type {ComputedRef, Ref} from 'vue';
 import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {useResizeObserver} from '@vueuse/core';
-import type {IPageRange, IPdfPageMetric} from '@app/types/pdfUi';
+import type {IPageRange} from '@app/types/pdfUi';
 import {resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
 import {
     consumeDocumentViewportPaneRelocationScrollFence,
@@ -27,7 +27,7 @@ import {
 } from '@app/modules/document-viewer/public';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {setupPagePlaceholderSizes} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
+import {applyPagePlaceholderStyles} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
 import {getViewportVisibility} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
 import {resolvePdfProtectedVisibleRange} from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
@@ -286,8 +286,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             armZoomGestureSettleTimer();
         }
     }
-    const pageLayoutScaleResolver = shallowRef<((pageNumber: TPageNumber) => number) | null>(null);
-    const pageLayoutMetricResolver = shallowRef<((pageNumber: TPageNumber) => IPdfPageMetric | undefined) | null>(null);
+    const placeholderStyleResolver = shallowRef<((pageNumber: TPageNumber) => Record<string, string> | null) | null>(null);
     const horizontalScrollLockOwner = shallowRef<ComputedRef<boolean> | null>(null);
     function seedPreparedOpeningFitScale() {
         // The host frame only seeds the shell. Once document metrics exist,
@@ -313,17 +312,10 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
     function setupPagePlaceholders() {
         const containerRoot = options.viewerContainer.value;
-        const getMetric = pageLayoutMetricResolver.value;
-        if (!containerRoot || !getMetric) {
-            return;
+        const getStyle = placeholderStyleResolver.value;
+        if (containerRoot && getStyle) {
+            applyPagePlaceholderStyles(containerRoot, getStyle);
         }
-        setupPagePlaceholderSizes(
-            containerRoot,
-            [],
-            scale.effectiveScale.value,
-            (pageNumber) => pageLayoutScaleResolver.value?.(pageNumber) ?? scale.effectiveScale.value,
-            getMetric,
-        );
     }
     function getProtectedVisibleRange(): IPageRange {
         return resolvePdfProtectedVisibleRange({
@@ -489,6 +481,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         pageMetrics,
         pageMetricsVersion,
         effectiveScale: scale.effectiveScale,
+        outputScale: options.outputScale,
         rowScaleMode,
         targetRowHeight: scale.perRowFitHeightTarget,
         shouldReserveFitHeightHorizontalScrollbar: scale.shouldReserveFitHeightHorizontalScrollbar,
@@ -504,8 +497,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         viewportWritePort,
         classState: options.classState,
     });
-    pageLayoutScaleResolver.value = viewModel.getPageLayoutScale;
-    pageLayoutMetricResolver.value = viewModel.getPageLayoutMetric;
+    placeholderStyleResolver.value = viewModel.getPagePlaceholderStyle;
     pageLayoutOwner.value = viewModel.pageLayout;
     horizontalScrollLockOwner.value = viewModel.isHorizontalScrollLocked;
     const openVirtualSurfaceGeometry = usePdfOpenVirtualSurfaceGeometry({
