@@ -217,7 +217,11 @@ describe('codexMcpIntegration', () => {
         ]);
     });
 
-    it('registers Codex against the durable stdio proxy transport', async () => {
+    it('registers Codex against the durable stdio proxy transport', async ({onTestFinished}) => {
+        vi.stubEnv('CODEX_HOME', undefined);
+        onTestFinished(() => {
+            vi.unstubAllEnvs();
+        });
         mocks.runCodexCli.mockImplementation(async (_codexPath: string, args: string[]) => {
             if (args[0] === 'mcp' && args[1] === 'remove') {
                 return {
