@@ -165,7 +165,7 @@ describe('single revision-bound opening geometry owner', () => {
         expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1);
 
         const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
-        expect(adoptPreflightOpeningGeometry(entry, originalPath, 7)).toBe(true);
+        expect(await adoptPreflightOpeningGeometry(entry, originalPath, 7)).toBe(true);
 
         const validation = await handleValidatePdfPath(context, entry.ref, {purpose: 'opening'});
         expect(validation).toEqual({isValid: true, tool: 'qpdf', errors: [], warnings: []});
@@ -249,7 +249,7 @@ describe('single revision-bound opening geometry owner', () => {
         // 2) Preflight geometry is never adopted onto a repaired/decrypted working copy (current !== null).
         const repairedEntry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 12});
         await rewriteOpenDocument(repairedEntry, async () => undefined, 'open');
-        expect(adoptPreflightOpeningGeometry(repairedEntry, originalPath, 12)).toBe(false);
+        expect(await adoptPreflightOpeningGeometry(repairedEntry, originalPath, 12)).toBe(false);
 
         // 3) Sender main-frame navigation cancels an in-flight opening geometry job cleanly.
         let navigationAborted = false;
@@ -471,12 +471,15 @@ describe('single revision-bound opening geometry owner', () => {
         const preflight = await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, inPlacePath);
         expect(preflight).not.toBeNull();
 
+        const preflightTime = (await stat(inPlacePath, {bigint: true})).ctimeNs;
         await writeFile(inPlacePath, v2Bytes);
         await utimes(inPlacePath, fixedTime, fixedTime);
         const editedEntry = await openDocumentFromFile(inPlacePath, {ownerWebContentsId: 41});
-        expect(adoptPreflightOpeningGeometry(editedEntry, inPlacePath, 41)).toBe(false);
+        // Model a rewrite in the same filesystem tick, independently of host clock granularity.
+        editedEntry.admission!.ctimeNs = preflightTime;
+        expect(await adoptPreflightOpeningGeometry(editedEntry, inPlacePath, 41)).toBe(false);
 
-        // In-place edit preserving size and restoring mtime AFTER adoption must still invalidate cached geometry via ctimeNs.
+        // In-place edit preserving size and restoring mtime after adoption must still invalidate cached geometry.
         const postAdoptPath = join(directory, 'recent-inplace-after-adopt.pdf');
         await writeFile(postAdoptPath, v1Bytes);
         await utimes(postAdoptPath, fixedTime, fixedTime);
@@ -486,10 +489,11 @@ describe('single revision-bound opening geometry owner', () => {
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce(SAMPLE_PAGES);
         expect(await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, postAdoptPath)).not.toBeNull();
         const postAdoptEntry = await openDocumentFromFile(postAdoptPath, {ownerWebContentsId: 41});
-        expect(adoptPreflightOpeningGeometry(postAdoptEntry, postAdoptPath, 41)).toBe(true);
+        expect(await adoptPreflightOpeningGeometry(postAdoptEntry, postAdoptPath, 41)).toBe(true);
 
         await writeFile(postAdoptPath, v2Bytes);
         await utimes(postAdoptPath, fixedTime, fixedTime);
+        postAdoptEntry.admission!.ctimeNs = (await stat(postAdoptPath, {bigint: true})).ctimeNs;
         await expect(
             getOrStartOpeningPageGeometry(postAdoptEntry, {
                 resolvedPath: postAdoptEntry.ref,

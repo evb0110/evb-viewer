@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
         isPackaged: false,
         on: vi.fn(),
     },
-    existsSync: vi.fn<(path: string) => boolean>(() => false),
     resolveAllowedReadPath: vi.fn(),
     findWorkingCopyPathByOriginalPath: vi.fn(),
 }));
@@ -17,7 +16,6 @@ vi.mock('electron', () => ({
     ipcMain: {handle: vi.fn()},
     webContents: {fromId: vi.fn(() => null)},
 }));
-vi.mock('fs', () => ({existsSync: mocks.existsSync}));
 
 vi.mock('@electron/utils/pathValidator', () => ({resolveAllowedReadPath: mocks.resolveAllowedReadPath}));
 
@@ -53,8 +51,6 @@ function documentEntry(path: string, ownerWebContentsId: number) {
 describe('resolveSearchablePdfPath', () => {
     beforeEach(() => {
         mocks.app.isPackaged = false;
-        mocks.existsSync.mockReset();
-        mocks.existsSync.mockReturnValue(false);
         vi.clearAllMocks();
     });
 

@@ -545,7 +545,9 @@ describe('Optimize append extents on the real PageOps guest', () => {
         const seconds = 1_700_000_000;
         utimesSync(inputPath, seconds, seconds);
         const chain = chainOf(inputPath);
-        writeFileSync(inputPath, await readFile(inputPath));
+        const changed = await readFile(inputPath);
+        changed[0] = 0;
+        writeFileSync(inputPath, changed);
         utimesSync(inputPath, seconds, seconds);
         expect(() => recompress(inputPath, join(root, 'drift.pdf'), [2], {input: chain, allowTail: true, simulateCloneMiss: true})).toThrow(
             'changed on disk',

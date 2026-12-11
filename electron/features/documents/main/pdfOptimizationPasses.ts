@@ -1,5 +1,5 @@
 import {constants as fsConstants} from 'fs';
-import {lstat, open, type FileHandle} from 'fs/promises';
+import {open, type FileHandle} from 'fs/promises';
 import {resolve} from 'path';
 import type {IInspectPdfOptimizeReport, IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
 import type {IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
@@ -10,10 +10,9 @@ import {
     APPEND_EXTENT_MAX_TAILS,
     AppendExtentError,
     sameExtentWitness,
-    toExtentWitness,
+    readExtentWitnessAsync,
     type IAppendExtentManifest,
     type IExtentSegment,
-    type IExtentWitness,
 } from '@node-runtime/pdfAppendExtents';
 import {MAX_BYTE_RATIO, PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
 
@@ -98,16 +97,14 @@ export class OptimizeAppendChain {
 
     static async open(inputPath: string, simulateCloneMiss: boolean) {
         const path = resolve(inputPath);
-        const witness = toExtentWitness(await lstat(path, {bigint: true}), path);
-        const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-        const chain = new OptimizeAppendChain(handle, {path, witness}, simulateCloneMiss);
+        const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
         try {
-            await chain.assertSourceUnchanged();
+            const witness = await readExtentWitnessAsync(path, handle);
+            return new OptimizeAppendChain(handle, {path, witness}, simulateCloneMiss);
         } catch (error) {
             await handle.close();
             throw error;
         }
-        return chain;
     }
 
     get inputPath() {
@@ -117,11 +114,8 @@ export class OptimizeAppendChain {
     /** The Optimize input still matches its witness, by pathname and by the descriptor held since before preflight. */
     async assertSourceUnchanged() {
         const expected = this.source.witness;
-        const current: IExtentWitness[] = [
-            toExtentWitness(await this.sourceHandle.stat({bigint: true}), this.source.path),
-            toExtentWitness(await lstat(this.source.path, {bigint: true}), this.source.path),
-        ];
-        if (current.some((witness) => !sameExtentWitness(witness, expected))) {
+        const current = await readExtentWitnessAsync(this.source.path, this.sourceHandle);
+        if (!sameExtentWitness(current, expected)) {
             throw new AppendExtentError(`The Optimize input changed on disk while Optimize was running: ${this.source.path}`);
         }
     }
@@ -144,7 +138,7 @@ export class OptimizeAppendChain {
             this.manifest = {segments: [...this.manifest.segments, outcome.sealed]};
         } else if (reply.written) {
             const path = resolve(request.outputPath);
-            this.manifest = {segments: [{path, witness: toExtentWitness(await lstat(path, {bigint: true}), path)}]};
+            this.manifest = {segments: [{path, witness: await readExtentWitnessAsync(path)}]};
         }
         await this.assertSourceUnchanged();
         return reply;

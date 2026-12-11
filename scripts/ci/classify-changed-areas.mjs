@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {appendFileSync, readFileSync, statSync} from 'node:fs';
+import {appendFileSync, statSync} from 'node:fs';
 import {execFileSync, spawnSync} from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -334,11 +334,10 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
 /** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib-bins' | 'suite', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
 /** @typedef {{rustShards: IRustShard[], catastrophe: boolean}} IProvedRust */
-/** @typedef {{changed_electron_tests: Record<string, string[]>, changed_browser_tests: string[], burn_in_landing: boolean}} IChangedRealAppTests */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IChangedRealAppTests & IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, hasBurnInChanges?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -673,7 +672,7 @@ function validateRequiredMatrices(
  * @param {Record<string, {result?: string, outputs?: Record<string, string>}>} needs
  * @param {string} event
  */
-function requireWorkflowGates(needs, event) {
+export function requireWorkflowGates(needs, event) {
     if (needs.changed_areas?.result !== 'success') {
         throw new Error(`changed_areas: ${needs.changed_areas?.result ?? 'missing'}`);
     }
@@ -809,8 +808,6 @@ export function classifyChangedFiles(files, options = {}) {
         event !== 'workflow_dispatch' &&
         options.verifiedTree !== true &&
         Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
-    /** @type {IChangedRealAppTests} */
-    const changedTests = {changed_electron_tests: {}, changed_browser_tests: [], burn_in_landing: false};
     if (docsOnly || (event === 'pull_request' && options.fastGateOnly === true)) {
         const selected = new Set(['lint']);
         if (includePublicationPolicy) {
@@ -820,7 +817,6 @@ export function classifyChangedFiles(files, options = {}) {
             addJobs(selected, ['typecheck', 'unit_app', 'unit']);
         }
         return {
-            ...changedTests,
             ...fullRustTests,
             rust_proved_shards: [],
             rust_shards: [],
@@ -840,7 +836,6 @@ export function classifyChangedFiles(files, options = {}) {
 
     if (event === 'workflow_dispatch') {
         return {
-            ...changedTests,
             ...fullRustTests,
             rust_proved_shards: [],
             rust_shards: expandRustShardMatrix(true, []),
@@ -896,7 +891,6 @@ export function classifyChangedFiles(files, options = {}) {
             }
         }
         return {
-            ...changedTests,
             rust_crates: [],
             rust_proved_shards: rustProvedShards,
             rust_shards: rustShards,
@@ -939,7 +933,6 @@ export function classifyChangedFiles(files, options = {}) {
         }
         return applyReusedBaseline(
             {
-                ...changedTests,
                 ...fullRustTests,
                 rust_proved_shards: [],
                 rust_shards: expandRustShardMatrix(true, []),
@@ -962,29 +955,6 @@ export function classifyChangedFiles(files, options = {}) {
 
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
     const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
-    // The job classifier keeps deletions. Burn-in runs surviving tests with added or changed code.
-    if (event === 'pull_request') {
-        changedTests.burn_in_landing = normalizedFiles.some((file) => !isDocsPath(file) && matchesAny(file, LANDING_PATTERNS));
-        const hasBurnInChanges = options.hasBurnInChanges ?? (() => true);
-        for (const file of [...new Set(normalizedFiles)].sort()) {
-            if (file.endsWith('.e2e.test.ts') && !file.startsWith('tests/e2e/electron/nightly/')) {
-                const lane = availableLanes.find(({directory}) => path.posix.dirname(file) === directory);
-                if (lane && fileExists(file) && hasBurnInChanges(file)) {
-                    (changedTests.changed_electron_tests[lane.name] ??= []).push(file);
-                }
-            }
-            if (
-                file.startsWith('tests/integration/browser/') &&
-                file.endsWith('.test.ts') &&
-                file !== LANDING_BROWSER_ENTRY_TEST &&
-                fileExists(file) &&
-                hasBurnInChanges(file)
-            ) {
-                changedTests.changed_browser_tests.push(file);
-            }
-        }
-    }
-
     const selected = new Set(['lint', 'typecheck', 'unit_app', 'unit']);
     if (includePublicationPolicy) {
         selected.add('publication_policy');
@@ -1192,7 +1162,6 @@ export function classifyChangedFiles(files, options = {}) {
     const finalSelected = finalizeSelectedJobs(selected);
     return applyReusedBaseline(
         {
-            ...changedTests,
             ...rustTests,
             rust_proved_shards: [],
             rust_shards: expandRustShardMatrix(finalSelected.includes('rust'), rustTests.rust_crates),
@@ -1418,220 +1387,6 @@ function readNullDelimitedGitOutput(arguments_) {
     return execFileSync('git', arguments_, {encoding: 'utf8'}).split('\0').filter(Boolean);
 }
 
-const namedImportLine = /^import\s*(type\s+)?\{([^{}]+)\}\s*from\s*('[^']+'|"[^"]+")\s*;?\s*$/u;
-const namedImportBinding = /^(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?$/u;
-const hunkHeaderPattern = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;
-const directiveLine = /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*;?$/u;
-const sideEffectImportLine = /^import\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
-const singleLineImport = /^import(?:\s+type)?(?:\s+|\s*(?=\{))[$\w*,\s{}]+\bfrom\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
-const multilineImportStart = /^import(?:\s+type)?(?:\s+[$\w]+\s*,)?\s*\{[$\w,\s]*$/u;
-const multilineImportBody = /^(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?(?:\s*,\s*(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?)*,?\s*$/u;
-const multilineImportEnd = /^(?:(?:type\s+)?[$\w]+(?:\s+as\s+[$\w]+)?,?\s*)*\}\s*from\s*(?:'[^']+'|"[^"]+")\s*;?$/u;
-
-/** @param {string} line @param {boolean} inBlockComment @returns {{code: string, inBlockComment: boolean}} */
-function stripCommentsFromLine(line, inBlockComment) {
-    let code = '';
-    let activeBlockComment = inBlockComment;
-    /** @type {string | null} */
-    let quote = null;
-
-    for (let index = 0; index < line.length; index += 1) {
-        const char = line[index] ?? '';
-        const next = line[index + 1] ?? '';
-
-        if (activeBlockComment) {
-            if (char === '*' && next === '/') {
-                activeBlockComment = false;
-                index += 1;
-            }
-            continue;
-        }
-
-        if (quote !== null) {
-            code += char;
-            if (char === '\\' && index + 1 < line.length) {
-                code += next;
-                index += 1;
-            } else if (char === quote) {
-                quote = null;
-            }
-            continue;
-        }
-
-        if (char === '/' && next === '/') {
-            break;
-        }
-        if (char === '/' && next === '*') {
-            activeBlockComment = true;
-            index += 1;
-            continue;
-        }
-        if (char === "'" || char === '"') {
-            quote = char;
-        }
-        code += char;
-    }
-
-    return {code: code.trim(), inBlockComment: activeBlockComment};
-}
-
-/** @param {string[]} sourceLines @param {number} targetLineNumber @returns {boolean} */
-function isInStaticImportPreamble(sourceLines, targetLineNumber) {
-    if (targetLineNumber < 1 || targetLineNumber > sourceLines.length) {
-        return false;
-    }
-
-    let inBlockComment = false;
-    let inMultilineImport = false;
-
-    for (let index = 0; index < targetLineNumber - 1; index += 1) {
-        let rawLine = sourceLines[index] ?? '';
-        if (index === 0) {
-            rawLine = rawLine.replace(/^\uFEFF/u, '');
-            if (rawLine.startsWith('#!')) {
-                continue;
-            }
-        }
-
-        const {code, inBlockComment: nextBlockComment} = stripCommentsFromLine(rawLine, inBlockComment);
-        inBlockComment = nextBlockComment;
-        if (code.length === 0) {
-            continue;
-        }
-
-        if (inMultilineImport) {
-            if (multilineImportEnd.test(code)) {
-                inMultilineImport = false;
-                continue;
-            }
-            if (multilineImportBody.test(code)) {
-                continue;
-            }
-            return false;
-        }
-
-        if (directiveLine.test(code) || sideEffectImportLine.test(code) || singleLineImport.test(code)) {
-            continue;
-        }
-        if (multilineImportStart.test(code)) {
-            inMultilineImport = true;
-            continue;
-        }
-        return false;
-    }
-
-    return !inBlockComment && !inMultilineImport;
-}
-
-/** @param {string} before @param {string} after @returns {boolean} */
-function isNamedImportShrink(before, after) {
-    const oldImport = namedImportLine.exec(before);
-    const newImport = namedImportLine.exec(after);
-    if (!oldImport || !newImport || oldImport[1] !== newImport[1] || oldImport[3] !== newImport[3]) {
-        return false;
-    }
-
-    const oldBindings = (oldImport[2] ?? '')
-        .replace(/,\s*$/u, '')
-        .split(',')
-        .map((binding) => binding.trim());
-    const newBindings = (newImport[2] ?? '')
-        .replace(/,\s*$/u, '')
-        .split(',')
-        .map((binding) => binding.trim());
-    return (
-        newBindings.length < oldBindings.length &&
-        oldBindings.every((binding) => namedImportBinding.test(binding)) &&
-        oldBindings.filter((binding) => newBindings.includes(binding)).join(',') === newBindings.join(',')
-    );
-}
-
-/** @param {string} file @param {string} base @param {string} head @param {boolean} includeWorktree @returns {boolean} */
-function testDiffHasBurnInChanges(file, base, head, includeWorktree) {
-    try {
-        const mergeBase = execFileSync('git', ['merge-base', base, head], {encoding: 'utf8'}).trim();
-        const range = includeWorktree ? mergeBase : `${base}...${head}`;
-        const patch = execFileSync(
-            'git',
-            ['diff', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', range, '--', file],
-            {encoding: 'utf8'},
-        );
-        /** @type {Array<{removed: Array<{text: string, lineNumber: number}>, added: Array<{text: string, lineNumber: number}>}>} */
-        const hunks = [];
-        /** @type {{removed: Array<{text: string, lineNumber: number}>, added: Array<{text: string, lineNumber: number}>, oldLine: number, newLine: number} | null} */
-        let currentHunk = null;
-
-        for (const line of patch.split('\n')) {
-            const header = hunkHeaderPattern.exec(line);
-            if (header) {
-                currentHunk = {
-                    removed: [],
-                    added: [],
-                    oldLine: Number(header[1]),
-                    newLine: Number(header[2]),
-                };
-                hunks.push(currentHunk);
-                continue;
-            }
-            if (!currentHunk) {
-                continue;
-            }
-            if (line.startsWith('-')) {
-                currentHunk.removed.push({text: line.slice(1), lineNumber: currentHunk.oldLine});
-                currentHunk.oldLine += 1;
-            } else if (line.startsWith('+')) {
-                currentHunk.added.push({text: line.slice(1), lineNumber: currentHunk.newLine});
-                currentHunk.newLine += 1;
-            } else if (line.startsWith(' ')) {
-                currentHunk.oldLine += 1;
-                currentHunk.newLine += 1;
-            }
-        }
-
-        /** @type {string[] | null} */
-        let baseLines = null;
-        /** @type {string[] | null} */
-        let headLines = null;
-        const getBaseLines = () => {
-            baseLines ??= execFileSync('git', ['show', `${mergeBase}:${file}`], {encoding: 'utf8'}).split('\n');
-            return baseLines;
-        };
-        const getHeadLines = () => {
-            if (headLines === null) {
-                if (includeWorktree) {
-                    const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trim();
-                    headLines = readFileSync(path.resolve(repoRoot, file), 'utf8').split('\n');
-                } else {
-                    headLines = execFileSync('git', ['show', `${head}:${file}`], {encoding: 'utf8'}).split('\n');
-                }
-            }
-            return headLines;
-        };
-
-        // An untracked file has no patch. Keep it and other files without a textual diff in burn-in.
-        return (
-            hunks.length === 0 ||
-            hunks.some(({removed, added}) =>
-                added.some((after) => {
-                    const index = removed.findIndex(
-                        (before) =>
-                            isNamedImportShrink(before.text, after.text) &&
-                            isInStaticImportPreamble(getBaseLines(), before.lineNumber) &&
-                            isInStaticImportPreamble(getHeadLines(), after.lineNumber),
-                    );
-                    if (index < 0) {
-                        return true;
-                    }
-                    removed.splice(0, index + 1);
-                    return false;
-                }),
-            )
-        );
-    } catch {
-        return true;
-    }
-}
-
 /** @param {{base?: string | undefined, head?: string | undefined, includeWorktree?: boolean}} options @returns {string[] | null} */
 export function getChangedFiles({base, head, includeWorktree = false}) {
     if (!base || !head) {
@@ -1774,7 +1529,6 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     const selection = classifyChangedFiles(files, {
         event,
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
-        ...(base && head ? {hasBurnInChanges: (file) => testDiffHasBurnInChanges(file, base, head, includeWorktree)} : {}),
         provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
@@ -1787,9 +1541,6 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes))}`,
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `browser_shards=${JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs))}`,
-        `changed_electron_tests=${JSON.stringify(selection.changed_electron_tests)}`,
-        `changed_browser_tests=${JSON.stringify(selection.changed_browser_tests)}`,
-        `burn_in_landing=${JSON.stringify(selection.burn_in_landing)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,

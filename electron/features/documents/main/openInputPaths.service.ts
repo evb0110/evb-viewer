@@ -226,7 +226,8 @@ async function openSinglePdfInputPath(originalPath: string, options: IOpenInputP
             openLease?.release();
             openLease = null;
             throwIfAborted(signal);
-            const adoptedPreflight = adoptPreflightOpeningGeometry(entry, originalPath, ownerWebContentsId);
+            const adoptedPreflight = await adoptPreflightOpeningGeometry(entry, originalPath, ownerWebContentsId);
+            throwIfAborted(signal);
             if (!adoptedPreflight && inputBytes > MAX_DOCUMENT_ALLOCATION_BYTES) {
                 startOpeningPageGeometry(entry, {
                     sender: typeof owner === 'object' ? owner : undefined,

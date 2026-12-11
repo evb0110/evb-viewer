@@ -13,11 +13,12 @@ import {
     addNote,
     noteTexts,
     readRecoveries,
+    settleActiveOpen,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     it.each(['clean-open', 'clear-recent'])(
-        'keeps the saved copy source and both notes after Clear Recent Files and Save (mode=%s)',
+        'retains both notes in the download and stored copies through Save As and Save (%s)',
         async (mode) => {
             try {
                 const context = await lifecycle.browser.newContext({
@@ -39,6 +40,12 @@ describe('browser document lifecycle UI', () => {
                     x: 160,
                     y: 180,
                 });
+                await page.getByRole('button', {name: 'Open Note', exact: true}).click();
+                expect(await page.getByRole('textbox', {name: 'Write annotation note', exact: true}).inputValue()).toBe(
+                    'review first saved note',
+                );
+                await page.getByRole('button', {name: 'Minimize note', exact: true}).click();
+                expect(await page.getByRole('button', {name: 'Save', exact: true}).isEnabled()).toBe(true);
                 const recoveryCount = async () => (await readRecoveries(page)).length;
                 await expect.poll(recoveryCount, {timeout: 30_000}).toBe(1);
                 const firstDownload = page.waitForEvent('download');
@@ -51,10 +58,7 @@ describe('browser document lifecycle UI', () => {
                 await page.getByRole('menuitem', {name: /^Save As/u}).click();
                 const firstBytes = await readDownloadBytes(await firstDownload);
                 expect(Array.from(noteTexts(await PDFDocument.load(firstBytes)))).toContain('review first saved note');
-                await page.evaluate(async () => {
-                    const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                    await api.waitForActiveDocumentOpenSettled?.();
-                });
+                await settleActiveOpen(page);
                 await expect.poll(recoveryCount, {timeout: 30_000}).toBe(0);
                 if (mode === 'clear-recent') {
                     const sourceRef = await page.evaluate(() => {

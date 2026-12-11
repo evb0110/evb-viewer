@@ -114,20 +114,16 @@ describe('Electron E2E lane shards', () => {
         const secondSeconds = twoWorkerSeconds(second);
         expect(Math.abs(firstSeconds - secondSeconds)).toBeLessThanOrEqual(maxGapSeconds);
         expect(Math.max(firstSeconds, secondSeconds)).toBeLessThanOrEqual(maxShardSeconds);
-    });
 
-    it('places the heaviest paired files on separate shards in save and scan-cleanup', async () => {
-        const fileSet = (cases: ICollectedCase[]) => new Set(cases.map(({file}) => basename(file, '.e2e.test.ts')));
-        const [scanFirst, scanSecond, saveFirst, saveSecond] = await Promise.all([
-            listCases('e2e-scan-cleanup', resolveElectronE2EShardArguments('e2e-scan-cleanup', '1')),
-            listCases('e2e-scan-cleanup', resolveElectronE2EShardArguments('e2e-scan-cleanup', '2')),
-            listCases('e2e-save', resolveElectronE2EShardArguments('e2e-save', '1')),
-            listCases('e2e-save', resolveElectronE2EShardArguments('e2e-save', '2')),
-        ]);
-        expect(fileSet(scanFirst).has('scanCleanupInkPlacement')).toBe(true);
-        expect(fileSet(scanSecond).has('scanCleanupBornDigitalSpreads')).toBe(true);
-        expect(fileSet(saveFirst).has('compactPageLabelsStructuralOperations')).toBe(true);
-        expect(fileSet(saveSecond).has('savePipeline')).toBe(true);
+        const files = (cases: ICollectedCase[]) => cases.map(({file}) => basename(file, '.e2e.test.ts'));
+        if (lane === 'e2e-scan-cleanup') {
+            expect(files(first)).toContain('scanCleanupInkPlacement');
+            expect(files(second)).toContain('scanCleanupBornDigitalSpreads');
+        }
+        if (lane === 'e2e-save') {
+            expect(files(first)).toContain('compactPageLabelsStructuralOperations');
+            expect(files(second)).toContain('savePipeline');
+        }
     });
 
     it.each([

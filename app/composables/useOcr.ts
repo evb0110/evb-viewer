@@ -12,6 +12,7 @@ import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
 import {createDocxFromTextChunks} from '@app/utils/docxStreaming';
 import {OCR_TIMEOUT_MS} from '@app/constants/timeouts';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {isAutomationSession} from '@app/utils/isAutomationSession';
 import {waitForVisualFrames} from '@app/utils/asyncHelpers';
 import {
     MAX_OCR_RUN_REPORT_ITEMS,
@@ -502,6 +503,9 @@ export const useOcr = () => {
         activeRun = run;
         try {
             const response = await run.result;
+            if (isAutomationSession() && window.__beforeOcrResultForAutomation) {
+                await window.__beforeOcrResultForAutomation();
+            }
             BrowserLogger.debug('ocr', 'Backend response', {
                 requestId,
                 success: response.success,
