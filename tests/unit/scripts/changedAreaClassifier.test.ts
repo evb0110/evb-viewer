@@ -851,8 +851,17 @@ describe('changed-area classifier', () => {
                     'timeout-minutes'?: number;
                     env?: Record<string, unknown>;
                     outputs?: Record<string, string>;
+                    permissions?: Record<string, string>;
                     strategy?: {'fail-fast'?: boolean; matrix: {include?: string; shard?: number[] | string}};
-                    steps: {name: string; run?: string; if?: string; env?: Record<string, unknown>; with?: Record<string, unknown>}[];
+                    steps: {
+                        name: string;
+                        id?: string;
+                        run?: string;
+                        if?: string;
+                        uses?: string;
+                        env?: Record<string, unknown>;
+                        with?: Record<string, unknown>;
+                    }[];
                 }
             >;
         };
@@ -1162,6 +1171,40 @@ describe('changed-area classifier', () => {
             },
         );
 
+        it('pins same-run WASM handoffs by digest and attests the transfer only in the verdict job', () => {
+            const buildWasm = jobs.build_wasm!;
+            expect(buildWasm.permissions).toBeUndefined();
+            expect(buildWasm.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
+            expect(buildWasm.steps.find(({id}) => id === 'pack')?.run).toContain('sha256sum browser-wasm.tar');
+            expect(buildWasm.steps.some(({uses}) => uses?.startsWith('actions/attest-build-provenance@'))).toBe(false);
+            for (const jobName of ['unit_app', 'unit'] as const) {
+                const restoreStep = jobs[jobName]!.steps.find(({name}) => name === 'Verify and restore browser WASM')!;
+                expect(restoreStep.env, jobName).toMatchObject({
+                    EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.build_wasm.outputs.attempt }}',
+                    EVB_WASM_ARCHIVE_SHA256: '${{ needs.build_wasm.outputs.sha256 }}',
+                });
+            }
+
+            expect(gate.permissions).toEqual({
+                actions: 'read',
+                attestations: 'write',
+                contents: 'read',
+                'id-token': 'write',
+                'pull-requests': 'read',
+            });
+            const attestSteps = Object.values(jobs).flatMap(({steps}) =>
+                steps.filter(({uses}) => uses?.startsWith('actions/attest-build-provenance@')),
+            );
+            expect(attestSteps).toHaveLength(1);
+            const attestStep = gate.steps.find(({name}) => name === 'Attest browser WASM transfer')!;
+            expect(attestSteps[0]).toBe(attestStep);
+            expect(attestStep.if).toBe("${{ needs.build_wasm.result == 'success' }}");
+            expect(attestStep.with).toEqual({
+                'subject-name': 'browser-wasm.tar',
+                'subject-digest': 'sha256:${{ needs.build_wasm.outputs.sha256 }}',
+            });
+        });
+
         it('wires baseline reuse, cross-run WASM transfer, and exact-head receipt upload into ci.yml and requireWorkflowGates', () => {
             expect(jobs.changed_areas?.outputs?.reused_baseline_run_id).toBe('${{ steps.classify.outputs.reused_baseline_run_id }}');
             expect(jobs.changed_areas?.outputs?.reused_baseline_attempt).toBe('${{ steps.classify.outputs.reused_baseline_attempt }}');
@@ -1194,10 +1237,15 @@ describe('changed-area classifier', () => {
                     EVB_WASM_PRODUCER_ATTEMPT:
                         '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
                     EVB_WASM_PRODUCER_COMMIT: "${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}",
+                    EVB_WASM_ARCHIVE_SHA256:
+                        "${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}",
                 });
             }
 
             const reverifyStep = gate.steps.find(({name}) => name === 'Re-verify reused baseline')!;
+            const stepNames = gate.steps.map(({name}) => name);
+            expect(stepNames.indexOf('Attest browser WASM transfer')).toBe(stepNames.indexOf('Require every applicable gate') + 1);
+            expect(stepNames.indexOf('Attest browser WASM transfer')).toBeLessThan(stepNames.indexOf('Write exact-head CI receipt'));
             expect(reverifyStep.if).toBe("${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}");
             expect(reverifyStep.run).toContain('--verify-reused-baseline');
             expect(reverifyStep.run).toContain('--wasm-attempt "$REUSED_WASM_ATTEMPT"');

@@ -98,7 +98,7 @@ function archive(name: string, transfer: ReturnType<typeof manifest>) {
     return output;
 }
 
-function attest(file: string, digest = sha256(readFileSync(file))) {
+function attest(file: string, digest = sha256(readFileSync(file)), invocation = {runId: '123', attempt: '2'}) {
     return [
         {
             verificationResult: {
@@ -106,7 +106,7 @@ function attest(file: string, digest = sha256(readFileSync(file))) {
                     certificate: {
                         sourceRepositoryDigest: commit,
                         sourceRepositoryRef: `refs/tags/${tag}`,
-                        runInvocationURI: `https://github.com/${TRANSFER_REPOSITORY}/actions/runs/123/attempts/2`,
+                        runInvocationURI: `https://github.com/${TRANSFER_REPOSITORY}/actions/runs/${invocation.runId}/attempts/${invocation.attempt}`,
                     },
                 },
                 statement: {subject: [{digest: {sha256: digest}}]},
@@ -294,6 +294,128 @@ describe('WASM transfer verification', () => {
                 env: {EVB_WASM_PRODUCER_COMMIT: 'not-a-sha'},
             }),
         ).toThrow(/Invalid EVB_WASM_PRODUCER_COMMIT/u);
+    });
+
+    it('pins a same-run transfer to its producer digest without provenance lookup', async () => {
+        const file = archive('digest-pinned', manifest('browser', browserPaths));
+        const digest = sha256(readFileSync(file));
+        const sameRun = {GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '3', EVB_WASM_PRODUCER_ATTEMPT: '2'};
+        const pinned = buildExpectedRestoreTransfer({
+            kind: 'browser',
+            commit,
+            tree,
+            tag: null,
+            env: {...sameRun, EVB_WASM_PRODUCER_RUN_ID: '123', EVB_WASM_ARCHIVE_SHA256: ` ${digest.toUpperCase()} `},
+        });
+        expect(pinned).toEqual({...expected, archiveSha256: digest});
+        const verify = () => {
+            throw new Error('digest mode must not verify provenance');
+        };
+
+        const root = destination('digest-pinned-out');
+        await restoreWasmTransfer({archive: file, destination: root, expected: pinned, desktop: true, verify});
+        expect(() => assertTransferredWasm(root)).not.toThrow();
+
+        for (const archiveSha256 of ['0'.repeat(64), digest.slice(1), `${digest.slice(0, 63)}g`]) {
+            const rejected = destination(`digest-rejected-${archiveSha256.slice(-4)}`);
+            await expect(
+                restoreWasmTransfer({archive: file, destination: rejected, expected: {...pinned, archiveSha256}, verify}),
+            ).rejects.toThrow(/digest differs from its producer job output/u);
+            expect(existsSync(path.join(rejected, 'public'))).toBe(false);
+        }
+
+        const tampered = archive('digest-pinned-bad-manifest', {...manifest('browser', browserPaths), tree: 'e'.repeat(40)});
+        await expect(
+            restoreWasmTransfer({
+                archive: tampered,
+                destination: destination('digest-pinned-bad-manifest-out'),
+                expected: {...pinned, archiveSha256: sha256(readFileSync(tampered))},
+                verify,
+            }),
+        ).rejects.toThrow(/expected checkout/u);
+
+        expect(
+            buildExpectedRestoreTransfer({kind: 'browser', commit, tree, tag: null, env: {...sameRun, EVB_WASM_ARCHIVE_SHA256: ''}}),
+        ).not.toHaveProperty('archiveSha256');
+        for (const env of [
+            {...sameRun, EVB_WASM_PRODUCER_RUN_ID: '456'},
+            {...sameRun, EVB_WASM_PRODUCER_COMMIT: 'd'.repeat(40)},
+            {GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '3'},
+            {...sameRun, EVB_WASM_PRODUCER_ATTEMPT: ''},
+            {EVB_WASM_PRODUCER_ATTEMPT: '2'},
+            {GITHUB_RUN_ID: '0', EVB_WASM_PRODUCER_ATTEMPT: '2'},
+            {GITHUB_RUN_ID: 'abc', EVB_WASM_PRODUCER_ATTEMPT: '2'},
+        ]) {
+            expect(() =>
+                buildExpectedRestoreTransfer({kind: 'browser', commit, tree, tag: null, env: {...env, EVB_WASM_ARCHIVE_SHA256: digest}}),
+            ).toThrow(/same-run transfer/u);
+        }
+        await expect(
+            restoreWasmTransfer({
+                archive: file,
+                destination: destination('digest-missing-run'),
+                expected: {...pinned, runId: undefined},
+                verify,
+            }),
+        ).rejects.toThrow(/producer run and attempt/u);
+        expect(() =>
+            buildExpectedRestoreTransfer({
+                kind: 'browser',
+                commit,
+                tree,
+                tag: null,
+                env: {...sameRun, EVB_WASM_ARCHIVE_SHA256: 'f'.repeat(63)},
+            }),
+        ).toThrow(/Invalid EVB_WASM_ARCHIVE_SHA256/u);
+    });
+
+    it('accepts provenance from the producer run in the producer attempt or a later one', async () => {
+        const file = archive('later-attempt', manifest('browser', browserPaths));
+        const restore = (name: string, invocation: {runId: string; attempt: string}) =>
+            restoreWasmTransfer({
+                archive: file,
+                destination: destination(name),
+                expected,
+                verify: (subject: string) => attest(subject, undefined, invocation),
+            });
+        await restore('same-attempt', {runId: '123', attempt: '2'});
+        await restore('later-attempt', {runId: '123', attempt: '3'});
+        await restore('much-later-attempt', {runId: '123', attempt: '10'});
+        for (const [name, invocation] of [
+            ['earlier-attempt', {runId: '123', attempt: '1'}],
+            ['other-run', {runId: '1234', attempt: '2'}],
+            ['malformed-attempt', {runId: '123', attempt: '02'}],
+            ['suffixed-attempt', {runId: '123', attempt: '3/extra'}],
+        ] as const) {
+            await expect(restore(name, invocation), name).rejects.toThrow(/producer invocation/u);
+        }
+    });
+
+    it('verifies a published Store input attested by a later finalize attempt', async () => {
+        const file = archive('store', manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]));
+        const store: IExpectedTransfer = {
+            kind: 'release',
+            commits: [commit],
+            tree,
+            tag,
+            sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main'],
+        };
+        const restore = (name: string, attempt: string) => {
+            const root = destination(name);
+            write(root, 'public/pdf/assets.json', JSON.stringify([activePdf]));
+            return restoreWasmTransfer({
+                archive: file,
+                destination: root,
+                expected: store,
+                verify: (subject: string, workflow: string) => {
+                    expect(workflow).toBe('release.yml');
+                    return attest(subject, undefined, {runId: '123', attempt});
+                },
+            });
+        };
+        await restore('store-same-attempt', '2');
+        await restore('store-later-attempt', '4');
+        await expect(restore('store-earlier-attempt', '1')).rejects.toThrow(/producer invocation/u);
     });
 });
 

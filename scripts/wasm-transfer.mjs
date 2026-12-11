@@ -276,12 +276,19 @@ function assertManifest(manifest, expected, ocr, activePdf) {
 /** @param {ITransferAttestation[]} attestations @param {ITransferManifest} manifest @param {string} archiveDigest @param {string[]} [requiredSourceRefs] */
 function assertAttestedProducer(attestations, manifest, archiveDigest, requiredSourceRefs) {
     const {repository, runId, attempt} = manifest.producer;
-    const invocation = `https://github.com/${repository}/actions/runs/${runId}/attempts/${attempt}`;
+    // The run's last job attests, so its attempt can follow the producer's
+    // after "Re-run failed jobs"; it can never precede it.
+    const runAttempts = `https://github.com/${repository}/actions/runs/${runId}/attempts/`;
+    /** @param {string} uri */
+    function attestedByProducerRun(uri) {
+        const invocationAttempt = uri.startsWith(runAttempts) ? uri.slice(runAttempts.length) : '';
+        return POSITIVE_INTEGER.test(invocationAttempt) && POSITIVE_INTEGER.test(attempt) && Number(invocationAttempt) >= Number(attempt);
+    }
     const matches = attestations.some(({verificationResult}) => {
         const {signature, statement} = verificationResult;
         const certificate = signature.certificate;
         return (
-            certificate.runInvocationURI === invocation &&
+            attestedByProducerRun(certificate.runInvocationURI) &&
             (!requiredSourceRefs || requiredSourceRefs.includes(certificate.sourceRepositoryRef ?? '')) &&
             (manifest.kind !== 'browser' || certificate.sourceRepositoryDigest === manifest.commit) &&
             statement.subject.some(({digest}) => digest.sha256 === archiveDigest)
@@ -350,7 +357,14 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
     }
 }
 
-/** @param {IRestoreTransferOptions} options */
+/**
+ * Restores a sealed transfer. With `expected.archiveSha256`, the transfer
+ * comes from the same run and the producer job's digest output pins it;
+ * otherwise its build provenance must verify. Both modes check the manifest,
+ * file set, member digests and WASM pins.
+ *
+ * @param {IRestoreTransferOptions} options
+ */
 export async function restoreWasmTransfer({
     archive,
     destination,
@@ -374,7 +388,16 @@ export async function restoreWasmTransfer({
 }) {
     const archiveBytes = readFileSync(archive);
     const archiveDigest = createHash('sha256').update(archiveBytes).digest('hex');
-    const attestations = verify(path.resolve(archive), WORKFLOWS[expected.kind]);
+    const pinnedDigest = expected.archiveSha256;
+    if (pinnedDigest) {
+        if (!expected.runId || !expected.attempt) {
+            throw new Error('Digest-pinned transfer requires expected producer run and attempt');
+        }
+        if (!SHA256.test(pinnedDigest) || pinnedDigest !== archiveDigest) {
+            throw new Error('Transfer archive digest differs from its producer job output');
+        }
+    }
+    const attestations = pinnedDigest ? null : verify(path.resolve(archive), WORKFLOWS[expected.kind]);
     const names = command(destination, 'tar', ['-tf', '-'], {input: archiveBytes}).split(/\r?\n/u);
     const modes = command(destination, 'tar', ['-tvf', '-'], {input: archiveBytes}).split(/\r?\n/u);
     if (
@@ -389,7 +412,9 @@ export async function restoreWasmTransfer({
     const manifest = /** @type {ITransferManifest} */ (
         JSON.parse(command(destination, 'tar', ['-xOf', '-', MANIFEST], {input: archiveBytes}))
     );
-    assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
+    if (attestations) {
+        assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
+    }
     const ocr = expected.kind === 'release' ? await bundledOcr() : null;
     const activePdf = ocr ? readJson(destination, 'public/pdf/assets.json')[0] : null;
     assertManifest(manifest, expected, ocr, activePdf);

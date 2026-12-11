@@ -647,4 +647,36 @@ describe('release policy', () => {
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('refs/heads/main'))).toBe(true);
         expect(cutWorkflow.jobs.cut.steps.some((step) => (step.run ?? '').includes('gh workflow run release.yml'))).toBe(true);
     });
+
+    it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
+        type TJob = {
+            outputs?: Record<string, string>;
+            permissions?: Record<string, string>;
+            steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, string>}>;
+        };
+        const releaseWorkflow = cast<{jobs: Record<string, TJob>}>(
+            getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
+        );
+        const {prepare_shared: prepareShared, package: packageJob, finalize} = releaseWorkflow.jobs;
+        expect(prepareShared?.permissions).toEqual({contents: 'read'});
+        expect(prepareShared?.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
+        expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
+
+        for (const [job, stepName] of [
+            [packageJob, 'Verify and restore shared build'],
+            [finalize, 'Verify shared Store inputs before publication'],
+        ] as const) {
+            expect(job?.steps.find((step) => step.name === stepName)?.env, stepName).toMatchObject({
+                EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+                EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+            });
+        }
+
+        const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, {steps}]) =>
+            steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({jobName, step})),
+        );
+        expect(attestSteps.map(({jobName, step}) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
+        expect(attestSteps[0]?.step.with).toEqual({'subject-path': 'artifacts/*'});
+        expect(finalize?.permissions).toMatchObject({attestations: 'write', 'id-token': 'write'});
+    });
 });
