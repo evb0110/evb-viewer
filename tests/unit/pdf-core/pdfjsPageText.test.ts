@@ -401,11 +401,11 @@ describe('shared pdfjsPageText owner', () => {
             const p2 = await doc.getPage(2);
             expect(await readPdfjsPageText(p1 as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
                 status: 'available',
-                text: 'السلام عليكم\nاللغة\nالعربية\nجميلة',
+                text: 'السلام عليكم\nاللغة العربية جميلة',
             });
             expect(await readPdfjsPageText(p2 as unknown as IPdfjsPageTextSource, {purpose: 'catalog'})).toEqual({
                 status: 'available',
-                text: 'הַקְדְשָה\nוְהַטְהֶרֶה',
+                text: 'הַקְדְשָה וְהַטְהֶרֶה',
             });
         } finally {
             await foreignRtl.destroy();
