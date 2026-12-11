@@ -879,6 +879,7 @@ export default {
     zoom: {
         fitWidth: 'Ajuster à la largeur',
         fitHeight: 'Ajuster à la hauteur',
+        equalizePageWidths: 'Égaliser la largeur des pages',
         singlePage: 'Page unique',
         facingPages: 'Pages en vis-à-vis',
         facingWithFirstSingle: 'Vis-à-vis (première page seule)',

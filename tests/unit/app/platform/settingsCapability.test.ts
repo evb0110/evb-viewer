@@ -175,6 +175,19 @@ describe('browserSettingsCapability', () => {
         });
     });
 
+    it('persists and reloads equalizePageWidths across browser sessions', async () => {
+        const localStorage = new MemoryStorage();
+        vi.stubGlobal('window', {localStorage});
+        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
+
+        await expect(browserSettingsCapability.get()).resolves.toMatchObject({equalizePageWidths: false});
+        await browserSettingsCapability.save({equalizePageWidths: true});
+        await expect(browserSettingsCapability.get()).resolves.toMatchObject({equalizePageWidths: true});
+        expect(JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) ?? 'null')).toMatchObject({
+            equalizePageWidths: true,
+        });
+    });
+
     it('grants no consent and saves nothing while a newer version owns either settings source', async () => {
         const localStorage = new MemoryStorage();
         const browserWindow = Object.assign(new EventTarget(), {localStorage});

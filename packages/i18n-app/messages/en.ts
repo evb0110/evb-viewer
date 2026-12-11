@@ -320,6 +320,7 @@ export default {
     zoom: {
         fitWidth: 'Fit Width',
         fitHeight: 'Fit Height',
+        equalizePageWidths: 'Equalize page widths',
         singlePage: 'Single Page',
         facingPages: 'Facing Pages',
         facingWithFirstSingle: 'Facing (First Page Single)',

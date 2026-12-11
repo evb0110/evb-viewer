@@ -879,6 +879,7 @@ export default {
     zoom: {
         fitWidth: 'Breedte passend',
         fitHeight: 'Hoogte passend',
+        equalizePageWidths: 'Paginabreedtes gelijkmaken',
         singlePage: 'Enkele pagina',
         facingPages: "Tegenoverliggende pagina's",
         facingWithFirstSingle: 'Tegenoverliggend (eerste pagina los)',

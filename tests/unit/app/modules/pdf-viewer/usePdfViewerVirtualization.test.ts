@@ -1,10 +1,11 @@
 import {describe, expect, it} from 'vitest';
-import {computed, ref} from 'vue';
+import {computed, nextTick, ref} from 'vue';
 import type {TPdfViewMode} from '@contracts/shared';
 import {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     usePdfViewerVirtualization,
 } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
+import {setupPagePlaceholderSizes} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
 import {getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin} from '@app/modules/document-viewer/public';
 import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
@@ -164,5 +165,98 @@ describe('usePdfViewerVirtualization', () => {
         expect(leadingHeight).toBeLessThan(PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT);
         expect(trailingHeight).toBeLessThan(PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT);
         expect(virtualization.virtualScrollHeight.value).toBe(PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT);
+    });
+
+    it('separates box scale from CSS render scale and preserves outgoing handoff geometry across equalization toggles', async () => {
+        const equalizePageWidths = ref(true);
+        const effectiveScale = ref(1.5);
+        const navigationAnchorPage = ref<number | null>(null);
+        let committedPage1Scale: number | null = 3; // render scale = 1.5 * 2
+        const virtualization = usePdfViewerVirtualization({
+            physicalScrollOrigin: ref(0),
+            performancePolicy: normalPerformancePolicy,
+            bufferPages: computed(() => 2),
+            viewMode: computed(() => 'single'),
+            equalizePageWidths: computed(() => equalizePageWidths.value),
+            numPages: ref(2),
+            currentPage: ref(1),
+            continuousScroll: computed(() => true),
+            basePageWidth: ref(600),
+            basePageHeight: ref(800),
+            pageMetrics: ref([
+                {width: 300, height: 400, userUnit: 1},
+                {width: 600, height: 800, userUnit: 1},
+            ]),
+            pageMetricsVersion: ref(1),
+            effectiveScale,
+            scaledMargin: ref(20),
+            visibleRange: ref({start: 1, end: 2}),
+            navigationAnchorPage,
+            getCommittedPageScale: (pageNumber) => (pageNumber === 1 ? committedPage1Scale : null),
+        });
+
+        // Funnel 2: projected box uses boxScale (600 * 1.5 = 900), while --scale-factor uses renderScale (1.5 * 2 = 3).
+        expect(virtualization.getPageLayoutScale(requirePageNumber(1))).toBeCloseTo(1.5, 6);
+        expect(virtualization.getPageScale(requirePageNumber(1))?.scaleFactor).toBeCloseTo(3, 6);
+        expect(virtualization.getPagePlaceholderStyle(requirePageNumber(1))).toMatchObject({
+            width: '900px',
+            height: '1200px',
+            '--scale-factor': '3',
+        });
+
+        // Funnel 3: committed render scale 3 matches targetBoxScale (1.5) * viewScale (2) = 3,
+        // so page 1 stays on target scale during handoff when already current.
+        await nextTick();
+        navigationAnchorPage.value = 2;
+        expect(virtualization.getPageLayoutScale(requirePageNumber(1))).toBeCloseTo(1.5, 6);
+
+        // Outgoing handoff preservation across mid-handoff toggle:
+        // Start settled with equalization OFF (page 1 is 300x400 at boxScale 1, renderScale 1).
+        navigationAnchorPage.value = null;
+        equalizePageWidths.value = false;
+        effectiveScale.value = 1;
+        committedPage1Scale = 1;
+        await nextTick();
+
+        // Enter handoff to page 2 and toggle equalization ON (new target is 600x800, boxScale 1, renderScale 2).
+        navigationAnchorPage.value = 2;
+        equalizePageWidths.value = true;
+        // Page 1 must preserve its prior painted box (300x400) and prior CSS render scale (1) while handoff is live.
+        expect(virtualization.getPageLayoutScale(requirePageNumber(1))).toBeCloseTo(1, 6);
+        expect(virtualization.getPageScale(requirePageNumber(1))?.scaleFactor).toBeCloseTo(1, 6);
+        expect(virtualization.getPagePlaceholderStyle(requirePageNumber(1))).toMatchObject({
+            width: '300px',
+            height: '400px',
+            '--scale-factor': '1',
+        });
+
+        // Funnel 4: imperative setupPagePlaceholderSizes uses render scale for --scale-factor and honors getMetricForPage.
+        const page1Style: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
+        page1Style.setProperty = (name: string, value: string) => {
+            page1Style[name] = value;
+        };
+        const page2Style: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
+        page2Style.setProperty = (name: string, value: string) => {
+            page2Style[name] = value;
+        };
+        const containerRoot = {
+            querySelectorAll: () => [
+                {dataset: {page: '1'}, style: page1Style},
+                {dataset: {page: '2'}, style: page2Style},
+            ],
+        } as unknown as HTMLElement;
+        setupPagePlaceholderSizes(
+            containerRoot,
+            [
+                {width: 600, height: 800, viewScale: 2, userUnit: 1},
+                {width: 600, height: 800, viewScale: 1, userUnit: 1},
+            ],
+            1.5,
+        );
+        expect(page1Style.width).toBe('900px');
+        expect(page1Style.height).toBe('1200px');
+        expect(page1Style['--scale-factor']).toBe('3');
+        expect(page2Style.width).toBe('900px');
+        expect(page2Style['--scale-factor']).toBe('1.5');
     });
 });

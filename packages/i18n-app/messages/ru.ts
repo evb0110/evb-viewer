@@ -328,6 +328,7 @@ export default {
     zoom: {
         fitWidth: 'По ширине',
         fitHeight: 'По высоте',
+        equalizePageWidths: 'Выровнять ширину страниц',
         continuousScroll: 'Непрерывная прокрутка',
         singlePage: 'Одна страница',
         facingPages: 'Развороты',

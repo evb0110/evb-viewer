@@ -40,6 +40,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         zoomMode,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         isResizing,
         annotationTool,
         annotationCursorMode,
@@ -66,6 +67,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     const cropSelection = usePdfCropSelection({
         viewerContainer,
         viewRotation,
+        equalizePageWidths,
     });
     const viewportSessionRef = shallowRef<TPdfViewportSession | null>(null);
     const renderingSessionRef = shallowRef<TPdfRenderingSession | null>(null);
@@ -157,6 +159,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         fitMode,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         continuousScroll,
         bufferPages,
         isActive,
@@ -195,6 +198,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         isResizing,
         viewMode,
         viewRotation,
+        equalizePageWidths,
         outputScale,
         rasterDisplayProfile,
         bufferPages,

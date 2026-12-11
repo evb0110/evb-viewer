@@ -87,7 +87,10 @@
                 :disabled="toolbarControlsDisabled"
                 :has-zoom="toolbarHasPdf && snapshot.totalPages > 0 && !isOpeningDocument"
                 :can-use-view-modes="snapshot.viewerCapabilities.viewMode"
+                :equalize-page-widths="equalizePageWidths"
+                :can-equalize-page-widths="snapshot.viewerCapabilities.equalizePageWidths"
                 @update:open="emit('update:zoomDropdownOpen', $event)"
+                @update:equalize-page-widths="emit('update:equalizePageWidths', $event)"
                 @fit-width="emit('fit-width')"
                 @fit-height="emit('fit-height')"
             />
@@ -163,6 +166,7 @@ const {
     canUseOcr,
     controlsDisabled = undefined,
     documentBusy = undefined,
+    equalizePageWidths = false,
     fullscreenSupported,
     hasPdf = undefined,
     isOpeningDocument,
@@ -184,6 +188,7 @@ const {
     hasPdf?: boolean | undefined;
     canToggleSidebar?: boolean | undefined;
     canUseOcr: boolean;
+    equalizePageWidths?: boolean | undefined;
     isFullscreen: boolean;
     fullscreenSupported: boolean;
     documentBusy?: boolean | undefined;
@@ -215,6 +220,7 @@ const emit = defineEmits<{
     'update:zoomMode': [mode: TZoomMode];
     'update:fitMode': [mode: TFitMode];
     'update:viewMode': [mode: TPdfViewMode];
+    'update:equalizePageWidths': [value: boolean];
     'open-file': [];
     'open-settings': [];
     'open-scan-cleanup': [];

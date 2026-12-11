@@ -110,6 +110,24 @@
                         </div>
 
                         <div
+                            v-if="canEqualizePageWidths"
+                            class="zoom-toggle-group zoom-toggle-group--equalize"
+                        >
+                            <button
+                                type="button"
+                                :class="['zoom-toggle-btn', {'is-active': equalizePageWidths}]"
+                                :aria-pressed="equalizePageWidths"
+                                @click="handleToggleEqualizePageWidths"
+                            >
+                                <UIcon
+                                    name="i-ph-arrows-out-line-horizontal"
+                                    class="zoom-toggle-icon"
+                                />
+                                <span class="zoom-toggle-label">{{ t('zoom.equalizePageWidths') }}</span>
+                            </button>
+                        </div>
+
+                        <div
                             v-if="canUseViewModes"
                             class="zoom-divider"
                         />
@@ -198,15 +216,29 @@ interface IProps {
     /** False while there is no page to measure: the field stays empty. */
     hasZoom?: boolean;
     canUseViewModes?: boolean;
+    equalizePageWidths?: boolean;
+    canEqualizePageWidths?: boolean;
 }
 
-const {zoom, effectiveZoom, zoomMode, viewMode, open, canUseViewModes = true, disabled = false, hasZoom = true} = defineProps<IProps>();
+const {
+    zoom,
+    effectiveZoom,
+    zoomMode,
+    viewMode,
+    open,
+    canUseViewModes = true,
+    equalizePageWidths = false,
+    canEqualizePageWidths = false,
+    disabled = false,
+    hasZoom = true,
+} = defineProps<IProps>();
 
 const emit = defineEmits<{
     'update:zoom': [level: number];
     'update:zoomMode': [mode: TZoomMode];
     'update:fitMode': [mode: TFitMode];
     'update:viewMode': [mode: TPdfViewMode];
+    'update:equalizePageWidths': [value: boolean];
     'update:open': [value: boolean];
     'fit-width': [];
     'fit-height': [];
@@ -327,6 +359,11 @@ function isViewModeActive(mode: TPdfViewMode) {
 
 function handleSetViewMode(mode: TPdfViewMode) {
     emit('update:viewMode', mode);
+    close();
+}
+
+function handleToggleEqualizePageWidths() {
+    emit('update:equalizePageWidths', !equalizePageWidths);
     close();
 }
 
@@ -542,6 +579,11 @@ function selectCustomZoomInput(event: FocusEvent) {
 
 .zoom-toggle-group--fit .zoom-toggle-label {
     white-space: nowrap;
+}
+
+.zoom-toggle-group--equalize {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: var(--app-space-3xs);
 }
 
 .zoom-toggle-group--view-modes {

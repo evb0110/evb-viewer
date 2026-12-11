@@ -103,6 +103,7 @@ export interface ICreatePdfRenderingSessionOptions {
     isResizing: Vue.ComputedRef<boolean>;
     viewMode: Vue.ComputedRef<TPdfViewMode>;
     viewRotation?: Vue.ComputedRef<TPdfViewRotation>;
+    equalizePageWidths?: Vue.ComputedRef<boolean>;
     outputScale: Vue.Ref<number>;
     rasterDisplayProfile: Vue.ComputedRef<TPdfRasterDisplayProfile | null>;
     bufferPages: Vue.ComputedRef<number>;
@@ -169,6 +170,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     });
     // What each page of this view wants and shows; the scheduler owns the work.
     const pageResources = createPdfPageResources();
+    const jobEqualizePageWidths = new WeakMap<IPdfRasterJob, boolean>();
     let activeRasterScheduler: IPdfPageRasterScheduler | null = null;
     let subscribedHeadroomScheduler: IPdfPageRasterScheduler | null = null;
     let unsubscribeSchedulerHeadroom: (() => void) | null = null;
@@ -299,6 +301,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             isSameSchedulerDocumentFence(job.demand.documentFence, scheduler.documentFence) &&
             job.demand.consumerGeneration === renderVersion &&
             job.targetViewRotation === (options.viewRotation?.value ?? 0) &&
+            jobEqualizePageWidths.get(job) === (options.equalizePageWidths?.value === true) &&
             isRasterScaleCurrent(job.targetOutputScale, options.outputScale.value) &&
             (job.renderOptions.annotationCommit?.isCurrent() ?? true)
         );
@@ -738,9 +741,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 continue;
             }
             const scale = viewport.getPageRenderScale(pageNumber);
-            const metric = documentSession.pageMetrics.value[pageNumber - 1];
-            const width = metric?.width ?? documentSession.basePageWidth.value ?? 1;
-            const height = metric?.height ?? documentSession.basePageHeight.value ?? 1;
+            const estimatedCssDimensions = viewport.getPageEstimatedCssDimensions(pageNumber);
             const visible = pageNumber >= range.start && pageNumber <= range.end;
             const distance = Math.min(Math.abs(pageNumber - range.start), Math.abs(pageNumber - range.end));
             const lane: TPdfRasterLane = visible
@@ -835,8 +836,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             const renderMaxPixels = pageRenderOptions.maxCanvasPixels ?? performanceProfile.settledMaxCanvasPixels;
             const effectiveMaxPixels = sourceMaxPixels === null ? renderMaxPixels : Math.min(renderMaxPixels, sourceMaxPixels);
             const boundedDimensions = resolveBoundedRasterDimensions({
-                width: width * scale * outputScale,
-                height: height * scale * outputScale,
+                width: estimatedCssDimensions.width * outputScale,
+                height: estimatedCssDimensions.height * outputScale,
                 maxPixels: effectiveMaxPixels,
                 maxDimension: performanceProfile.settledMaxCanvasDimension,
             });
@@ -865,6 +866,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 targetScale: scale,
                 targetViewRotation: options.viewRotation?.value ?? 0,
             };
+            if (!existing) {
+                jobEqualizePageWidths.set(job, options.equalizePageWidths?.value === true);
+            }
             Object.assign(job.demand, demand);
             job.renderOptions = pageRenderOptions;
             job.targetOutputScale = outputScale;

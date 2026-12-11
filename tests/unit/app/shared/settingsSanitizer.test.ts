@@ -70,6 +70,15 @@ describe('settings-sanitizer', () => {
         expect(sanitizeSettings({rememberDocumentView: true}).rememberDocumentView).toBe(true);
     });
 
+    it('only enables page width equalization for an explicit boolean opt-in', () => {
+        expect(DEFAULT_SETTINGS.equalizePageWidths).toBe(false);
+        for (const raw of [undefined, {}, {equalizePageWidths: false}, {equalizePageWidths: 'true'}, {equalizePageWidths: 1}]) {
+            expect(sanitizeSettings(raw).equalizePageWidths).toBe(false);
+        }
+        expect(migrateSettings({version: 1}).equalizePageWidths).toBe(false);
+        expect(sanitizeSettings({equalizePageWidths: true}).equalizePageWidths).toBe(true);
+    });
+
     it('normalizes the optional client diagnostics preference to unknown', () => {
         expect(DEFAULT_SETTINGS.clientDiagnosticsPreference).toBe('unknown');
         expect(sanitizeSettings({}).clientDiagnosticsPreference).toBe('unknown');

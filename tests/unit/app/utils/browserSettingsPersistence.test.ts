@@ -3,8 +3,10 @@ import {DEFAULT_SETTINGS} from '@contracts/settings';
 import {
     BROWSER_SETTINGS_COOKIE_KEY,
     expireLegacyBrowserSettingsCookie,
+    isValidBrowserSettingsStoragePayload,
     isValidLegacyBrowserSettingsPayload,
     parseBrowserSettingsPayload,
+    parseBrowserSettingsStoragePayload,
     readBrowserPerformanceModeSnapshot,
     serializeBrowserSettingsPayload,
 } from '@app/utils/browserSettingsPersistence';
@@ -91,10 +93,34 @@ describe('browserSettingsPersistence performanceMode', () => {
             defaultContinuousScroll: false,
             defaultAnnotationColor: '#123456',
             optimizePdfOnSaveAs: true,
+            equalizePageWidths: false,
             performanceMode: 'auto',
             uiScale: 'auto',
             tabMemoryPolicy: 'conservative',
         });
+    });
+
+    it('round-trips equalizePageWidths through browser persistence and rejects non-boolean values', () => {
+        const serialized = serializeBrowserSettingsPayload({
+            ...DEFAULT_SETTINGS,
+            equalizePageWidths: true,
+        });
+        expect(isValidLegacyBrowserSettingsPayload(serialized)).toBe(true);
+        expect(parseBrowserSettingsPayload(serialized).equalizePageWidths).toBe(true);
+
+        const storagePayload = JSON.stringify({
+            ...DEFAULT_SETTINGS,
+            equalizePageWidths: true,
+        });
+        expect(isValidBrowserSettingsStoragePayload(storagePayload)).toBe(true);
+        expect(parseBrowserSettingsStoragePayload(storagePayload)?.equalizePageWidths).toBe(true);
+
+        const invalidStoragePayload = JSON.stringify({
+            ...DEFAULT_SETTINGS,
+            equalizePageWidths: 'true',
+        });
+        expect(isValidBrowserSettingsStoragePayload(invalidStoragePayload)).toBe(false);
+        expect(parseBrowserSettingsStoragePayload(invalidStoragePayload)).toBeNull();
     });
 
     it('reads committed storage over a stale legacy cookie and writes nothing', () => {

@@ -238,6 +238,7 @@ const openingPageFrameAuthority = createDocumentOpeningPageFrame({
         viewMode: readStringAttr('viewMode', ['single', 'facing', 'facing-first-single'] as const, 'single'),
         continuousScroll: attrs.continuousScroll !== false,
         viewRotation: attrs.viewRotation as TPdfViewRotation | undefined,
+        equalizePageWidths: attrs.equalizePageWidths === true,
     }),
     readViewportSize: readOpeningViewportSize,
     readViewport: () => chassisAuthority.viewportElement.value,
@@ -288,6 +289,7 @@ watch(
         () => readZoom().state,
         () => attrs.viewMode,
         () => attrs.viewRotation,
+        () => attrs.equalizePageWidths,
         () => attrs.continuousScroll,
         () => rendererKind,
         // Frame preparation needs a measurable viewport. When geometry is already

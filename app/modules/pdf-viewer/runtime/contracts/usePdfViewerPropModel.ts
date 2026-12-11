@@ -31,6 +31,7 @@ export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
         zoomMode: computed(() => getZoomMode(zoomState.value)),
         viewMode: computed<TPdfViewMode>(() => props.viewMode ?? 'single'),
         viewRotation: computed<TPdfViewRotation>(() => props.viewRotation ?? 0),
+        equalizePageWidths: computed(() => props.equalizePageWidths ?? false),
         isResizing: computed(() => props.isResizing ?? false),
         annotationTool: computed<TAnnotationTool>(() => props.annotationTool ?? 'none'),
         annotationCursorMode: computed(() => props.annotationCursorMode ?? false),

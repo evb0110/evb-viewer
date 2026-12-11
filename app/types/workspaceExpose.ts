@@ -80,6 +80,7 @@ export interface IWorkspaceViewerCapabilities {
     conversionBanner: boolean;
     conversionDialog: boolean;
     crop: boolean;
+    equalizePageWidths: boolean;
     optimizePdf: boolean;
     pdfDocument: boolean;
     pdfMutationActions: boolean;
@@ -100,6 +101,7 @@ export function createDefaultWorkspaceViewerCapabilities(): IWorkspaceViewerCapa
         conversionBanner: false,
         conversionDialog: false,
         crop: false,
+        equalizePageWidths: false,
         optimizePdf: false,
         pdfDocument: false,
         pdfMutationActions: false,

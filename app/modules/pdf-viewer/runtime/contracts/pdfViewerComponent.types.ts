@@ -24,6 +24,7 @@ export interface IPdfViewerProps {
     dragMode?: boolean | undefined;
     viewMode?: TPdfViewMode | undefined;
     viewRotation?: TPdfViewRotation | undefined;
+    equalizePageWidths?: boolean | undefined;
     continuousScroll?: boolean | undefined;
     isActive?: boolean | undefined;
     isInteractionActive?: boolean | undefined;

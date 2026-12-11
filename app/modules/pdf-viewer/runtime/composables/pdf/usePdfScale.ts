@@ -40,6 +40,7 @@ export const usePdfScale = (
     basePageHeight: MaybeRefOrGetter<number | null>,
     currentPage: MaybeRefOrGetter<number>,
     continuousScroll: MaybeRefOrGetter<boolean> = false,
+    equalizePageWidths: MaybeRefOrGetter<boolean> = false,
 ) => {
     const fitWidthScale = ref(1);
     const perRowFitHeightTarget = ref<number | null>(null);
@@ -87,6 +88,7 @@ export const usePdfScale = (
             fallbackWidth ?? 'null',
             fallbackHeight ?? 'null',
             toValue(viewRotation),
+            toValue(equalizePageWidths) ? 1 : 0,
         ].join('|');
 
         if (cacheKey === normalizedMetricsCacheKey) {
@@ -100,6 +102,7 @@ export const usePdfScale = (
             fallbackWidth,
             fallbackHeight,
             viewRotation: toValue(viewRotation),
+            equalizeWidths: toValue(equalizePageWidths),
         });
         return normalizedMetricsCacheValue;
     }
@@ -290,6 +293,7 @@ export const usePdfScale = (
             toValue(continuousScroll) ? 1 : 0,
             toValue(viewMode),
             toValue(viewRotation),
+            toValue(equalizePageWidths) ? 1 : 0,
             options.totalPages,
             options.scalePage,
             Math.round(options.rawSize),

@@ -1,3 +1,4 @@
+import {clamp} from 'es-toolkit/math';
 import {isFinitePositive} from '@contracts/runtimeGuards';
 import type {TPdfViewRotation} from '@contracts/shared';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
@@ -31,6 +32,8 @@ export const PDF_PAGE_METRICS_CHUNK_SIZE = 256;
 // boundary, page metrics remain sparse so a page arrival cannot rebuild a
 // page-count-sized layout graph in the renderer.
 export const PDF_PAGE_METRICS_DENSE_LIMIT = 20_000;
+export const PAGE_WIDTH_EQUALIZATION_MAX_FACTOR = 8;
+const PAGE_WIDTH_EQUALIZATION_MIN_FACTOR = 1 / PAGE_WIDTH_EQUALIZATION_MAX_FACTOR;
 
 const EXPLICIT_SPARSE_PAGE_METRICS = Symbol('explicitSparsePageMetrics');
 
@@ -77,6 +80,20 @@ function clonePageMetric(metric: IPdfPageMetric): IPdfPageMetric {
         height: metric.height,
         ...(metric.rotation !== undefined ? {rotation: metric.rotation} : {}),
         ...(metric.userUnit !== undefined ? {userUnit: metric.userUnit} : {}),
+        ...(metric.viewScale !== undefined ? {viewScale: metric.viewScale} : {}),
+    };
+}
+
+export function equalizePageMetricToReferenceWidth(metric: IPdfPageMetric, referenceWidth: number): IPdfPageMetric {
+    if (!isFinitePositive(referenceWidth) || !isFinitePositive(metric.width)) {
+        return clonePageMetric(metric);
+    }
+    const viewScale = clamp(referenceWidth / metric.width, PAGE_WIDTH_EQUALIZATION_MIN_FACTOR, PAGE_WIDTH_EQUALIZATION_MAX_FACTOR);
+    return {
+        ...clonePageMetric(metric),
+        width: metric.width * viewScale,
+        height: metric.height * viewScale,
+        viewScale,
     };
 }
 
@@ -184,16 +201,33 @@ function createSparsePageMetrics(options: {
     pageMetrics: readonly IPdfPageMetric[] | IPdfLazyIndexedCollection<IPdfPageMetric>;
     totalPages: number;
     fallbackMetric: IPdfPageMetric;
+    hasExplicitFallbackWidth: boolean;
     entries: readonly IKnownMetricEntry[];
     viewRotation: TPdfViewRotation;
+    equalizeWidths: boolean;
 }): IPdfPageMetricCollection {
-    const projectedEntries = options.entries.map((entry) => ({
+    const rotationProjectedEntries = options.entries.map((entry) => ({
         index: entry.index,
         metric: projectPdfPageMetricForView(entry.metric, options.viewRotation),
     }));
+    let fallbackMetric = options.fallbackMetric;
+    let projectedEntries = rotationProjectedEntries;
+    if (options.equalizeWidths) {
+        let referenceWidth = options.hasExplicitFallbackWidth ? options.fallbackMetric.width : 0;
+        for (const entry of rotationProjectedEntries) {
+            referenceWidth = Math.max(referenceWidth, entry.metric.width);
+        }
+        if (isFinitePositive(referenceWidth)) {
+            fallbackMetric = equalizePageMetricToReferenceWidth(options.fallbackMetric, referenceWidth);
+            projectedEntries = rotationProjectedEntries.map((entry) => ({
+                index: entry.index,
+                metric: equalizePageMetricToReferenceWidth(entry.metric, referenceWidth),
+            }));
+        }
+    }
     const projectedByIndex = new Map<number, IPdfPageMetric>(projectedEntries.map((entry) => [entry.index, entry.metric]));
-    let maximumWidth = options.fallbackMetric.width;
-    let maximumHeight = options.fallbackMetric.height;
+    let maximumWidth = fallbackMetric.width;
+    let maximumHeight = fallbackMetric.height;
     const estimatedWidthPrefixes = [0];
     const estimatedHeightPrefixes = [0];
     let segmentStart = 0;
@@ -208,13 +242,12 @@ function createSparsePageMetrics(options: {
         segmentStart = segmentEnd;
     }
 
-    const estimate = (index: number) =>
-        projectedEntries[resolveNearestMetricEntryIndex(projectedEntries, index)]?.metric ?? options.fallbackMetric;
+    const estimate = (index: number) => projectedEntries[resolveNearestMetricEntryIndex(projectedEntries, index)]?.metric ?? fallbackMetric;
     const estimatePrefix = (end: number, dimension: 'width' | 'height') => {
         const index = resolveNearestMetricEntryIndex(projectedEntries, end - 1);
         const entry = projectedEntries[index];
         if (!entry) {
-            return end * options.fallbackMetric[dimension];
+            return end * fallbackMetric[dimension];
         }
         const previous = projectedEntries[index - 1];
         const start = previous ? Math.floor((previous.index + entry.index) / 2) + 1 : 0;
@@ -389,14 +422,17 @@ export function normalizePageMetrics(options: {
     fallbackWidth: number | null;
     fallbackHeight: number | null;
     viewRotation?: TPdfViewRotation;
+    equalizeWidths?: boolean;
     sparse?: boolean;
 }): IPdfPageMetric[] {
-    const {pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0, sparse = false} = options;
+    const {pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0, equalizeWidths = false, sparse = false} = options;
 
     if (totalPages <= 0) {
         return [];
     }
 
+    const hasExplicitFallbackWidth =
+        viewRotation === 90 || viewRotation === 270 ? isFinitePositive(fallbackHeight) : isFinitePositive(fallbackWidth);
     const safeFallbackWidth = isFinitePositive(fallbackWidth) ? fallbackWidth : 1;
     const safeFallbackHeight = isFinitePositive(fallbackHeight) ? fallbackHeight : 1;
     const fallbackMetric = {
@@ -413,9 +449,35 @@ export function normalizePageMetrics(options: {
             pageMetrics,
             totalPages,
             fallbackMetric: projectedFallbackMetric,
+            hasExplicitFallbackWidth,
             entries: knownEntries,
             viewRotation,
+            equalizeWidths,
         });
+    }
+
+    const projectedKnown = new Array<IPdfPageMetric | null>(totalPages);
+    let referenceWidth = hasExplicitFallbackWidth ? projectedFallbackMetric.width : 0;
+    for (let index = 0; index < totalPages; index += 1) {
+        const metric = getIndexedValue(pageMetrics, index);
+        if (isValidPageMetric(metric)) {
+            const projected = projectPdfPageMetricForView(metric, viewRotation);
+            projectedKnown[index] = projected;
+            referenceWidth = Math.max(referenceWidth, projected.width);
+        } else {
+            projectedKnown[index] = null;
+        }
+    }
+
+    let effectiveFallbackMetric = projectedFallbackMetric;
+    if (equalizeWidths && isFinitePositive(referenceWidth)) {
+        effectiveFallbackMetric = equalizePageMetricToReferenceWidth(projectedFallbackMetric, referenceWidth);
+        for (let index = 0; index < totalPages; index += 1) {
+            const projected = projectedKnown[index];
+            if (projected) {
+                projectedKnown[index] = equalizePageMetricToReferenceWidth(projected, referenceWidth);
+            }
+        }
     }
 
     const nearestBefore: Array<IKnownMetricEntry | null> = Array.from({length: totalPages}, () => null);
@@ -423,11 +485,11 @@ export function normalizePageMetrics(options: {
 
     for (let index = 0; index < totalPages; index += 1) {
         nearestBefore[index] = previousKnownMetric;
-        const metric = getIndexedValue(pageMetrics, index);
-        if (isValidPageMetric(metric)) {
+        const projected = projectedKnown[index];
+        if (projected) {
             previousKnownMetric = {
                 index,
-                metric: projectPdfPageMetricForView(metric, viewRotation),
+                metric: projected,
             };
         }
     }
@@ -436,12 +498,12 @@ export function normalizePageMetrics(options: {
     let nextKnownMetric: IKnownMetricEntry | null = null;
 
     for (let index = totalPages - 1; index >= 0; index -= 1) {
-        const metric = getIndexedValue(pageMetrics, index);
-        if (isValidPageMetric(metric)) {
-            normalizedMetrics[index] = projectPdfPageMetricForView(metric, viewRotation);
+        const projected = projectedKnown[index];
+        if (projected) {
+            normalizedMetrics[index] = projected;
             nextKnownMetric = {
                 index,
-                metric: projectPdfPageMetricForView(metric, viewRotation),
+                metric: projected,
             };
             continue;
         }
@@ -453,7 +515,7 @@ export function normalizePageMetrics(options: {
                 ? index - before.index <= after.index - index
                     ? before.metric
                     : after.metric
-                : (before?.metric ?? after?.metric ?? projectedFallbackMetric);
+                : (before?.metric ?? after?.metric ?? effectiveFallbackMetric);
         normalizedMetrics[index] = clonePageMetric(estimate);
     }
 

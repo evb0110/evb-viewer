@@ -359,4 +359,81 @@ describe('usePdfViewportViewModel', () => {
             scope.stop();
         }
     });
+
+    it('invalidates the horizontal clamp cache when equalizePageWidths toggles and preserves handoff spread bounds', async () => {
+        const scope = effectScope();
+        const equalizePageWidths = ref(false);
+        const navigationAnchorPage = ref<number | null>(null);
+        const writePort = createTestPdfViewportWritePort();
+        const container = document.createElement('div');
+        Object.defineProperty(container, 'clientWidth', {configurable: true, value: 500});
+        Object.defineProperty(container, 'scrollWidth', {configurable: true, value: 700});
+        container.scrollLeft = 0;
+
+        const page1 = document.createElement('div');
+        page1.className = 'page_container';
+        page1.dataset.page = '1';
+        page1.style.width = '300px';
+        page1.getBoundingClientRect = () => new DOMRect(100, 0, 300, 400);
+        container.getBoundingClientRect = () => new DOMRect(0, 0, 500, 800);
+        container.append(page1);
+
+        const viewModel = scope.run(() =>
+            usePdfViewportViewModel({
+                performancePolicy,
+                isActive: computed(() => true),
+                viewportWritePort: writePort.port,
+                viewerContainer: ref(container),
+                bufferPages: computed(() => 2),
+                viewMode: computed(() => 'single' as const),
+                equalizePageWidths: computed(() => equalizePageWidths.value),
+                numPages: ref(2),
+                currentPage: ref(1),
+                continuousScroll: computed(() => false),
+                basePageWidth: ref(600),
+                basePageHeight: ref(800),
+                pageMetrics: ref([
+                    {width: 300, height: 400},
+                    {width: 600, height: 800},
+                ]),
+                pageMetricsVersion: ref(0),
+                doesFitHeightSpreadFitWidth: () => false,
+                effectiveScale: ref(1),
+                scaledMargin: ref(20),
+                visibleRange: ref({start: 1, end: 1}),
+                navigationAnchorPage: computed(() => navigationAnchorPage.value),
+                physicalScrollOrigin: ref(0),
+                getCommittedPageScale: (pageNumber) => (pageNumber === 1 ? 1 : null),
+                scaleContainerStyle: computed(() => ({})),
+                selectionMarkupStyle: computed(() => null),
+                classState: {
+                    isAnySaving: computed(() => false),
+                    isDragging: ref(false),
+                    isViewerPanDragModeActive: computed(() => false),
+                    isSelectionMarkupToolActive: computed(() => false),
+                    isTextSelectionModeActive: computed(() => false),
+                    fitMode: computed(() => 'width' as const),
+                    zoomMode: computed(() => 'custom' as const),
+                },
+            }),
+        )!;
+        try {
+            // Prime DOM clamp cache while page 1 is 300px (fits 500px viewport -> locked).
+            await nextTick();
+            expect(viewModel.resolveHorizontalScrollClampForActiveSpread()?.shouldLock).toBe(true);
+
+            // Mid-handoff toggle: page 1 keeps its preserved 300px width (<= 500px -> active spread still fits).
+            navigationAnchorPage.value = 2;
+            equalizePageWidths.value = true;
+            expect(viewModel.viewerClass.value['pdfViewer--active-spread-fits-width']).toBe(true);
+
+            // After handoff ends, page 1 projects to 600px (> 500px -> unlocked) and clamp cache must not return stale lock.
+            navigationAnchorPage.value = null;
+            page1.getBoundingClientRect = () => new DOMRect(0, 0, 600, 800);
+            expect(viewModel.viewerClass.value['pdfViewer--active-spread-fits-width']).toBe(false);
+            expect(viewModel.resolveHorizontalScrollClampForActiveSpread()?.shouldLock).toBe(false);
+        } finally {
+            scope.stop();
+        }
+    });
 });

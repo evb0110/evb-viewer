@@ -5,14 +5,14 @@ import type * as TViMockOriginalModule from '@app/modules/document-viewer/public
 import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
-import {ref} from 'vue';
+import {computed, ref} from 'vue';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import type {IDjvuPrintOptions} from '@contracts/electronApiDjvu';
-import type {TJobId} from '@contracts/shared';
+import {DETACHED_ZOOM_ACCESS, type TJobId} from '@contracts/shared';
 import type {TPdfSource} from '@app/types/pdfUi';
 import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {useWorkspaceDocumentDriver} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import {useWorkspaceDocumentDriver, useWorkspaceDocumentDriverBinding} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
@@ -318,6 +318,79 @@ describe('WorkspaceDocumentDriver', () => {
         controller.abort();
         expect(await result).toMatchObject({name: 'AbortError'});
         expect(dialog).not.toHaveBeenCalled();
+    });
+
+    it('advertises and forwards equalizePageWidths only for the PDF viewer driver', () => {
+        const isDjvuMode = ref(false);
+        const djvuSourcePath = ref<TDocumentRef | null>(null);
+        const pdfSrc = ref<TPdfSource | null>({kind: 'path', path: requireDocumentRef('/managed/doc.pdf'), size: 1024});
+        const workingCopyPath = ref<TDocumentRef | null>(requireDocumentRef('/managed/doc.pdf'));
+        const equalizePageWidths = ref(true);
+
+        const driverState = useWorkspaceDocumentDriver({
+            djvuSourcePath,
+            isDjvuMode,
+            pdfSrc,
+            workingCopyPath,
+        });
+        expect(driverState.activeDocumentDriver.value?.capabilities.equalizePageWidths).toBe(true);
+
+        const binding = useWorkspaceDocumentDriverBinding({
+            activeDocumentDriver: driverState.mountedDocumentDriver,
+            annotationCursorMode: ref(false),
+            annotationKeepActive: ref(false),
+            annotationSettings: ref(null),
+            annotationTool: ref('none'),
+            authorName: ref(''),
+            continuousScroll: ref(true),
+            currentResultNavigationId: ref(0),
+            currentSearchMatch: ref(null),
+            documentSourceCurrentResultIndex: ref(-1),
+            documentSourceSearchResults: ref([]),
+            dragMode: ref(false),
+            equalizePageWidths: computed(() => equalizePageWidths.value),
+            isAnySaving: ref(false),
+            isInteractionActive: ref(true),
+            mountPresentation: ref(true),
+            isRenderActive: ref(true),
+            isWorkspaceLayoutResizing: ref(false),
+            pageMatches: ref(new Map()),
+            pdfRasterDisplayProfile: ref(null),
+            pdfSrc,
+            pdfViewerRef: ref(null),
+            djvuViewerRef: ref(null),
+            documentRevisionToken: ref(null),
+            sourcePdfData: ref(null),
+            viewMode: ref('single'),
+            viewRotation: ref(0),
+            workingCopyPath,
+            originalPath: ref(null),
+            zoom: DETACHED_ZOOM_ACCESS,
+            onAnnotationCommentClick: vi.fn(),
+            onAnnotationContextMenu: vi.fn(),
+            onAnnotationModified: vi.fn(),
+            onAnnotationFailure: vi.fn(),
+            onAnnotationOpenNote: vi.fn(),
+            onAnnotationSetting: vi.fn(),
+            onAnnotationState: vi.fn(),
+            onAnnotationToolAutoReset: vi.fn(),
+            onAnnotationToolCancel: vi.fn(),
+            onDocumentUpdate: vi.fn(),
+            onInitialVisualReady: vi.fn(),
+            onLoadError: vi.fn(),
+            onShapeContextMenu: vi.fn(),
+            onSourceCapabilitiesUpdate: vi.fn(),
+        });
+
+        expect(binding.activeViewerProps.value.equalizePageWidths).toBe(true);
+        equalizePageWidths.value = false;
+        expect(binding.activeViewerProps.value.equalizePageWidths).toBe(false);
+
+        isDjvuMode.value = true;
+        djvuSourcePath.value = requireDocumentRef('/managed/source.djvu');
+        pdfSrc.value = null;
+        expect(driverState.activeDocumentDriver.value?.capabilities.equalizePageWidths).toBe(false);
+        expect(binding.activeViewerProps.value).not.toHaveProperty('equalizePageWidths');
     });
 });
 

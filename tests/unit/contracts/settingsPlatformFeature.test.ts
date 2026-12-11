@@ -11,6 +11,10 @@ describe('settings platform feature schemas', () => {
         expect(() => codecs[channels.save]!.decodeArgs([{rememberDocumentView: 'true'}])).toThrow(
             'invalid settings field: rememberDocumentView',
         );
+        expect(() => codecs[channels.save]!.decodeArgs([{equalizePageWidths: 'true'}])).toThrow(
+            'invalid settings field: equalizePageWidths',
+        );
+        expect(codecs[channels.save]!.decodeArgs([{equalizePageWidths: true}])).toEqual([{equalizePageWidths: true}]);
         expect(() => codecs[channels.save]!.decodeArgs([{theme: 'sepia'}])).toThrow('invalid settings field: theme');
         expect(() => codecs[channels.save]!.decodeArgs([{unknown: true}])).toThrow('invalid settings field: unknown');
         expect(() => codecs[channels.save]!.decodeArgs([{agentMcpEnabled: true}])).toThrow('invalid settings field: agentMcpEnabled');
