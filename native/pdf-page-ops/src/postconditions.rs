@@ -13,8 +13,7 @@ pub(crate) fn validate_appended_revision_postconditions(
 
 #[derive(Default)]
 struct PageNamedAnnotations {
-    text_by_name: HashMap<String, Vec<(usize, ObjectId)>>,
-    text_legacy_created_by_key: HashMap<String, Vec<(usize, ObjectId)>>,
+    text_by_name: BTreeMap<String, Vec<(usize, ObjectId)>>,
     freetext_by_name: HashMap<String, Vec<(usize, ObjectId)>>,
     markup_by_name: HashMap<String, Vec<(usize, String, ObjectId)>>,
 }
@@ -102,15 +101,6 @@ impl PageAnnotationIndex {
                 };
                 match annotation_subtype(dict).as_str() {
                     "text" => {
-                        if let Some(legacy) = name.strip_prefix("evb-note:") {
-                            for (pos, _) in legacy.match_indices(":created:") {
-                                named
-                                    .text_legacy_created_by_key
-                                    .entry(legacy[..pos].to_string())
-                                    .or_default()
-                                    .push((slot, object_id));
-                            }
-                        }
                         named
                             .text_by_name
                             .entry(name)
@@ -169,7 +159,11 @@ impl PageAnnotationIndex {
                 }
             }
             None => {
-                if let Some(entries) = named.text_legacy_created_by_key.get(requested_key) {
+                let legacy_prefix = format!("evb-note:{requested_key}:created:");
+                for (candidate_name, entries) in named.text_by_name.range(legacy_prefix.clone()..) {
+                    if !candidate_name.starts_with(&legacy_prefix) {
+                        break;
+                    }
                     matched.extend_from_slice(entries);
                 }
             }
@@ -1751,4 +1745,28 @@ fn validate_new_markup_target(
         .ok_or("New text-markup annotation is missing Rect")?;
     validate_rect_approximately(actual_rect, expected_rect, "Text-markup annotation Rect")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_annotation_index_matches_overlapping_legacy_created_delimiter() {
+        let mut document = Document::with_version("1.7");
+        let annot_id = document.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "NM" => Object::string_literal("evb-note:case:created:created:123"),
+        });
+        let page_id = document.add_object(dictionary! {
+            "Type" => "Page",
+            "Annots" => vec![Object::Reference(annot_id)],
+        });
+        let mut index = PageAnnotationIndex::default();
+        let matched = index
+            .matching_text_note_refs(&document, page_id, "case:created", None)
+            .expect("legacy prefix match should succeed");
+        assert_eq!(matched, vec![annot_id]);
+    }
 }

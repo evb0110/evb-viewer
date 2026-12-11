@@ -1053,17 +1053,6 @@ pub(crate) struct LayerContent {
 
 const PDF_HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-fn need_pdf_separator(object: &Object) -> bool {
-    matches!(
-        object,
-        Object::Null
-            | Object::Boolean(_)
-            | Object::Integer(_)
-            | Object::Real(_)
-            | Object::Reference(_)
-    )
-}
-
 fn write_pdf_u64(out: &mut Vec<u8>, mut value: u64) {
     let mut digits = [0u8; 20];
     let mut pos = digits.len();
@@ -1098,48 +1087,6 @@ fn write_pdf_name(out: &mut Vec<u8>, name: &[u8]) {
     }
 }
 
-fn write_pdf_literal_string(out: &mut Vec<u8>, text: &[u8]) {
-    out.push(b'(');
-    if !text
-        .iter()
-        .any(|&byte| matches!(byte, b'(' | b')' | b'\\' | b'\r'))
-    {
-        out.extend_from_slice(text);
-        out.push(b')');
-        return;
-    }
-    let mut escape_indices = Vec::new();
-    let mut open_parens = Vec::new();
-    for (index, &byte) in text.iter().enumerate() {
-        match byte {
-            b'(' => open_parens.push(index),
-            b')' => {
-                if open_parens.pop().is_none() {
-                    escape_indices.push(index);
-                }
-            }
-            b'\\' | b'\r' => escape_indices.push(index),
-            _ => {}
-        }
-    }
-    escape_indices.append(&mut open_parens);
-    if escape_indices.is_empty() {
-        out.extend_from_slice(text);
-    } else {
-        escape_indices.sort_unstable();
-        let mut cursor = 0usize;
-        for esc_idx in escape_indices {
-            out.extend_from_slice(&text[cursor..esc_idx]);
-            out.push(b'\\');
-            let byte = text[esc_idx];
-            out.push(if byte == b'\r' { b'r' } else { byte });
-            cursor = esc_idx + 1;
-        }
-        out.extend_from_slice(&text[cursor..]);
-    }
-    out.push(b')');
-}
-
 fn write_content_object(out: &mut Vec<u8>, object: &Object) -> Result<()> {
     use std::io::Write as _;
     match object {
@@ -1154,7 +1101,6 @@ fn write_content_object(out: &mut Vec<u8>, object: &Object) -> Result<()> {
             }
         }
         Object::Name(name) => write_pdf_name(out, name),
-        Object::String(text, StringFormat::Literal) => write_pdf_literal_string(out, text),
         Object::String(text, StringFormat::Hexadecimal) => {
             out.reserve(text.len() * 2 + 2);
             out.push(b'<');
@@ -1170,7 +1116,7 @@ fn write_content_object(out: &mut Vec<u8>, object: &Object) -> Result<()> {
             for item in array {
                 if first {
                     first = false;
-                } else if need_pdf_separator(item) {
+                } else if lopdf::Writer::need_separator(item) {
                     out.push(b' ');
                 }
                 write_content_object(out, item)?;
@@ -1181,20 +1127,14 @@ fn write_content_object(out: &mut Vec<u8>, object: &Object) -> Result<()> {
             out.extend_from_slice(b"<<");
             for (key, value) in dict {
                 write_pdf_name(out, key);
-                if need_pdf_separator(value) {
+                if lopdf::Writer::need_separator(value) {
                     out.push(b' ');
                 }
                 write_content_object(out, value)?;
             }
             out.extend_from_slice(b">>");
         }
-        Object::Reference(id) => {
-            write_pdf_u64(out, u64::from(id.0));
-            out.push(b' ');
-            write_pdf_u64(out, u64::from(id.1));
-            out.extend_from_slice(b" R");
-        }
-        Object::Stream(_) => {
+        Object::String(_, StringFormat::Literal) | Object::Reference(_) | Object::Stream(_) => {
             lopdf::Writer::write_object(out, object)?;
         }
     }

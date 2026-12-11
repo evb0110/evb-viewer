@@ -1093,13 +1093,13 @@ fn inspect_page_text_visibility(
         };
         if is_evb_ocr_layer_stream(&bytes) {
             evb_ocr_layer = true;
+            if page_font_map.is_none() {
+                page_font_map = Some(page_fonts(&incremental.previous_document, page_id)?);
+            }
             let need_actual_text_check = !scan.hidden && stream_may_contain_actual_text(&bytes);
             let need_ocr_lines = with_evb_ocr_text && !evb_ocr_lines_uncertain;
             if !need_actual_text_check && !need_ocr_lines {
                 continue;
-            }
-            if page_font_map.is_none() {
-                page_font_map = Some(page_fonts(&incremental.previous_document, page_id)?);
             }
             if let Ok(Ok(content)) = parse_content(&bytes) {
                 let mut decoders = OcrPageFontDecoders {
