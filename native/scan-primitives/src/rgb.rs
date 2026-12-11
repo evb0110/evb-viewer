@@ -11,10 +11,16 @@ pub struct RgbImage {
 
 impl RgbImage {
     pub fn new(width: usize, height: usize, fill: [u8; 3]) -> Self {
-        let mut data = vec![0; width.saturating_mul(height).saturating_mul(3)];
-        for pixel in data.chunks_exact_mut(3) {
-            pixel.copy_from_slice(&fill);
-        }
+        let len = width.saturating_mul(height).saturating_mul(3);
+        let data = if fill[0] == fill[1] && fill[1] == fill[2] {
+            vec![fill[0]; len]
+        } else {
+            let mut data = vec![0; len];
+            for pixel in data.chunks_exact_mut(3) {
+                pixel.copy_from_slice(&fill);
+            }
+            data
+        };
         Self {
             width,
             height,
@@ -194,5 +200,20 @@ mod tests {
         );
         assert!(RgbImage::from_vec(2, 1, vec![1, 2, 3, 4, 5]).is_none());
         assert!(RgbImage::from_vec(usize::MAX, 2, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn uniform_gray_fill_fast_path_matches_channel_copy() {
+        for fill in [[0, 0, 0], [128, 128, 128], [255, 255, 255], [12, 34, 56]] {
+            let image = RgbImage::new(5, 3, fill);
+            assert_eq!(image.data().len(), 5 * 3 * 3);
+            for y in 0..3 {
+                for x in 0..5 {
+                    assert_eq!(image.get(x, y), fill);
+                }
+            }
+            assert!(RgbImage::new(0, 4, fill).data().is_empty());
+            assert!(RgbImage::new(4, 0, fill).data().is_empty());
+        }
     }
 }

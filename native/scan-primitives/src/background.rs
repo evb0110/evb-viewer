@@ -136,10 +136,16 @@ pub fn normalize_illumination_rgb_with_masks(
     let model_exclusion_mask = non_empty_binary(model_exclusion_mask);
     let semantic_preservation_alpha = non_empty_gray(semantic_preservation_alpha);
     let photo_preservation_alpha = non_empty_gray(photo_preservation_alpha);
-    let paper_model = paper_background_model(prepare_illumination(luminance), model_exclusion_mask);
+    let IlluminationPreparation {
+        small,
+        candidate,
+        surface_basis,
+    } = prepare_illumination(luminance);
+    let paper_model =
+        paper_background_model_parts(&small, candidate, &surface_basis, model_exclusion_mask);
     let source_median = median_luminance(luminance);
     let paper_is_plausible = source_median >= MIN_PAPER_BACKGROUND_LUMINANCE as u8
-        && paper_background_plausible(luminance, &paper_model);
+        && paper_background_plausible_from_sample(&small, &paper_model, Some(&surface_basis));
     let mut normalized = if paper_is_plausible {
         normalize_rgb_with_model(source, &paper_model)
     } else {
@@ -147,7 +153,6 @@ pub fn normalize_illumination_rgb_with_masks(
     };
     let semantic_corrected =
         semantic_preservation_alpha.map(|_| normalize_semantic_color(luminance, source));
-    let mut normalized_luminance = normalize_with_model(luminance, &paper_model);
     // A full-bleed photograph or colored cover has no paper field to white
     // balance. Treating its spatially dominant color as paper turns dark art
     // into a pale, noisy rectangle. Mixed output still calibrates outside its
@@ -157,11 +162,11 @@ pub fn normalize_illumination_rgb_with_masks(
         || source_median >= MIN_PAPER_BACKGROUND_LUMINANCE as u8
         || model_exclusion_mask.is_some()
     {
-        calibrate_paper_field(
-            &mut normalized_luminance,
-            Some(&mut normalized),
+        calibrate_rgb_paper_field_from_model(
+            luminance,
+            &paper_model,
+            &mut normalized,
             model_exclusion_mask,
-            None,
         );
     }
     if let (Some(alpha), Some(semantic)) =
@@ -209,11 +214,17 @@ pub fn normalize_illumination_pair_with_masks(
     let model_exclusion_mask = non_empty_binary(model_exclusion_mask);
     let semantic_preservation_alpha = non_empty_gray(semantic_preservation_alpha);
     let photo_preservation_alpha = non_empty_gray(photo_preservation_alpha);
-    let paper_model = paper_background_model(prepare_illumination(luminance), model_exclusion_mask);
+    let IlluminationPreparation {
+        small,
+        candidate,
+        surface_basis,
+    } = prepare_illumination(luminance);
+    let paper_model =
+        paper_background_model_parts(&small, candidate, &surface_basis, model_exclusion_mask);
     let color_page_has_paper = model_exclusion_mask.is_some()
         || median_luminance(luminance) >= MIN_PAPER_BACKGROUND_LUMINANCE as u8;
-    let use_background_for_color =
-        color_page_has_paper && paper_background_plausible(luminance, &paper_model);
+    let use_background_for_color = color_page_has_paper
+        && paper_background_plausible_from_sample(&small, &paper_model, Some(&surface_basis));
     let (mut normalized_luminance, mut normalized_color) = parallel::join(
         || normalize_with_model(luminance, &paper_model),
         || {
@@ -410,29 +421,28 @@ fn blend_preserved_color(source: &RgbImage, normalized: &mut RgbImage, alpha: &G
         });
 }
 
+#[cfg(test)]
 fn background_model(source: &GrayImage, picture_mask: Option<&BinaryImage>) -> BackgroundModel {
-    background_model_from_preparation(prepare_illumination(source), picture_mask)
+    let IlluminationPreparation {
+        small,
+        candidate,
+        surface_basis,
+    } = prepare_illumination(source);
+    background_model_parts(&small, candidate, &surface_basis, picture_mask)
 }
 
-fn background_model_from_preparation(
-    preparation: IlluminationPreparation,
+fn background_model_parts(
+    small: &GrayImage,
+    candidate: GrayImage,
+    surface_basis: &SurfaceBasis,
     picture_mask: Option<&BinaryImage>,
 ) -> BackgroundModel {
-    match fit_masked_surface_with_basis(
-        &preparation.small,
-        &preparation.candidate,
-        picture_mask,
-        &preparation.surface_basis,
-    ) {
-        Some(fit) => select_background_model(
-            &preparation.small,
-            preparation.candidate,
-            &preparation.surface_basis,
-            fit,
-            picture_mask.is_none(),
-        ),
-        None if picture_mask.is_none() => reconstruction_fallback(preparation.candidate),
-        None => constant_surface_fallback(&preparation.candidate),
+    match fit_masked_surface_with_basis(small, &candidate, picture_mask, surface_basis) {
+        Some(fit) => {
+            select_background_model(small, candidate, surface_basis, fit, picture_mask.is_none())
+        }
+        None if picture_mask.is_none() => reconstruction_fallback(candidate),
+        None => constant_surface_fallback(&candidate),
     }
 }
 
@@ -443,6 +453,20 @@ fn paper_background_model(
     preparation: IlluminationPreparation,
     model_exclusion_mask: Option<&BinaryImage>,
 ) -> BackgroundModel {
+    paper_background_model_parts(
+        &preparation.small,
+        preparation.candidate,
+        &preparation.surface_basis,
+        model_exclusion_mask,
+    )
+}
+
+fn paper_background_model_parts(
+    small: &GrayImage,
+    candidate: GrayImage,
+    surface_basis: &SurfaceBasis,
+    model_exclusion_mask: Option<&BinaryImage>,
+) -> BackgroundModel {
     let model_exclusion_mask =
         model_exclusion_mask.filter(|mask| mask.width() > 0 && mask.height() > 0);
     let protect_content_structure = model_exclusion_mask.is_some_and(|mask| mask.count_black() > 0);
@@ -451,52 +475,49 @@ fn paper_background_model(
             < 0.60
     });
     let paper_reference =
-        robust_image_percentile(&preparation.candidate, 0.95).max(MIN_PAPER_BACKGROUND_LUMINANCE);
+        robust_image_percentile(&candidate, 0.95).max(MIN_PAPER_BACKGROUND_LUMINANCE);
     let surface_exclusion = surface_model_exclusion.and_then(|picture_mask| {
-        let exclusion = BinaryImage::from_fn_parallel(
-            preparation.small.width(),
-            preparation.small.height(),
-            |x, y| {
-                let picture_x = if preparation.small.width() <= 1 {
-                    0
-                } else {
-                    x * picture_mask.width().saturating_sub(1) / (preparation.small.width() - 1)
-                };
-                let picture_y = if preparation.small.height() <= 1 {
-                    0
-                } else {
-                    y * picture_mask.height().saturating_sub(1) / (preparation.small.height() - 1)
-                };
-                picture_mask.get(picture_x, picture_y)
-                    && f64::from(preparation.small.get(x, y)) + 18.0
-                        < paper_reference.max(f64::from(preparation.candidate.get(x, y)))
-            },
-        );
+        let exclusion = BinaryImage::from_fn_parallel(small.width(), small.height(), |x, y| {
+            let picture_x = if small.width() <= 1 {
+                0
+            } else {
+                x * picture_mask.width().saturating_sub(1) / (small.width() - 1)
+            };
+            let picture_y = if small.height() <= 1 {
+                0
+            } else {
+                y * picture_mask.height().saturating_sub(1) / (small.height() - 1)
+            };
+            picture_mask.get(picture_x, picture_y)
+                && f64::from(small.get(x, y)) + 18.0
+                    < paper_reference.max(f64::from(candidate.get(x, y)))
+        });
         (exclusion.count_black() > 0).then_some(exclusion)
     });
-    let paper_fit = fit_masked_surface_with_basis(
-        &preparation.small,
-        &preparation.candidate,
-        surface_exclusion.as_ref(),
-        &preparation.surface_basis,
-    );
+    let paper_fit =
+        fit_masked_surface_with_basis(small, &candidate, surface_exclusion.as_ref(), surface_basis);
     match paper_fit {
         Some(fit) => select_background_model(
-            &preparation.small,
-            preparation.candidate,
-            &preparation.surface_basis,
+            small,
+            candidate,
+            surface_basis,
             fit,
             !protect_content_structure,
         ),
-        None if !protect_content_structure => reconstruction_fallback(preparation.candidate),
-        None => constant_surface_fallback(&preparation.candidate),
+        None if !protect_content_structure => reconstruction_fallback(candidate),
+        None => constant_surface_fallback(&candidate),
     }
 }
 
 pub fn reusable_illumination_model(source: &GrayImage) -> ReusableIlluminationModel {
-    let background = background_model(source, None);
+    let IlluminationPreparation {
+        small,
+        candidate,
+        surface_basis,
+    } = prepare_illumination(source);
+    let background = background_model_parts(&small, candidate, &surface_basis, None);
     let color_policy = if median_luminance(source) >= MIN_PAPER_BACKGROUND_LUMINANCE as u8
-        && paper_background_plausible(source, &background)
+        && paper_background_plausible_from_sample(&small, &background, Some(&surface_basis))
     {
         ReusableColorPolicy::Background
     } else {
@@ -1014,6 +1035,137 @@ fn normalize_semantic_color(luminance: &GrayImage, source: &RgbImage) -> RgbImag
     normalized
 }
 
+const PAPER_CALIBRATION_MAX_SAMPLES: usize = 200_000;
+
+fn paper_calibration_sample_stride(width: usize, height: usize) -> usize {
+    ((width.saturating_mul(height) / PAPER_CALIBRATION_MAX_SAMPLES).max(1) as f64)
+        .sqrt()
+        .ceil() as usize
+}
+
+#[inline]
+fn paper_calibration_mask_at(
+    mask: Option<&BinaryImage>,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) -> bool {
+    mask.is_some_and(|mask| {
+        let mask_x = x.saturating_mul(mask.width()) / width.max(1);
+        let mask_y = y.saturating_mul(mask.height()) / height.max(1);
+        mask.get(
+            mask_x.min(mask.width().saturating_sub(1)),
+            mask_y.min(mask.height().saturating_sub(1)),
+        )
+    })
+}
+
+struct PaperFieldLuminanceCalibration {
+    paper_luminance: u8,
+    apply_paper_shoulder: bool,
+}
+
+fn sample_normalized_luminance_grid(
+    source: &GrayImage,
+    model: &BackgroundModel,
+    sample_stride: usize,
+) -> Vec<u8> {
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let sampled_width = width.div_ceil(sample_stride);
+    let sampled_height = height.div_ceil(sample_stride);
+    let mut sampled = vec![0u8; sampled_width * sampled_height];
+    match model {
+        BackgroundModel::Surface(coefficients) => {
+            let x_basis: Vec<[f64; X_TERMS]> = (0..width)
+                .step_by(sample_stride)
+                .map(|x| chebyshev_basis::<X_TERMS>(normalized_coordinate(x, width)))
+                .collect();
+            sampled
+                .par_chunks_mut(sampled_width)
+                .enumerate()
+                .for_each(|(sy, output_row)| {
+                    let y = sy * sample_stride;
+                    let y_values = chebyshev_basis::<Y_TERMS>(normalized_coordinate(y, height));
+                    let mut row_coefficients = [0.0; X_TERMS];
+                    for y_term in 0..Y_TERMS {
+                        for x_term in 0..X_TERMS {
+                            row_coefficients[x_term] +=
+                                coefficients[y_term * X_TERMS + x_term] * y_values[y_term];
+                        }
+                    }
+                    let source_row = source.row(y);
+                    for (sx, target) in output_row.iter_mut().enumerate() {
+                        let x = sx * sample_stride;
+                        let b = &x_basis[sx];
+                        let mut sum = 0.0;
+                        for term in 0..X_TERMS {
+                            sum += row_coefficients[term] * b[term];
+                        }
+                        let background = sum.clamp(32.0, 255.0);
+                        *target = (f64::from(source_row[x]) * PAPER_WHITE_TARGET / background)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                });
+        }
+        BackgroundModel::Reconstruction { image, floor } => {
+            let floor = *floor;
+            sampled
+                .par_chunks_mut(sampled_width)
+                .enumerate()
+                .for_each(|(sy, output_row)| {
+                    let y = sy * sample_stride;
+                    let source_y = source_coordinate(y, height, image.height());
+                    let source_row = source.row(y);
+                    for (sx, target) in output_row.iter_mut().enumerate() {
+                        let x = sx * sample_stride;
+                        let background = sample_bilinear(
+                            image,
+                            source_coordinate(x, width, image.width()),
+                            source_y,
+                        )
+                        .max(floor)
+                        .clamp(32.0, 255.0);
+                        *target = (f64::from(source_row[x]) * PAPER_WHITE_TARGET / background)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                });
+        }
+    }
+    sampled
+}
+
+fn calibrate_rgb_paper_field_from_model(
+    luminance: &GrayImage,
+    paper_model: &BackgroundModel,
+    normalized_color: &mut RgbImage,
+    sampling_exclusion_mask: Option<&BinaryImage>,
+) {
+    let width = luminance.width();
+    let height = luminance.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let sample_stride = paper_calibration_sample_stride(width, height);
+    let sampled_width = width.div_ceil(sample_stride);
+    let sampled = sample_normalized_luminance_grid(luminance, paper_model, sample_stride);
+    let _ = calibrate_paper_field_core(
+        width,
+        height,
+        sample_stride,
+        |sx, sy, _x, _y| sampled[sy * sampled_width + sx],
+        Some(normalized_color),
+        sampling_exclusion_mask,
+        None,
+    );
+}
+
 /// The spatial background solve can flatten illumination while leaving a
 /// uniform colored paper cast because it applies one luminance gain to all RGB
 /// channels. A second calibration is therefore a required post-condition for
@@ -1028,13 +1180,98 @@ fn calibrate_paper_field(
     sampling_exclusion_mask: Option<&BinaryImage>,
     paper_shoulder_protection_mask: Option<&BinaryImage>,
 ) {
-    const MAX_SAMPLES: usize = 200_000;
+    let width = normalized_luminance.width();
+    let height = normalized_luminance.height();
+    let paper_shoulder_protection_mask = non_empty_binary(paper_shoulder_protection_mask);
+    let sample_stride = paper_calibration_sample_stride(width, height);
+    let Some(calibration) = calibrate_paper_field_core(
+        width,
+        height,
+        sample_stride,
+        |_sx, _sy, x, y| normalized_luminance.get(x, y),
+        normalized_color,
+        sampling_exclusion_mask,
+        paper_shoulder_protection_mask,
+    ) else {
+        return;
+    };
+
+    // Scanner show-through and broad lighting bands form a shallow shoulder
+    // immediately below the dominant paper mode. A linear white-point gain
+    // leaves that shoulder visibly gray. Lift it with a smooth, page-relative
+    // knee while keeping deeper ink on the ordinary multiplicative curve.
+    // True tone is restored by its ownership field after this paper endpoint
+    // is produced; text stays on the monotonic curve and is darkened later.
+    let paper = f64::from(calibration.paper_luminance).max(1.0);
+    let knee_low = (paper - 64.0).max(0.0);
+    let apply_paper_shoulder = calibration.apply_paper_shoulder;
+    let scaled_lut: [u8; 256] =
+        std::array::from_fn(|value| (value as f64 * 255.0 / paper).round().clamp(0.0, 255.0) as u8);
+    let shoulder_lut: [u8; 256] = std::array::from_fn(|pixel| {
+        let value = pixel as f64;
+        let scaled = value * 255.0 / paper;
+        let normalized = if !apply_paper_shoulder || value <= knee_low {
+            scaled
+        } else {
+            let t = ((value - knee_low) / (paper - knee_low).max(1.0)).clamp(0.0, 1.0);
+            // Ease out quickly so a broad, low-contrast paper shoulder
+            // reaches white without a hard contour.
+            let weight = 1.0 - (1.0 - t).powi(3);
+            scaled * (1.0 - weight) + 255.0 * weight
+        };
+        normalized.round().clamp(0.0, 255.0) as u8
+    });
+    if !apply_paper_shoulder || paper_shoulder_protection_mask.is_none() {
+        let lut = if apply_paper_shoulder {
+            &shoulder_lut
+        } else {
+            &scaled_lut
+        };
+        normalized_luminance
+            .data_mut()
+            .par_chunks_mut(width)
+            .for_each(|row| {
+                for pixel in row.iter_mut() {
+                    *pixel = lut[usize::from(*pixel)];
+                }
+            });
+    } else {
+        normalized_luminance
+            .data_mut()
+            .par_chunks_mut(width)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, pixel) in row.iter_mut().enumerate() {
+                    let index = usize::from(*pixel);
+                    *pixel = if paper_calibration_mask_at(
+                        paper_shoulder_protection_mask,
+                        x,
+                        y,
+                        width,
+                        height,
+                    ) {
+                        scaled_lut[index]
+                    } else {
+                        shoulder_lut[index]
+                    };
+                }
+            });
+    }
+}
+
+fn calibrate_paper_field_core(
+    width: usize,
+    height: usize,
+    sample_stride: usize,
+    sample_luminance: impl Fn(usize, usize, usize, usize) -> u8,
+    normalized_color: Option<&mut RgbImage>,
+    sampling_exclusion_mask: Option<&BinaryImage>,
+    paper_shoulder_protection_mask: Option<&BinaryImage>,
+) -> Option<PaperFieldLuminanceCalibration> {
     const CLUSTER_RADIUS: usize = 10;
     const MIN_CLUSTER_COVERAGE_DENOMINATOR: usize = 5;
     const MIN_SPATIAL_EXTENT_DENOMINATOR: usize = 3;
 
-    let width = normalized_luminance.width();
-    let height = normalized_luminance.height();
     let paper_shoulder_protection_mask = non_empty_binary(paper_shoulder_protection_mask);
     let sampling_exclusion_mask = non_empty_binary(sampling_exclusion_mask).filter(|mask| {
         // A near-page-sized map/picture mask has no useful "outside" paper
@@ -1047,35 +1284,22 @@ fn calibrate_paper_field(
     debug_assert!(normalized_color
         .as_ref()
         .is_none_or(|color| color.width() == width && color.height() == height));
-    let sample_stride = ((width.saturating_mul(height) / MAX_SAMPLES).max(1) as f64)
-        .sqrt()
-        .ceil() as usize;
-    let mask_at = |mask: Option<&BinaryImage>, x: usize, y: usize| {
-        mask.is_some_and(|mask| {
-            let mask_x = x.saturating_mul(mask.width()) / width.max(1);
-            let mask_y = y.saturating_mul(mask.height()) / height.max(1);
-            mask.get(
-                mask_x.min(mask.width().saturating_sub(1)),
-                mask_y.min(mask.height().saturating_sub(1)),
-            )
-        })
-    };
     let mut histogram = [0usize; 256];
     let mut sampled_outside = 0usize;
-    for y in (0..height).step_by(sample_stride) {
-        for x in (0..width).step_by(sample_stride) {
-            if mask_at(sampling_exclusion_mask, x, y)
-                || mask_at(paper_shoulder_protection_mask, x, y)
+    for (sy, y) in (0..height).step_by(sample_stride).enumerate() {
+        for (sx, x) in (0..width).step_by(sample_stride).enumerate() {
+            if paper_calibration_mask_at(sampling_exclusion_mask, x, y, width, height)
+                || paper_calibration_mask_at(paper_shoulder_protection_mask, x, y, width, height)
             {
                 continue;
             }
             sampled_outside += 1;
-            histogram[usize::from(normalized_luminance.get(x, y))] += 1;
+            histogram[usize::from(sample_luminance(sx, sy, x, y))] += 1;
         }
     }
     let minimum_samples = 128usize.min(sampled_outside).max(sampled_outside / 100);
     if sampled_outside < minimum_samples || sampled_outside == 0 {
-        return;
+        return None;
     }
 
     let quantile = |numerator: usize, denominator: usize| {
@@ -1103,7 +1327,7 @@ fn calibrate_paper_field(
         }
     }
     if cluster_count < minimum_samples.max(sampled_outside / MIN_CLUSTER_COVERAGE_DENOMINATOR) {
-        return;
+        return None;
     }
 
     let cluster_first = cluster_center.saturating_sub(CLUSTER_RADIUS);
@@ -1115,14 +1339,14 @@ fn calibrate_paper_field(
     let mut maximum_x = 0usize;
     let mut minimum_y = height;
     let mut maximum_y = 0usize;
-    for y in (0..height).step_by(sample_stride) {
-        for x in (0..width).step_by(sample_stride) {
-            if mask_at(sampling_exclusion_mask, x, y)
-                || mask_at(paper_shoulder_protection_mask, x, y)
+    for (sy, y) in (0..height).step_by(sample_stride).enumerate() {
+        for (sx, x) in (0..width).step_by(sample_stride).enumerate() {
+            if paper_calibration_mask_at(sampling_exclusion_mask, x, y, width, height)
+                || paper_calibration_mask_at(paper_shoulder_protection_mask, x, y, width, height)
             {
                 continue;
             }
-            let luminance = normalized_luminance.get(x, y);
+            let luminance = sample_luminance(sx, sy, x, y);
             if usize::from(luminance) < cluster_first || usize::from(luminance) > cluster_last {
                 continue;
             }
@@ -1144,7 +1368,7 @@ fn calibrate_paper_field(
         || maximum_x.saturating_sub(minimum_x) * MIN_SPATIAL_EXTENT_DENOMINATOR < width
         || maximum_y.saturating_sub(minimum_y) * MIN_SPATIAL_EXTENT_DENOMINATOR < height
     {
-        return;
+        return None;
     }
     let histogram_median = |counts: &[usize; 256], len: usize| -> u8 {
         let target = len / 2;
@@ -1216,14 +1440,6 @@ fn calibrate_paper_field(
                 }
             });
         });
-    // Scanner show-through and broad lighting bands form a shallow shoulder
-    // immediately below the dominant paper mode. A linear white-point gain
-    // leaves that shoulder visibly gray. Lift it with a smooth, page-relative
-    // knee while keeping deeper ink on the ordinary multiplicative curve.
-    // True tone is restored by its ownership field after this paper endpoint
-    // is produced; text stays on the monotonic curve and is darkened later.
-    let paper = f64::from(paper_luminance).max(1.0);
-    let knee_low = (paper - 64.0).max(0.0);
     // A shallow mark is a paper-field artifact only when it occupies material
     // page area. Sparse low-contrast marks may be faint or tiny foreground
     // text and must stay on the ordinary white-point curve.
@@ -1239,64 +1455,39 @@ fn calibrate_paper_field(
     let apply_paper_shoulder = shoulder_count
         .saturating_mul(MIN_MATERIAL_SHOULDER_COVERAGE_DENOMINATOR)
         >= sampled_outside;
-    let scaled_lut: [u8; 256] =
-        std::array::from_fn(|value| (value as f64 * 255.0 / paper).round().clamp(0.0, 255.0) as u8);
-    let shoulder_lut: [u8; 256] = std::array::from_fn(|pixel| {
-        let value = pixel as f64;
-        let scaled = value * 255.0 / paper;
-        let normalized = if !apply_paper_shoulder || value <= knee_low {
-            scaled
-        } else {
-            let t = ((value - knee_low) / (paper - knee_low).max(1.0)).clamp(0.0, 1.0);
-            // Ease out quickly so a broad, low-contrast paper shoulder
-            // reaches white without a hard contour.
-            let weight = 1.0 - (1.0 - t).powi(3);
-            scaled * (1.0 - weight) + 255.0 * weight
-        };
-        normalized.round().clamp(0.0, 255.0) as u8
-    });
-    if !apply_paper_shoulder || paper_shoulder_protection_mask.is_none() {
-        let lut = if apply_paper_shoulder {
-            &shoulder_lut
-        } else {
-            &scaled_lut
-        };
-        normalized_luminance
-            .data_mut()
-            .par_chunks_mut(width)
-            .for_each(|row| {
-                for pixel in row.iter_mut() {
-                    *pixel = lut[usize::from(*pixel)];
-                }
-            });
-    } else {
-        normalized_luminance
-            .data_mut()
-            .par_chunks_mut(width)
-            .enumerate()
-            .for_each(|(y, row)| {
-                for (x, pixel) in row.iter_mut().enumerate() {
-                    let index = usize::from(*pixel);
-                    *pixel = if mask_at(paper_shoulder_protection_mask, x, y) {
-                        scaled_lut[index]
-                    } else {
-                        shoulder_lut[index]
-                    };
-                }
-            });
-    }
+    Some(PaperFieldLuminanceCalibration {
+        paper_luminance,
+        apply_paper_shoulder,
+    })
 }
 
+#[cfg(test)]
 fn paper_background_plausible(source: &GrayImage, model: &BackgroundModel) -> bool {
     let sample = source.downscale_to_fit(300, 300);
+    paper_background_plausible_from_sample(&sample, model, None)
+}
+
+fn paper_background_plausible_from_sample(
+    sample: &GrayImage,
+    model: &BackgroundModel,
+    surface_basis: Option<&SurfaceBasis>,
+) -> bool {
     let sample_width = sample.width();
     let sample_height = sample.height();
     let mut modeled_luminance = Vec::with_capacity(sample_width * sample_height);
     let mut paper_like = 0usize;
     match model {
         BackgroundModel::Surface(coefficients) => {
-            let x_basis = precompute_chebyshev::<X_TERMS>(sample_width);
-            let y_basis = precompute_chebyshev::<Y_TERMS>(sample_height);
+            let owned_basis;
+            let (x_basis, y_basis) = match surface_basis {
+                Some(basis) if basis.x.len() == sample_width && basis.y.len() == sample_height => {
+                    (&basis.x, &basis.y)
+                }
+                _ => {
+                    owned_basis = SurfaceBasis::new(sample_width, sample_height);
+                    (&owned_basis.x, &owned_basis.y)
+                }
+            };
             for (y, y_values) in y_basis.iter().enumerate() {
                 let mut row_coefficients = [0.0; X_TERMS];
                 for y_term in 0..Y_TERMS {
@@ -2284,28 +2475,31 @@ fn solve(mut matrix: Vec<f64>, size: usize) -> Option<Vec<f64>> {
     Some((0..size).map(|row| matrix[row * stride + size]).collect())
 }
 
-pub fn smooth_for_binarization(source: &GrayImage, dpi: f64) -> GrayImage {
+// Exact quadratic Savitzky-Golay rational kernels for radii 2, 3, and 4.
+// Every denominator is odd, so no integer weighted sum can fall on a half-integer
+// tie and nearest-integer rounding matches IEEE-754 `(sum / weight_sum).round()`
+// bit-for-bit across all 8-bit inputs.
+const SAVGOL_R2_WEIGHTS: [i32; 5] = [-3, 12, 17, 12, -3];
+const SAVGOL_R2_DENOM: i32 = 35;
+const SAVGOL_R3_WEIGHTS: [i32; 7] = [-2, 3, 6, 7, 6, 3, -2];
+const SAVGOL_R3_DENOM: i32 = 21;
+const SAVGOL_R4_WEIGHTS: [i32; 9] = [-21, 14, 39, 54, 59, 54, 39, 14, -21];
+const SAVGOL_R4_DENOM: i32 = 231;
+
+#[inline(always)]
+fn round_div_clamp_u8<const DENOM: i32>(sum: i32) -> u8 {
+    ((sum.max(0) + DENOM / 2) / DENOM).min(255) as u8
+}
+
+fn smooth_separable_savgol<const RADIUS: usize, const TAPS: usize, const DENOM: i32>(
+    source: &GrayImage,
+    weights: [i32; TAPS],
+) -> GrayImage {
+    debug_assert_eq!(TAPS, RADIUS * 2 + 1);
     let width = source.width();
     let height = source.height();
-    if width == 0 || height == 0 {
-        return source.clone();
-    }
-    let radius = ((dpi / 150.0).round() as usize).clamp(1, 4);
-    let coefficients = smoothing_coefficients(radius, 2);
-    if coefficients.iter().enumerate().all(|(index, &value)| {
-        let expected = f64::from(index == radius);
-        (value - expected).abs() < 1e-12
-    }) {
-        return source.clone();
-    }
-    // Hoist the constant denominator without pre-dividing the kernel weights so
-    // the per-pixel division preserves bit-identical IEEE-754 rounding.
-    let weight_sum = coefficients
-        .iter()
-        .fold(0.0f64, |acc, &c| acc + c)
-        .max(1e-9);
-    let interior_start = radius.min(width);
-    let interior_end = width.saturating_sub(radius);
+    let interior_start = RADIUS.min(width);
+    let interior_end = width.saturating_sub(RADIUS);
     let right_start = interior_end.max(interior_start);
 
     let mut horizontal = GrayImage::new(width, height, 255);
@@ -2316,25 +2510,29 @@ pub fn smooth_for_binarization(source: &GrayImage, dpi: f64) -> GrayImage {
         .for_each(|(y, row)| {
             let source_row = source.row(y);
             let convolve_clamped = |x: usize| -> u8 {
-                let mut sum = 0.0;
-                for (index, &coefficient) in coefficients.iter().enumerate() {
-                    let offset = index as isize - radius as isize;
+                let mut sum = 0i32;
+                for (index, &weight) in weights.iter().enumerate() {
+                    let offset = index as isize - RADIUS as isize;
                     let sx = x.saturating_add_signed(offset).min(width - 1);
-                    sum += coefficient * f64::from(source_row[sx]);
+                    sum += weight * i32::from(source_row[sx]);
                 }
-                (sum / weight_sum).round().clamp(0.0, 255.0) as u8
+                round_div_clamp_u8::<DENOM>(sum)
             };
             for (x, target) in row[..interior_start].iter_mut().enumerate() {
                 *target = convolve_clamped(x);
             }
             if interior_start < interior_end {
-                for x in interior_start..interior_end {
-                    let window = &source_row[x - radius..=x + radius];
-                    let mut sum = 0.0;
-                    for (&coefficient, &sample) in coefficients.iter().zip(window) {
-                        sum += coefficient * f64::from(sample);
+                for (target, window) in row[interior_start..interior_end]
+                    .iter_mut()
+                    .zip(source_row.windows(TAPS))
+                {
+                    let mut sum = weights[RADIUS] * i32::from(window[RADIUS]);
+                    for offset in 1..=RADIUS {
+                        sum += weights[RADIUS - offset]
+                            * (i32::from(window[RADIUS - offset])
+                                + i32::from(window[RADIUS + offset]));
                     }
-                    row[x] = (sum / weight_sum).round().clamp(0.0, 255.0) as u8;
+                    *target = round_div_clamp_u8::<DENOM>(sum);
                 }
             }
             for (offset, target) in row[right_start..].iter_mut().enumerate() {
@@ -2348,25 +2546,50 @@ pub fn smooth_for_binarization(source: &GrayImage, dpi: f64) -> GrayImage {
         .par_chunks_mut(width)
         .enumerate()
         .for_each_init(
-            || vec![0.0f64; width],
+            || vec![0i32; width],
             |acc, (y, row)| {
-                acc.fill(0.0);
-                for (index, &coefficient) in coefficients.iter().enumerate() {
-                    let offset = index as isize - radius as isize;
+                let rows: [&[u8]; TAPS] = std::array::from_fn(|index| {
+                    let offset = index as isize - RADIUS as isize;
                     let sy = y.saturating_add_signed(offset).min(height - 1);
-                    let source_row = horizontal.row(sy);
-                    for (sum, &sample) in acc.iter_mut().zip(source_row) {
-                        *sum += coefficient * f64::from(sample);
+                    horizontal.row(sy)
+                });
+                let center_weight = weights[RADIUS];
+                for (sum, &sample) in acc.iter_mut().zip(rows[RADIUS]) {
+                    *sum = center_weight * i32::from(sample);
+                }
+                for offset in 1..=RADIUS {
+                    let weight = weights[RADIUS - offset];
+                    let top = rows[RADIUS - offset];
+                    let bottom = rows[RADIUS + offset];
+                    for ((sum, &a), &b) in acc.iter_mut().zip(top).zip(bottom) {
+                        *sum += weight * (i32::from(a) + i32::from(b));
                     }
                 }
                 for (target, &sum) in row.iter_mut().zip(acc.iter()) {
-                    *target = (sum / weight_sum).round().clamp(0.0, 255.0) as u8;
+                    *target = round_div_clamp_u8::<DENOM>(sum);
                 }
             },
         );
     output
 }
 
+pub fn smooth_for_binarization(source: &GrayImage, dpi: f64) -> GrayImage {
+    let width = source.width();
+    let height = source.height();
+    if width == 0 || height == 0 {
+        return source.clone();
+    }
+    let radius = ((dpi / 150.0).round() as usize).clamp(1, 4);
+    match radius {
+        1 => source.clone(),
+        2 => smooth_separable_savgol::<2, 5, SAVGOL_R2_DENOM>(source, SAVGOL_R2_WEIGHTS),
+        3 => smooth_separable_savgol::<3, 7, SAVGOL_R3_DENOM>(source, SAVGOL_R3_WEIGHTS),
+        4 => smooth_separable_savgol::<4, 9, SAVGOL_R4_DENOM>(source, SAVGOL_R4_WEIGHTS),
+        _ => unreachable!("radius is clamped to 1..=4"),
+    }
+}
+
+#[cfg(test)]
 fn smoothing_coefficients(radius: usize, degree: usize) -> Vec<f64> {
     let terms = degree + 1;
     let stride = terms + 1;
@@ -3414,6 +3637,177 @@ mod tests {
                 assert_eq!(
                     actual_rgb, expected_rgb,
                     "rgb {width}x{height} alpha {alpha_w}x{alpha_h} ({label})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn savgol_integer_kernels_match_float_coefficients_and_pixels_for_radii_1_to_4() {
+        let kernels: [(usize, &[i32], i32); 3] = [
+            (2, &SAVGOL_R2_WEIGHTS, SAVGOL_R2_DENOM),
+            (3, &SAVGOL_R3_WEIGHTS, SAVGOL_R3_DENOM),
+            (4, &SAVGOL_R4_WEIGHTS, SAVGOL_R4_DENOM),
+        ];
+        for (radius, weights, denom) in kernels {
+            assert_eq!(weights.iter().sum::<i32>(), denom);
+            let float_coeffs = smoothing_coefficients(radius, 2);
+            let weight_sum: f64 = float_coeffs.iter().sum();
+            assert_eq!(float_coeffs.len(), weights.len());
+            for (&actual, &numerator) in float_coeffs.iter().zip(weights) {
+                let rational = f64::from(numerator) / f64::from(denom);
+                assert!(
+                    (actual / weight_sum - rational).abs() < 1e-12,
+                    "radius={radius}: float={} rational={rational}",
+                    actual / weight_sum
+                );
+            }
+        }
+        let r1 = smoothing_coefficients(1, 2);
+        let r1_sum: f64 = r1.iter().sum();
+        for (index, &value) in r1.iter().enumerate() {
+            assert!((value / r1_sum - f64::from(index == 1)).abs() < 1e-12);
+        }
+
+        fn ref_smooth_f64(source: &GrayImage, radius: usize) -> GrayImage {
+            let width = source.width();
+            let height = source.height();
+            if width == 0 || height == 0 {
+                return source.clone();
+            }
+            let coefficients = smoothing_coefficients(radius, 2);
+            let weight_sum = coefficients.iter().sum::<f64>().max(1e-9);
+            if coefficients.iter().enumerate().all(|(index, &value)| {
+                let expected = f64::from(index == radius);
+                (value / weight_sum - expected).abs() < 1e-12
+            }) {
+                return source.clone();
+            }
+            let mut h = GrayImage::new(width, height, 255);
+            for y in 0..height {
+                for x in 0..width {
+                    let mut sum = 0.0;
+                    for (index, &c) in coefficients.iter().enumerate() {
+                        let offset = index as isize - radius as isize;
+                        let sx = x.saturating_add_signed(offset).min(width - 1);
+                        sum += c * f64::from(source.get(sx, y));
+                    }
+                    h.set(x, y, (sum / weight_sum).round().clamp(0.0, 255.0) as u8);
+                }
+            }
+            let mut out = GrayImage::new(width, height, 255);
+            for y in 0..height {
+                for x in 0..width {
+                    let mut sum = 0.0;
+                    for (index, &c) in coefficients.iter().enumerate() {
+                        let offset = index as isize - radius as isize;
+                        let sy = y.saturating_add_signed(offset).min(height - 1);
+                        sum += c * f64::from(h.get(x, sy));
+                    }
+                    out.set(x, y, (sum / weight_sum).round().clamp(0.0, 255.0) as u8);
+                }
+            }
+            out
+        }
+
+        let mut state = 0x5341_5647_4f4c_3134_u64;
+        let mut next_u8 = || -> u8 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 56) as u8
+        };
+
+        for (width, height, stride_pad) in [
+            (0, 0, 0),
+            (1, 1, 2),
+            (2, 3, 1),
+            (4, 4, 3),
+            (7, 9, 4),
+            (37, 29, 5),
+        ] {
+            let mut random = GrayImage::with_stride(width, height, width + stride_pad, 111);
+            let mut extremes = GrayImage::new(width, height, 0);
+            for y in 0..height {
+                for x in 0..width {
+                    random.set(x, y, next_u8());
+                    // Checkerboard of 0/255 drives both negative undershoot and >255 overshoot.
+                    extremes.set(x, y, if (x + y) % 2 == 0 { 0 } else { 255 });
+                }
+            }
+            for (kind, image) in [("random", &random), ("extremes", &extremes)] {
+                for (radius, dpi) in [(1usize, 150.0f64), (2, 300.0), (3, 450.0), (4, 600.0)] {
+                    let actual = smooth_for_binarization(image, dpi);
+                    let expected = ref_smooth_f64(image, radius);
+                    assert_eq!(
+                        actual, expected,
+                        "{kind} {width}x{height} radius={radius} dpi={dpi}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rgb_sampled_paper_calibration_matches_full_normalized_luminance() {
+        // 700x600 forces sample_stride = 2 (> 1) to exercise strided sampling.
+        let (width, height) = (700, 600);
+        let mut luminance = GrayImage::new(width, height, 210);
+        let mut rgb = RgbImage::new(width, height, [222, 204, 170]);
+        let mut mask = BinaryImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let shade = ((x * 24 / width) + (y * 16 / height)) as u8;
+                let base_r = 228u8.saturating_sub(shade);
+                let base_g = 210u8.saturating_sub(shade);
+                let base_b = 176u8.saturating_sub(shade);
+                let is_ink =
+                    (x % 37 < 3 && y % 29 < 10) || (x > 220 && x < 340 && y > 180 && y < 300);
+                let pixel = if x > 220 && x < 340 && y > 180 && y < 300 {
+                    mask.set(x, y, true);
+                    [40 + (x % 40) as u8, 95 + (y % 30) as u8, 175]
+                } else if is_ink {
+                    [35, 32, 28]
+                } else {
+                    [base_r, base_g, base_b]
+                };
+                rgb.set(x, y, pixel);
+                luminance.set(
+                    x,
+                    y,
+                    ((u32::from(pixel[0]) * 77
+                        + u32::from(pixel[1]) * 150
+                        + u32::from(pixel[2]) * 29
+                        + 128)
+                        >> 8) as u8,
+                );
+            }
+        }
+
+        let preparation = prepare_illumination(&luminance);
+        let surface_model = paper_background_model(preparation, Some(&mask));
+        let recon_model = BackgroundModel::Reconstruction {
+            image: luminance.downscale_to_fit(120, 120),
+            floor: 96.0,
+        };
+
+        for (label, model) in [
+            ("surface", &surface_model),
+            ("reconstruction", &recon_model),
+        ] {
+            for exclusion in [None, Some(&mask)] {
+                let base_rgb = normalize_rgb_with_model(&rgb, model);
+                let mut expected_rgb = base_rgb.clone();
+                let mut full_lum = normalize_with_model(&luminance, model);
+                calibrate_paper_field(&mut full_lum, Some(&mut expected_rgb), exclusion, None);
+
+                let mut actual_rgb = base_rgb;
+                calibrate_rgb_paper_field_from_model(&luminance, model, &mut actual_rgb, exclusion);
+                assert_eq!(
+                    actual_rgb,
+                    expected_rgb,
+                    "model={label} masked={}",
+                    exclusion.is_some()
                 );
             }
         }
