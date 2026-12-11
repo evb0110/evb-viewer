@@ -544,11 +544,13 @@ fn render_page_with_fast_path(
     // source rasters are intentionally scoped to this invocation. Analyze's
     // classification path opts into decoded memoization below because its
     // document-prior reconciliation may replay a page.
-    // Unsealed source cleanup needs chroma to distinguish rules from rails.
+    // Unsealed source cleanup needs chroma to distinguish rules from rails, and
+    // a shared canonical analysis plane needs chroma for the blank-page veto.
     let decode_color = matches!(
         options.output_mode,
         OutputMode::Color | OutputMode::Mixed | OutputMode::Auto
-    ) || options.source_cleanup_geometry.is_none()
+    ) || (options.source_cleanup_geometry.is_none()
+        || (source.has(PageRaster::CanonicalAnalysis) && source.analysis_is_input()))
         && source.input_may_have_chroma(&options)?;
     let (color_input, gray_input) =
         decode_page_inputs(source, &options, cache, false, decode_color)?;

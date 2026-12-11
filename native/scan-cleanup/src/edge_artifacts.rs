@@ -1051,15 +1051,19 @@ fn propagate_bits_left(mut bits: u32, mask: u32) -> u32 {
 }
 
 /// 8-connected geodesic reconstruction of `marker` inside `mask`, matching the
-/// 8-connectivity of [`ComponentMap::from_binary`].
-fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage {
+/// 8-connectivity of [`ComponentMap::from_binary`]. Returns `None` if the
+/// pixel-DFS fallback exceeds its bounded work/memory budget so the caller can
+/// fall back to compact run-based full-image CCL.
+fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> Option<BinaryImage> {
+    const MAX_FALLBACK_STACK_PIXELS: usize = 65_536;
+    const MAX_FALLBACK_VISITED: usize = 262_144;
     debug_assert_eq!(
         (marker.width(), marker.height()),
         (mask.width(), mask.height())
     );
     let (width, height) = (marker.width(), marker.height());
     if width == 0 || height == 0 {
-        return BinaryImage::new(width, height);
+        return Some(BinaryImage::new(width, height));
     }
     let wpl = marker.words_per_line();
     let mask_words = mask.words();
@@ -1158,6 +1162,7 @@ fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage
 
     if changed {
         let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut visited = 0usize;
         for y in 0..height {
             let row_off = y * wpl;
             for wx in 0..wpl {
@@ -1225,12 +1230,19 @@ fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage
                     while seeds != 0 {
                         let bit = seeds.leading_zeros() as usize;
                         seeds &= !(1u32 << (31 - bit));
+                        if stack.len() >= MAX_FALLBACK_STACK_PIXELS {
+                            return None;
+                        }
                         stack.push((base_x + bit, y));
                     }
                 }
             }
         }
         while let Some((x, y)) = stack.pop() {
+            visited += 1;
+            if visited > MAX_FALLBACK_VISITED {
+                return None;
+            }
             let y0 = y.saturating_sub(1);
             let y1 = (y + 1).min(height - 1);
             let x0 = x.saturating_sub(1);
@@ -1241,6 +1253,9 @@ fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage
                     let idx = row_off + (nx >> 5);
                     let bit = 1u32 << (31 - (nx & 31));
                     if (mask_words[idx] & bit) != 0 && (out_words[idx] & bit) == 0 {
+                        if stack.len() >= MAX_FALLBACK_STACK_PIXELS {
+                            return None;
+                        }
                         out_words[idx] |= bit;
                         stack.push((nx, ny));
                     }
@@ -1249,9 +1264,9 @@ fn reconstruct_binary_8(marker: &BinaryImage, mask: &BinaryImage) -> BinaryImage
         }
     }
 
-    BinaryImage::from_row_words(width, height, |y, row| {
+    Some(BinaryImage::from_row_words(width, height, |y, row| {
         row.copy_from_slice(&out_words[y * wpl..(y + 1) * wpl]);
-    })
+    }))
 }
 
 pub(crate) fn remove_acquisition_edge_bars(
@@ -1281,8 +1296,10 @@ pub(crate) fn remove_acquisition_edge_bars(
     if seed.count_black() == 0 {
         return (BinaryImage::new(w, h), footprint);
     }
-    let touched = reconstruct_binary_8(&seed, binary);
-    let components = ComponentMap::from_binary(&touched);
+    let components = match reconstruct_binary_8(&seed, binary) {
+        Some(touched) => ComponentMap::from_binary(&touched),
+        None => ComponentMap::from_binary(binary),
+    };
     let overlap = components.mask_counts_by_component(&footprint);
     let protected_overlap = manual_protected.map(|mask| components.mask_counts_by_component(mask));
     let corridor_x = (w / 10).max(16);
