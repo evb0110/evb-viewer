@@ -3,6 +3,7 @@
 import {GetObjectCommand, HeadObjectCommand} from '@aws-sdk/client-s3';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 import {createMirrorClient} from './publish-release-mirror.mjs';
 import {
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
@@ -16,31 +17,65 @@ function mirrorUrl(url, runId) {
         .replace('evb-viewer/releases', `evb-viewer/drill/${runId}/releases`);
 }
 
+// A gateway status or a rejected fetch is the network, not the mirror's
+// content: v0.1.571 failed on one 10 s connect timeout after the release was
+// already public. Any other status and every content check fails at once.
+const RETRY_DELAYS_MS = [5_000, 15_000];
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+/** @typedef {(milliseconds: number) => Promise<unknown>} TDelay */
+/** @typedef {{fetchFn: typeof fetch, delayFn: TDelay}} IMirrorTransport */
+
 // fetch rejects with a bare "fetch failed" and keeps the reason (reset, DNS,
 // TLS, timeout) in its cause; name the request and that reason.
-/** @param {typeof fetch} fetchFn @param {string} url @param {RequestInit} [init] @returns {Promise<Response>} */
-async function request(fetchFn, url, init) {
-    try {
-        return await fetchFn(url, init);
-    } catch (error) {
-        const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : '';
-        throw new Error(`${init?.method ?? 'GET'} ${url} failed: ${error instanceof Error ? error.message : String(error)}${cause}`, {
-            cause: error,
-        });
+/** @param {IMirrorTransport} transport @param {string} url @param {RequestInit} [init] @returns {Promise<Response>} */
+async function request({fetchFn, delayFn}, url, init) {
+    const method = init?.method ?? 'GET';
+    for (let attempt = 1; ; attempt += 1) {
+        const retryDelayMs = RETRY_DELAYS_MS[attempt - 1];
+        let reason;
+        try {
+            const response = await fetchFn(url, init);
+            if (retryDelayMs === undefined || !RETRYABLE_STATUSES.has(response.status)) {
+                return response;
+            }
+            await response.body?.cancel();
+            reason = `HTTP ${response.status}`;
+        } catch (error) {
+            const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : '';
+            reason = `${error instanceof Error ? error.message : String(error)}${cause}`;
+            if (retryDelayMs === undefined) {
+                throw new Error(`${method} ${url} failed: ${reason}`, {
+                    cause: error,
+                });
+            }
+        }
+        process.stderr.write(
+            `${method} ${url} failed (${reason}); retrying in ${retryDelayMs / 1000}s (${attempt + 1}/${RETRY_DELAYS_MS.length + 1}).\n`,
+        );
+        await delayFn(retryDelayMs);
     }
 }
 
-/** @param {string} url @param {typeof fetch} [fetchFn] @param {RequestInit} [init] @returns {Promise<Response>} */
-async function readPublic(url, fetchFn = fetch, init) {
-    const response = await request(fetchFn, url, init);
+/** @param {IMirrorTransport} transport @param {string} url @param {RequestInit} [init] @returns {Promise<Response>} */
+async function readPublic(transport, url, init) {
+    const response = await request(transport, url, init);
     if (!response.ok) {
         throw new Error(`${url} returned HTTP ${response.status}`);
     }
     return response;
 }
 
-/** @param {{tag: string, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, createMirrorClientFn?: typeof createMirrorClient}} options */
-async function verifyMirrorObjects({tag, drillRunId, env = process.env, fetchFn = fetch, createMirrorClientFn = createMirrorClient}) {
+/** @param {{tag: string, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
+async function verifyMirrorObjects({
+    tag,
+    drillRunId,
+    env = process.env,
+    fetchFn = fetch,
+    delayFn = wait,
+    createMirrorClientFn = createMirrorClient,
+}) {
+    const transport = {fetchFn, delayFn};
     const metadataUrl = drillRunId ? mirrorUrl(DEFAULT_UPDATES_MIRROR_METADATA_URL, drillRunId) : DEFAULT_UPDATES_MIRROR_METADATA_URL;
     const releaseBase = drillRunId
         ? mirrorUrl(DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL, drillRunId)
@@ -49,12 +84,12 @@ async function verifyMirrorObjects({tag, drillRunId, env = process.env, fetchFn 
     let manifest;
     let publicRoute = true;
     try {
-        const channelResponse = await readPublic(metadataUrl, fetchFn);
+        const channelResponse = await readPublic(transport, metadataUrl);
         metadata = await channelResponse.json();
         if (metadata?.release?.tag !== tag) {
             throw new Error(`Mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${tag}`);
         }
-        const manifestResponse = await readPublic(`${releaseBase}/${encodeURIComponent(tag)}/manifest.json`, fetchFn);
+        const manifestResponse = await readPublic(transport, `${releaseBase}/${encodeURIComponent(tag)}/manifest.json`);
         manifest = await manifestResponse.json();
         if (manifest?.release?.tag !== tag) {
             throw new Error(`Mirror release object points to ${manifest?.release?.tag ?? 'no tag'}, expected ${tag}`);
@@ -67,9 +102,9 @@ async function verifyMirrorObjects({tag, drillRunId, env = process.env, fetchFn 
                 throw new Error('Mirror release asset has no name');
             }
             const assetUrl = `${releaseBase}/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`;
-            let assetResponse = await request(fetchFn, assetUrl, {method: 'HEAD'});
+            let assetResponse = await request(transport, assetUrl, {method: 'HEAD'});
             if (!assetResponse.ok) {
-                assetResponse = await request(fetchFn, assetUrl, {headers: {Range: 'bytes=0-0'}});
+                assetResponse = await request(transport, assetUrl, {headers: {Range: 'bytes=0-0'}});
             }
             if (!assetResponse.ok) {
                 throw new Error(`Mirror release asset ${asset.name} returned HTTP ${assetResponse.status}`);
@@ -133,10 +168,10 @@ async function verifyMirrorObjects({tag, drillRunId, env = process.env, fetchFn 
     };
 }
 
-/** @param {string} tag @param {{repository?: string, drillRunId?: string, fetchFn?: typeof fetch, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
+/** @param {string} tag @param {{repository?: string, drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
 async function verify(
     tag,
-    {repository = process.env.GITHUB_REPOSITORY, drillRunId, fetchFn = fetch, env = process.env, createMirrorClientFn} = {},
+    {repository = process.env.GITHUB_REPOSITORY, drillRunId, fetchFn = fetch, delayFn = wait, env = process.env, createMirrorClientFn} = {},
 ) {
     if (!tag || !repository) {
         throw new Error('Expected a release tag and GITHUB_REPOSITORY');
@@ -145,8 +180,8 @@ async function verify(
         // An anonymous call shares its runner's address-wide limit of 60 an hour; a token has its own.
         const token = env.GH_TOKEN || env.GITHUB_TOKEN;
         const response = await readPublic(
+            {fetchFn, delayFn},
             `https://api.github.com/repos/${repository}/releases/latest`,
-            fetchFn,
             token ? {headers: {authorization: `Bearer ${token}`}} : undefined,
         );
         const release = await response.json();
@@ -161,6 +196,7 @@ async function verify(
         tag,
         ...(drillRunId ? {drillRunId} : {}),
         fetchFn,
+        delayFn,
         env,
         ...(createMirrorClientFn ? {createMirrorClientFn} : {}),
     });

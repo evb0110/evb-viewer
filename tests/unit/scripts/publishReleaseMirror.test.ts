@@ -13,7 +13,7 @@ import {
     PutObjectCommand,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
-import {describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
     cleanupMirrorPrefix,
     MIRROR_EXCLUDED_ASSETS,
@@ -53,7 +53,19 @@ function objectBody(bytes: Buffer) {
     };
 }
 
+function captureLog() {
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+        lines.push(String(line));
+    });
+    return lines;
+}
+
 describe('release mirror publisher', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
     it('keeps production and drill mirror paths and tags separate', async () => {
         expect(resolveMirrorPaths(environment)).toEqual({
             channelKey: 'evb-viewer/channels/stable.json',
@@ -226,9 +238,17 @@ describe('release mirror publisher', () => {
         >();
         const commands: unknown[] = [];
         let createdUploads = 0;
+        // Each part upload takes 1 s and each object read 2 s of mirror time.
+        let clock = 0;
         const client = {
             send: vi.fn(async (command: unknown) => {
                 commands.push(command);
+                if (command instanceof UploadPartCommand) {
+                    clock += 1_000;
+                }
+                if (command instanceof GetObjectCommand) {
+                    clock += 2_000;
+                }
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
                     return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
@@ -300,6 +320,7 @@ describe('release mirror publisher', () => {
         return {
             client,
             commands,
+            now: () => clock,
             openUploads,
             stored,
             publish: async (artifact: Buffer, partBytes: number) => {
@@ -327,6 +348,8 @@ describe('release mirror publisher', () => {
     it('uploads a large artifact as ordered parts and completes it immutably', async () => {
         const artifact = Buffer.from('multipart drill payload');
         const fixture = createMultipartFixture();
+        vi.spyOn(Date, 'now').mockImplementation(fixture.now);
+        const log = captureLog();
 
         await expect(fixture.publish(artifact, 8)).resolves.toMatchObject({
             assets: [
@@ -363,6 +386,8 @@ describe('release mirror publisher', () => {
         );
         expect(fixture.stored.get(multipartAssetKey)?.equals(artifact)).toBe(true);
         expect(fixture.openUploads.size).toBe(0);
+        // The upload and the verification read-back are reported apart.
+        expect(log).toContain('Uploaded asset.zip in 5.0s (upload 3.0s, read-back 2.0s, 3 parts)');
     });
 
     it('deletes only drill mirror prefixes', async () => {
@@ -599,6 +624,7 @@ describe('release mirror publisher', () => {
 
         await writeFile(join(artifactDirectory, 'EVB-Viewer-2.1.0-arm64-setup.exe'), 'arm installer');
         await writeFile(join(artifactDirectory, 'EVB-Viewer-2.1.0-win-arm64-provenance.json'), '{}');
+        const log = captureLog();
         const first = await publishReleaseMirror({
             artifactDirectory,
             releaseTag: 'v2.1.0',
@@ -629,6 +655,11 @@ describe('release mirror publisher', () => {
             ]),
         );
         expect(repairPutKeys.slice(3)).toEqual(['evb-viewer/releases/v2.1.0/manifest.json']);
+        expect(log.filter((line) => line.includes('core.zip'))).toEqual([
+            'Uploading core.zip (4 bytes)',
+            expect.stringMatching(/^Uploaded core\.zip in \d+\.\ds \(upload \d+\.\ds, read-back \d+\.\ds\)$/u),
+            expect.stringMatching(/^Already verified core\.zip \(4 bytes, read-back \d+\.\ds\)$/u),
+        ]);
     });
 
     it('completes an interrupted same-tag mirror from the same bytes without re-uploading finished objects', async () => {
