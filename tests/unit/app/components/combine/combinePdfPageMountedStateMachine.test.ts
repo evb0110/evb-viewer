@@ -656,15 +656,23 @@ describe('mounted Combine PDF page state machine', () => {
         }
     });
 
-    it('defers cleaning up a pending combined working copy while Save As is in flight', async () => {
-        const saveGate = deferred<string | null>();
-        mocks.savePdfAs.mockImplementationOnce(() => saveGate.promise);
-        mocks.combinePdfFiles.mockResolvedValueOnce({
-            kind: 'pdf',
-            workingPath: requireDocumentRef('/tmp/saving-combined.pdf'),
-            originalPath: requireDocumentRef('/tmp/saving-combined.pdf'),
-            isGenerated: true,
-        });
+    it('defers cleaning up pending combined working copies per result while overlapping Save As calls are in flight', async () => {
+        const saveGateA = deferred<string | null>();
+        const saveGateB = deferred<string | null>();
+        mocks.savePdfAs.mockImplementationOnce(() => saveGateA.promise).mockImplementationOnce(() => saveGateB.promise);
+        mocks.combinePdfFiles
+            .mockResolvedValueOnce({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/saving-combined-a.pdf'),
+                originalPath: requireDocumentRef('/tmp/saving-combined-a.pdf'),
+                isGenerated: true,
+            })
+            .mockResolvedValueOnce({
+                kind: 'pdf',
+                workingPath: requireDocumentRef('/tmp/saving-combined-b.pdf'),
+                originalPath: requireDocumentRef('/tmp/saving-combined-b.pdf'),
+                isGenerated: true,
+            });
 
         const files = ref([{id: '1', file: new File([new Uint8Array([1])], 'scan.pdf'), name: 'scan.pdf'}]);
         const matchImagePageWidths = ref(false);
@@ -680,25 +688,45 @@ describe('mounted Combine PDF page state machine', () => {
         )!;
         try {
             await op.combine();
-            expect(op.pendingCombinedResult.value?.workingPath).toBe('/tmp/saving-combined.pdf');
+            expect(op.pendingCombinedResult.value?.workingPath).toBe('/tmp/saving-combined-a.pdf');
 
-            const savePromise = op.savePendingAs();
+            const savePromiseA = op.savePendingAs();
             await flushUpdates();
             expect(mocks.savePdfAs).toHaveBeenCalledTimes(1);
 
             matchImagePageWidths.value = true;
             await flushUpdates();
 
-            // Pending result is invalidated immediately, but cleanup waits for the active Save As to settle.
+            // Pending result A is invalidated immediately, but cleanup waits for its active Save As to settle.
             expect(op.pendingCombinedResult.value).toBeNull();
             expect(mocks.cleanupFile).not.toHaveBeenCalled();
 
-            saveGate.resolve('/tmp/exported.pdf');
-            await savePromise;
+            await op.combine();
+            expect(op.pendingCombinedResult.value?.workingPath).toBe('/tmp/saving-combined-b.pdf');
+
+            const savePromiseB = op.savePendingAs();
             await flushUpdates();
-            expect(mocks.cleanupFile).toHaveBeenCalledWith('/tmp/saving-combined.pdf');
+            expect(mocks.savePdfAs).toHaveBeenCalledTimes(2);
+
+            matchImagePageWidths.value = false;
+            await flushUpdates();
+            expect(op.pendingCombinedResult.value).toBeNull();
+            expect(mocks.cleanupFile).not.toHaveBeenCalled();
+
+            saveGateB.resolve('/tmp/exported-b.pdf');
+            await savePromiseB;
+            await flushUpdates();
+            expect(mocks.cleanupFile).toHaveBeenCalledTimes(1);
+            expect(mocks.cleanupFile).toHaveBeenLastCalledWith('/tmp/saving-combined-b.pdf');
+
+            saveGateA.resolve('/tmp/exported-a.pdf');
+            await savePromiseA;
+            await flushUpdates();
+            expect(mocks.cleanupFile).toHaveBeenCalledTimes(2);
+            expect(mocks.cleanupFile).toHaveBeenLastCalledWith('/tmp/saving-combined-a.pdf');
         } finally {
-            saveGate.resolve(null);
+            saveGateA.resolve(null);
+            saveGateB.resolve(null);
             scope.stop();
         }
     });

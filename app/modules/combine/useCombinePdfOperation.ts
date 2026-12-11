@@ -38,8 +38,8 @@ export const useCombinePdfOperation = <
     const combineFailure = ref<FailureReceipt | null>(null);
     const combineErrorIsExpected = ref(false);
     const pendingCombinedResult = ref<IOpenPdfResult | null>(null);
-    let activeSavePending: IOpenPdfResult | null = null;
-    let deferredCleanupPending: IOpenPdfResult | null = null;
+    const activeSaveResults = new Set<IOpenPdfResult>();
+    const deferredCleanupResults = new Set<IOpenPdfResult>();
     let abortController: AbortController | null = null;
 
     async function combine() {
@@ -127,12 +127,12 @@ export const useCombinePdfOperation = <
 
     async function savePendingAs() {
         const pending = pendingCombinedResult.value;
-        if (!pending || isCombining.value || activeSavePending === pending) {
+        if (!pending || isCombining.value || activeSaveResults.has(pending)) {
             return;
         }
         // Discarded or replaced since: not this save's.
         const replaced = () => pendingCombinedResult.value !== pending;
-        activeSavePending = pending;
+        activeSaveResults.add(pending);
         try {
             const documentFiles = getDocumentFilesCapability();
             const {token} = await documentFiles.getDocumentRevision(pending.workingPath);
@@ -153,11 +153,8 @@ export const useCombinePdfOperation = <
                 code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED',
             });
         } finally {
-            if (activeSavePending === pending) {
-                activeSavePending = null;
-            }
-            if (deferredCleanupPending === pending) {
-                deferredCleanupPending = null;
+            activeSaveResults.delete(pending);
+            if (deferredCleanupResults.delete(pending)) {
                 cleanupWorkingCopyResult(pending);
             }
         }
@@ -180,8 +177,8 @@ export const useCombinePdfOperation = <
         if (!pending) {
             return;
         }
-        if (activeSavePending === pending) {
-            deferredCleanupPending = pending;
+        if (activeSaveResults.has(pending)) {
+            deferredCleanupResults.add(pending);
             return;
         }
         cleanupWorkingCopyResult(pending);
