@@ -645,87 +645,83 @@ if(process.type==='browser'){
             extraEnv: saveAsEnv,
             initialOpenPaths: [sourcePath],
         });
-        try {
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            const marker = `Recovered FreeText ${Date.now()}`;
-            await createCanonicalTextBoxWithPointer(session.page, marker, {
-                x: 0.4,
-                y: 0.31,
-            });
-            await expect
-                .poll(
-                    () => {
-                        if (!hasWorkspaceCrashCheckpoint(session!.name)) {
-                            return null;
-                        }
-                        const entry = readWorkspaceRecoveryRecords(session!.name)[0] as
-                            | {
-                                  checkpoint?: {
-                                      tabs?: Array<{
-                                          isDirty?: boolean;
-                                          annotationRecovery?: {artifactId?: string};
-                                      }>;
-                                  };
-                              }
-                            | undefined;
-                        const recovery = entry?.checkpoint?.tabs?.[0]?.annotationRecovery;
-                        if (!entry?.checkpoint?.tabs?.[0]?.isDirty || !recovery?.artifactId) {
-                            return null;
-                        }
-                        const payload = JSON.parse(readAnnotationRecoveryDraft(session!.name, recovery.artifactId) ?? '{}') as {
-                            payload?: {entities?: Array<{text?: string}>};
-                        };
-                        return payload.payload?.entities ?? null;
-                    },
-                    {timeout: 60_000},
-                )
-                .toEqual(expect.arrayContaining([expect.objectContaining({text: marker})]));
-            expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-
-            const crashed = session;
-            await crashed.browser.disconnect();
-            await stopSingleSession(crashed.name, {
-                preserveWorkspaceCheckpoint: true,
-                crashElectronBeforeStop: true,
-            });
-            session = await startElectronE2ESession(sessionName, {
-                clean: false,
-                extraEnv: saveAsEnv,
-            });
-            await waitForPdfLoaded(session.page, 60_000);
-            await waitForViewerInteractive(session.page, 60_000);
-            await session.page.waitForFunction(
-                (text: string) =>
-                    Array.from(
-                        document.querySelectorAll<HTMLElement>(
-                            '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
-                        ),
-                    ).some((entity) => entity.textContent?.trim() === text),
+        await waitForPdfLoaded(session.page, 60_000);
+        await waitForViewerInteractive(session.page, 60_000);
+        const marker = `Recovered FreeText ${Date.now()}`;
+        await createCanonicalTextBoxWithPointer(session.page, marker, {
+            x: 0.4,
+            y: 0.31,
+        });
+        await expect
+            .poll(
+                () => {
+                    if (!hasWorkspaceCrashCheckpoint(session!.name)) {
+                        return null;
+                    }
+                    const entry = readWorkspaceRecoveryRecords(session!.name)[0] as
+                        | {
+                              checkpoint?: {
+                                  tabs?: Array<{
+                                      isDirty?: boolean;
+                                      annotationRecovery?: {artifactId?: string};
+                                  }>;
+                              };
+                          }
+                        | undefined;
+                    const recovery = entry?.checkpoint?.tabs?.[0]?.annotationRecovery;
+                    if (!entry?.checkpoint?.tabs?.[0]?.isDirty || !recovery?.artifactId) {
+                        return null;
+                    }
+                    const payload = JSON.parse(readAnnotationRecoveryDraft(session!.name, recovery.artifactId) ?? '{}') as {
+                        payload?: {entities?: Array<{text?: string}>};
+                    };
+                    return payload.payload?.entities ?? null;
+                },
                 {timeout: 60_000},
-                marker,
-            );
-            await openDocumentSidebarTab(session.page, 'Annotations', 30_000);
-            await session.page.waitForFunction(
-                (text: string) =>
-                    Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .notes-list .note-item')).some((item) =>
-                        item.textContent?.includes(text),
-                    ),
-                {timeout: 30_000},
-                marker,
-            );
+            )
+            .toEqual(expect.arrayContaining([expect.objectContaining({text: marker})]));
+        expect(readFileSync(sourcePath)).toEqual(sourceBytes);
 
-            await expect(callWorkspaceCommand<boolean>(session.page, 'handleSaveAs')).resolves.toEqual({
-                called: true,
-                value: true,
-            });
-            expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
-                expect.arrayContaining([expect.objectContaining({contents: marker})]),
-            );
-            expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-        } finally {
-            await session.stop();
-        }
+        const crashed = session;
+        await crashed.browser.disconnect();
+        await stopSingleSession(crashed.name, {
+            preserveWorkspaceCheckpoint: true,
+            crashElectronBeforeStop: true,
+        });
+        session = await startElectronE2ESession(sessionName, {
+            clean: false,
+            extraEnv: saveAsEnv,
+        });
+        await waitForPdfLoaded(session.page, 60_000);
+        await waitForViewerInteractive(session.page, 60_000);
+        await session.page.waitForFunction(
+            (text: string) =>
+                Array.from(
+                    document.querySelectorAll<HTMLElement>(
+                        '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
+                    ),
+                ).some((entity) => entity.textContent?.trim() === text),
+            {timeout: 60_000},
+            marker,
+        );
+        await openDocumentSidebarTab(session.page, 'Annotations', 30_000);
+        await session.page.waitForFunction(
+            (text: string) =>
+                Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .notes-list .note-item')).some((item) =>
+                    item.textContent?.includes(text),
+                ),
+            {timeout: 30_000},
+            marker,
+        );
+
+        await expect(callWorkspaceCommand<boolean>(session.page, 'handleSaveAs')).resolves.toEqual({
+            called: true,
+            value: true,
+        });
+        expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
+            expect.arrayContaining([expect.objectContaining({contents: marker})]),
+        );
+        expect(readFileSync(sourcePath)).toEqual(sourceBytes);
     });
 
     // #1593: the drafts used to hold every annotation, so past the 4 MiB budget no edit was protected.

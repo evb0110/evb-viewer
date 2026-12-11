@@ -7,8 +7,7 @@ import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
 import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
 import type {ElementHandle, Page} from 'puppeteer-core';
 import {describe, expect, it, vi} from 'vitest';
-import {writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
-import type {IOcrCompleteResult} from '@contracts/electronApiOcr';
+import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
 import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
 import {readAnnotationRecoveryDraft, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -54,12 +53,6 @@ async function readCurrentDocumentText(page: Page) {
 const OCR_TIMEOUT_MS = 180_000;
 const ACTIVE_HOST = '.workspace-host[data-workspace-active="true"]';
 
-interface ILateOcrCompletionControl {
-    result: IOcrCompleteResult | null;
-    cancelClicked: boolean;
-    restore: () => void;
-}
-
 interface IClosedDocumentOcrWatch {
     terminal: boolean;
     dialogSeen: boolean;
@@ -67,7 +60,6 @@ interface IClosedDocumentOcrWatch {
 }
 
 type TOcrControlWindow = Window & {
-    __lateOcrCompletionControl?: ILateOcrCompletionControl;
     __closedDocumentOcrWatch?: IClosedDocumentOcrWatch;
 };
 
@@ -185,22 +177,13 @@ async function waitForTextLayerWord(page: Page) {
     );
 }
 
-/**
- * A scanned document long enough that its OCR run is still going when the
- * user moves on. With `finerLastPage` the last page is scanned at 216 DPI
- * rather than 144: OCR reads it at its own resolution, so Poppler renders it
- * in a run of its own (`-f N -l N`) instead of in one batch with the pages
- * before it, and a test can hold it while those pages finish.
- */
-async function createScannedPagesFixturePdf(filename: string, pageCount: number, {finerLastPage = false} = {}) {
+async function createScannedPagesFixturePdf(filename: string, pageCount: number) {
     const doc = await PDFDocument.create();
     doc.setCreationDate(new Date('2020-01-01T00:00:00Z'));
     doc.setModificationDate(new Date('2020-01-01T00:00:00Z'));
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-        const scale = finerLastPage && pageNumber === pageCount ? 1.5 : 1;
-        const canvas = createCanvas(1224 * scale, 1584 * scale);
+        const canvas = createCanvas(1224, 1584);
         const context = canvas.getContext('2d');
-        context.scale(scale, scale);
         context.fillStyle = '#ffffff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.fillStyle = '#111111';
@@ -637,10 +620,6 @@ describe('Electron E2E - OCR journey', () => {
         expect((await readToolbarPageIndicator(page)).primaryText).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         await openDocumentSidebarTab(page, 'Bookmarks');
         await waitForBookmarkRow(page, ACCEPTED_BOOKMARK);
-        const evidence = await mkdtemp(join(tmpdir(), 'evb-ocr-metadata-'));
-        await copyFile(sourcePath, join(evidence, 'saved.pdf'));
-        await page.screenshot({path: join(evidence, 'reopened.png')});
-        console.info(`OCR metadata evidence: ${evidence}`);
     });
 
     it('selects OCR text on its scanned ink and saves the text layer', async () => {
@@ -771,14 +750,14 @@ describe('Electron E2E - OCR journey', () => {
     it('review-b6zk preserves a label accepted during background OCR', async () => {
         const session = await sessionFixture.resetForE2E();
         const {page} = session;
-        const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 20);
+        const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 10);
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1200, 700]);
 
         await acceptBookmarkAndPageLabel(page);
 
-        const running = callWorkspaceCommand(page, 'runAgentAction', [
+        const running = callWorkspaceCommand<{ok: boolean}>(page, 'runAgentAction', [
             'ocr.start',
             {
                 pageRange: 'all',
@@ -802,7 +781,6 @@ describe('Electron E2E - OCR journey', () => {
                 expect(status.value?.ocr?.isRunning).toBe(true);
                 expect(status.value?.ocr?.processedCount ?? 0).toBeGreaterThan(0);
                 expect(status.value?.ocr?.processedCount ?? 0).toBeLessThan((status.value?.ocr?.totalPages ?? 0) - 3);
-                console.info('REVIEW_PROCESSING ' + JSON.stringify(status.value?.ocr));
             },
             {timeout: 30_000},
         );
@@ -824,39 +802,21 @@ describe('Electron E2E - OCR journey', () => {
         await page.keyboard.type('Late-');
         await clickAsUser(page, `${ACTIVE_HOST} .pdf-sidebar-pages-primary-button`);
         await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe('Late-1');
-        console.info('REVIEW_LATE_ACCEPTED Late-1');
-        await settled;
-        await vi.waitFor(
-            async () => {
-                const status = await callWorkspaceCommand<{ocr?: {isRunning?: boolean}}>(page, 'runAgentAction', ['ocr.status', {}]);
-                expect(status.value?.ocr?.isRunning).toBe(false);
-            },
-            {timeout: OCR_TIMEOUT_MS},
-        );
+        const atEdit = await callWorkspaceCommand<{ocr: {isRunning: boolean}}>(page, 'runAgentAction', ['ocr.status', {}]);
+        expect(atEdit.value?.ocr.isRunning, 'The edit must overlap the OCR run').toBe(true);
+        expect(await settled).toMatchObject({called: true, value: {ok: true}});
         await waitForViewerInteractive(page, 90_000);
         await waitForTextLayerWord(page);
         const displayed = (await readToolbarPageIndicator(page)).primaryText;
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         const labels = (await readPdfCatalogWithPdfjs(sourcePath)).pageLabels;
-        await mkdir(join(process.cwd(), '.devkit/core3-r3'), {recursive: true});
-        await copyFile(sourcePath, join(process.cwd(), '.devkit/core3-r3/late-ocr-saved.pdf'));
-        await page.screenshot({path: join(process.cwd(), '.devkit/core3-r3/late-ocr.png')});
         await clickVisibleButton(page, 'body', 'Close Tab');
         await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
-        const reopened = (await readToolbarPageIndicator(page)).primaryText;
-        await page.screenshot({path: join(process.cwd(), '.devkit/core3-r3/late-ocr-reopened.png')});
-        console.info(
-            'REVIEW_LATE_RESULT ' +
-                JSON.stringify({
-                    displayed,
-                    labels,
-                    reopened,
-                }),
-        );
         expect(displayed, 'OCR must retain an edit accepted while it was recognizing pages').toBe('Late-1');
         expect(labels?.[0]).toBe('Late-1');
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText).toBe('Late-1');
     });
 
     it('review-b6yh preserves accepted metadata after OCR Save Undo Save', async () => {
@@ -888,33 +848,15 @@ describe('Electron E2E - OCR journey', () => {
             .toBe(false);
         await waitForWorkspaceHistorySettled(page);
         await waitForViewerInteractive(page, 90_000);
-        const evidence = await mkdtemp(join(tmpdir(), 'evb-save-undo-save-'));
-        console.info(`Save Undo Save evidence: ${evidence}`);
         const afterUndo = (await readToolbarPageIndicator(page)).primaryText;
         const rows = await page.$$eval('.pdf-bookmark-item-row, .document-bookmark-item__row', (rows) =>
             rows.filter((row) => (row as HTMLElement).checkVisibility()).map((row) => row.textContent?.trim()),
-        );
-        await page.screenshot({path: join(evidence, 'after-undo.png')});
-        console.info(
-            'REVIEW_UNDO ' +
-                JSON.stringify({
-                    afterUndo,
-                    rows,
-                }),
         );
         expect(afterUndo, 'Undo OCR must preserve metadata accepted before OCR').toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         expect(rows).toContain(ACCEPTED_BOOKMARK);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         const saved = await readPdfCatalogWithPdfjs(sourcePath);
         const {outlines} = await readPdfMetadataWithQpdf(sourcePath);
-        console.info(
-            'REVIEW_SAVE_UNDO_SAVE ' +
-                JSON.stringify({
-                    labels: saved.pageLabels,
-                    titles: outlines.map((item) => item.title),
-                }),
-        );
-        await copyFile(sourcePath, join(evidence, 'saved.pdf'));
         expect(saved.pageLabels?.[0], 'Save after Undo OCR must persist the retained accepted label').toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
     });
@@ -922,11 +864,7 @@ describe('Electron E2E - OCR journey', () => {
     // #928 F1: the pages OCR may replace are the pages whose existing text is
     // only hidden, read the way a PDF reader paints them.
     it('by default recognizes every scanned page, replaces its hidden OCR and keeps born-digital text', async () => {
-        const session = await sessionFixture.restart({
-            clean: true,
-            hard: true,
-            sessionName: () => `e2e-ocr-existing-text-${Date.now()}`,
-        });
+        const session = await sessionFixture.resetForE2E();
         const {page} = session;
         const sourcePath = await createExistingTextVisibilityFixturePdf('ocr-existing-text-visibility.pdf');
         await openPdfInApp(page, sourcePath, 90_000);
@@ -971,11 +909,7 @@ describe('Electron E2E - OCR journey', () => {
     });
 
     it('recognizes scanned pages that carry a painted page number or sparse vector overlay without duplicating painted text', async () => {
-        const session = await sessionFixture.restart({
-            clean: true,
-            hard: true,
-            sessionName: () => `e2e-ocr-hybrid-folio-${Date.now()}`,
-        });
+        const session = await sessionFixture.resetForE2E();
         const {page} = session;
         const sourcePath = await writeHybridScannedFolioFixturePdf(createFixturePath('ocr-hybrid-scanned-folio.pdf'));
         await openPdfInApp(page, sourcePath, 90_000);
@@ -987,23 +921,21 @@ describe('Electron E2E - OCR journey', () => {
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
-        expect((await extractTextWithPdfjs(sourcePath))[1]?.text).toContain('meadow');
-
-        // Repeat OCR ("Recognize scanned text again") must still preserve painted folios and footnotes once.
-        await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('[role="dialog"]', {visible: true});
-        await startOcrAndWaitForComplete(page);
-        await saveViaVisibleToolbar(page, 90_000, sourcePath);
-
-        expect((await extractTextWithPdfjs(sourcePath))[2]?.text).toContain('lantern');
+        // desktopOcrOutputContract repeats recognition on the saved bytes.
+        // Here check the complete output of the default UI selection and Save.
+        const {counts, pages} = await readHybridScannedFolioWordCounts(sourcePath);
+        expect(counts, JSON.stringify(pages)).toEqual({
+            nativePageKeptOnce: 1,
+            folioScanBodyRecognized: 1,
+            folioNumberNotDuplicated: 1,
+            footnoteScanBodyRecognized: 1,
+            footnoteNumberNotDuplicated: 1,
+            footnoteTextNotDuplicated: 1,
+        });
     });
 
     it('keeps the hidden text of a page OCR reads without words and tells the user why nothing changed', async () => {
-        const session = await sessionFixture.restart({
-            clean: true,
-            hard: true,
-            sessionName: () => `e2e-ocr-no-text-${Date.now()}`,
-        });
+        const session = await sessionFixture.resetForE2E();
         const {page} = session;
         const sourcePath = await createBlankScanUnderHiddenTextFixturePdf('ocr-blank-scan-hidden-text.pdf');
         await openPdfInApp(page, sourcePath, 90_000);
@@ -1040,11 +972,7 @@ describe('Electron E2E - OCR journey', () => {
 
     // #969: closing the last document while OCR runs leaves an empty, usable New Tab.
     it('leaves no OCR dialog over New Tab when the final document closes during OCR', async () => {
-        const session = await sessionFixture.restart({
-            clean: true,
-            hard: true,
-            sessionName: () => `e2e-ocr-close-final-tab-${Date.now()}`,
-        });
+        const session = await sessionFixture.resetForE2E();
         const {page} = session;
         const sourcePath = createFixturePath('ocr-close-final-tab-scan.pdf');
         await copyFile(join(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf'), sourcePath);
@@ -1346,7 +1274,6 @@ describe('Electron E2E - OCR journey', () => {
             expect(docxText).toContain('λογος');
             expect(docxText).toContain('Москва');
         } finally {
-            await sessionFixture.restart({clean: true, hard: true});
             await rm(scratch, {recursive: true, force: true});
         }
     });

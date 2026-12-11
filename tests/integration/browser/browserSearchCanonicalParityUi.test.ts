@@ -39,6 +39,10 @@ describe('P2-08 browser canonical visible-search parity: forms.pdf (D14)', () =>
     it('returns 0 hits for forms.pdf widget appearances', async () => {
         const searchInput = page.locator('.document-search-bar input:visible').first();
         for (const query of ['VISIBLE', 'REMOVED-SECRET']) {
+            // The previous query also returns no hits. Require a new search.
+            await searchInput.clear();
+            await searchInput.press('Enter');
+            await expect.poll(() => page.locator('.document-search-results:visible').first().innerText()).toContain('Enter a search term');
             await searchInput.fill(query);
             await searchInput.press('Enter');
             await expect
@@ -129,21 +133,10 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
             await desktopTask.destroy();
         }
 
-        s2Page = await lifecycle.browser.newPage({
-            viewport: {
-                width: 1280,
-                height: 900,
-            },
-        });
-        await s2Page.addInitScript(() => {
-            localStorage.setItem('pdfHighlightMode', 'dom');
-        });
-        await openPdfFromChooser(s2Page, {
-            name: 's2-crop-boundary.pdf',
-            mimeType: 'application/pdf',
-            buffer: s2Buffer,
-        });
-        await s2Page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible', timeout: 30_000});
+        // Exercise the real browser capability directly. It stages its own
+        // revision below, so a second UI import would test a different document.
+        s2Page = await lifecycle.browser.newPage();
+        await s2Page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
     });
 
     afterAll(async () => {

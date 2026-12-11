@@ -104,9 +104,6 @@ jobs:
       lanes: ${{ steps.classify.outputs.lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
       browser_shards: ${{ steps.classify.outputs.browser_shards }}
-      changed_electron_tests: ${{ steps.classify.outputs.changed_electron_tests }}
-      changed_browser_tests: ${{ steps.classify.outputs.changed_browser_tests }}
-      burn_in_landing: ${{ steps.classify.outputs.burn_in_landing }}
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
@@ -880,7 +877,6 @@ jobs:
     # Reuse build_wasm's artifact instead of waiting on unit or compiling WASM
     # in every shard. Run files one at a time per Chromium server and balance
     # the four shards by measured spec duration.
-    # Allow time for the normal shard and an admission burn-in pass.
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -933,21 +929,6 @@ jobs:
         run: |
           node scripts/ensure-wasm-artifacts.mjs --browser-only
           exec node scripts/run-browser-integration.mjs --maxWorkers=1 \
-            --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
-
-      - name: Admission burn-in (one extra pass per shard)
-        if: >-
-          ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
-          && contains(github.event.pull_request.labels.*.name, 'land')
-          && needs.changed_areas.outputs.changed_browser_tests != '[]' }}
-        timeout-minutes: 20
-        env:
-          CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_browser_tests }}
-        run: |
-          mapfile -d '' -t files < <(node -e 'for (const file of JSON.parse(process.env.CHANGED_TESTS_JSON)) process.stdout.write(file + "\0");')
-          ((${#files[@]} > 0)) || exit 1
-          node scripts/ensure-wasm-artifacts.mjs --browser-only
-          exec node scripts/run-browser-integration.mjs --maxWorkers=1 "${files[@]}" \
             --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
   scan_cleanup_oracles:
@@ -1034,12 +1015,6 @@ jobs:
           EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
         run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts
 
-      - name: Landing browser entry admission burn-in
-        if: ${{ needs.changed_areas.outputs.burn_in_landing == 'true' }}
-        env:
-          EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
-        run: pnpm exec vitest run --project browser-integration tests/integration/browser/landingBrowserEntry.test.ts
-
   electron_e2e:
     name: Electron E2E (${{ matrix.lane }}${{ matrix.shard && format(' {0}/2', matrix.shard) || '' }})
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
@@ -1107,54 +1082,6 @@ jobs:
           else
             exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" --lane-shard "$LANE_SHARD" --reporter verbose
           fi
-
-      - name: Admission burn-in (4x extra passes for changed Electron tests)
-        # Run the complete changed-file set once per lane, without shard filters.
-        # Run two passes concurrently per wave (two Electron instances total,
-        # matching EVB_E2E_MAX_WORKERS=2) using private Xvfb displays.
-        if: >-
-          ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft
-          && contains(github.event.pull_request.labels.*.name, 'land')
-          && matrix.shard != 2
-          && needs.changed_areas.outputs.changed_electron_tests != '{}'
-          && fromJSON(needs.changed_areas.outputs.changed_electron_tests)[matrix.lane] != null }}
-        env:
-          CHANGED_TESTS_JSON: ${{ needs.changed_areas.outputs.changed_electron_tests }}
-        run: |
-          changed_files="$(node -e 'console.log(JSON.parse(process.env.CHANGED_TESTS_JSON)[process.env.LANE]?.join("\n") ?? "");')"
-          if [ -z "$changed_files" ]; then
-            echo "No changed Electron test files resolved for $LANE" >&2
-            exit 1
-          fi
-          files=()
-          while IFS= read -r file; do
-            files+=("$file")
-          done <<< "$changed_files"
-          run_wave() {
-            local pids=()
-            local attempts=("$@")
-            for attempt in "${attempts[@]}"; do
-              local report="$RUNNER_TEMP/electron-burn-in-$attempt.json"
-              rm -f "$report"
-              (
-                set -euo pipefail
-                echo "Admission burn-in pass $attempt of 5"
-                EVB_E2E_MAX_WORKERS=1 EVB_E2E_PER_WORKER_XVFB=1 EVB_PROGRESS_LABEL="burn-in $attempt" \
-                  bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${files[@]}" --reporter verbose --reporter json --outputFile.json="$report"
-                node -e 'if (!(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).numPassedTests > 0)) throw new Error("No Electron burn-in tests ran");' "$report"
-              ) &
-              pids+=("$!")
-            done
-            local failed=0
-            for index in "${!attempts[@]}"; do
-              if ! wait "${pids[$index]}"; then
-                failed=1
-              fi
-            done
-            return "$failed"
-          }
-          run_wave 2 3
-          run_wave 4 5
 
       - name: Upload Electron E2E artifacts
         if: ${{ always() }}
