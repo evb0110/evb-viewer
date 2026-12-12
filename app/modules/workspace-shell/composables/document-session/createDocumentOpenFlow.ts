@@ -42,7 +42,10 @@ import {
     isPdfPasswordFailureResult,
     type TPdfPasswordFailureResult,
 } from '@app/modules/workspace-shell/composables/document-session/isPdfPasswordFailureResult';
-import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import {
+    classifyDocumentOpenError,
+    isDocumentOpenNotFound,
+} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 import {
     isDocumentOpenWorkingCopyRetained,
@@ -255,6 +258,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         return {
             status: 'failed',
             error: message,
+            ...(isDocumentOpenNotFound(error) ? { missing: true } : {}),
         };
     }
 

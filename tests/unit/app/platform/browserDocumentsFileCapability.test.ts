@@ -242,7 +242,7 @@ interface ILoadedBrowserDocumentsFileCapability {
     BROWSER_DOCUMENT_CHUNK_SIZE: number;
     BROWSER_MAX_FULL_READ_BYTES: number;
     browserDocumentStore: BrowserDocumentStore;
-    capability: IDocumentsFileCapability & IDocxExportFileCapability;
+    capability: Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
 }
 
 async function loadBrowserDocumentsFileCapability(
@@ -741,7 +741,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         {
             name: 'structured save',
             invoke: (
-                capability: IDocumentsFileCapability,
+                capability: Omit<IDocumentsFileCapability, 'recentFiles'>,
                 workingRef: TDocumentRef,
                 revisionOptions: Awaited<ReturnType<typeof getRevisionOptions>>,
             ) => capability.saveFileStructured(workingRef, revisionOptions),
@@ -753,7 +753,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         {
             name: 'PDF data save',
             invoke: async (
-                capability: IDocumentsFileCapability,
+                capability: Omit<IDocumentsFileCapability, 'recentFiles'>,
                 workingRef: TDocumentRef,
                 revisionOptions: Awaited<ReturnType<typeof getRevisionOptions>>,
             ) => capability.savePdfData(workingRef, await createPdfBytes(), revisionOptions),
