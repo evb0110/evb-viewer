@@ -16,7 +16,8 @@ import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/s
 import {extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
 import {createPdfJobDecryptScope, detectSourceDpiDetails as detectElectronSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
 import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {resolveOcrPipelinePaths} from '@electron/features/ocr/main/paths';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {resolveScanCleanupCompactSourceBudget} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
@@ -38,7 +39,8 @@ beforeAll(() => {
     uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
 });
 
-afterAll(() => {
+afterAll(async () => {
+    await Promise.all([shutdownPdfPageOpsWorkers(), shutdownQpdfWasmWorkers()]);
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
 });
