@@ -100,7 +100,7 @@ function didPageOperationSucceed(outcome: TPageOperationOutcome, onCommitted?: T
     return true;
 }
 
-export function buildPageMetadataSnapshot(source: {
+function buildPageMetadataSnapshot(source: {
     pageLabels?: readonly string[] | null | undefined;
     pageLabelRanges?: readonly IPdfPageLabelRange[] | undefined;
     pageLabelsResolved?: boolean | undefined;
@@ -564,113 +564,84 @@ export const usePageOperations = (deps: {
         }
     }
 
-    async function deletePagesDetailed(pages: number[] | TPageSelection, totalPages: number) {
-        const selectedPageCount = Array.isArray(pages) ? pages.length : pageSelectionCount(pages);
-        if (selectedPageCount === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
-        }
-        if (selectedPageCount >= totalPages) {
-            error.value = t('errors.pageOps.deleteAll');
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'delete-all',
-            });
-        }
-
-        return runOperationDetailed({
-            operationName: 'deletePages',
-            errorKey: 'errors.pageOps.delete',
-            shouldReload: true,
-            fallbackAffectedPages: getPageTail(getFirstAffectedPage(pages), totalPages),
-            beforeRun: ensurePageLabelsResolvedForMutation,
-            run: (path) => runDeletePageOp(path, toPageOpsSelection(pages), totalPages, capturePageMutationOptions()),
+    function blockOperation(reason: 'empty-selection' | 'delete-all') {
+        recordOutcome({
+            status: 'blocked',
+            reason,
         });
+        return false;
     }
 
     async function deletePages(pages: number[] | TPageSelection, totalPages: number, onCommitted?: TDocumentCommitReceipt) {
-        return didPageOperationSucceed(await deletePagesDetailed(pages, totalPages), onCommitted);
+        const selectedPageCount = Array.isArray(pages) ? pages.length : pageSelectionCount(pages);
+        if (selectedPageCount === 0) {
+            return blockOperation('empty-selection');
+        }
+        if (selectedPageCount >= totalPages) {
+            error.value = t('errors.pageOps.deleteAll');
+            return blockOperation('delete-all');
+        }
+
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'deletePages',
+                errorKey: 'errors.pageOps.delete',
+                shouldReload: true,
+                fallbackAffectedPages: getPageTail(getFirstAffectedPage(pages), totalPages),
+                beforeRun: ensurePageLabelsResolvedForMutation,
+                run: (path) => runDeletePageOp(path, toPageOpsSelection(pages), totalPages, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
-    async function deletePageRangesDetailed(ranges: IPageMoveRangeSegment[], totalPages: number) {
+    async function deletePageRanges(ranges: IPageMoveRangeSegment[], totalPages: number, onCommitted?: TDocumentCommitReceipt) {
         if (ranges.length === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
+            return blockOperation('empty-selection');
         }
         const deletedCount = ranges.reduce((count, range) => count + range.endPage - range.startPage + 1, 0);
         if (deletedCount >= totalPages) {
             error.value = t('errors.pageOps.deleteAll');
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'delete-all',
-            });
+            return blockOperation('delete-all');
         }
 
-        return runOperationDetailed({
-            operationName: 'deletePageRanges',
-            errorKey: 'errors.pageOps.delete',
-            shouldReload: true,
-            fallbackAffectedPages: getPageTail(
-                ranges.reduce((first, range) => Math.min(first, range.startPage), Number.MAX_SAFE_INTEGER),
-                totalPages,
-            ),
-            beforeRun: ensurePageLabelsResolvedForMutation,
-            run: (path) => runDeletePageRangesOp(path, [...ranges], totalPages, capturePageMutationOptions()),
-        });
-    }
-
-    async function deletePageRanges(ranges: IPageMoveRangeSegment[], totalPages: number, onCommitted?: TDocumentCommitReceipt) {
-        return didPageOperationSucceed(await deletePageRangesDetailed(ranges, totalPages), onCommitted);
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'deletePageRanges',
+                errorKey: 'errors.pageOps.delete',
+                shouldReload: true,
+                fallbackAffectedPages: getPageTail(
+                    ranges.reduce((first, range) => Math.min(first, range.startPage), Number.MAX_SAFE_INTEGER),
+                    totalPages,
+                ),
+                beforeRun: ensurePageLabelsResolvedForMutation,
+                run: (path) => runDeletePageRangesOp(path, [...ranges], totalPages, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
     /** `onExtracted` receives the new document, for the view that asked to open it. */
-    async function extractPagesDetailed(pages: number[] | TPageSelection, onExtracted?: (path: TDocumentRef) => Promise<void> | void) {
-        const selectedPageCount = Array.isArray(pages) ? pages.length : pageSelectionCount(pages);
-        if (selectedPageCount === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
-        }
-
-        return runOperationDetailed({
-            operationName: 'extractPages',
-            errorKey: 'errors.pageOps.extract',
-            beforeRun: ensurePageLabelsAndWorkingCopyFresh,
-            run: (path) => getPageOpsCapability().extract(path, toPageOpsSelection(pages)),
-            isSuccessful: (result) => result.success && !result.canceled,
-            onSuccess: async (result) => {
-                if (result.destPath) {
-                    await onExtracted?.(result.destPath);
-                }
-            },
-        });
-    }
-
     async function extractPages(pages: number[] | TPageSelection, onExtracted?: (path: TDocumentRef) => Promise<void> | void) {
-        return didPageOperationSucceed(await extractPagesDetailed(pages, onExtracted));
-    }
-
-    async function rotatePagesDetailed(pages: number[] | TPageSelection, totalPages: number, angle: TPageOpsRotation) {
         const selectedPageCount = Array.isArray(pages) ? pages.length : pageSelectionCount(pages);
         if (selectedPageCount === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
+            return blockOperation('empty-selection');
         }
 
-        return runOperationDetailed({
-            operationName: 'rotatePages',
-            errorKey: 'errors.pageOps.rotate',
-            shouldReload: true,
-            fallbackAffectedPages: getFallbackAffectedPages(pages),
-            run: (path) => runRotatePageOp(path, toPageOpsSelection(pages), totalPages, angle, capturePageMutationOptions()),
-        });
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'extractPages',
+                errorKey: 'errors.pageOps.extract',
+                beforeRun: ensurePageLabelsAndWorkingCopyFresh,
+                run: (path) => getPageOpsCapability().extract(path, toPageOpsSelection(pages)),
+                isSuccessful: (result) => result.success && !result.canceled,
+                onSuccess: async (result) => {
+                    if (result.destPath) {
+                        await onExtracted?.(result.destPath);
+                    }
+                },
+            }),
+        );
     }
 
     async function rotatePages(
@@ -679,24 +650,37 @@ export const usePageOperations = (deps: {
         angle: TPageOpsRotation,
         onCommitted?: TDocumentCommitReceipt,
     ) {
-        return didPageOperationSucceed(await rotatePagesDetailed(pages, totalPages, angle), onCommitted);
-    }
+        const selectedPageCount = Array.isArray(pages) ? pages.length : pageSelectionCount(pages);
+        if (selectedPageCount === 0) {
+            return blockOperation('empty-selection');
+        }
 
-    async function insertPagesDetailed(totalPages: number, afterPage: number) {
-        return runOperationDetailed({
-            operationName: 'insertPages',
-            errorKey: 'errors.pageOps.insert',
-            shouldReload: true,
-            beforeRun: ensurePageLabelsResolvedForMutation,
-            run: (path) => runInsertPageOp(path, totalPages, afterPage, capturePageMutationOptions()),
-        });
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'rotatePages',
+                errorKey: 'errors.pageOps.rotate',
+                shouldReload: true,
+                fallbackAffectedPages: getFallbackAffectedPages(pages),
+                run: (path) => runRotatePageOp(path, toPageOpsSelection(pages), totalPages, angle, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
     async function insertPages(totalPages: number, afterPage: number, onCommitted?: TDocumentCommitReceipt) {
-        return didPageOperationSucceed(await insertPagesDetailed(totalPages, afterPage), onCommitted);
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'insertPages',
+                errorKey: 'errors.pageOps.insert',
+                shouldReload: true,
+                beforeRun: ensurePageLabelsResolvedForMutation,
+                run: (path) => runInsertPageOp(path, totalPages, afterPage, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
-    async function insertFileDetailed(totalPages: number, afterPage: number, sourcePaths: TDocumentRef[]) {
+    async function insertFile(totalPages: number, afterPage: number, sourcePaths: TDocumentRef[]) {
         const requestId = sourcePaths.length > 1 ? createRequestId('browser-page-op-insert') : undefined;
         const stopProgress = requestId
             ? getDocumentOpenCapability().onOpenDocumentDirectBatchProgress((progress) => {
@@ -726,82 +710,53 @@ export const usePageOperations = (deps: {
         }
 
         try {
-            return await runOperationDetailed({
-                operationName: 'insertFile',
-                errorKey: 'errors.pageOps.insertFile',
-                shouldReload: true,
-                beforeRun: ensurePageLabelsResolvedForMutation,
-                run: (path) => runInsertFilePageOp(path, totalPages, afterPage, sourcePaths, requestId, capturePageMutationOptions()),
-            });
+            return didPageOperationSucceed(
+                await runOperationDetailed({
+                    operationName: 'insertFile',
+                    errorKey: 'errors.pageOps.insertFile',
+                    shouldReload: true,
+                    beforeRun: ensurePageLabelsResolvedForMutation,
+                    run: (path) => runInsertFilePageOp(path, totalPages, afterPage, sourcePaths, requestId, capturePageMutationOptions()),
+                }),
+            );
         } finally {
             stopProgress?.();
             batchProgress.value = null;
         }
     }
 
-    async function insertFile(totalPages: number, afterPage: number, sourcePaths: TDocumentRef[]) {
-        return didPageOperationSucceed(await insertFileDetailed(totalPages, afterPage, sourcePaths));
-    }
-
-    async function reorderPagesDetailed(newOrder: number[]) {
-        if (newOrder.length === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
-        }
-
-        return runOperationDetailed({
-            operationName: 'reorderPages',
-            errorKey: 'errors.pageOps.reorder',
-            shouldReload: true,
-            fallbackAffectedPages: newOrder.flatMap((sourcePageNumber, index) => (sourcePageNumber === index + 1 ? [] : [index + 1])),
-            beforeRun: ensurePageLabelsResolvedForMutation,
-            run: (path) => runReorderPageOp(path, [...newOrder], capturePageMutationOptions()),
-        });
-    }
-
     async function reorderPages(newOrder: number[]) {
-        return didPageOperationSucceed(await reorderPagesDetailed(newOrder));
-    }
-
-    async function movePagesDetailed(move: TPageMoveOperation) {
-        if (move.pageCount <= 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
+        if (newOrder.length === 0) {
+            return blockOperation('empty-selection');
         }
 
-        return runOperationDetailed({
-            operationName: 'movePages',
-            errorKey: 'errors.pageOps.reorder',
-            shouldReload: true,
-            fallbackAffectedPages: getMoveFallbackAffectedPages(move),
-            beforeRun: ensurePageLabelsResolvedForMutation,
-            run: (path) => runMovePageOp(path, move, capturePageMutationOptions()),
-        });
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'reorderPages',
+                errorKey: 'errors.pageOps.reorder',
+                shouldReload: true,
+                fallbackAffectedPages: newOrder.flatMap((sourcePageNumber, index) => (sourcePageNumber === index + 1 ? [] : [index + 1])),
+                beforeRun: ensurePageLabelsResolvedForMutation,
+                run: (path) => runReorderPageOp(path, [...newOrder], capturePageMutationOptions()),
+            }),
+        );
     }
 
     async function movePages(move: TPageMoveOperation) {
-        return didPageOperationSucceed(await movePagesDetailed(move));
-    }
-
-    async function cropPagesDetailed(pages: number[] | TPageSelection, totalPages: number, margins: ICropMargins) {
-        const selection = Array.isArray(pages) ? createExplicitPageSelection(totalPages, pages) : pages;
-        if (pageSelectionCount(selection) === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
+        if (move.pageCount <= 0) {
+            return blockOperation('empty-selection');
         }
-        return runOperationDetailed({
-            operationName: 'cropPages',
-            errorKey: 'errors.pageOps.crop',
-            shouldReload: true,
-            fallbackAffectedPages: getFallbackAffectedPages(pages),
-            run: (path) => runCropPageOp(path, toPageOpsSelection(pages), totalPages, margins, capturePageMutationOptions()),
-        });
+
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'movePages',
+                errorKey: 'errors.pageOps.reorder',
+                shouldReload: true,
+                fallbackAffectedPages: getMoveFallbackAffectedPages(move),
+                beforeRun: ensurePageLabelsResolvedForMutation,
+                run: (path) => runMovePageOp(path, move, capturePageMutationOptions()),
+            }),
+        );
     }
 
     async function cropPages(
@@ -810,28 +765,37 @@ export const usePageOperations = (deps: {
         margins: ICropMargins,
         onCommitted?: TDocumentCommitReceipt,
     ) {
-        return didPageOperationSucceed(await cropPagesDetailed(pages, totalPages, margins), onCommitted);
-    }
-
-    async function removeCropDetailed(pages: number[] | TPageSelection, totalPages: number) {
         const selection = Array.isArray(pages) ? createExplicitPageSelection(totalPages, pages) : pages;
         if (pageSelectionCount(selection) === 0) {
-            return recordOutcome({
-                status: 'blocked',
-                reason: 'empty-selection',
-            });
+            return blockOperation('empty-selection');
         }
-        return runOperationDetailed({
-            operationName: 'removeCrop',
-            errorKey: 'errors.pageOps.removeCrop',
-            shouldReload: true,
-            fallbackAffectedPages: getFallbackAffectedPages(pages),
-            run: (path) => runRemoveCropPageOp(path, toPageOpsSelection(pages), totalPages, capturePageMutationOptions()),
-        });
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'cropPages',
+                errorKey: 'errors.pageOps.crop',
+                shouldReload: true,
+                fallbackAffectedPages: getFallbackAffectedPages(pages),
+                run: (path) => runCropPageOp(path, toPageOpsSelection(pages), totalPages, margins, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
     async function removeCrop(pages: number[] | TPageSelection, totalPages: number, onCommitted?: TDocumentCommitReceipt) {
-        return didPageOperationSucceed(await removeCropDetailed(pages, totalPages), onCommitted);
+        const selection = Array.isArray(pages) ? createExplicitPageSelection(totalPages, pages) : pages;
+        if (pageSelectionCount(selection) === 0) {
+            return blockOperation('empty-selection');
+        }
+        return didPageOperationSucceed(
+            await runOperationDetailed({
+                operationName: 'removeCrop',
+                errorKey: 'errors.pageOps.removeCrop',
+                shouldReload: true,
+                fallbackAffectedPages: getFallbackAffectedPages(pages),
+                run: (path) => runRemoveCropPageOp(path, toPageOpsSelection(pages), totalPages, capturePageMutationOptions()),
+            }),
+            onCommitted,
+        );
     }
 
     return {
@@ -842,25 +806,15 @@ export const usePageOperations = (deps: {
         cancelState,
         canCancelOperation,
         cancelActiveOperation,
-        deletePagesDetailed,
         deletePages,
-        deletePageRangesDetailed,
         deletePageRanges,
-        extractPagesDetailed,
         extractPages,
-        rotatePagesDetailed,
         rotatePages,
-        insertPagesDetailed,
         insertPages,
-        insertFileDetailed,
         insertFile,
-        reorderPagesDetailed,
         reorderPages,
-        movePagesDetailed,
         movePages,
-        cropPagesDetailed,
         cropPages,
-        removeCropDetailed,
         removeCrop,
     };
 };

@@ -1,4 +1,4 @@
-import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 interface IComputeInitialImagePlacementDimensionsOptions {
     pageWidthPx: number;

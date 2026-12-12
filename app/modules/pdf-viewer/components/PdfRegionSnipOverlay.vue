@@ -90,12 +90,12 @@ import type {CSSProperties, ComponentPublicInstance} from 'vue';
 import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
 import {hasElectronAPI} from '@app/utils/platform';
 import type {ILocalRect} from '@app/modules/document-viewer/public';
-import type {
-    IRegionSelectionOverlayBaseProps,
-    IRegionSelectionOverlayEmits,
+import {
+    usePdfRegionSelectionOverlay,
+    type IRegionSelectionOverlayBaseProps,
+    type IRegionSelectionOverlayEmits,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSelectionOverlay';
 import {pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
-import {useEmittedPdfRegionSelectionOverlay} from '@app/modules/pdf-viewer/runtime/composables/pdf/useEmittedPdfRegionSelectionOverlay';
 import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
 import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
 import {clampSnipBadgeCenterX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
@@ -142,18 +142,8 @@ function setCropTarget(element: Element | ComponentPublicInstance | null) {
     keyboardController?.setCropTarget(element instanceof Element ? element : null);
 }
 
-const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = useEmittedPdfRegionSelectionOverlay(
-    {
-        get active() {
-            return active;
-        },
-        get selectionRect() {
-            return selectionRect;
-        },
-        get hintLabel() {
-            return hintLabel;
-        },
-    },
+const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = usePdfRegionSelectionOverlay(
+    () => active,
     emit,
 );
 

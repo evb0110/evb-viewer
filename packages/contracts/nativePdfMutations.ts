@@ -100,8 +100,6 @@ interface IPdfNativeNoteTextUpdateValidationOptions extends IPdfNativeValidation
     allowEmpty?: boolean;
 }
 
-interface IPdfNativeMutationSetValidationOptions extends IPdfNativeValidationOptions {}
-
 interface IPdfNativeBookmarkState {
     count: number;
     depth: number;
@@ -317,18 +315,6 @@ function normalizeNativeMarkerRect(value: unknown, label: string, options: IPdfN
     };
 }
 
-function normalizeFreeTextNoteMarkerRect(
-    value: unknown,
-    label: string,
-    options: IPdfNativeValidationOptions,
-): IPdfNativeFreeTextNoteMarkerRect {
-    return normalizeNativeMarkerRect(value, label, options);
-}
-
-function normalizeMarkupMarkerRect(value: unknown, label: string, options: IPdfNativeValidationOptions): IPdfNativeMarkupMarkerRect {
-    return normalizeNativeMarkerRect(value, label, options);
-}
-
 function normalizeMarkupGeometry(value: unknown, label: string, options: IPdfNativeValidationOptions): IPdfNativeMarkupMarkerRect[] | null {
     if (value === undefined || value === null) {
         return null;
@@ -336,7 +322,7 @@ function normalizeMarkupGeometry(value: unknown, label: string, options: IPdfNat
     if (!Array.isArray(value) || value.length > PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems) {
         fail(`${label} must be an array with at most ${PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems} rectangles`, options);
     }
-    return Array.from(value, (rect, index) => normalizeMarkupMarkerRect(rect, `${label}[${index}]`, options));
+    return Array.from(value, (rect, index) => normalizeNativeMarkerRect(rect, `${label}[${index}]`, options));
 }
 
 function validateMarkupGeometryBudget(count: number, label: string, options: IPdfNativeValidationOptions) {
@@ -390,7 +376,7 @@ function normalizeFreeTextNotes(value: unknown, label: string, options: IPdfNati
             stableKey,
             ...(note.recoveryData === undefined ? {} : {recoveryData: note.recoveryData}),
             text: note.text,
-            markerRect: normalizeFreeTextNoteMarkerRect(note.markerRect, `${label}[${index}].markerRect`, options),
+            markerRect: normalizeNativeMarkerRect(note.markerRect, `${label}[${index}].markerRect`, options),
             author: normalizeOptionalString(note.author, `${label}[${index}].author`, options),
             color: normalizeOptionalString(note.color, `${label}[${index}].color`, options),
             createdAt: normalizeOptionalTimestamp(note.createdAt, `${label}[${index}].createdAt`, options),
@@ -887,7 +873,7 @@ function normalizeMarkupHint(value: unknown, label: string, options: IPdfNativeV
     const normalized = {
         subtype: normalizeMarkupSubtype(value.subtype, `${label}.subtype`, options),
         pageIndex: requirePageIndex(pageIndex),
-        markerRect: normalizeMarkupMarkerRect(value.markerRect, `${label}.markerRect`, options),
+        markerRect: normalizeNativeMarkerRect(value.markerRect, `${label}.markerRect`, options),
         markupGeometry: normalizeMarkupGeometry(value.markupGeometry, `${label}.markupGeometry`, options),
         ...(value.appAnnotationId === undefined ? {} : {appAnnotationId: canonicalAppAnnotationId}),
         annotationId: normalizeOptionalString(
@@ -1239,7 +1225,7 @@ function normalizePageCropRemovals(value: unknown, label: string, options: IPdfN
 export function normalizePdfNativeMutationSet(
     value: unknown,
     label: string,
-    options: IPdfNativeMutationSetValidationOptions = {},
+    options: IPdfNativeValidationOptions = {},
 ): IPdfNativeMutationSet {
     if (!isRecord(value)) {
         fail(`${label} must be an object`, options);

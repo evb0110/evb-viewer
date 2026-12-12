@@ -1,3 +1,4 @@
+import {getErrorMessage} from '@contracts/getErrorMessage';
 import {
     PDF_RASTER_READY_MESSAGE_TYPE,
     parsePdfRasterMainToRendererMessage,
@@ -34,10 +35,6 @@ class PdfRasterRendererError extends Error {
         this.stage = stage;
         this.code = code;
     }
-}
-
-function getErrorMessage(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
 }
 
 function mapAnnotationMode(mode: TPdfRasterAnnotationMode) {
@@ -600,92 +597,103 @@ function startPdfRasterRenderer() {
         }
     }
 
-    async function handleProbePage(message: Extract<TPdfRasterMainToRendererMessage, {type: 'probePage'}>) {
+    function cleanupPdfPage(page: IPdfPage | null) {
+        if (page === null) {
+            return;
+        }
+        try {
+            page.cleanup();
+        } catch {
+            // Best-effort cleanup.
+        }
+    }
+
+    async function handlePageOperation(message: Extract<TPdfRasterMainToRendererMessage, {type: 'render' | 'probePage'}>) {
+        const probe = message.type === 'probePage';
+        const stage = probe ? 'probe' : 'render';
         if (closedOrCanceled) {
-            sendFailed('probe', 'CANCELED', 'Job is closed or canceled', message.seq);
+            sendFailed(stage, 'CANCELED', 'Job is closed or canceled', message.seq);
             return;
         }
         if (pdfDocument === null || openedLimits === null) {
-            sendFailed('probe', 'INVALID_STATE', 'Cannot probe page before document is opened', message.seq);
+            sendFailed(
+                stage,
+                'INVALID_STATE',
+                probe ? 'Cannot probe page before document is opened' : 'Cannot render before document is opened',
+                message.seq,
+            );
             return;
         }
         if (message.seq <= lastSeenSeq) {
-            sendFailed('probe', 'DUPLICATE_SEQ', `Duplicate or out-of-order page seq ${message.seq}`, message.seq);
+            sendFailed(stage, 'DUPLICATE_SEQ', `Duplicate or out-of-order page seq ${message.seq}`, message.seq);
             return;
         }
         if (activePageSeq !== null) {
-            sendFailed('probe', 'INVALID_STATE', 'Only one page operation may be active at a time', message.seq);
+            sendFailed(stage, 'INVALID_STATE', 'Only one page operation may be active at a time', message.seq);
             return;
         }
         if (message.page < 1 || message.page > pdfDocument.numPages) {
-            sendFailed('probe', 'PAGE_OUT_OF_RANGE', `Page ${message.page} is out of range (1..${pdfDocument.numPages})`, message.seq);
+            sendFailed(stage, 'PAGE_OUT_OF_RANGE', `Page ${message.page} is out of range (1..${pdfDocument.numPages})`, message.seq);
             return;
         }
         const remainingMs = message.deadline - Date.now();
         if (remainingMs <= 0) {
-            sendFailed('probe', 'DEADLINE_EXCEEDED', 'Probe deadline expired before start', message.seq);
+            sendFailed(
+                stage,
+                'DEADLINE_EXCEEDED',
+                probe ? 'Probe deadline expired before start' : 'Render deadline expired before start',
+                message.seq,
+            );
             return;
         }
-
+        if (
+            message.type === 'render' &&
+            (message.width > openedLimits.maxDimensionPx ||
+                message.height > openedLimits.maxDimensionPx ||
+                message.width * message.height > openedLimits.maxPixels)
+        ) {
+            sendFailed(stage, 'RASTER_TOO_LARGE', `Requested raster ${message.width}x${message.height} exceeds job limits`, message.seq);
+            return;
+        }
         lastSeenSeq = message.seq;
         activePageSeq = message.seq;
         const pageController = new AbortController();
         activePageController = pageController;
         const deadlineTimer = setTimeout(() => {
             activeRangeTransport?.abort();
-            pageController.abort(new PdfRasterRendererError('probe', 'DEADLINE_EXCEEDED', 'Page geometry probe deadline exceeded'));
+            pageController.abort(
+                new PdfRasterRendererError(
+                    stage,
+                    'DEADLINE_EXCEEDED',
+                    probe ? 'Page geometry probe deadline exceeded' : 'Page render deadline exceeded',
+                ),
+            );
         }, remainingMs);
 
         let pdfPage: IPdfPage | null = null;
+        const cleanupCurrentPage = () => {
+            cleanupPdfPage(pdfPage);
+            pdfPage = null;
+        };
         try {
             pdfPage = await raceWithAbort(pdfDocument.getPage(message.page), pageController.signal);
             pageController.signal.throwIfAborted();
-
-            const rawView = pdfPage.view;
-            if (
-                !Array.isArray(rawView) ||
-                rawView.length !== 4 ||
-                !rawView.every((coord) => typeof coord === 'number' && Number.isFinite(coord))
-            ) {
-                throw new PdfRasterRendererError('probe', 'DIMENSION_MISMATCH', `PDF page ${message.page} exposed invalid view geometry`);
+            if (message.type === 'probePage') {
+                probePage(message, pdfPage);
+                return;
             }
-            const view: [number, number, number, number] = [rawView[0]!, rawView[1]!, rawView[2]!, rawView[3]!];
-            const observedUserUnit =
-                typeof pdfPage.userUnit === 'number' && Number.isFinite(pdfPage.userUnit) && pdfPage.userUnit > 0 ? pdfPage.userUnit : null;
-            if (observedUserUnit === null) {
-                throw new PdfRasterRendererError(
-                    'probe',
-                    'DIMENSION_MISMATCH',
-                    `PDF page ${message.page} exposed invalid userUnit (${String(pdfPage.userUnit)})`,
-                );
-            }
-            if (typeof pdfPage.rotate !== 'number' || !Number.isFinite(pdfPage.rotate)) {
-                throw new PdfRasterRendererError(
-                    'probe',
-                    'DIMENSION_MISMATCH',
-                    `PDF page ${message.page} exposed invalid rotate (${String(pdfPage.rotate)})`,
-                );
-            }
-            const rotate = normalizePdfPageRotation(pdfPage.rotate);
-            if (!closedOrCanceled) {
-                postToMain({
-                    type: 'pageProbed',
-                    job: message.job,
-                    seq: message.seq,
-                    page: message.page,
-                    view,
-                    userUnit: observedUserUnit,
-                    rotate,
-                });
-            }
+            const bytes = await renderPage(message, pdfPage, openedLimits, pageController.signal);
+            cleanupCurrentPage();
+            postToMain({type: 'pageComplete', job: message.job, seq: message.seq, bytes});
         } catch (error) {
+            cleanupCurrentPage();
             if (!closedOrCanceled && activePageFailedSeq !== message.seq) {
                 const reason = pageController.signal.aborted ? pageController.signal.reason : error;
                 const typed =
                     reason instanceof PdfRasterRendererError
                         ? reason
                         : new PdfRasterRendererError(
-                              'probe',
+                              stage,
                               pageController.signal.aborted ? 'CANCELED' : 'RENDER_FAILED',
                               getErrorMessage(reason),
                           );
@@ -693,13 +701,7 @@ function startPdfRasterRenderer() {
             }
         } finally {
             clearTimeout(deadlineTimer);
-            if (pdfPage !== null) {
-                try {
-                    pdfPage.cleanup();
-                } catch {
-                    // Best-effort cleanup.
-                }
-            }
+            cleanupCurrentPage();
             if (activePageController === pageController) {
                 activePageController = null;
             }
@@ -712,62 +714,60 @@ function startPdfRasterRenderer() {
         }
     }
 
-    async function handleRender(message: Extract<TPdfRasterMainToRendererMessage, {type: 'render'}>) {
-        if (closedOrCanceled) {
-            sendFailed('render', 'CANCELED', 'Job is closed or canceled', message.seq);
-            return;
-        }
-        if (pdfDocument === null || openedLimits === null) {
-            sendFailed('render', 'INVALID_STATE', 'Cannot render before document is opened', message.seq);
-            return;
-        }
-        if (message.seq <= lastSeenSeq) {
-            sendFailed('render', 'DUPLICATE_SEQ', `Duplicate or out-of-order page seq ${message.seq}`, message.seq);
-            return;
-        }
-        if (activePageSeq !== null) {
-            sendFailed('render', 'INVALID_STATE', 'Only one page may be active at a time', message.seq);
-            return;
-        }
-        if (message.page < 1 || message.page > pdfDocument.numPages) {
-            sendFailed('render', 'PAGE_OUT_OF_RANGE', `Page ${message.page} is out of range (1..${pdfDocument.numPages})`, message.seq);
-            return;
-        }
-        const remainingMs = message.deadline - Date.now();
-        if (remainingMs <= 0) {
-            sendFailed('render', 'DEADLINE_EXCEEDED', 'Render deadline expired before start', message.seq);
-            return;
-        }
+    function probePage(message: Extract<TPdfRasterMainToRendererMessage, {type: 'probePage'}>, pdfPage: IPdfPage) {
+        const rawView = pdfPage.view;
         if (
-            message.width > openedLimits.maxDimensionPx ||
-            message.height > openedLimits.maxDimensionPx ||
-            message.width * message.height > openedLimits.maxPixels
+            !Array.isArray(rawView) ||
+            rawView.length !== 4 ||
+            !rawView.every((coord) => typeof coord === 'number' && Number.isFinite(coord))
         ) {
-            sendFailed('render', 'RASTER_TOO_LARGE', `Requested raster ${message.width}x${message.height} exceeds job limits`, message.seq);
-            return;
+            throw new PdfRasterRendererError('probe', 'DIMENSION_MISMATCH', `PDF page ${message.page} exposed invalid view geometry`);
         }
+        const view: [number, number, number, number] = [rawView[0]!, rawView[1]!, rawView[2]!, rawView[3]!];
+        const observedUserUnit =
+            typeof pdfPage.userUnit === 'number' && Number.isFinite(pdfPage.userUnit) && pdfPage.userUnit > 0 ? pdfPage.userUnit : null;
+        if (observedUserUnit === null) {
+            throw new PdfRasterRendererError(
+                'probe',
+                'DIMENSION_MISMATCH',
+                `PDF page ${message.page} exposed invalid userUnit (${String(pdfPage.userUnit)})`,
+            );
+        }
+        if (typeof pdfPage.rotate !== 'number' || !Number.isFinite(pdfPage.rotate)) {
+            throw new PdfRasterRendererError(
+                'probe',
+                'DIMENSION_MISMATCH',
+                `PDF page ${message.page} exposed invalid rotate (${String(pdfPage.rotate)})`,
+            );
+        }
+        const rotate = normalizePdfPageRotation(pdfPage.rotate);
+        if (!closedOrCanceled) {
+            postToMain({
+                type: 'pageProbed',
+                job: message.job,
+                seq: message.seq,
+                page: message.page,
+                view,
+                userUnit: observedUserUnit,
+                rotate,
+            });
+        }
+    }
 
-        lastSeenSeq = message.seq;
-        activePageSeq = message.seq;
-        const pageController = new AbortController();
-        activePageController = pageController;
-        const deadlineTimer = setTimeout(() => {
-            activeRangeTransport?.abort();
-            pageController.abort(new PdfRasterRendererError('render', 'DEADLINE_EXCEEDED', 'Page render deadline exceeded'));
-        }, remainingMs);
-
-        let pdfPage: IPdfPage | null = null;
+    async function renderPage(
+        message: Extract<TPdfRasterMainToRendererMessage, {type: 'render'}>,
+        pdfPage: IPdfPage,
+        limits: IPdfRasterOpenLimits,
+        signal: AbortSignal,
+    ) {
         let sinkBegun = false;
         try {
-            pdfPage = await raceWithAbort(pdfDocument.getPage(message.page), pageController.signal);
-            pageController.signal.throwIfAborted();
-
             const layerPolicy = message.layerPolicy ?? 'intent-usage';
             let optionalContentConfigPromise: TPdfPageRenderOptions['optionalContentConfigPromise'];
             if (layerPolicy === 'pdf-default') {
                 try {
-                    const frozenConfig = await raceWithAbort(getJobPdfDefaultLayerConfig(message.intent), pageController.signal);
-                    pageController.signal.throwIfAborted();
+                    const frozenConfig = await raceWithAbort(getJobPdfDefaultLayerConfig(message.intent), signal);
+                    signal.throwIfAborted();
                     optionalContentConfigPromise = Promise.resolve(frozenConfig);
                 } catch (error) {
                     if (error instanceof PdfRasterLayerPolicyUnavailableError) {
@@ -813,20 +813,20 @@ function startPdfRasterRenderer() {
                     width: message.width,
                     height: message.height,
                     channels: message.channels,
-                    tileCapPx: openedLimits.maxTilePx,
+                    tileCapPx: limits.maxTilePx,
                 },
                 'ready',
-                pageController.signal,
+                signal,
             );
             sinkBegun = true;
 
-            await streamBrowserPdfRasterTiles(pdfPage, boxRaster.viewport, pageController.signal, {
+            await streamBrowserPdfRasterTiles(pdfPage, boxRaster.viewport, signal, {
                 annotationMode: mapAnnotationMode(message.annotations),
                 intent: message.intent,
                 ...(optionalContentConfigPromise === undefined ? {} : {optionalContentConfigPromise}),
-                maxPixels: openedLimits.maxPixels,
-                maxDimensionPx: openedLimits.maxDimensionPx,
-                tileSizePx: openedLimits.maxTilePx,
+                maxPixels: limits.maxPixels,
+                maxDimensionPx: limits.maxDimensionPx,
+                tileSizePx: limits.maxTilePx,
                 channels: message.channels,
                 willReadFrequently: true,
                 region: {
@@ -837,7 +837,7 @@ function startPdfRasterRenderer() {
                 },
                 tooLarge: (w, h) => new PdfRasterRendererError('render', 'RASTER_TOO_LARGE', `Raster ${w}x${h} exceeds limits`),
                 onTile: async (tile, _canvas, context) => {
-                    pageController.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     const imageData = context.getImageData(0, 0, tile.tileWidth, tile.tileHeight);
                     const rgbaBuffer = imageData.data.buffer;
                     const returnBuffer = reusablePackedBuffer;
@@ -858,10 +858,10 @@ function startPdfRasterRenderer() {
                             ...(returnBuffer === null ? {} : {returnBuffer}),
                         },
                         'packedTile',
-                        pageController.signal,
+                        signal,
                         transfer,
                     );
-                    pageController.signal.throwIfAborted();
+                    signal.throwIfAborted();
                     // Stream one packed tile at a time over the job MessagePort and await main's write ACK
                     // before painting the next tile (strict 1-tile backpressure, zero OPFS / DownloadItem copy).
                     const packedView = new Uint8Array(packed.packedBuffer, 0, packed.packedByteLength);
@@ -877,14 +877,14 @@ function startPdfRasterRenderer() {
                             tileHeight: packed.tileHeight,
                             bytes: packedView,
                         },
-                        pageController.signal,
+                        signal,
                     );
                     reusablePackedBuffer = packed.packedBuffer;
                 },
             });
 
             reusablePackedBuffer = null;
-            pageController.signal.throwIfAborted();
+            signal.throwIfAborted();
             const completed = await sendToSinkAndWait(
                 {
                     type: 'finish',
@@ -892,73 +892,23 @@ function startPdfRasterRenderer() {
                     seq: message.seq,
                 },
                 'completed',
-                pageController.signal,
+                signal,
             );
             sinkBegun = false;
-            pageController.signal.throwIfAborted();
+            signal.throwIfAborted();
             if (closedOrCanceled) {
                 throw new PdfRasterRendererError('render', 'CANCELED', 'Job canceled before pageComplete');
             }
 
-            if (pdfPage !== null) {
-                try {
-                    pdfPage.cleanup();
-                } catch {
-                    // Best-effort cleanup.
-                }
-                pdfPage = null;
-            }
-            postToMain({
-                type: 'pageComplete',
-                job: message.job,
-                seq: message.seq,
-                bytes: completed.bytes,
-            });
+            return completed.bytes;
         } catch (error) {
-            reusablePackedBuffer = null;
             rejectPendingTileAck(new PdfRasterRendererError('sink', 'CANCELED', 'Page render aborted'));
             if (sinkBegun && !closedOrCanceled) {
                 await sendToSinkAndWait({type: 'release', job: message.job, seq: message.seq}, 'released').catch(() => undefined);
             }
-            if (pdfPage !== null) {
-                try {
-                    pdfPage.cleanup();
-                } catch {
-                    // Best-effort cleanup.
-                }
-                pdfPage = null;
-            }
-            if (!closedOrCanceled && activePageFailedSeq !== message.seq) {
-                const reason = pageController.signal.aborted ? pageController.signal.reason : error;
-                const typed =
-                    reason instanceof PdfRasterRendererError
-                        ? reason
-                        : new PdfRasterRendererError(
-                              'render',
-                              pageController.signal.aborted ? 'CANCELED' : 'RENDER_FAILED',
-                              getErrorMessage(reason),
-                          );
-                sendFailed(typed.stage, typed.code, typed.message, message.seq);
-            }
+            throw error;
         } finally {
-            clearTimeout(deadlineTimer);
             reusablePackedBuffer = null;
-            if (pdfPage !== null) {
-                try {
-                    pdfPage.cleanup();
-                } catch {
-                    // Best-effort cleanup.
-                }
-            }
-            if (activePageController === pageController) {
-                activePageController = null;
-            }
-            if (activePageSeq === message.seq) {
-                activePageSeq = null;
-            }
-            if (activePageFailedSeq === message.seq) {
-                activePageFailedSeq = null;
-            }
         }
     }
 
@@ -1062,10 +1012,8 @@ function startPdfRasterRenderer() {
                 break;
             }
             case 'probePage':
-                void handleProbePage(message);
-                break;
             case 'render':
-                void handleRender(message);
+                void handlePageOperation(message);
                 break;
             case 'tileAck': {
                 const waiting = pendingTileAck;

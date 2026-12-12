@@ -273,6 +273,33 @@ describe('useOcrPopupPresenter', () => {
         vi.useRealTimers();
     });
 
+    it('counts an already open view until it unmounts, independently of other views', async () => {
+        const {scope, documentPresenter, isOpen} = createPresenterHarness();
+        const second = effectScope();
+        try {
+            expect(documentPresenter.isDialogPresented.value).toBe(false);
+            second.run(() =>
+                documentPresenter.createViewState({
+                    disabled: false,
+                    externalError: null,
+                    open: true,
+                    setOpen: () => {},
+                }),
+            );
+            expect(documentPresenter.isDialogPresented.value).toBe(true);
+            isOpen.value = true;
+            await nextTick();
+            second.stop();
+            expect(documentPresenter.isDialogPresented.value).toBe(true);
+            isOpen.value = false;
+            await nextTick();
+            expect(documentPresenter.isDialogPresented.value).toBe(false);
+        } finally {
+            second.stop();
+            scope.stop();
+        }
+    });
+
     it('normalizes agent settings and applies completed OCR results with the source page to restore', async () => {
         const harness = createPresenterHarness();
         const resultPath = '/tmp/result.pdf';

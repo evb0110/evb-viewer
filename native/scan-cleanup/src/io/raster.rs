@@ -1,6 +1,6 @@
 //! Format-sniffing readers for cleanup raster inputs: PNG for browser-visible
 //! surfaces and raw PPM P6 for pipeline-internal Poppler handoffs.
-use super::{decode_limits, write_atomic_with, MAX_COMPRESSED_BYTES};
+use super::{decode_limits, MAX_COMPRESSED_BYTES};
 use evb_native_support::{bounded_io::read_file_bounded, NativeError, NativeErrorCode};
 use evb_raster_io::{
     decode_png, decode_png_gray, decode_ppm, decode_ppm_gray, png_may_have_chroma,
@@ -252,12 +252,6 @@ pub fn decode_dimensions_bytes(
     .map_err(map_decoder_error)
 }
 
-pub fn write_rgb_ppm_atomic(path: &Path, image: &RgbImage) -> Result<(), String> {
-    validate_dimensions(image.width(), image.height())?;
-    write_atomic_with(path, |file| write_rgb_ppm(file, image))
-}
-
-/// The bytes [`write_rgb_ppm_atomic`] writes.
 pub fn encode_rgb_ppm(image: &RgbImage) -> Result<Vec<u8>, String> {
     validate_dimensions(image.width(), image.height())?;
     let mut bytes = Vec::with_capacity(image.data().len() + 32);
@@ -272,12 +266,6 @@ fn write_rgb_ppm(out: &mut impl Write, image: &RgbImage) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-pub fn write_gray_ppm_atomic(path: &Path, image: &GrayImage) -> Result<(), String> {
-    validate_dimensions(image.width(), image.height())?;
-    write_atomic_with(path, |file| write_gray_ppm(file, image))
-}
-
-/// The bytes [`write_gray_ppm_atomic`] writes.
 pub fn encode_gray_ppm(image: &GrayImage) -> Result<Vec<u8>, String> {
     validate_dimensions(image.width(), image.height())?;
     let mut bytes = Vec::with_capacity(image.width() * image.height() * 3 + 32);
@@ -303,12 +291,6 @@ fn write_gray_ppm(out: &mut impl Write, image: &GrayImage) -> Result<(), String>
     Ok(())
 }
 
-pub fn write_gray_pgm_atomic(path: &Path, image: &GrayImage) -> Result<(), String> {
-    validate_dimensions(image.width(), image.height())?;
-    write_atomic_with(path, |file| write_gray_pgm(file, image))
-}
-
-/// The bytes [`write_gray_pgm_atomic`] writes.
 pub fn encode_gray_pgm(image: &GrayImage) -> Result<Vec<u8>, String> {
     validate_dimensions(image.width(), image.height())?;
     let mut bytes = Vec::with_capacity(image.width() * image.height() + 32);
@@ -564,14 +546,9 @@ mod tests {
         let mut source = GrayImage::new(2, 1, 255);
         source.set(0, 0, 17);
         source.set(1, 0, 231);
-        let ppm_path = temp_path("gray-output.ppm");
-
-        write_gray_ppm_atomic(&ppm_path, &source).unwrap();
-
-        let decoded = read_image(&ppm_path, 16, 16).unwrap();
+        let decoded = decode_image_bytes(&encode_gray_ppm(&source).unwrap(), 16, 16).unwrap();
         assert_eq!(decoded.rgb.get(0, 0), [17, 17, 17]);
         assert_eq!(decoded.rgb.get(1, 0), [231, 231, 231]);
-        fs::remove_file(&ppm_path).unwrap();
     }
 
     #[test]
@@ -581,38 +558,22 @@ mod tests {
         source.set(1, 0, 231);
         source.set(0, 1, 43);
         source.set(1, 1, 87);
-        let ppm_path = temp_path("strided-gray-output.ppm");
-        let pgm_path = temp_path("strided-gray-output.pgm");
-
-        write_gray_ppm_atomic(&ppm_path, &source).unwrap();
-        write_gray_pgm_atomic(&pgm_path, &source).unwrap();
-
-        let decoded = read_image(&ppm_path, 16, 16).unwrap();
+        let decoded = decode_image_bytes(&encode_gray_ppm(&source).unwrap(), 16, 16).unwrap();
         assert_eq!(decoded.rgb.get(0, 0), [17, 17, 17]);
         assert_eq!(decoded.rgb.get(1, 0), [231, 231, 231]);
         assert_eq!(decoded.rgb.get(0, 1), [43, 43, 43]);
         assert_eq!(decoded.rgb.get(1, 1), [87, 87, 87]);
         assert_eq!(
-            fs::read(&pgm_path).unwrap(),
+            encode_gray_pgm(&source).unwrap(),
             b"P5\n2 2\n255\n\x11\xe7\x2b\x57"
         );
-
-        fs::remove_file(&ppm_path).unwrap();
-        fs::remove_file(&pgm_path).unwrap();
     }
 
     #[test]
     fn rejects_zero_dimension_raster_outputs() {
-        for (label, image) in [
-            ("zero-width", GrayImage::new(0, 1, 255)),
-            ("zero-height", GrayImage::new(1, 0, 255)),
-        ] {
-            let ppm_path = temp_path(&format!("{label}.ppm"));
-            let pgm_path = temp_path(&format!("{label}.pgm"));
-            assert!(write_gray_ppm_atomic(&ppm_path, &image).is_err());
-            assert!(write_gray_pgm_atomic(&pgm_path, &image).is_err());
-            assert!(!ppm_path.exists());
-            assert!(!pgm_path.exists());
+        for image in [GrayImage::new(0, 1, 255), GrayImage::new(1, 0, 255)] {
+            assert!(encode_gray_ppm(&image).is_err());
+            assert!(encode_gray_pgm(&image).is_err());
         }
     }
 
@@ -621,12 +582,7 @@ mod tests {
         let mut source = GrayImage::new(2, 1, 255);
         source.set(0, 0, 17);
         source.set(1, 0, 231);
-        let pgm_path = temp_path("gray-output.pgm");
-
-        write_gray_pgm_atomic(&pgm_path, &source).unwrap();
-
-        let bytes = fs::read(&pgm_path).unwrap();
+        let bytes = encode_gray_pgm(&source).unwrap();
         assert_eq!(bytes, b"P5\n2 1\n255\n\x11\xe7");
-        fs::remove_file(&pgm_path).unwrap();
     }
 }

@@ -1,4 +1,5 @@
 import {BrowserWorkerBudget} from '@app/platform/browser-api/browserWorkerClient';
+import {browserHeavyWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
 import {
     encodeScanCleanupEngineWorkerName,
     MAX_SCAN_CLEANUP_ENGINE_THREADS,
@@ -190,6 +191,23 @@ export function scanCleanupEngineAdmission(concurrency: number | undefined) {
         workerKey: () => scanCleanupEngineWorkerName(concurrency),
         budgetReserve: (concurrency ?? 1) > 1 ? 1 : 0,
     };
+}
+
+/**
+ * Shared admission category ceiling across the `scan-cleanup` and `ocr-preprocess`
+ * pools when the threaded scan-cleanup engine is active.
+ */
+export function resolveThreadedScanCleanupCategoryLimit(keepFree: number, fallbackLimit?: number): number | undefined {
+    if (!usesThreadedScanCleanupEngine()) {
+        return fallbackLimit;
+    }
+    const threadedLimit = MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES - keepFree;
+    const {activeByCategory} = browserHeavyWorkerAdmission.snapshot();
+    const threadedGranted = activeByCategory['scan-cleanup'] + activeByCategory['ocr-preprocess'];
+    if (!threadedScanCleanupEngineBudget.admits(keepFree) || threadedGranted >= threadedLimit) {
+        return 0;
+    }
+    return fallbackLimit === undefined ? threadedLimit : Math.min(fallbackLimit, threadedLimit);
 }
 
 /**

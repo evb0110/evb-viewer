@@ -1,4 +1,3 @@
-import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 import {isRecord} from '@contracts/runtimeGuards';
 import {getErrorMessage} from '@app/utils/error';
 
@@ -31,14 +30,6 @@ export const browserDjvuComponentGroupLockName = (id: string) => `${DJVU_COMPONE
 
 export function extractBrowserDjvuGroupLockId(lockName: string) {
     return lockName.startsWith(DJVU_COMPONENT_GROUP_LOCK_PREFIX) ? lockName.slice(DJVU_COMPONENT_GROUP_LOCK_PREFIX.length) : null;
-}
-
-export function tryBrowserDocumentRefId(ref: string) {
-    try {
-        return browserDocumentRefId(ref);
-    } catch {
-        return null;
-    }
 }
 
 function getIndexedDbFactory() {

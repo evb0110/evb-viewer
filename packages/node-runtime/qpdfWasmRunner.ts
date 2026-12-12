@@ -1,8 +1,7 @@
-import {loadVerifiedWasmModule} from './verifiedWasmLoader';
+import {loadVerifiedWasmModule, resolvePackagedOrDevWasmPath} from './verifiedWasmLoader';
 import {
     closeSync,
     constants as fsConstants,
-    existsSync,
     fsyncSync,
     ftruncateSync,
     openSync,
@@ -106,28 +105,11 @@ export function isQpdfWasmPath(command: string) {
 }
 
 export function resolveDesktopQpdfWasmPath(options: IResolveQpdfWasmPathOptions = {}): string | null {
-    const currentDir = options.currentDir ?? __dirname;
-    const isPackaged = options.isPackaged ?? currentDir.includes('app.asar');
-    if (isPackaged) {
-        const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
-        const candidates = [
-            ...(resourcesPath
-                ? [
-                      join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-                      join(resourcesPath, 'app.asar', 'nuxt-output', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-                  ]
-                : []),
-            join(currentDir, '..', 'nuxt-output', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-        ];
-        return candidates.find((candidate) => existsSync(candidate)) ?? null;
-    }
-    const candidates = [
-        join(currentDir, '..', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-        join(currentDir, '..', '..', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-        join(currentDir, '..', '..', '..', 'public', 'wasm', QPDF_WASM_FILE_NAME),
-        join(process.cwd(), 'public', 'wasm', QPDF_WASM_FILE_NAME),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
+    return resolvePackagedOrDevWasmPath({
+        ...options,
+        fileName: QPDF_WASM_FILE_NAME,
+        currentDir: options.currentDir ?? __dirname,
+    });
 }
 
 export function resolveDesktopQpdfMjsPath(wasmPath: string) {

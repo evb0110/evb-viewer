@@ -1,7 +1,6 @@
 import {toRaw, type ComputedRef, type Ref} from 'vue';
 import {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     createPageMoveRange,
     createPageMoveRanges,
     getPageSelectionEndpoints,
@@ -375,7 +374,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         if (onMove) {
             onMove(operation);
         } else if (onReorder) {
-            onReorder('ranges' in operation ? buildPageMoveRangesOrder(operation) : buildPageMoveOrder(operation));
+            onReorder(buildPageMoveOrder(operation));
         }
 
         const nextFocusPage = mapPageNumberAfterPageMove(focusedPage, operation);

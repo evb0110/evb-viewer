@@ -306,57 +306,35 @@ async function runPageMutation<T>(input: {
     };
 }
 
-async function validateWorkingCopyPath(path: unknown, senderWebContentsId?: number) {
-    const normalizedPath = typeof path === 'string' ? path.trim() : '';
-    if (!normalizedPath) {
+function normalizeWorkingCopyPath(path: unknown) {
+    const normalized = typeof path === 'string' ? path.trim() : '';
+    if (!normalized) {
         throw new Error('Invalid working copy path');
     }
-
-    const isManagedWorkingCopy = await ensureWorkingCopyDirectory(normalizedPath, senderWebContentsId);
-    if (!isManagedWorkingCopy) {
-        throw new Error('Path is not a managed working copy');
-    }
-
-    const resolvedPath = await resolveAllowedWritePath(normalizedPath);
-    if (!resolvedPath) {
-        throw new Error('Path is outside the allowed working directory');
-    }
-
-    return resolvedPath;
+    return normalized;
 }
 
 async function resolveWorkingCopyPath(path: unknown, senderWebContentsId?: number) {
-    const normalizedPath = typeof path === 'string' ? path.trim() : '';
-    if (!normalizedPath) {
-        throw new Error('Invalid working copy path');
+    const normalized = normalizeWorkingCopyPath(path);
+    const mapped = findWorkingCopyPathByOriginalPath(normalized, senderWebContentsId);
+    const workingCopyPath = mapped ?? normalized;
+    if (!(await ensureWorkingCopyDirectory(workingCopyPath, senderWebContentsId))) {
+        throw new Error('Path is not a managed working copy');
     }
 
-    const mappedWorkingCopyPath = findWorkingCopyPathByOriginalPath(normalizedPath, senderWebContentsId);
-    const workingCopyPath = mappedWorkingCopyPath ?? normalizedPath;
-
-    return validateWorkingCopyPath(workingCopyPath, senderWebContentsId);
+    const resolvedPath = await resolveAllowedWritePath(workingCopyPath);
+    if (!resolvedPath) {
+        throw new Error('Path is outside the allowed working directory');
+    }
+    return resolvedPath;
 }
 
-function validateInsertPageArgs(workingCopyPath: unknown, totalPages: unknown, afterPage: unknown) {
-    const normalizedWorkingCopyPath = typeof workingCopyPath === 'string' ? workingCopyPath.trim() : '';
-    if (!normalizedWorkingCopyPath) {
-        throw new Error('Invalid working copy path');
-    }
-
-    if (typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 1) {
-        throw new Error('Invalid totalPages');
-    }
-    const normalizedTotalPages = totalPages;
-    if (typeof afterPage !== 'number' || !Number.isSafeInteger(afterPage) || afterPage < 0 || afterPage > normalizedTotalPages) {
+async function resolveInsertTarget(workingCopyPath: unknown, totalPages: unknown, afterPage: unknown, senderId: number) {
+    const pageCount = validateExpectedTotalPages(totalPages);
+    if (typeof afterPage !== 'number' || !Number.isSafeInteger(afterPage) || afterPage < 0 || afterPage > pageCount) {
         throw new Error('Invalid afterPage');
     }
-    const normalizedAfterPage = afterPage;
-
-    return {
-        normalizedWorkingCopyPath,
-        totalPages: normalizedTotalPages,
-        afterPage: normalizedAfterPage,
-    };
+    return {ref: await resolveWorkingCopyPath(workingCopyPath, senderId), totalPages: pageCount, afterPage};
 }
 
 function validateExpectedTotalPages(totalPages: unknown) {
@@ -630,8 +608,7 @@ async function handlePageOpsInsert(
     afterPage: number,
     options?: IPageOpsMutationOptions,
 ): Promise<IPageOpsResult> {
-    const insertArgs = validateInsertPageArgs(workingCopyPath, totalPages, afterPage);
-    const normalizedWorkingCopyPath = await resolveWorkingCopyPath(insertArgs.normalizedWorkingCopyPath, context.senderId);
+    const target = await resolveInsertTarget(workingCopyPath, totalPages, afterPage, context.senderId);
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(options);
 
     const result = await showOpenDocumentDialogForContext(context, {
@@ -649,38 +626,7 @@ async function handlePageOpsInsert(
     allowOpenPaths(result.filePaths, context.sender);
     const trustedSourcePaths = normalizeNonEmptyStringPaths(result.filePaths).map((path) => requireOpenPath(path, context.sender));
 
-    const mutation = await enqueuePageMutation(context, normalizedWorkingCopyPath, (operation) =>
-        runPageMutation({
-            ref: normalizedWorkingCopyPath,
-            senderId: context.senderId,
-            token: expectedDocumentRevisionToken,
-            expectedTotalPages: insertArgs.totalPages,
-            operation,
-            options,
-            mutate: async (source, target, pageCount) => {
-                const nativeOptions = createNativeOperationOptions(operation);
-                await insertPagesFromSourcePaths(
-                    source,
-                    target,
-                    pageCount,
-                    trustedSourcePaths,
-                    insertArgs.afterPage,
-                    undefined,
-                    nativeOptions,
-                );
-                const afterCount = await getPdfPageCount(target, nativeOptions);
-                return {
-                    value: undefined,
-                    delta: createInsertIdentityDelta(pageCount, insertArgs.afterPage, afterCount - pageCount),
-                };
-            },
-        }),
-    );
-    return {
-        success: true,
-        documentRevision: mutation.documentRevision,
-        pageIdentityDelta: mutation.pageIdentityDelta,
-    };
+    return commitPageInsert(context, target, trustedSourcePaths, expectedDocumentRevisionToken, options);
 }
 
 async function handlePageOpsRotate(
@@ -738,8 +684,7 @@ async function handlePageOpsInsertFile(
     requestId?: string,
     options?: IPageOpsMutationOptions,
 ): Promise<IPageOpsCommittedResult> {
-    const insertArgs = validateInsertPageArgs(workingCopyPath, totalPages, afterPage);
-    const normalizedWorkingCopyPath = await resolveWorkingCopyPath(insertArgs.normalizedWorkingCopyPath, context.senderId);
+    const target = await resolveInsertTarget(workingCopyPath, totalPages, afterPage, context.senderId);
     if (!Array.isArray(sourcePaths) || sourcePaths.length === 0) {
         throw new Error('Invalid source paths');
     }
@@ -748,12 +693,23 @@ async function handlePageOpsInsertFile(
     const normalizedRequestId = parseRequestId(normalizeOptionalIpcRequestId(requestId));
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(options);
 
-    const mutation = await enqueuePageMutation(context, normalizedWorkingCopyPath, (operation) =>
+    return commitPageInsert(context, target, trustedSourcePaths, expectedDocumentRevisionToken, options, normalizedRequestId);
+}
+
+async function commitPageInsert(
+    context: IPageOpsOperationContext,
+    {ref, totalPages, afterPage}: Awaited<ReturnType<typeof resolveInsertTarget>>,
+    trustedSourcePaths: string[],
+    token: TDocumentRevisionToken | null,
+    options: IPageOpsMutationOptions | undefined,
+    requestId?: TRequestId | null,
+): Promise<IPageOpsCommittedResult> {
+    const mutation = await enqueuePageMutation(context, ref, (operation) =>
         runPageMutation({
-            ref: normalizedWorkingCopyPath,
+            ref,
             senderId: context.senderId,
-            token: expectedDocumentRevisionToken,
-            expectedTotalPages: insertArgs.totalPages,
+            token,
+            expectedTotalPages: totalPages,
             operation,
             options,
             mutate: async (source, target, pageCount) => {
@@ -763,14 +719,14 @@ async function handlePageOpsInsertFile(
                     target,
                     pageCount,
                     trustedSourcePaths,
-                    insertArgs.afterPage,
-                    normalizedRequestId ? createOpenBatchProgressReporter(context, normalizedRequestId, 'page-insert') : undefined,
+                    afterPage,
+                    requestId ? createOpenBatchProgressReporter(context, requestId, 'page-insert') : undefined,
                     nativeOptions,
                 );
                 const afterCount = await getPdfPageCount(target, nativeOptions);
                 return {
                     value: undefined,
-                    delta: createInsertIdentityDelta(pageCount, insertArgs.afterPage, afterCount - pageCount),
+                    delta: createInsertIdentityDelta(pageCount, afterPage, afterCount - pageCount),
                 };
             },
         }),
@@ -883,10 +839,7 @@ async function handlePageOpsGetPageGeometry(context: IPageOpsOperationContext, w
 // Reads the bytes the document has now, from its original until the working
 // copy is materialized, without copying it.
 async function handlePageOpsReadOutline(context: IPageOpsOperationContext, workingCopyPath: string) {
-    const normalizedWorkingCopyPath = await resolveWorkingCopyPath(
-        findWorkingCopyPathByOriginalPath(workingCopyPath, context.senderId) ?? workingCopyPath,
-        context.senderId,
-    );
+    const normalizedWorkingCopyPath = await resolveWorkingCopyPath(workingCopyPath, context.senderId);
     const binaryPath = resolveNativePageOpsPath();
     if (!binaryPath) {
         throw new Error('Native page operations are required to read PDF bookmarks');

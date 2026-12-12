@@ -27,14 +27,6 @@ function createLazyCapabilityLoader<TCapability>(load: () => Promise<TCapability
     let pending: Promise<TCapability> | null = null;
     const subscriptions = new Set<IBufferedSubscription<TCapability>>();
 
-    function getLoaded() {
-        return loaded;
-    }
-
-    function isPending() {
-        return pending !== null;
-    }
-
     function ensureLoaded(): Promise<TCapability> {
         if (loaded !== null) {
             return Promise.resolve(loaded);
@@ -55,6 +47,13 @@ function createLazyCapabilityLoader<TCapability>(load: () => Promise<TCapability
         return pending;
     }
 
+    function callIfLoaded<TResult>(call: (capability: TCapability) => Promise<TResult>, fallback: NoInfer<TResult>): Promise<TResult> {
+        if (loaded !== null) {
+            return call(loaded);
+        }
+        return pending !== null ? ensureLoaded().then(call) : Promise.resolve(fallback);
+    }
+
     function subscribe(attach: (capability: TCapability) => () => void): () => void {
         if (loaded !== null) {
             return attach(loaded);
@@ -72,8 +71,7 @@ function createLazyCapabilityLoader<TCapability>(load: () => Promise<TCapability
     }
 
     return {
-        getLoaded,
-        isPending,
+        callIfLoaded,
         ensureLoaded,
         subscribe,
     };
@@ -100,28 +98,12 @@ const ocrLoader = createLazyCapabilityLoader<IOcrCapability>(async () => {
 });
 
 const lazyBrowserOcrCapability: IOcrCapability = {
-    cancel: (requestId) => {
-        const loaded = ocrLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancel(requestId);
-        }
-        return ocrLoader.isPending()
-            ? ocrLoader.ensureLoaded().then((capability) => capability.cancel(requestId))
-            : Promise.resolve({canceled: false, reason: 'not-found'});
-    },
+    cancel: (requestId) => ocrLoader.callIfLoaded((capability) => capability.cancel(requestId), {canceled: false, reason: 'not-found'}),
     getLanguages: () => ocrLoader.ensureLoaded().then((capability) => capability.getLanguages()),
     resolveDocumentTextCatalog: (...args) => ocrLoader.ensureLoaded().then((capability) => capability.resolveDocumentTextCatalog(...args)),
     resolveDocumentTextCatalogWindow: (...args) =>
         ocrLoader.ensureLoaded().then((capability) => capability.resolveDocumentTextCatalogWindow(...args)),
-    acknowledgeResultFile: (...args) => {
-        const loaded = ocrLoader.getLoaded();
-        if (loaded) {
-            return loaded.acknowledgeResultFile(...args);
-        }
-        return ocrLoader.isPending()
-            ? ocrLoader.ensureLoaded().then((capability) => capability.acknowledgeResultFile(...args))
-            : Promise.resolve({cleaned: false});
-    },
+    acknowledgeResultFile: (...args) => ocrLoader.callIfLoaded((capability) => capability.acknowledgeResultFile(...args), {cleaned: false}),
     createSearchablePdf: (...args) => ocrLoader.ensureLoaded().then((capability) => capability.createSearchablePdf(...args)),
     onProgress: (listener) => ocrLoader.subscribe((capability) => capability.onProgress(listener)),
     onComplete: (listener) => ocrLoader.subscribe((capability) => capability.onComplete(listener)),
@@ -137,55 +119,16 @@ const lazyBrowserScanCleanupCapability: IScanCleanupCapability = {
     preview: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.preview(request)),
     resolvePlacementAnchorCalibration: (request) =>
         scanCleanupLoader.ensureLoaded().then((capability) => capability.resolvePlacementAnchorCalibration!(request)),
-    cancelPreview: (request) => {
-        const loaded = scanCleanupLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancelPreview(request);
-        }
-        return scanCleanupLoader.isPending()
-            ? scanCleanupLoader.ensureLoaded().then((capability) => capability.cancelPreview(request))
-            : Promise.resolve(false);
-    },
+    cancelPreview: (request) => scanCleanupLoader.callIfLoaded((capability) => capability.cancelPreview(request), false),
     detectAll: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.detectAll(request)),
-    cancelDetection: (jobId, owner) => {
-        const loaded = scanCleanupLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancelDetection(jobId, owner);
-        }
-        return scanCleanupLoader.isPending()
-            ? scanCleanupLoader.ensureLoaded().then((capability) => capability.cancelDetection(jobId, owner))
-            : Promise.resolve(false);
-    },
-    getDetectionJobState: (jobId, owner) => {
-        const loaded = scanCleanupLoader.getLoaded();
-        if (loaded) {
-            return loaded.getDetectionJobState(jobId, owner);
-        }
-        return scanCleanupLoader.isPending()
-            ? scanCleanupLoader.ensureLoaded().then((capability) => capability.getDetectionJobState(jobId, owner))
-            : Promise.resolve(null);
-    },
+    cancelDetection: (jobId, owner) => scanCleanupLoader.callIfLoaded((capability) => capability.cancelDetection(jobId, owner), false),
+    getDetectionJobState: (jobId, owner) =>
+        scanCleanupLoader.callIfLoaded((capability) => capability.getDetectionJobState(jobId, owner), null),
     subscribeDetectionJob: (jobId, owner) =>
         scanCleanupLoader.ensureLoaded().then((capability) => capability.subscribeDetectionJob(jobId, owner)),
     start: (request) => scanCleanupLoader.ensureLoaded().then((capability) => capability.start(request)),
-    cancel: (jobId, owner) => {
-        const loaded = scanCleanupLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancel(jobId, owner);
-        }
-        return scanCleanupLoader.isPending()
-            ? scanCleanupLoader.ensureLoaded().then((capability) => capability.cancel(jobId, owner))
-            : Promise.resolve(false);
-    },
-    getJobState: (jobId, owner) => {
-        const loaded = scanCleanupLoader.getLoaded();
-        if (loaded) {
-            return loaded.getJobState(jobId, owner);
-        }
-        return scanCleanupLoader.isPending()
-            ? scanCleanupLoader.ensureLoaded().then((capability) => capability.getJobState(jobId, owner))
-            : Promise.resolve(null);
-    },
+    cancel: (jobId, owner) => scanCleanupLoader.callIfLoaded((capability) => capability.cancel(jobId, owner), false),
+    getJobState: (jobId, owner) => scanCleanupLoader.callIfLoaded((capability) => capability.getJobState(jobId, owner), null),
     subscribeJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.subscribeJob(jobId, owner)),
     reconnectJob: (jobId, owner) => scanCleanupLoader.ensureLoaded().then((capability) => capability.reconnectJob(jobId, owner)),
     pruneGeneratedOutputs: () => Promise.resolve(0),
@@ -210,15 +153,7 @@ const searchLoader = createLazyCapabilityLoader<{
 const lazyBrowserSearchCapability: ISearchCapability = {
     run: (pdfPath, query, options) => searchLoader.ensureLoaded().then(({capability}) => capability.run(pdfPath, query, options)),
     warmIndex: (pdfPath, options) => searchLoader.ensureLoaded().then(({capability}) => capability.warmIndex(pdfPath, options)),
-    cancel: (requestId) => {
-        const loaded = searchLoader.getLoaded();
-        if (loaded) {
-            return loaded.capability.cancel(requestId);
-        }
-        return searchLoader.isPending()
-            ? searchLoader.ensureLoaded().then(({capability}) => capability.cancel(requestId))
-            : Promise.resolve({canceled: false});
-    },
+    cancel: (requestId) => searchLoader.callIfLoaded(({capability}) => capability.cancel(requestId), {canceled: false}),
     resetCache: () => searchLoader.ensureLoaded().then(({capability}) => capability.resetCache()),
     onProgress: (listener) => searchLoader.subscribe(({capability}) => capability.onProgress(listener)),
 };
@@ -231,56 +166,16 @@ const djvuLoader = createLazyCapabilityLoader<IDjvuCapability>(async () => {
 const lazyBrowserDjvuCapability: IDjvuCapability = {
     startOpenForViewing: (djvuPath, requestId) =>
         djvuLoader.ensureLoaded().then((capability) => capability.startOpenForViewing(djvuPath, requestId)),
-    releaseViewingPath: (djvuPath) => {
-        const loaded = djvuLoader.getLoaded();
-        if (loaded) {
-            return loaded.releaseViewingPath(djvuPath);
-        }
-        return djvuLoader.isPending()
-            ? djvuLoader.ensureLoaded().then((capability) => capability.releaseViewingPath(djvuPath))
-            : Promise.resolve(undefined);
-    },
+    releaseViewingPath: (djvuPath) => djvuLoader.callIfLoaded((capability) => capability.releaseViewingPath(djvuPath), undefined),
     startConvertToPdf: (djvuPath, outputPath, options) =>
         djvuLoader.ensureLoaded().then((capability) => capability.startConvertToPdf(djvuPath, outputPath, options)),
     printDjvuPath: (djvuPath, options) => djvuLoader.ensureLoaded().then((capability) => capability.printDjvuPath(djvuPath, options)),
-    cancel: (jobId) => {
-        const loaded = djvuLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancel(jobId);
-        }
-        return djvuLoader.isPending()
-            ? djvuLoader.ensureLoaded().then((capability) => capability.cancel(jobId))
-            : Promise.resolve({canceled: false});
-    },
-    getJobState: (jobId) => {
-        const loaded = djvuLoader.getLoaded();
-        if (loaded) {
-            return loaded.getJobState(jobId);
-        }
-        return djvuLoader.isPending()
-            ? djvuLoader.ensureLoaded().then((capability) => capability.getJobState(jobId))
-            : Promise.resolve(null);
-    },
-    cancelPagePreview: (requestId) => {
-        const loaded = djvuLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancelPagePreview(requestId);
-        }
-        return djvuLoader.isPending()
-            ? djvuLoader.ensureLoaded().then((capability) => capability.cancelPagePreview(requestId))
-            : Promise.resolve({canceled: false});
-    },
+    cancel: (jobId) => djvuLoader.callIfLoaded((capability) => capability.cancel(jobId), {canceled: false}),
+    getJobState: (jobId) => djvuLoader.callIfLoaded((capability) => capability.getJobState(jobId), null),
+    cancelPagePreview: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelPagePreview(requestId), {canceled: false}),
     searchText: (djvuPath, query, options) =>
         djvuLoader.ensureLoaded().then((capability) => capability.searchText(djvuPath, query, options)),
-    cancelTextSearch: (requestId) => {
-        const loaded = djvuLoader.getLoaded();
-        if (loaded) {
-            return loaded.cancelTextSearch(requestId);
-        }
-        return djvuLoader.isPending()
-            ? djvuLoader.ensureLoaded().then((capability) => capability.cancelTextSearch(requestId))
-            : Promise.resolve({canceled: false});
-    },
+    cancelTextSearch: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelTextSearch(requestId), {canceled: false}),
     getInfo: (djvuPath) => djvuLoader.ensureLoaded().then((capability) => capability.getInfo(djvuPath)),
     getPageSourceInfo: (djvuPath, pageNumber) =>
         djvuLoader.ensureLoaded().then((capability) => capability.getPageSourceInfo(djvuPath, pageNumber)),
@@ -340,15 +235,15 @@ const browserShellApi: IPlatformApi['shell'] = {
     },
 } satisfies TFeatureBrowserBindings<typeof SHELL_PLATFORM_FEATURE>;
 
-/**
- * Opens the document the Chrome extension launched this page with without
- * pulling the entire browser-api barrel into the extension startup graph.
- */
 /** Prepares the engines a PDF open waits on, after startup; see `warmBrowserPdfOpenEngines`. */
 export async function warmBrowserPdfOpenEngines() {
     (await import('@app/platform/browser-api/warmBrowserPdfOpenEngines')).warmBrowserPdfOpenEngines();
 }
 
+/**
+ * Opens the document the Chrome extension launched this page with without
+ * pulling the entire browser-api barrel into the extension startup graph.
+ */
 export async function openBrowserExtensionLaunchDocument(launch: IBrowserExtensionLaunchSession) {
     const module = await import('@app/platform/browser-api/openBrowserExtensionDocument');
     return module.openBrowserExtensionDocument(launch);

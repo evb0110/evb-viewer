@@ -82,12 +82,12 @@
             @activate="activateSharedBookmark"
             @toggle-expand="toggleExpanded"
             @open-actions="openBookmarkContextMenu"
-            @save-edit="renameBookmark"
-            @cancel-edit="cancelEditingBookmark"
-            @drag-start="handleBookmarkDragStart"
-            @drag-hover="handleBookmarkDragHover"
+            @save-edit="editing.renameBookmark"
+            @cancel-edit="editing.cancelEditingBookmark"
+            @drag-start="dragDrop.handleBookmarkDragStart"
+            @drag-hover="dragDrop.handleBookmarkDragHover"
             @drop-bookmark="handleBookmarkDrop"
-            @drag-end="handleBookmarkDragEnd"
+            @drag-end="dragDrop.handleBookmarkDragEnd"
         >
             <template
                 v-if="isEditMode"
@@ -96,7 +96,7 @@
                 <div
                     class="pdf-bookmarks-drop-end"
                     :class="{'is-active': dragDrop.isRootAppendDropTarget.value}"
-                    @dragover.prevent="handleTreeEndDragOver"
+                    @dragover.prevent="dragDrop.handleTreeEndDragOver"
                     @drop.prevent="handleTreeEndDrop"
                 />
             </template>
@@ -109,12 +109,12 @@
             :bookmark="selectedContextBookmark"
             :style-summary="contextStyleSummary"
             :remove-label="contextRemoveBookmarkLabel"
-            @edit="startEditingBookmark"
+            @edit="editing.startEditingBookmark"
             @add-sibling-above="addSiblingAbove"
             @add-sibling-below="addSiblingBelow"
             @add-child="addChildBookmark"
-            @toggle-bold="toggleBookmarkBold"
-            @toggle-italic="toggleBookmarkItalic"
+            @toggle-bold="editing.toggleBookmarkBold"
+            @toggle-italic="editing.toggleBookmarkItalic"
             @set-color="setBookmarkColor"
             @remove="removeBookmark"
         />
@@ -452,34 +452,6 @@ function addRootBookmark() {
     editing.addRootBookmark();
 }
 
-function renameBookmark(payload: {id: string; title: string}) {
-    editing.renameBookmark(payload);
-}
-
-function cancelEditingBookmark() {
-    editing.cancelEditingBookmark();
-}
-
-function handleBookmarkDragStart(payload: {id: string}) {
-    dragDrop.handleBookmarkDragStart(payload);
-}
-
-function handleBookmarkDragHover(payload: IBookmarkDropPayload) {
-    dragDrop.handleBookmarkDragHover(payload);
-}
-
-function handleBookmarkDragEnd() {
-    dragDrop.handleBookmarkDragEnd();
-}
-
-function handleTreeEndDragOver() {
-    dragDrop.handleTreeEndDragOver();
-}
-
-function startEditingBookmark(id: string) {
-    editing.startEditingBookmark(id);
-}
-
 function addSiblingAbove(id: string) {
     if (isBookmarkGrowthRefused()) {
         return;
@@ -505,14 +477,6 @@ function addChildBookmark(id: string) {
     if (depth + 1 < nativeBookmarkDepthLimit) {
         editing.addChildBookmark(id);
     }
-}
-
-function toggleBookmarkBold(id: string) {
-    editing.toggleBookmarkBold(id);
-}
-
-function toggleBookmarkItalic(id: string) {
-    editing.toggleBookmarkItalic(id);
 }
 
 function setBookmarkColor(payload: {id: string; color: string | null}) {
@@ -648,9 +612,6 @@ async function updateActiveItemFromCurrentPage() {
             bookmarkPageRefCache,
             controller.signal,
         );
-        if (!targets) {
-            return;
-        }
     } catch (error) {
         if (controller.signal.aborted) {
             return;
@@ -689,12 +650,6 @@ async function updateActiveItemFromCurrentPage() {
     applyResolvedActiveBookmark(resolveActiveBookmarkFromPageIndex(index, targetCurrentPage, activeItemId.value));
 }
 
-// The document's bookmarks, once it has them for the bytes in hand, outrank
-// this panel's read of its own outline, which may hold older bytes.
-function getPendingBookmarkEntries() {
-    return bookmarkItems ?? null;
-}
-
 function syncBookmarkBaselineFromCurrentItems() {
     initialBookmarkEntries.value = editing.mapBookmarksForPersistence(bookmarks.value);
 }
@@ -724,7 +679,9 @@ function applyPendingBookmarkItems(entries: IPdfBookmarkEntry[], options: {syncB
 }
 
 function applyDocumentBookmarkItems() {
-    const pendingBookmarkEntries = getPendingBookmarkEntries();
+    // The document's bookmarks, once it has them for the bytes in hand, outrank
+    // this panel's read of its own outline, which may hold older bytes.
+    const pendingBookmarkEntries = bookmarkItems ?? null;
     if (!pendingBookmarkEntries) {
         return false;
     }

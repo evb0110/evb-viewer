@@ -84,7 +84,7 @@ function clonePageMetric(metric: IPdfPageMetric): IPdfPageMetric {
     };
 }
 
-export function equalizePageMetricToReferenceWidth(metric: IPdfPageMetric, referenceWidth: number): IPdfPageMetric {
+function equalizePageMetricToReferenceWidth(metric: IPdfPageMetric, referenceWidth: number): IPdfPageMetric {
     if (!isFinitePositive(referenceWidth) || !isFinitePositive(metric.width)) {
         return clonePageMetric(metric);
     }
@@ -350,16 +350,9 @@ export function getPageMetricMaximum(
         // A caller may hand the layout a raw sparse array instead of the
         // normalized collection. Own numeric keys are the only measured
         // pages, so do not probe every virtual hole just to find a maximum.
-        for (const key of Object.keys(pageMetrics)) {
-            if (!/^\d+$/.test(key)) {
-                continue;
-            }
-            const index = Number(key);
-            const metric = pageMetrics[index];
-            if (isValidPageMetric(metric)) {
-                maximum = Math.max(maximum, metric[dimension]);
-            }
-        }
+        forEachKnownPageMetric(pageMetrics, (metric) => {
+            maximum = Math.max(maximum, metric[dimension]);
+        });
         return maximum;
     }
     for (let index = 0; index < pageMetrics.length; index += 1) {
@@ -380,26 +373,9 @@ export function cloneSparsePageMetrics(pageMetrics: readonly IPdfPageMetric[] | 
     // million-page source therefore keeps a million-length sparse array, not
     // a million metric objects.
     clone.length = pageMetrics.length;
-    if (isLazyIndexedCollection<IPdfPageMetric>(pageMetrics)) {
-        for (const index of (pageMetrics as Partial<IPdfPageMetricCollection>).knownIndices ?? []) {
-            const metric = getIndexedValue(pageMetrics, index);
-            if (isValidPageMetric(metric)) {
-                clone[index] = clonePageMetric(metric);
-            }
-        }
-        return clone;
-    }
-
-    for (const key of Object.keys(pageMetrics)) {
-        if (!/^\d+$/.test(key)) {
-            continue;
-        }
-        const index = Number(key);
-        const metric = pageMetrics[index];
-        if (isValidPageMetric(metric)) {
-            clone[index] = clonePageMetric(metric);
-        }
-    }
+    forEachKnownPageMetric(pageMetrics, (metric, index) => {
+        clone[index] = clonePageMetric(metric);
+    });
     return clone;
 }
 

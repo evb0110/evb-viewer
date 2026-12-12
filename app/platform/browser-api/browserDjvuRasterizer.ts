@@ -67,6 +67,16 @@ function compactPhotoTargetSize(width: number, height: number, dpi: number, ppiC
     };
 }
 
+async function requireDjvuPageSize(worker: IDjvuWorker, pageNumber: number, signal?: AbortSignal) {
+    throwIfDjvuCanceled(signal);
+    const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
+    throwIfDjvuCanceled(signal);
+    if (!pageSize) {
+        throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
+    }
+    return pageSize;
+}
+
 /**
  * Decodes one page as upright RGBA at full resolution (or a requested target
  * size when provided) using DjVuLibre WASM's native scaler.
@@ -80,12 +90,7 @@ export async function decodeDjvuPageImageData(
         height: number;
     },
 ) {
-    throwIfDjvuCanceled(signal);
-    const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
-    throwIfDjvuCanceled(signal);
-    if (!pageSize) {
-        throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
-    }
+    const pageSize = await requireDjvuPageSize(worker, pageNumber, signal);
     const decodeWidth = targetSize?.width ?? pageSize.width;
     const decodeHeight = targetSize?.height ?? pageSize.height;
     const context = `DjVu page ${pageNumber}`;
@@ -119,12 +124,7 @@ export async function renderDjvuPage(
     jpegQuality: number,
     signal?: AbortSignal,
 ): Promise<IRenderedDjvuPage> {
-    throwIfDjvuCanceled(signal);
-    const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
-    throwIfDjvuCanceled(signal);
-    if (!pageSize) {
-        throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
-    }
+    const pageSize = await requireDjvuPageSize(worker, pageNumber, signal);
     const effectiveSubsample = Math.max(1, subsample);
     const targetWidth = Math.max(1, Math.round(pageSize.width / effectiveSubsample));
     const targetHeight = Math.max(1, Math.round(pageSize.height / effectiveSubsample));
@@ -173,12 +173,7 @@ export async function renderDjvuPagePreviewBlob(
     signal?: AbortSignal,
     targetHeight?: number,
 ) {
-    throwIfDjvuCanceled(signal);
-    const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1];
-    throwIfDjvuCanceled(signal);
-    if (!pageSize) {
-        throw new RangeError(`DjVu page ${pageNumber} is outside the document`);
-    }
+    const pageSize = await requireDjvuPageSize(worker, pageNumber, signal);
     const caps = resolveDjvuPreviewCaps();
     const effective = resolveDjvuEffectivePreviewDimensions({
         pageSize,

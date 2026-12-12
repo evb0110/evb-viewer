@@ -6,7 +6,7 @@ import {
     type IAppendExtentManifest,
     type IExtentSegment,
 } from './pdfAppendExtents';
-import {loadVerifiedWasmModule, readWasmFileIdentity} from './verifiedWasmLoader';
+import {loadVerifiedWasmModule, readWasmFileIdentity, resolvePackagedOrDevWasmPath} from './verifiedWasmLoader';
 import {execFileSync} from 'node:child_process';
 import * as v from 'valibot';
 import {assertNever} from '@contracts/assertNever';
@@ -458,31 +458,11 @@ export class HostSourceReadCache {
      * `fromOffset` (used on truncation and file extension).
      */
     invalidateFrom(sourceIndex: number, fromOffset: number) {
-        if (this.entries.size === 0) {
-            return;
-        }
-        const cutoff = Math.max(0, fromOffset);
-        for (const [key, entry] of this.entries) {
-            if (entry.sourceIndex !== sourceIndex) {
-                continue;
-            }
-            if (entry.blockStart + this.blockBytes > cutoff) {
-                this.entries.delete(key);
-                this.releaseBuffer(entry.data);
-            }
-        }
+        this.invalidateRange(sourceIndex, Math.max(0, fromOffset), Number.POSITIVE_INFINITY);
     }
 
     invalidateSource(sourceIndex: number) {
-        if (this.entries.size === 0) {
-            return;
-        }
-        for (const [key, entry] of this.entries) {
-            if (entry.sourceIndex === sourceIndex) {
-                this.entries.delete(key);
-                this.releaseBuffer(entry.data);
-            }
-        }
+        this.invalidateRange(sourceIndex, 0, Number.POSITIVE_INFINITY);
     }
 
     cachedSourceIndices(): Set<number> {
@@ -2281,46 +2261,67 @@ function buildSaveMutationsPayloadBytes(
 
 const EMPTY_HOST_IO = (): IHostIoContext => ({sources: [], extraOpenOrder: [], sink: null, memory: null});
 
-function closeScanCleanupSession(runner: IPdfPageOpsWasmRunner, id: number) {
-    const request = encodeFileRequest({
-        operation: OPERATION_CODES.inspectScanCleanupPdfFile,
-        sourceCount: 0,
-        afterPage: id,
-        tail: textEncoder.encode('close'),
-    });
-    return runner.runFileRequest(request, EMPTY_HOST_IO());
-}
+type TRunnerSessionKind = 'scanCleanup' | 'visibility';
 
-function evictScanCleanupSession(runner: IPdfPageOpsWasmRunner, id: number): void {
-    try {
-        closeScanCleanupSession(runner, id);
-    } catch {
-        runner.dispose();
-    } finally {
-        runner.setScanCleanupSessionIdentity?.(id, null);
-    }
-}
-
-function ensureScanCleanupSessionFresh(runner: IPdfPageOpsWasmRunner, sessionId: number | undefined, fdIdentity: string | null): void {
-    if (sessionId === undefined) {
-        return;
-    }
-    const cachedIdentity = runner.getScanCleanupSessionIdentity?.(sessionId);
-    if (cachedIdentity !== undefined && cachedIdentity !== fdIdentity) {
-        evictScanCleanupSession(runner, sessionId);
-    }
-}
-
-function closeVisibilitySession(runner: IPdfPageOpsWasmRunner, id: number) {
+function closeRunnerSession(runner: IPdfPageOpsWasmRunner, kind: TRunnerSessionKind, id: number) {
     return runner.runFileRequest(
         encodeFileRequest({
-            operation: OPERATION_CODES.ocrTextVisibility,
+            operation: kind === 'scanCleanup' ? OPERATION_CODES.inspectScanCleanupPdfFile : OPERATION_CODES.ocrTextVisibility,
             sourceCount: 0,
             afterPage: id,
             tail: textEncoder.encode('close'),
         }),
         EMPTY_HOST_IO(),
     );
+}
+
+function getRunnerSessionIdentity(runner: IPdfPageOpsWasmRunner, kind: TRunnerSessionKind, id: number): string | undefined {
+    return kind === 'scanCleanup' ? runner.getScanCleanupSessionIdentity?.(id) : runner.getVisibilitySessionIdentity?.(id);
+}
+
+function setRunnerSessionIdentity(runner: IPdfPageOpsWasmRunner, kind: TRunnerSessionKind, id: number, identity: string | null): void {
+    if (kind === 'scanCleanup') {
+        runner.setScanCleanupSessionIdentity?.(id, identity);
+    } else {
+        runner.setVisibilitySessionIdentity?.(id, identity);
+    }
+}
+
+function evictRunnerSession(runner: IPdfPageOpsWasmRunner, kind: TRunnerSessionKind, id: number): void {
+    try {
+        closeRunnerSession(runner, kind, id);
+    } catch {
+        runner.dispose();
+    } finally {
+        setRunnerSessionIdentity(runner, kind, id, null);
+    }
+}
+
+function runWithRunnerSession<T>(
+    runner: IPdfPageOpsWasmRunner,
+    kind: TRunnerSessionKind,
+    sessionId: number | undefined,
+    fdIdentity: string | null,
+    execute: () => T,
+): T {
+    if (sessionId !== undefined) {
+        const cachedIdentity = getRunnerSessionIdentity(runner, kind, sessionId);
+        if (cachedIdentity !== undefined && cachedIdentity !== fdIdentity) {
+            evictRunnerSession(runner, kind, sessionId);
+        }
+    }
+    try {
+        const result = execute();
+        if (sessionId !== undefined) {
+            setRunnerSessionIdentity(runner, kind, sessionId, fdIdentity);
+        }
+        return result;
+    } catch (error) {
+        if (sessionId !== undefined) {
+            evictRunnerSession(runner, kind, sessionId);
+        }
+        throw error;
+    }
 }
 
 /**
@@ -2534,7 +2535,6 @@ function runScanCleanupRasterWrite(
         },
         (io) => {
             const fdIdentity = io.sources[0]?.fdIdentity ?? null;
-            ensureScanCleanupSessionFresh(runner, sessionId, fdIdentity);
             const guestRequest = encodeFileRequest({
                 operation:
                     request.kind === 'renderScanCleanupRaster'
@@ -2544,18 +2544,9 @@ function runScanCleanupRasterWrite(
                 ...(sessionId === undefined ? {} : {afterPage: sessionId}),
                 tail,
             });
-            let written: ReturnType<typeof decodeWrittenResponse>;
-            try {
-                written = decodeWrittenResponse(runner.runFileRequest(guestRequest, io));
-                if (sessionId !== undefined) {
-                    runner.setScanCleanupSessionIdentity?.(sessionId, fdIdentity);
-                }
-            } catch (error) {
-                if (sessionId !== undefined) {
-                    evictScanCleanupSession(runner, sessionId);
-                }
-                throw error;
-            }
+            const written = runWithRunnerSession(runner, 'scanCleanup', sessionId, fdIdentity, () =>
+                decodeWrittenResponse(runner.runFileRequest(guestRequest, io)),
+            );
             const committed = written.length > 0 && io.sink?.writtenAny === true;
             const report = decodeGuestRecord(parseGuestJson(written.trailing, host, label), label);
             return {
@@ -2634,21 +2625,15 @@ function runExtractMrcDecodedTuple(
                 },
                 (io) => {
                     const fdIdentity = io.sources[0]?.fdIdentity ?? null;
-                    ensureScanCleanupSessionFresh(runner, ephemeralSessionId, fdIdentity);
                     const guestRequest = encodeFileRequest({
                         operation: OPERATION_CODES.extractMrcDecodedFile,
                         sourceCount: 1,
                         afterPage: ephemeralSessionId,
                         tail,
                     });
-                    let written: ReturnType<typeof decodeWrittenResponse>;
-                    try {
-                        written = decodeWrittenResponse(runner.runFileRequest(guestRequest, io));
-                        runner.setScanCleanupSessionIdentity?.(ephemeralSessionId, fdIdentity);
-                    } catch (error) {
-                        evictScanCleanupSession(runner, ephemeralSessionId);
-                        throw error;
-                    }
+                    const written = runWithRunnerSession(runner, 'scanCleanup', ephemeralSessionId, fdIdentity, () =>
+                        decodeWrittenResponse(runner.runFileRequest(guestRequest, io)),
+                    );
                     const ok = written.length > 0 && io.sink?.writtenAny === true;
                     layerCreatedPartial = ok && io.sink?.createdBySink === true;
                     return {
@@ -2699,7 +2684,7 @@ function runExtractMrcDecodedTuple(
     } finally {
         if (ownsSession) {
             try {
-                closeScanCleanupSession(runner, ephemeralSessionId);
+                closeRunnerSession(runner, 'scanCleanup', ephemeralSessionId);
             } catch {
                 runner.dispose();
             }
@@ -2956,21 +2941,6 @@ function dispatchDesktopPageOpsRequest(
             const pages = checkPages(request.pages, MAX_COLLECTION_ITEMS, true);
             return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
                 const fdIdentity = io.sources[0]?.fdIdentity ?? null;
-                const evictVisibilitySession = (id: number) => {
-                    try {
-                        closeVisibilitySession(runner, id);
-                    } catch {
-                        runner.dispose();
-                    } finally {
-                        runner.setVisibilitySessionIdentity?.(id, null);
-                    }
-                };
-                if (sessionId !== undefined) {
-                    const cachedIdentity = runner.getVisibilitySessionIdentity?.(sessionId);
-                    if (cachedIdentity !== undefined && cachedIdentity !== fdIdentity) {
-                        evictVisibilitySession(sessionId);
-                    }
-                }
                 const tail = encodeOcrTextVisibilityTail(request);
                 const guestRequest = encodeFileRequest({
                     operation: OPERATION_CODES.ocrTextVisibility,
@@ -2979,32 +2949,26 @@ function dispatchDesktopPageOpsRequest(
                     pages,
                     ...(tail ? {tail} : {}),
                 });
-                try {
-                    const report = decodeGuestOutput(
+                const report = runWithRunnerSession(runner, 'visibility', sessionId, fdIdentity, () =>
+                    decodeGuestOutput(
                         PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA,
                         runJsonRequest(runner, guestRequest, io, host, 'ocr-text-visibility'),
                         'ocr-text-visibility',
-                    );
-                    if (sessionId !== undefined) {
-                        runner.setVisibilitySessionIdentity?.(sessionId, fdIdentity);
-                    }
-                    return {result: report, commitOutput: false};
-                } catch (error) {
-                    if (sessionId !== undefined) {
-                        evictVisibilitySession(sessionId);
-                    }
-                    throw error;
-                }
+                    ),
+                );
+                return {result: report, commitOutput: false};
             });
         }
 
-        case 'closeOcrTextVisibilitySession': {
+        case 'closeOcrTextVisibilitySession':
+        case 'closeScanCleanupSession': {
             const sessionId = checkU32(request.sessionId, 'Session ID', 1);
+            const kind: TRunnerSessionKind = request.kind === 'closeScanCleanupSession' ? 'scanCleanup' : 'visibility';
             try {
-                readJsonResponseBytes(closeVisibilitySession(runner, sessionId));
+                readJsonResponseBytes(closeRunnerSession(runner, kind, sessionId));
                 return {closed: true};
             } finally {
-                runner.setVisibilitySessionIdentity?.(sessionId, null);
+                setRunnerSessionIdentity(runner, kind, sessionId, null);
             }
         }
 
@@ -3255,7 +3219,6 @@ function dispatchDesktopPageOpsRequest(
             }
             return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
                 const fdIdentity = io.sources[0]?.fdIdentity ?? null;
-                ensureScanCleanupSessionFresh(runner, sessionId, fdIdentity);
                 const guestRequest = encodeFileRequest({
                     operation: OPERATION_CODES.inspectScanCleanupPdfFile,
                     sourceCount: 1,
@@ -3263,32 +3226,14 @@ function dispatchDesktopPageOpsRequest(
                     pages,
                     ...(tail === undefined ? {} : {tail}),
                 });
-                try {
-                    const report = decodeGuestRecord(
+                const report = runWithRunnerSession(runner, 'scanCleanup', sessionId, fdIdentity, () =>
+                    decodeGuestRecord(
                         runJsonRequest(runner, guestRequest, io, host, 'inspect-scan-cleanup-pdf'),
                         'inspect-scan-cleanup-pdf',
-                    );
-                    if (sessionId !== undefined) {
-                        runner.setScanCleanupSessionIdentity?.(sessionId, fdIdentity);
-                    }
-                    return {result: report, commitOutput: false};
-                } catch (error) {
-                    if (sessionId !== undefined) {
-                        evictScanCleanupSession(runner, sessionId);
-                    }
-                    throw error;
-                }
+                    ),
+                );
+                return {result: report, commitOutput: false};
             });
-        }
-
-        case 'closeScanCleanupSession': {
-            const sessionId = checkU32(request.sessionId, 'Session ID', 1);
-            try {
-                readJsonResponseBytes(closeScanCleanupSession(runner, sessionId));
-                return {closed: true};
-            } finally {
-                runner.setScanCleanupSessionIdentity?.(sessionId, null);
-            }
         }
 
         case 'extractMrcLayer': {
@@ -3360,33 +3305,11 @@ export function resolvePdfPageOpsWasmPath(
         resourcesPath?: string;
     } = {},
 ): string | null {
-    const override = options.envOverridePath?.trim();
-    if (override) {
-        const resolved = resolve(override);
-        return existsSync(resolved) ? resolved : null;
-    }
-    const currentDir = options.currentDir ?? __dirname;
-    const isPackaged = options.isPackaged ?? currentDir.includes('app.asar');
-    if (isPackaged) {
-        const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
-        const candidates = [
-            ...(resourcesPath
-                ? [
-                      join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-                      join(resourcesPath, 'app.asar', 'nuxt-output', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-                  ]
-                : []),
-            join(currentDir, '..', 'nuxt-output', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-        ];
-        return candidates.find((candidate) => existsSync(candidate)) ?? null;
-    }
-    const candidates = [
-        join(currentDir, '..', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-        join(currentDir, '..', '..', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-        join(currentDir, '..', '..', '..', 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-        join(process.cwd(), 'public', 'wasm', PDF_PAGE_OPS_WASM_FILE_NAME),
-    ];
-    return candidates.find((candidate) => existsSync(candidate)) ?? null;
+    return resolvePackagedOrDevWasmPath({
+        ...options,
+        fileName: PDF_PAGE_OPS_WASM_FILE_NAME,
+        currentDir: options.currentDir ?? __dirname,
+    });
 }
 
 /**

@@ -72,7 +72,6 @@ import {buildRangeFromPageText} from '@app/modules/pdf-viewer/engine/annotations
 import {resolvePdfAnnotationSelectionGeometry} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
 import {resolvePdfAnnotationPreviewTextFromMarkerRects} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
 import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import {subtypeForAnnotationTool} from '@app/modules/pdf-viewer/runtime/sessions/subtypeForAnnotationTool';
 import type {
     ICreateTextMarkupFromTextOptions,
     ICreateTextMarkupFromTextResult,
@@ -117,6 +116,17 @@ export interface ICreatePdfAnnotationSessionOptions {
     emitAnnotationCommentClick: (comment: IAnnotationCommentSummary) => void;
     reportAnnotationFailure?: (failure: IAnnotationCreationFailureReport) => void;
     emitShapeContextMenu: (payload: {shapeId: string; clientX: number; clientY: number}) => void;
+}
+
+const MARKUP_SUBTYPE_BY_ANNOTATION_TOOL: Partial<Record<TAnnotationTool, TMarkupSubtype>> = {
+    highlight: 'Highlight',
+    underline: 'Underline',
+    strikethrough: 'StrikeOut',
+    squiggly: 'Squiggly',
+};
+
+function subtypeForAnnotationTool(tool: TAnnotationTool): TMarkupSubtype {
+    return MARKUP_SUBTYPE_BY_ANNOTATION_TOOL[tool] ?? 'Highlight';
 }
 
 export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionOptions) => {

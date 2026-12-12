@@ -1,4 +1,3 @@
-import type {Ref} from 'vue';
 import type {
     IAgentCommandCancelRequest,
     IAgentCommandExecutionScope,
@@ -10,33 +9,22 @@ import type {
     IAgentWorkspaceSnapshotRequest,
     IAgentWorkspaceSnapshotResponse,
 } from '@contracts/agent';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
 import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {ITab} from '@app/types/tabs';
-import type {IRecentFile} from '@contracts/shared';
 import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
 import {isEqual} from 'es-toolkit';
 import {getAgentCapability} from '@app/utils/getAgentCapability';
 import {guardAsync} from '@app/utils/asyncGuard';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
-import {buildAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
 import {
-    describeTabDocument,
-    type IWorkspaceDocumentController,
-} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+    buildAgentWorkspaceSnapshot,
+    type IBuildAgentWorkspaceSnapshotOptions,
+} from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
+import {awaitAgentCommandWithAbort, createAgentCommandAbortError} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import {describeTabDocument} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {resolveDocumentRefBackend} from '@app/utils/documentRef';
 
-interface IUseAgentWorkspaceSnapshotOptions {
-    panes: Ref<IEditorPaneState[]>;
-    tabs: Ref<ITab[]>;
-    layout: Ref<TEditorLayoutNode | null>;
-    activePaneId: Ref<string | null>;
-    activeTabId: Ref<string | null>;
-    recentFiles?: Ref<IRecentFile[]>;
-    recentFilesResolved?: Ref<boolean>;
-    documentSessionsByTabId: Ref<Record<string, IWorkspaceDocumentController>>;
-    getPaneByTabId(tabId: string): IEditorPaneState | null;
+interface IUseAgentWorkspaceSnapshotOptions extends IBuildAgentWorkspaceSnapshotOptions {
     activateTab(paneId: string, tabId: string): void;
 }
 
@@ -214,12 +202,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         const session = getTabSession(tabId);
         const view = session?.getView(tabId) ?? null;
         options.activateTab(pane.paneId, tabId);
-        const workspace = await Promise.race([
-            view?.whenMounted() ?? null,
-            new Promise<never>((_resolve, reject) => {
-                signal.addEventListener('abort', () => reject(createAgentCommandAbortError()), {once: true});
-            }),
-        ]);
+        const workspace = view ? await awaitAgentCommandWithAbort(view.whenMounted(), signal) : null;
         return {
             paneId: pane.paneId,
             workspace: getTabSession(tabId) === session && session?.getView(tabId) === view ? workspace : null,
@@ -258,12 +241,6 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
     // A passive command reads only an already mounted view and never activates.
     function getMountedWorkspace(tabId: string) {
         return getTabSession(tabId)?.getView(tabId)?.mountedWorkspace.value ?? null;
-    }
-
-    function createAgentCommandAbortError() {
-        const error = new Error('Agent command was aborted.');
-        error.name = 'AbortError';
-        return error;
     }
 
     function assertSignalActive(signal: AbortSignal) {
@@ -442,12 +419,31 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         };
     }
 
+    function resolveValidatedCommandTarget(
+        request: IAgentCommandRequest,
+        commandTabId: string | null | undefined,
+        signal: AbortSignal,
+        fallbackMessage: string,
+    ) {
+        const tabId = resolveScopedTabId(request, commandTabId, fallbackMessage);
+        const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
+        const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
+        assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+        return {
+            tabId,
+            expectedIdentity,
+            expectedCommandTarget,
+        };
+    }
+
     async function runCommand(request: IAgentCommandRequest, signal: AbortSignal) {
         if (request.command.name === 'activate_tab') {
-            const tabId = resolveScopedTabId(request, request.command.arguments.tabId, 'No active tab is available for activation.');
-            const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
-            const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
-            assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+            const {tabId} = resolveValidatedCommandTarget(
+                request,
+                request.command.arguments.tabId,
+                signal,
+                'No active tab is available for activation.',
+            );
             if (request.scope !== undefined) {
                 if (!isTabVisibleInAnyPane(tabId)) {
                     throw new Error(`Activating tab ${tabId} requires it to be visible. Switch to this tab and retry.`);
@@ -477,11 +473,12 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         }
 
         if (request.command.name === 'read_resource') {
-            const tabId = resolveScopedTabId(request, request.command.arguments.tabId, 'No active tab is available for resource reads.');
-
-            const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
-            const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
-            assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+            const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+                request,
+                request.command.arguments.tabId,
+                signal,
+                'No active tab is available for resource reads.',
+            );
             const workspace = getMountedWorkspace(tabId);
             if (!workspace) {
                 throw new Error(
@@ -501,11 +498,12 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         }
 
         if (request.command.name === 'run_action') {
-            const tabId = resolveScopedTabId(request, request.command.arguments.tabId, 'No active tab is available for agent actions.');
-
-            const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
-            const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
-            assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+            const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+                request,
+                request.command.arguments.tabId,
+                signal,
+                'No active tab is available for agent actions.',
+            );
             // The document handler validates input before its dry-run return.
             // Only these preview handlers execute passively without dryRun.
             const passive =
@@ -555,11 +553,12 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             };
         }
 
-        const tabId = resolveScopedTabId(request, request.command.arguments.tabId, 'No active tab is available for page navigation.');
-
-        const expectedIdentity = request.scope?.documentIdentity ?? getTabDocumentIdentity(tabId);
-        const expectedCommandTarget = request.scope?.commandTarget ?? getTabCommandTarget(tabId);
-        assertCommandCurrentDocument(request, tabId, signal, expectedIdentity, true, expectedCommandTarget);
+        const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+            request,
+            request.command.arguments.tabId,
+            signal,
+            'No active tab is available for page navigation.',
+        );
         const scoped = request.scope !== undefined;
         let paneId: string;
         let workspace: ReturnType<typeof getMountedWorkspace>;
@@ -585,24 +584,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
 
         const ticket = workspace.handleGoToPage(request.command.arguments.page);
         if (ticket) {
-            const outcome = await new Promise<Awaited<typeof ticket.finished>>((resolve, reject) => {
-                if (signal.aborted) {
-                    reject(new Error('Agent command was aborted.'));
-                    return;
-                }
-                const onAbort = () => reject(new Error('Agent command was aborted.'));
-                signal.addEventListener('abort', onAbort, {once: true});
-                void ticket.finished.then(
-                    (value) => {
-                        signal.removeEventListener('abort', onAbort);
-                        resolve(value);
-                    },
-                    (error: unknown) => {
-                        signal.removeEventListener('abort', onAbort);
-                        reject(error);
-                    },
-                );
-            });
+            const outcome = await awaitAgentCommandWithAbort(ticket.finished, signal);
             if (outcome.kind !== 'arrived') {
                 throw new Error(`Navigation to page ${request.command.arguments.page} did not complete (${outcome.kind}).`);
             }

@@ -18,7 +18,7 @@ import {getExtension} from '@app/platform/browser-api/browserFileName';
 import type {IPickedBrowserFile} from '@app/platform/browser-api/browserFilePickerAdapter';
 import {isSupportedOpenExtension} from '@pdf-core/documentOpenFileTypes';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
+import {createBrowserDocumentRef, tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 import {emitBrowserDocumentPersistenceWarning} from '@app/platform/browser/browserDocumentPersistenceWarnings';
 import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
 import {
@@ -30,7 +30,6 @@ import {
     onBrowserDjvuLastReaderReleased,
     putBrowserDjvuComponentGroup,
     rollbackNewBrowserDjvuComponentGroup,
-    tryBrowserDocumentRefId,
     type IBrowserDjvuGroupReadLease,
     type IStoredDjvuComponentGroup,
 } from '@app/platform/browser/browserDjvuComponentStore';
@@ -427,6 +426,17 @@ export async function openPickedIndirectDjvu(
             const entry = await browserDocumentStore.ensureEntry(registered.ref);
             const indexIsDurable = entry !== null && !entry.memoryOnly && entry.retention !== 'transient';
             if (indexIsDurable && id !== null) {
+                const handlePersistenceFailure = async (storageError: unknown) => {
+                    emitBrowserDocumentPersistenceWarning({
+                        fileName: pickedIndex.file.name,
+                        error: storageError,
+                    });
+                    if (!registered.created) {
+                        throw storageError;
+                    }
+                    await browserDocumentStore.setRetention(registered.ref, 'transient');
+                    installSnapshot(registered.ref, resolved.files, resolved.indexDigest, false);
+                };
                 let handleVerified = true;
                 let handleFailure: unknown = null;
                 if (entry.saveHandle) {
@@ -438,16 +448,7 @@ export async function openPickedIndirectDjvu(
                     }
                 }
                 if (!handleVerified) {
-                    const storageError = handleFailure ?? new Error('The browser refused to persist the DjVu index file handle');
-                    emitBrowserDocumentPersistenceWarning({
-                        fileName: pickedIndex.file.name,
-                        error: storageError,
-                    });
-                    if (!registered.created) {
-                        throw storageError;
-                    }
-                    await browserDocumentStore.setRetention(registered.ref, 'transient');
-                    installSnapshot(registered.ref, resolved.files, resolved.indexDigest, false);
+                    await handlePersistenceFailure(handleFailure ?? new Error('The browser refused to persist the DjVu index file handle'));
                 } else {
                     try {
                         if (!registered.created) {
@@ -471,15 +472,7 @@ export async function openPickedIndirectDjvu(
                             replacementRollback.installedSnapshot = installed;
                         }
                     } catch (storageError) {
-                        emitBrowserDocumentPersistenceWarning({
-                            fileName: pickedIndex.file.name,
-                            error: storageError,
-                        });
-                        if (!registered.created) {
-                            throw storageError;
-                        }
-                        await browserDocumentStore.setRetention(registered.ref, 'transient');
-                        installSnapshot(registered.ref, resolved.files, resolved.indexDigest, false);
+                        await handlePersistenceFailure(storageError);
                     }
                 }
             } else {

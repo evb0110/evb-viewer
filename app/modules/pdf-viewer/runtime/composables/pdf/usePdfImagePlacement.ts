@@ -7,8 +7,9 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 
 import type {Ref} from 'vue';
 import {clamp} from 'es-toolkit/math';
+import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {computeInitialImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/computeInitialImagePlacementDimensions';
-import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 import {getInitialImagePlacementRect} from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
 import type {IImagePlacementTarget} from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate, IPdfPlacedImageFinalizePayload} from '@app/types/pdfImagePlacement';
@@ -84,10 +85,6 @@ function getInitialImagePlacementDimensions(
         imageCssWidth,
         imageCssHeight,
     });
-}
-
-function getPageContainer(container: HTMLElement | null, pageNumber: TPageNumber) {
-    return container?.querySelector<HTMLElement>(`.page_container[data-page="${pageNumber}"]`) ?? null;
 }
 
 function resolvePlacementPageNumber(requestedPageNumber: number | null | undefined, fallbackPageNumber: number, pageCount: number) {
@@ -188,7 +185,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
     }): IImagePlacementTarget {
         const container = viewerContainer.value;
         const pageNumber = resolvePlacementPageNumber(optionsOverride?.pageNumber, currentPage.value, numPages.value);
-        const pageContainer = getPageContainer(container, pageNumber);
+        const pageContainer = findPdfPageContainer(container, pageNumber);
         const pageRect = pageContainer?.getBoundingClientRect() ?? null;
 
         return {
@@ -298,7 +295,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
 
     function getPendingImagePlacementTargetPixels(placement: IPdfImagePlacementDraft) {
         const normalizedPage = requirePageNumber(placement.pageNumber, numPages.value);
-        const pageContainer = getPageContainer(viewerContainer.value, normalizedPage);
+        const pageContainer = findPdfPageContainer(viewerContainer.value, normalizedPage);
         const canvas = pageContainer?.querySelector<HTMLCanvasElement>('.page_canvas canvas') ?? null;
         const devicePixelRatioValue = resolveDevicePixelRatio();
         const renderedPagePixelWidth = canvas?.width ?? Math.max(1, Math.round((pageContainer?.clientWidth ?? 1) * devicePixelRatioValue));

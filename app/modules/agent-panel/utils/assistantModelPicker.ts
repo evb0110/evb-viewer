@@ -1,13 +1,12 @@
 import type {IAgentAssistantModelOption} from '@contracts/agent';
 import {normalizeAssistantAccentColor, type IAssistantInstanceStatus} from '@contracts/assistant';
 
-export type TModelPickerTab = 'favorites' | string;
-
 export interface IModelPickerItem {
     key: string;
     instance: IAssistantInstanceStatus;
     model: IAgentAssistantModelOption;
     isFavorite: boolean;
+    badge: string;
 }
 
 export function modelPickerKey(instanceId: string, modelId: string) {
@@ -20,10 +19,6 @@ export function visibleInstanceModels(instance: IAssistantInstanceStatus) {
         return instance.models;
     }
     return instance.models.filter((model) => model.isCustom || !hidden.has(model.id));
-}
-
-export function isPickableInstance(instance: IAssistantInstanceStatus) {
-    return instance.enabled && instance.state !== 'disabled' && visibleInstanceModels(instance).length > 0;
 }
 
 // A letter with the combining marks after it, which NFC cannot always fold into one character.
@@ -84,8 +79,6 @@ function normalize(value: string) {
 function scoreSubsequence(value: string, query: string) {
     let queryIndex = 0;
     let first = -1;
-    let previous = -1;
-    let gaps = 0;
     for (let index = 0; index < value.length; index += 1) {
         if (value[index] !== query[queryIndex]) {
             continue;
@@ -93,13 +86,10 @@ function scoreSubsequence(value: string, query: string) {
         if (first === -1) {
             first = index;
         }
-        if (previous !== -1) {
-            gaps += index - previous - 1;
-        }
-        previous = index;
         queryIndex += 1;
         if (queryIndex === query.length) {
-            return gaps * 3 + (index - first + 1 - query.length);
+            // Each skipped character inside the match costs four points.
+            return 4 * (index - first + 1 - query.length);
         }
     }
     return null;
@@ -131,12 +121,7 @@ function scoreToken(field: string, token: string, base: number) {
 }
 
 /** Adapted from T3 Code packages/client-runtime/src/modelSearch.ts (0b6f482dc5), MIT. */
-export function scoreModelSearch(item: IModelPickerItem, query: string) {
-    const tokens = normalize(query).split(/\s+/u).filter(Boolean);
-    if (tokens.length === 0) {
-        return 0;
-    }
-    const joined = tokens.join(' ');
+function scoreModelSearch(item: IModelPickerItem, tokens: string[], joined: string) {
     const name = normalize(item.model.label).replace(/\s+/gu, ' ');
     const shortName = normalize(item.model.shortLabel ?? '').replace(/\s+/gu, ' ');
     if (joined === name || joined === shortName) {
@@ -151,31 +136,35 @@ export function scoreModelSearch(item: IModelPickerItem, query: string) {
     ];
     let score = 0;
     for (const token of tokens) {
-        const scores = fields.flatMap((field, index) => {
+        let best = Infinity;
+        for (const [index, field] of fields.entries()) {
             const value = scoreToken(field, token, index * 10);
-            return value === null ? [] : [value];
-        });
-        if (scores.length === 0) {
+            if (value !== null) {
+                best = Math.min(best, value);
+            }
+        }
+        if (best === Infinity) {
             return null;
         }
-        score += Math.min(...scores);
+        score += best;
     }
     return item.isFavorite ? score - 24 : score;
 }
 
 export function rankModelSearch(items: readonly IModelPickerItem[], query: string) {
-    return items
-        .map((item, order) => ({
-            item,
-            order,
-            score: scoreModelSearch(item, query),
-        }))
-        .filter((entry): entry is {item: IModelPickerItem; order: number; score: number} => entry.score !== null)
-        .sort((a, b) => a.score - b.score || Number(b.item.isFavorite) - Number(a.item.isFavorite) || a.order - b.order)
-        .map((entry) => entry.item);
+    const tokens = normalize(query).split(/\s+/u).filter(Boolean);
+    const joined = tokens.join(' ');
+    const matches: Array<{item: IModelPickerItem; score: number}> = [];
+    for (const item of items) {
+        const score = tokens.length ? scoreModelSearch(item, tokens, joined) : 0;
+        if (score !== null) {
+            matches.push({item, score});
+        }
+    }
+    return matches.sort((a, b) => a.score - b.score || Number(b.item.isFavorite) - Number(a.item.isFavorite)).map(({item}) => item);
 }
 
-export function isApplePlatform() {
+function isApplePlatform() {
     return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/u.test(navigator.platform);
 }
 

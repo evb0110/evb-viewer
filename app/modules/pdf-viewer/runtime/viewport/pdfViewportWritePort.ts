@@ -2,15 +2,3 @@ import {type IDocumentViewportWrite, type IDocumentViewportWritePort} from '@app
 
 export type IPdfViewportWrite = IDocumentViewportWrite;
 export type IPdfViewportWritePort = IDocumentViewportWritePort;
-
-export function applyPdfViewportWrite(
-    port: IPdfViewportWritePort,
-    container: HTMLElement,
-    write: Omit<IPdfViewportWrite, 'intent'> & {intentId: string},
-) {
-    const {intentId, ...payload} = write;
-    port.apply(container, {
-        ...payload,
-        intent: port.beginIntent(intentId),
-    });
-}

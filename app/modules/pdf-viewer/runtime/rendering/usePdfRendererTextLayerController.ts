@@ -5,8 +5,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
-import {isPageRenderTimeoutError} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/isPageRenderTimeoutError';
-import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import {isPageRenderTimeoutError, withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 
 export function isRenderCancellation(error: unknown) {

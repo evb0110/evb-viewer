@@ -14,7 +14,7 @@ import {
 import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {getPageContainerByNumber} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getPageContainerByNumber';
+import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {buildShapeAnnotation} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
 const POINT_NOTE_CANCELLED_REASON = 'The document changed before the point note was created.';
@@ -132,7 +132,7 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
         await nextTick();
         const container = options.viewerContainer.value;
         return {
-            ready: Boolean(container && getPageContainerByNumber(container, pageNumber)),
+            ready: Boolean(findPdfPageContainer(container, pageNumber)),
             isCurrent,
         };
     }

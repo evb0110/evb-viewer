@@ -1,6 +1,6 @@
 import {until, whenever} from '@vueuse/core';
 import {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/public';
-import type {TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import {isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
 import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
 import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
 import {emitAutomationEvent} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
@@ -124,16 +124,11 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     );
     // The document chassis stays laid out while Start covers it, so an open
     // presents its first frame at the final geometry.
-    const showWorkspaceViewerDocument = computed(() => {
-        const phase = openSurface.snapshot.value.phase;
-        return (
+    const showWorkspaceViewerDocument = computed(
+        () =>
             (capabilities.value?.closeableDocument === true && (showsPdfSidebar.value || showsDjvuSource.value)) ||
-            phase === 'pending' ||
-            phase === 'geometry-committed' ||
-            phase === 'canvas-committed' ||
-            phase === 'viewport-committed'
-        );
-    });
+            isDocumentOpenEmptySurfaceTransition(openSurface.snapshot.value),
+    );
 
     const documentOpenIdle = computed(() => !isOpeningDocument.value && (documentOpenSettled.value || !toolbarHasPdf.value));
     /** Resolves once no open is in flight and any document shows its first page. */

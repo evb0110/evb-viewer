@@ -2,14 +2,6 @@ import type {ILocalRect} from '@app/modules/document-viewer/public';
 import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 import {getEventCurrentTarget} from '@app/utils/getEventCurrentTarget';
 
-interface IRegionSelectionOverlayOptions {
-    isActive: () => boolean;
-    onPointerStart: (payload: ISnipPointerPayload) => void;
-    onPointerMove: (payload: ISnipPointerPayload) => void;
-    onPointerEnd: (payload: ISnipPointerPayload) => void;
-    onCancel: () => void;
-}
-
 export interface IRegionSelectionOverlayBaseProps {
     active: boolean;
     selectionRect: ILocalRect | null;
@@ -42,49 +34,49 @@ function buildPointerPayload(event: PointerEvent): ISnipPointerPayload | null {
     };
 }
 
-export const usePdfRegionSelectionOverlay = (options: IRegionSelectionOverlayOptions) => {
+export const usePdfRegionSelectionOverlay = (isActive: () => boolean, emit: IRegionSelectionOverlayEmits) => {
     function handlePointerDown(event: PointerEvent) {
-        if (!options.isActive() || event.button !== 0) {
+        if (!isActive() || event.button !== 0) {
             return;
         }
 
         getEventCurrentTarget(event, HTMLElement)?.setPointerCapture(event.pointerId);
         const payload = buildPointerPayload(event);
         if (payload) {
-            options.onPointerStart(payload);
+            emit('pointer-start', payload);
         }
     }
 
     function handlePointerMove(event: PointerEvent) {
-        if (!options.isActive()) {
+        if (!isActive()) {
             return;
         }
         const payload = buildPointerPayload(event);
         if (payload) {
-            options.onPointerMove(payload);
+            emit('pointer-move', payload);
         }
     }
 
     function handlePointerUp(event: PointerEvent) {
-        if (!options.isActive() || event.button !== 0) {
+        if (!isActive() || event.button !== 0) {
             return;
         }
         const payload = buildPointerPayload(event);
         if (payload) {
-            options.onPointerEnd(payload);
+            emit('pointer-end', payload);
         }
     }
 
     function handleContextMenu(event: MouseEvent) {
-        if (!options.isActive()) {
+        if (!isActive()) {
             return;
         }
         event.preventDefault();
-        options.onCancel();
+        emit('cancel');
     }
 
     function handleWheel(event: WheelEvent) {
-        if (!options.isActive()) {
+        if (!isActive()) {
             return;
         }
         event.preventDefault();

@@ -53,7 +53,7 @@ export function resolveWorkspaceViewerViewMode(
     return capabilities?.viewMode === true ? storedViewMode : 'single';
 }
 
-export const WORKSPACE_VIEWER_ADAPTERS: readonly IWorkspaceViewerAdapter[] = [
+const WORKSPACE_VIEWER_ADAPTERS: readonly IWorkspaceViewerAdapter[] = [
     {
         id: 'pdf',
         driverProfile: {
@@ -112,10 +112,6 @@ const DEFAULT_VIEWER_ADAPTER_ID_BY_DOCUMENT_TYPE: Record<TWorkspaceViewerDocumen
 
 export function getWorkspaceViewerAdapterForDocumentType(documentType: TWorkspaceViewerDocumentType): IWorkspaceViewerAdapter {
     return getWorkspaceViewerAdapter(DEFAULT_VIEWER_ADAPTER_ID_BY_DOCUMENT_TYPE[documentType]);
-}
-
-export function getWorkspaceViewerCapabilitiesForDocumentType(documentType: TWorkspaceViewerDocumentType): IWorkspaceViewerCapabilities {
-    return getWorkspaceViewerAdapterForDocumentType(documentType).capabilities;
 }
 
 export function hasWorkspaceViewerDocumentCapabilities(capabilities: IWorkspaceViewerCapabilities | undefined) {

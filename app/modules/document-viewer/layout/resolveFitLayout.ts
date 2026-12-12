@@ -1,5 +1,4 @@
 import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
 import type {TPdfViewMode, TZoomMode} from '@contracts/shared';
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import {ZOOM} from '@app/constants/pdfLayout';
@@ -11,14 +10,6 @@ import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/docum
 
 const MIN_FIT_SCALE = ZOOM.FIT_MIN;
 const MAX_FIT_SCALE = ZOOM.MAX;
-
-export interface IRowBaseDimensions {
-    readonly start: TPageNumber;
-    readonly end: TPageNumber;
-    readonly columns: number;
-    readonly rowWidth: number;
-    readonly rowHeight: number;
-}
 
 export interface IPdfFitHeightTrackOverflowSummary {
     /** True when at least one row overflows horizontally even at the minimum fit scale floor. */
@@ -100,41 +91,6 @@ export function resolveEqualizedFitHeightBaseDimension(options: {
     return rowHeights[Math.floor(rowHeights.length / 2)] ?? options.fallbackHeight;
 }
 
-export function resolveRowBaseDimensions(options: {
-    readonly metrics: readonly IPdfPageMetric[];
-    readonly viewMode: TPdfViewMode;
-    readonly totalPages: number;
-    readonly page: TPageNumber;
-}): IRowBaseDimensions {
-    const row = getPageRowBoundsForViewMode({
-        pageNumber: options.page,
-        viewMode: options.viewMode,
-        totalPages: options.totalPages,
-    });
-    const columns = row.end - row.start + 1;
-    let rowWidth = 0;
-    let rowHeight = 0;
-    for (let pageNumber = Number(row.start); pageNumber <= row.end; pageNumber += 1) {
-        const metric = options.metrics[pageNumber - 1];
-        if (!metric) {
-            continue;
-        }
-        if (Number.isFinite(metric.width) && metric.width > 0) {
-            rowWidth += metric.width;
-        }
-        if (Number.isFinite(metric.height) && metric.height > 0) {
-            rowHeight = Math.max(rowHeight, metric.height);
-        }
-    }
-    return {
-        start: row.start,
-        end: row.end,
-        columns,
-        rowWidth,
-        rowHeight,
-    };
-}
-
 export function resolveFitScaleForRow(input: {
     readonly zoomMode: TZoomMode;
     readonly manualZoom: number;
@@ -183,33 +139,53 @@ export function resolveWholePageRowFit(input: {
     return fitHeightScale <= fitWidthScale ? 'fit-height' : 'fit-width';
 }
 
-function collectCandidateRowPages(metrics: IPdfPageMetric[], totalPages: number) {
-    const candidates = new Set<number>([1, totalPages]);
-    if (totalPages >= 2) {
-        candidates.add(2);
-        candidates.add(totalPages - 1);
+/** Sparse page estimates can only change around measured pages and their midpoints. */
+export function* iterateCandidateFitRows(options: {
+    readonly metrics: IPdfPageMetric[];
+    readonly viewMode: TPdfViewMode;
+    readonly totalPages: number;
+    readonly includeTrailingNeighbor?: boolean;
+}) {
+    const {metrics, viewMode, totalPages} = options;
+    function rowAt(page: number) {
+        const {start, end} = getPageRowBoundsForViewMode({pageNumber: requirePageNumber(page, totalPages), viewMode, totalPages});
+        return {start, end, columns: end - start + 1};
     }
-    if (isSparsePageMetricCollection(metrics)) {
-        let previousIndex: number | undefined;
-        for (const index of metrics.knownIndices) {
-            candidates.add(index + 1);
-            if (index + 2 <= totalPages) {
-                candidates.add(index + 2);
-            }
-            if (previousIndex !== undefined) {
-                const boundary = Math.floor((previousIndex + index) / 2) + 1;
-                for (let offset = -2; offset <= 2; offset += 1) {
-                    candidates.add(boundary + offset);
-                }
-            }
-            previousIndex = index;
+    if (!isSparsePageMetricCollection(metrics)) {
+        let page = 1;
+        while (page <= totalPages) {
+            const row = rowAt(page);
+            yield row;
+            page = row.end + 1;
         }
-    } else {
-        for (let pageNumber = 1; pageNumber <= totalPages; pageNumber += 1) {
-            candidates.add(pageNumber);
+        return;
+    }
+    const candidates = new Set<number>([1, 2, totalPages - 1, totalPages]);
+    let previousIndex: number | undefined;
+    for (const index of metrics.knownIndices) {
+        candidates.add(index + 1);
+        if (options.includeTrailingNeighbor) {
+            candidates.add(index + 2);
+        }
+        if (previousIndex !== undefined) {
+            const boundary = Math.floor((previousIndex + index) / 2) + 1;
+            for (let offset = -2; offset <= 2; offset += 1) {
+                candidates.add(boundary + offset);
+            }
+        }
+        previousIndex = index;
+    }
+    const visited = new Set<number>();
+    for (const candidate of candidates) {
+        if (candidate < 1 || candidate > totalPages) {
+            continue;
+        }
+        const row = rowAt(candidate);
+        if (!visited.has(row.start)) {
+            visited.add(row.start);
+            yield row;
         }
     }
-    return candidates;
 }
 
 /**
@@ -243,26 +219,11 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
         };
     }
 
-    const candidates = collectCandidateRowPages(options.metrics, options.totalPages);
-    const visited = new Set<number>();
     let alwaysOverflows = false;
     let minCriticalAvailableHeight = Number.POSITIVE_INFINITY;
 
-    for (const candidate of candidates) {
-        if (candidate < 1 || candidate > options.totalPages) {
-            continue;
-        }
-        const row = getPageRowBoundsForViewMode({
-            pageNumber: requirePageNumber(candidate, options.totalPages),
-            viewMode: options.viewMode,
-            totalPages: options.totalPages,
-        });
-        if (visited.has(row.start)) {
-            continue;
-        }
-        visited.add(row.start);
-        const columns = row.end - row.start + 1;
-        const availableWidth = resolveFitAvailableWidth(options.rawWidth, columns, gutter);
+    for (const row of iterateCandidateFitRows({...options, includeTrailingNeighbor: true})) {
+        const availableWidth = resolveFitAvailableWidth(options.rawWidth, row.columns, gutter);
         const rowWidth = resolveCurrentSpreadBaseWidth(options.metrics, options.viewMode, options.totalPages, row.start);
         if (!rowWidth || rowWidth <= 0) {
             continue;

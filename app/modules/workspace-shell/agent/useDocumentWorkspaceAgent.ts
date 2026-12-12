@@ -1,6 +1,7 @@
 import type {TAnnotationTool} from '@app/types/annotations';
 import {isNoteEligibleComment} from '@app/modules/pdf-viewer/public';
-import {isAgentRecord} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import {isRecord} from '@contracts/runtimeGuards';
+import {createAgentCommandAbortError} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {
     IAgentOcrRunOptions,
     IUseDocumentWorkspaceAgentOptions,
@@ -23,100 +24,6 @@ import {
 import {createDocumentWorkspaceAgentParsers} from '@app/modules/workspace-shell/agent/createDocumentWorkspaceAgentParsers';
 import {pageSelectionCount, requirePageNumber} from '@pdf-core/pdfPageSelection';
 export type {IOcrPopupAgentExpose} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-export const DOCUMENT_WORKSPACE_AGENT_PRIMARY_ACTION_IDS = [
-    'ui.open_sidebar_tab',
-    'ui.toggle_sidebar',
-    'ui.close_popups',
-    'ocr.open_popup',
-    'ocr.status',
-    'ocr.start',
-    'ocr.cancel',
-    'document.capture_page_image',
-    'page_labels.read',
-    'page_labels.preview',
-    'page_labels.apply_plan',
-    'page_labels.set_ranges',
-    'page_labels.apply_range',
-    'page_labels.set_labels',
-    'page_labels.clear',
-    'bookmarks.read',
-    'bookmarks.preview_tree',
-    'bookmarks.apply_plan',
-    'bookmarks.set_tree',
-    'bookmarks.add',
-    'bookmarks.add_batch',
-    'bookmarks.update',
-    'bookmarks.delete',
-    'bookmarks.delete_batch',
-    'bookmarks.set_style',
-    'toc.read',
-    'annotation.open_note',
-    'annotation.focus',
-    'annotation.update_note',
-    'annotation.update_text_markup_color',
-    'annotation.delete',
-    'annotation.create_note',
-    'annotation.create_note_at_point',
-    'annotation.select_tool',
-    'annotation.create_text_markup',
-    'annotation.create_shape',
-    'file.save',
-    'file.save_as',
-    'file.repair_save',
-    'file.optimize_for_interaction',
-    'file.print',
-    'file.print_current_page',
-    'export.docx',
-    'export.images',
-    'export.multi_page_tiff',
-    'view.zoom_in',
-    'view.zoom_out',
-    'view.fit_width',
-    'view.fit_height',
-    'view.actual_size',
-    'view.toggle_continuous_scroll',
-    'view.set_mode',
-    'page_ops.delete_selected',
-    'page_ops.extract_selected',
-    'page_ops.rotate_cw_selected',
-    'page_ops.rotate_ccw_selected',
-    'page_ops.crop',
-    'page_ops.remove_crop',
-    'page_ops.insert_pages',
-    'page_ops.convert_to_pdf',
-    'history.undo',
-    'history.redo',
-] as const;
-
-export const DOCUMENT_WORKSPACE_AGENT_ALIAS_ACTION_IDS = [
-    'document.screenshot_page',
-    'page_numbering.read',
-    'page_numbering.preview',
-    'page_numbering.apply_plan',
-    'page_numbering.set_ranges',
-    'page_numbering.apply_range',
-    'page_numbering.set_labels',
-    'page_numbering.clear',
-    'toc.preview_tree',
-    'toc.apply_plan',
-    'toc.set_tree',
-    'toc.add',
-    'toc.add_batch',
-    'toc.update',
-    'toc.delete',
-    'toc.delete_batch',
-    'toc.set_style',
-    'annotation.start_note_placement',
-    'annotation.place_note',
-    'annotation.set_tool',
-    'annotation.mark_text',
-    'annotation.draw_shape',
-] as const;
-
-export const DOCUMENT_WORKSPACE_AGENT_ACTION_IDS = [
-    ...DOCUMENT_WORKSPACE_AGENT_PRIMARY_ACTION_IDS,
-    ...DOCUMENT_WORKSPACE_AGENT_ALIAS_ACTION_IDS,
-] as const;
 
 export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgentOptions) => {
     const {
@@ -335,12 +242,6 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             totalPages: totalPages.value,
             ...payload,
         };
-    }
-
-    function createAgentCommandAbortError() {
-        const error = new Error('Agent command was aborted.');
-        error.name = 'AbortError';
-        return error;
     }
 
     function assertDocumentIdentityMatches(expected: IWorkspaceAgentCommandContext['documentIdentity'], allowRevisionChange: boolean) {
@@ -1060,7 +961,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         context?: IWorkspaceAgentCommandContext,
     ): Promise<Record<string, unknown>> {
         assertAgentCommandContext(context);
-        if (!isAgentRecord(input)) {
+        if (!isRecord(input)) {
             throw new Error('Agent action input must be an object.');
         }
         const handler = agentActionHandlers[actionId];

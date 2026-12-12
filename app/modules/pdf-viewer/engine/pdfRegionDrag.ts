@@ -1,5 +1,48 @@
 import type {IClientPoint, IClientRect, IOverlayRect} from '@app/modules/document-viewer/public';
-import {clampClientPointToRect, normalizeClientRect, toLocalRect} from '@app/modules/document-viewer/public';
+import {
+    clampClientPointToRect,
+    clampKeyboardSelection,
+    getRectHeight,
+    getRectWidth,
+    normalizeClientRect,
+    toClientRect,
+    toLocalRect,
+} from '@app/modules/document-viewer/public';
+
+export function getElementOverlayRect(element: HTMLElement | null): IOverlayRect | null {
+    if (!element) {
+        return null;
+    }
+    const rect = toClientRect(element.getBoundingClientRect());
+    return {
+        left: rect.left,
+        top: rect.top,
+        width: getRectWidth(rect),
+        height: getRectHeight(rect),
+    };
+}
+
+export function rebaseKeyboardSelectionRect(selection: IClientRect, previousBounds: IClientRect, nextBounds: IClientRect): IClientRect {
+    const previousWidth = getRectWidth(previousBounds);
+    const previousHeight = getRectHeight(previousBounds);
+    const nextWidth = getRectWidth(nextBounds);
+    const nextHeight = getRectHeight(nextBounds);
+    const rebased =
+        previousWidth > 0 && previousHeight > 0 && nextWidth > 0 && nextHeight > 0
+            ? {
+                  left: nextBounds.left + ((selection.left - previousBounds.left) * nextWidth) / previousWidth,
+                  right: nextBounds.left + ((selection.right - previousBounds.left) * nextWidth) / previousWidth,
+                  top: nextBounds.top + ((selection.top - previousBounds.top) * nextHeight) / previousHeight,
+                  bottom: nextBounds.top + ((selection.bottom - previousBounds.top) * nextHeight) / previousHeight,
+              }
+            : {
+                  left: selection.left + nextBounds.left - previousBounds.left,
+                  right: selection.right + nextBounds.left - previousBounds.left,
+                  top: selection.top + nextBounds.top - previousBounds.top,
+                  bottom: selection.bottom + nextBounds.top - previousBounds.top,
+              };
+    return clampKeyboardSelection(rebased, nextBounds);
+}
 
 export interface ISnipPointerPayload {
     clientX: number;

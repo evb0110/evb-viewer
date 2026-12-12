@@ -28,12 +28,9 @@ export interface ICreateBrowserStoreStagedArtifactOptions {
     size?: number;
 }
 
-function toArrayBuffer(bytes: Uint8Array) {
-    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-}
-
 export async function sha256Hex(bytes: Uint8Array) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', toArrayBuffer(bytes)));
+    const view = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', view));
     return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 

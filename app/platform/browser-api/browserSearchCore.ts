@@ -383,17 +383,3 @@ export async function* streamBrowserSearchDocumentPages(
         await document.destroy();
     }
 }
-
-export async function iterateBrowserSearchDocumentPages(
-    pdfPath: string,
-    onPage: (page: IExtractedBrowserSearchPage, pageCount: number) => Promise<void> | void,
-    options: IExtractBrowserSearchDocumentTextOptions = {},
-) {
-    let pageCount = 0;
-    for await (const page of streamBrowserSearchDocumentPages(pdfPath, options)) {
-        const {pageCount: totalPages, ...pageData} = page;
-        pageCount = totalPages;
-        await onPage(pageData, totalPages);
-    }
-    return pageCount;
-}

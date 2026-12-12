@@ -3,7 +3,6 @@ import {createEpochMs} from '@contracts/timestamps';
 
 import type {IAnnotationSettings, IShapeAnnotation, IShapePoint, TDrawableShapeType} from '@app/types/annotations';
 import type {IShapeAnnotationConstructionOptions} from '@app/types/shapeAnnotationConstructionOptions';
-import {generateManagedShapeStableKey} from '@app/modules/pdf-viewer/annotations/pdf-refs/generateManagedShapeStableKey';
 import {getPointMinMaxBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
 import type {IShapeBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/shapeBounds';
 import {toShapeRect} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
@@ -382,7 +381,7 @@ export function createDrawingShape(
         ...style,
         ...createInkDrawingGeometry(tool, x, y),
         source: 'local',
-        stableKey: generateManagedShapeStableKey(),
+        stableKey: `evb-shape:${crypto.randomUUID()}`,
         ...createArrowDrawingGeometry(tool),
         createdAt,
         modifiedAt: createdAt,

@@ -1,10 +1,4 @@
-import {BROWSER_COMBINE_IMAGE_EXTENSIONS} from '@app/platform/browser-api/browserPlatformHelpers';
-
-function getExtension(fileName: string) {
-    const lowerName = fileName.toLowerCase();
-    const lastDot = lowerName.lastIndexOf('.');
-    return lastDot >= 0 ? lowerName.slice(lastDot) : '';
-}
+import {BROWSER_COMBINE_IMAGE_EXTENSIONS, getBrowserFileExtension as getExtension} from '@app/platform/browser-api/browserPlatformHelpers';
 
 function isPdfFileName(fileName: string) {
     return getExtension(fileName) === '.pdf';
@@ -16,7 +10,8 @@ function isDjvuFileName(fileName: string) {
 }
 
 function isSupportedBrowserOpenFileName(fileName: string) {
-    return isPdfFileName(fileName) || isDjvuFileName(fileName) || BROWSER_COMBINE_IMAGE_EXTENSIONS.has(getExtension(fileName));
+    const extension = getExtension(fileName);
+    return extension === '.pdf' || extension === '.djvu' || extension === '.djv' || BROWSER_COMBINE_IMAGE_EXTENSIONS.has(extension);
 }
 
 function ensurePdfExtension(fileName: string) {

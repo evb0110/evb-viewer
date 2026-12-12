@@ -157,7 +157,6 @@ const {
 }>();
 const emit = defineEmits<{
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
-    'request-close-tab': [];
 }>();
 const {t} = useTypedI18n();
 const {canTeleportStatus, canTeleportToolbar} = useWorkspaceHostTeleportAvailability({

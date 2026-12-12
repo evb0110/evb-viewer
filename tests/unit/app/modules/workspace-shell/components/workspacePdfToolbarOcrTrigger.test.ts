@@ -3,6 +3,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {createApp, defineComponent, h, nextTick, ref, type App, type Ref} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
+import {DESKTOP_EDITOR_READER_COMMAND_SURFACE} from '@app/utils/readerCommandSurface';
 import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
@@ -39,7 +40,7 @@ function mountToolbar(ocrActive: Ref<boolean>) {
         render: () =>
             h(WorkspacePdfToolbarView, {
                 snapshot,
-                canUseOcr: true,
+                toolbarSurface: DESKTOP_EDITOR_READER_COMMAND_SURFACE,
                 isFullscreen: false,
                 fullscreenSupported: true,
                 isOpeningDocument: false,
