@@ -30,6 +30,8 @@ export type TPdfPagePainter = (page: IPdfPage, options: TPdfPageRenderOptions, a
 // thousands of pages. Never share an in-flight read or its cancellation.
 const displayLists = new WeakMap<IPdfDocument, Map<number, TPdfPageDisplayList | null>>();
 const MAX_CACHED_PAGES = 8;
+// Rail thumbnails of scanned pages decode 100-280 image pixels per canvas pixel.
+const MAX_DECODED_PIXELS_PER_CANVAS_PIXEL = 16;
 
 // Resource names are local to a page's resource dictionary.
 function imageKey(pageNumber: number, {resource, width, height}: TPdfPageImageCommand) {
@@ -107,11 +109,12 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
         // Decode all resources before touching the visible canvas. A codec
         // that declines an image declines it for this revision, so the page
         // falls back to the tile renderer from then on.
-        async function prepareImages(commands: TPdfPageDisplayList, leases: IPdfPageImageLease[]) {
+        async function prepareImages(commands: TPdfPageDisplayList, canvas: HTMLCanvasElement, leases: IPdfPageImageLease[]) {
             const teardown = readPdfPageDocumentTeardownSignal(page);
             const images = new Map<string, ImageBitmap>();
             const missing: TPdfPageImageCommand[] = [];
             const seen = new Set<string>();
+            let missingPixels = 0;
             for (const item of commands) {
                 if (item.op !== 'image' || seen.has(item.resource)) {
                     continue;
@@ -123,7 +126,13 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     images.set(item.resource, cached.bitmap);
                 } else {
                     missing.push(item);
+                    missingPixels += item.width * item.height;
                 }
+            }
+            // A thumbnail or a far zoom-out would decode and transfer far more
+            // pixels than it shows. The tile renderer samples them at device size.
+            if (missingPixels > MAX_DECODED_PIXELS_PER_CANVAS_PIXEL * canvas.width * canvas.height) {
+                return null;
             }
             for (const item of missing) {
                 const {resource, width, height} = item;
@@ -170,7 +179,7 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     }
                     const leases: IPdfPageImageLease[] = [];
                     try {
-                        const images = isCurrent() ? await prepareImages(commands, leases) : null;
+                        const images = isCurrent() ? await prepareImages(commands, canvas.canvas, leases) : null;
                         if (images === 'declined') {
                             cache.set(pageNumber, null);
                         } else if (images && isCurrent()) {

@@ -383,6 +383,22 @@ describe('decoded page images across repaints', () => {
         expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
     });
 
+    it('draws a thumbnail of an undecoded scan with the tile renderer and reuses images the page view decoded', async () => {
+        const opened = openDocument('revision-a');
+        const thumbnails = createView(opened, {width: 240, height: 340});
+        await thumbnails.paint(2, 0.2);
+        expect(readImage).not.toHaveBeenCalled();
+        expect(render).toHaveBeenCalledOnce();
+        expect(thumbnails.context.fillRect).not.toHaveBeenCalled();
+
+        await createView(opened).paint(1);
+        await thumbnails.paint(1, 0.2);
+        expect(readImage).toHaveBeenCalledOnce();
+        expect(render).toHaveBeenCalledOnce();
+        expect(thumbnails.context.drawImage).toHaveBeenCalledOnce();
+        opened.pages.cleanupAll();
+    });
+
     it('sends a page whose codec declines an image straight to the tile renderer on later repaints', async () => {
         const opened = openDocument('revision-a');
         const view = createView(opened);
