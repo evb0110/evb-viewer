@@ -962,7 +962,7 @@ function separateMarginalCapital(entries: ISpanEntry[], syr: number, axis: IAxis
 
 /** Keep decisive Latin readings and their adjacent phrase, even inside a Syriac line. */
 function resolveSyriacBodySpans(spans: readonly ISpan[], syr: number, latin: number) {
-    const latinConfidence = (span: ISpan | undefined) => span?.scores.get(latin) ?? 0;
+    const latinConfidence = (span: ISpan | undefined) => (span?.winner === latin ? (span.scores.get(latin) ?? 0) : 0);
     spans.forEach((span, index) => {
         if (
             span.winner !== latin ||
@@ -972,10 +972,9 @@ function resolveSyriacBodySpans(spans: readonly ISpan[], syr: number, latin: num
         ) {
             return;
         }
-        if (
-            latinConfidence(span) >= HIGH_CONFIDENCE_SWITCH_THRESHOLD &&
-            (latinConfidence(spans[index - 1]) >= 85 || latinConfidence(spans[index + 1]) >= 85)
-        ) {
+        const current = latinConfidence(span);
+        const neighbor = Math.max(latinConfidence(spans[index - 1]), latinConfidence(spans[index + 1]));
+        if (Math.min(current, neighbor) >= HIGH_CONFIDENCE_SWITCH_THRESHOLD && Math.max(current, neighbor) >= 85) {
             return;
         }
         span.winner = syr;

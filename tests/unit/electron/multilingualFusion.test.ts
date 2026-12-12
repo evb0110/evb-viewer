@@ -202,6 +202,8 @@ describe('fuseMultilingualHocrPages', () => {
             ['ow', 40, 100, 19],
             ['(42)', 130, 200, 91],
             ['J', 300, 360, 42],
+            // A losing Latin lookalike beside a stronger one does not make a phrase.
+            ['bl', 380, 480, 76],
             ['plo', 500, 570, 85],
             ['woo', 740, 840, 12],
             ['B', 870, 900, 93],
@@ -223,7 +225,11 @@ describe('fuseMultilingualHocrPages', () => {
         ]);
     });
 
-    it('preserves a genuine inline Latin phrase and a standalone heading in a Syriac edition', () => {
+    it.each([
+        [88, 85],
+        [80, 85],
+        [85, 80],
+    ])('preserves an inline Latin phrase (%i/%i) and a standalone heading in a Syriac edition', (see, also) => {
         const syr = {direction: 'rtl', lang: 'syr'} as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
@@ -235,8 +241,8 @@ describe('fuseMultilingualHocrPages', () => {
                             100,
                             [
                                 ['wll', 30, 150, 30],
-                                ['see', 310, 380, 88],
-                                ['also', 390, 480, 85],
+                                ['see', 310, 380, see],
+                                ['also', 390, 480, also],
                                 ['ow', 750, 850, 19],
                             ],
                             eng,
