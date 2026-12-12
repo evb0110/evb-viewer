@@ -837,7 +837,7 @@ const {
     rawResult: () => rawResult ?? null,
     detailResult: () => detailResult ?? null,
     captureFramePresentation,
-    presentationTransitionKey: resultPresentationKey === undefined ? undefined : () => resultPresentationKey ?? '',
+    presentationTransitionKey: () => resultPresentationKey,
     frameIsSettled: (presentation) => presentation.resultCurrent && presentation.settled,
     holdPresented: () => dragTransaction.active.value,
     onPresentedChanged: (hadPreviousFrame) => {
@@ -931,7 +931,7 @@ const {
 });
 // A drag keeps the view it started in: pointer-down and pointer-up must read
 // the same frame and axis, so the C hold only takes effect between gestures.
-const compareHoldApplied = ref(compareOriginalHeld === true);
+const compareHoldApplied = ref(false);
 watch(
     [() => compareOriginalHeld === true, () => dragTransaction.active.value],
     ([held, dragging]) => {
@@ -939,7 +939,7 @@ watch(
             compareHoldApplied.value = held;
         }
     },
-    { flush: 'sync' },
+    { flush: 'sync', immediate: true },
 );
 const chosenViewMode = computed(() => (lossless ? 'original' : (viewMode ?? 'cleaned')));
 const effectiveViewMode = computed(() => (compareHoldApplied.value ? 'original' : chosenViewMode.value));
@@ -2249,21 +2249,413 @@ watch(
 );
 </script>
 
-<style src="./PreviewShell.css"></style>
-<style>
-.cutter-control {
-    cursor: col-resize;
+<style scoped src="./PreviewShell.css"></style>
+<style scoped>
+:deep(.raw-preview),
+:deep(.cutter-grab-handle) {
+    display: flex;
+    align-items: center;
 }
 
-.content-overlay:hover .content-handle::after,
-.content-overlay:focus-within .content-handle::after,
-.content-handle:focus-visible::after {
+:deep(.raw-preview) {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    justify-content: center;
+}
+
+:deep(.lossless-crop-overlay) {
+    position: absolute;
+    z-index: var(--app-z-local-raised);
+    box-sizing: border-box;
+    border: var(--app-hairline-height) solid var(--ui-primary);
+    background: color-mix(in srgb, var(--ui-primary) 8%, transparent);
+    pointer-events: none;
+}
+
+:deep(.placement-overlay-canvas) {
+    position: absolute;
+    pointer-events: none;
+}
+
+:deep(.cutter-control) {
+    position: absolute;
+    inset-block: 0;
+    z-index: var(--app-z-local-raised);
+    width: var(--app-space-9xl);
+    border: 0;
+    border-radius: var(--app-radius-md);
+    background: transparent;
+    cursor: col-resize;
+    pointer-events: auto;
+    touch-action: none;
+    transform: translateX(-50%);
+}
+
+:deep(.cutter-control.is-refreshing) {
+    opacity: var(--app-scan-preview-stale-opacity);
+}
+
+:deep(.cutter-control.is-horizontal) {
+    inset-block: auto;
+    width: auto;
+    height: var(--app-space-9xl);
+    transform: translateY(-50%);
+}
+
+:deep(.cutter-line.is-horizontal) {
+    inset-block: auto;
+    inset-block-start: 50%;
+    inset-inline: 0;
+    width: auto;
+    height: var(--app-space-xs);
+    transform: translateY(-50%);
+}
+
+:deep(.cutter-grab-handle.is-horizontal) {
+    transform: translate(-50%, -50%) rotate(90deg);
+}
+
+:deep(.cutter-line) {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 50%;
+    width: var(--app-space-xs);
+    background: var(--ui-primary);
+    box-shadow: 0 0 0 var(--app-hairline-height) var(--ui-bg);
+    transform: translateX(-50%);
+    transition:
+        background-color var(--app-transition-fast),
+        width var(--app-transition-fast);
+}
+
+:deep(.cutter-control:hover .cutter-line),
+:deep(.cutter-control:focus-visible .cutter-line) {
+    width: var(--app-space-sm);
+    background: var(--ui-primary-hover);
+}
+
+:deep(.cutter-control.is-horizontal:hover .cutter-line),
+:deep(.cutter-control.is-horizontal:focus-visible .cutter-line) {
+    width: auto;
+    height: var(--app-space-sm);
+}
+
+:deep(.cutter-grab-handle) {
+    position: absolute;
+    inset-inline-start: 50%;
+    inset-block-start: 50%;
+    width: var(--app-scan-cutter-handle-width);
+    height: var(--app-scan-cutter-handle-height);
+    justify-content: center;
+    border: var(--app-hairline-height) solid var(--ui-primary);
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg);
+    color: var(--ui-primary);
+    box-shadow: var(--shadow-sm);
+    transform: translate(-50%, -50%);
+}
+
+:deep(.cutter-control:focus-visible) {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: var(--app-space-xs);
+}
+
+:deep(.cleaned-outputs) {
+    display: grid;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+}
+
+:deep(.raw-preview img) {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    box-shadow: var(--app-document-page-shadow);
+}
+
+:deep(.raw-preview .preview-pixel) {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+}
+
+:deep(.output-column) {
+    box-sizing: border-box;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    max-width: 100%;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--app-space-sm);
+    padding-inline: calc(var(--app-space-3xl) / 2);
+}
+
+:deep(.output-fit-area) {
+    display: grid;
+    width: 100%;
+    min-height: 0;
+    flex: 1;
+    place-items: center;
+}
+
+:deep(.uniform-canvas) {
+    position: relative;
+    min-height: 0;
+    flex: none;
+    border: 0;
+    border-radius: var(--app-radius-md);
+    background: var(--ui-bg);
+    box-shadow: var(--app-document-page-shadow);
+    overflow: hidden;
+}
+
+:deep(.uniform-canvas::after) {
+    position: absolute;
+    z-index: var(--app-z-local-raised);
+    inset: 0;
+    box-sizing: border-box;
+    border: var(--app-hairline-height) dashed transparent;
+    border-radius: inherit;
+    content: '';
+    pointer-events: none;
+}
+
+:deep(.uniform-canvas.has-uniform-canvas) {
+    background: var(--ui-bg-elevated);
+}
+
+:deep(.uniform-canvas.has-uniform-canvas::after) {
+    border-color: var(--ui-border);
+}
+
+.preview-skeleton-page {
+    background: var(--ui-bg);
+}
+
+.preview-skeleton-page::after {
+    border-style: solid;
+    border-color: var(--ui-border);
+}
+
+.preview-skeleton-page .preview-skeleton-fill {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
+    background: var(--ui-bg-accented);
+    border-radius: inherit;
+}
+
+:deep(.placed-image),
+:deep(.content-overlay),
+:deep(.placement-control) {
+    position: absolute;
+    touch-action: none;
+}
+
+:deep(.placement-control),
+:deep(.content-overlay),
+:deep(.content-handle) {
+    border: 0;
+    background: transparent;
+    pointer-events: auto;
+}
+
+:deep(.placed-image.is-draggable) {
+    cursor: grab;
+}
+
+:deep(.placed-image.is-draggable:active) {
+    cursor: grabbing;
+}
+
+:deep(.placed-image.is-drag-placeholder) {
+    opacity: var(--app-scan-preview-stale-opacity);
+}
+
+:deep(.placement-control) {
+    cursor: grab;
+}
+
+:deep(.placement-control.is-active) {
+    box-shadow: var(--app-document-page-shadow);
+    cursor: grabbing;
+}
+
+:deep(.placement-control:focus-visible),
+:deep(.placed-image:focus-visible),
+:deep(.content-overlay:focus-visible) {
+    outline: var(--app-hairline-height) solid var(--ui-primary);
+    outline-offset: var(--app-space-xs);
+}
+
+:deep(.placement-snap-anchor) {
+    position: absolute;
+    width: var(--app-space-sm);
+    height: var(--app-space-sm);
+    border: var(--app-hairline-height) solid var(--ui-primary);
+    border-radius: var(--app-radius-full);
+    background: var(--ui-bg);
+    opacity: var(--app-scan-preview-stale-opacity);
+    transform: translate(-50%, -50%);
+}
+
+:deep(.placement-snap-anchor.is-nearest) {
+    background: var(--ui-primary);
+    opacity: 1;
+}
+
+:deep(.cleaned-image) {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    pointer-events: none;
+}
+
+:deep(.fold-clipped-pixels),
+:deep(.fold-clipped-pixels > .preview-pixel) {
+    position: absolute;
+    inset: 0;
+}
+
+:deep(.preview-detail-pixel) {
+    position: absolute;
+    pointer-events: none;
+}
+
+:deep(.preview-pixel) {
+    transition: opacity var(--app-scan-preview-crossfade-duration);
+}
+
+:deep(.preview-pixel.is-incoming),
+:deep(.preview-pixel.is-outgoing) {
+    opacity: 0;
+}
+
+:deep(.preview-pixel.is-entering) {
+    opacity: 1;
+}
+
+:deep(.margin-overlay),
+:deep(.margin-boundary-overlay) {
+    position: absolute;
+    box-sizing: border-box;
+    border: var(--app-hairline-height) solid var(--ui-warning);
+    pointer-events: none;
+}
+
+:deep(.margin-overlay) {
+    inset: 0;
+}
+
+:deep(.margin-boundary-overlay) {
+    z-index: var(--app-z-local-raised);
+    border-radius: max(0px, calc(var(--app-radius-md) - var(--app-space-xs)));
+}
+
+:deep(.content-overlay) {
+    box-sizing: border-box;
+    box-shadow: 0 0 0 var(--app-hairline-height) var(--ui-primary);
+}
+
+:deep(.content-overlay.is-pass-through) {
+    pointer-events: none;
+}
+
+:deep(.content-handle) {
+    --handle-offset: calc(-0.5 * var(--app-scan-content-handle-hit-size));
+
+    position: absolute;
+    width: var(--app-scan-content-handle-hit-size);
+    height: var(--app-scan-content-handle-hit-size);
+    padding: 0;
+    touch-action: none;
+}
+
+:deep(.content-handle::after) {
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: var(--app-scan-content-handle-size);
+    height: var(--app-scan-content-handle-size);
+    border: var(--app-hairline-height) solid var(--ui-primary);
+    border-radius: var(--app-radius-xs);
+    background: var(--ui-bg);
+    content: '';
+    opacity: 0;
+    transform: translate(-50%, -50%);
+    transition: opacity var(--app-transition-fast);
+}
+
+:deep(.content-handle.is-n),
+:deep(.content-handle.is-s) {
+    left: 50%;
+    cursor: ns-resize;
+    transform: translateX(-50%);
+}
+
+:deep(.content-handle.is-e),
+:deep(.content-handle.is-w) {
+    top: 50%;
+    cursor: ew-resize;
+    transform: translateY(-50%);
+}
+
+:deep(.content-handle.is-n),
+:deep(.content-handle.is-ne),
+:deep(.content-handle.is-nw) {
+    top: var(--handle-offset);
+}
+
+:deep(.content-handle.is-s),
+:deep(.content-handle.is-se),
+:deep(.content-handle.is-sw) {
+    bottom: var(--handle-offset);
+}
+
+:deep(.content-handle.is-e),
+:deep(.content-handle.is-ne),
+:deep(.content-handle.is-se) {
+    right: var(--handle-offset);
+}
+
+:deep(.content-handle.is-w),
+:deep(.content-handle.is-nw),
+:deep(.content-handle.is-sw) {
+    left: var(--handle-offset);
+}
+
+:deep(.content-handle.is-ne),
+:deep(.content-handle.is-sw) {
+    cursor: nesw-resize;
+}
+
+:deep(.content-handle.is-nw),
+:deep(.content-handle.is-se) {
+    cursor: nwse-resize;
+}
+
+:deep(.content-overlay:hover .content-handle::after),
+:deep(.content-overlay:focus-within .content-handle::after),
+:deep(.content-handle:focus-visible::after) {
     opacity: 1;
 }
 
 @media (hover: none) {
-    .content-handle::after {
+    :deep(.content-handle::after) {
         opacity: 1;
     }
+}
+
+.preview-surface.is-disabled .preview-result-layer :deep(*),
+.preview-surface.is-disabled .preview-empty-layer :deep(*) {
+    pointer-events: none;
 }
 </style>

@@ -13,7 +13,7 @@ import {
     pageMoveRangesRestInsertIndex,
 } from '@pdf-core/pdfPageSelection';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { useEventListener, useIntervalFn } from '@vueuse/core';
+import { tryOnScopeDispose, useEventListener, useIntervalFn } from '@vueuse/core';
 import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { isSupportedPdfInsertFilePath } from '@app/utils/supportedDocumentPaths';
 import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
@@ -26,6 +26,7 @@ interface IPageDragDropDeps {
     getDocumentSource: () => object | null;
     selectedPages?: Readonly<Ref<number[]>>;
     selectedPageSelection?: Readonly<Ref<TPageSelection | null>>;
+    usePageSelectionModel?: Readonly<Ref<boolean>> | undefined;
     onReorder: (newOrder: number[]) => void;
     onMove?: ((move: TPageMoveOperation) => void) | undefined;
     /** Writes a drag auto-scroll offset through the rail's own write port. */
@@ -55,12 +56,15 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         getDocumentSource,
         selectedPages = shallowRef<number[]>([]),
         selectedPageSelection,
+        usePageSelectionModel,
         onReorder,
         onMove,
         scrollRailTo,
         resolveDropIndex,
         onExternalFileDrop,
     } = deps;
+
+    const getOnMove = () => (usePageSelectionModel && !usePageSelectionModel.value ? undefined : onMove);
 
     const isDragging = ref(false);
     const isExternalDragOver = ref(false);
@@ -141,7 +145,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         const selection = selectedPageSelection?.value;
         if (selection && isPageSelected(selection, page)) {
             if (selection.kind === 'range') {
-                if (!onMove && selection.endPage - selection.startPage + 1 > LEGACY_REORDER_MAX_PAGES) {
+                if (!getOnMove() && selection.endPage - selection.startPage + 1 > LEGACY_REORDER_MAX_PAGES) {
                     return [page];
                 }
                 return Array.from({ length: selection.endPage - selection.startPage + 1 }, (_value, index) => selection.startPage + index);
@@ -196,7 +200,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         if (pages.length === 0 || total === 0) {
             return null;
         }
-        if (!onMove && total > LEGACY_REORDER_MAX_PAGES) {
+        if (!getOnMove() && total > LEGACY_REORDER_MAX_PAGES) {
             return null;
         }
 
@@ -205,7 +209,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         if (firstSortedPage === undefined) {
             return null;
         }
-        if (onMove && (compactMoveRanges || sortedPages.length === 1)) {
+        if (getOnMove() && (compactMoveRanges || sortedPages.length === 1)) {
             const ranges = compactMoveRanges ?? [
                 {
                     startPage: firstSortedPage,
@@ -386,7 +390,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
             }
 
             isDragging.value = true;
-            const compactMoveRanges = onMove ? getCompactMoveSegments(startPage) : null;
+            const compactMoveRanges = getOnMove() ? getCompactMoveSegments(startPage) : null;
             // A compact range is already the complete drag payload. Keep the
             // visual marker bounded as well. The native move receives the
             // ranges below and never needs a page-sized selected-page array.
@@ -440,8 +444,9 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         const [onlyRange, secondRange] = move.ranges;
         const operation: TPageMoveOperation =
             onlyRange && !secondRange ? createPageMoveRange(move.pageCount, onlyRange.startPage, onlyRange.endPage, move.insertAt) : move;
-        if (onMove) {
-            onMove(operation);
+        const moveHandler = getOnMove();
+        if (moveHandler) {
+            moveHandler(operation);
         } else {
             onReorder(buildPageMoveOrder(operation));
         }
@@ -622,7 +627,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         }
     }
 
-    onUnmounted(() => {
+    tryOnScopeDispose(() => {
         cancelInternalDrag();
         externalDragOver.cancel();
     });

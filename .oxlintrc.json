@@ -132,6 +132,10 @@
     "vitest/require-local-test-context-for-concurrent-snapshots": "error",
     "vitest/valid-describe-callback": "error",
     "vitest/valid-expect-in-promise": "error",
+    "vue/component-definition-name-casing": "error",
+    "vue/define-emits-declaration": ["error", "type-based"],
+    "vue/define-props-declaration": ["error", "type-based"],
+    "vue/next-tick-style": ["error", "promise"],
     "vue/no-arrow-functions-in-watch": "error",
     "vue/no-async-in-computed-properties": "error",
     "vue/no-computed-properties-in-data": "error",
@@ -145,7 +149,10 @@
     "vue/no-dupe-keys": "error",
     "vue/no-export-in-script-setup": "error",
     "vue/no-expose-after-await": "error",
+    "vue/no-import-compiler-macros": "error",
     "vue/no-lifecycle-after-await": "error",
+    "vue/no-multiple-slot-args": "error",
+    "vue/no-required-prop-with-default": "error",
     "vue/no-reserved-component-names": "error",
     "vue/no-reserved-keys": "error",
     "vue/no-reserved-props": "error",
@@ -153,15 +160,22 @@
     "vue/no-side-effects-in-computed-properties": "error",
     "vue/no-this-in-before-route-enter": "error",
     "vue/no-watch-after-await": "error",
+    "vue/prefer-import-from-vue": "error",
+    "vue/prop-name-casing": ["error", "camelCase"],
     "vue/require-prop-type-constructor": "error",
     "vue/require-render-return": "error",
     "vue/require-slots-as-functions": "error",
+    "vue/require-typed-ref": "error",
     "vue/return-in-computed-property": "error",
     "vue/return-in-emits-validator": "error",
     "vue/valid-define-emits": "error",
     "vue/valid-define-options": "error",
     "vue/valid-define-props": "error",
     "vue/valid-next-tick": "error",
+    "invariants/vue-setup-props-integrity": "error",
+    "invariants/vue-computed-purity": "error",
+    "invariants/vue-reactivity-integrity": "error",
+    "invariants/vue-lifecycle-and-scope": "error",
     "invariants/annotation-storage-public-access": "error",
     "invariants/pdfjs-read-only-surface": "error",
     "invariants/save-to-original-boundary": "error",
@@ -207,7 +221,7 @@
       }
     },
     {
-      "files": ["app/**/*.{ts,vue}"],
+      "files": ["app/**/*.{ts,vue}", "landing/app/**/*.{ts,vue}"],
       "rules": {
         "no-restricted-globals": [
           "error",
@@ -226,6 +240,11 @@
               }
             ],
             "paths": [
+              {
+                "name": "vue",
+                "importNames": ["queuePostFlushCb", "queueJob", "queuePreFlushCb"],
+                "message": "Do not import undocumented internal Vue scheduler APIs; use nextTick() or {flush: 'post'} watchers."
+              },
               {
                 "name": "vue-i18n",
                 "importNames": ["useI18n"],
@@ -247,7 +266,7 @@
       }
     },
     {
-      "files": ["app/composables/useTypedI18n.ts"],
+      "files": ["app/composables/useTypedI18n.ts", "landing/app/composables/useTypedI18n.ts"],
       "rules": {
         "no-restricted-globals": "off",
         "no-restricted-imports": "off"
@@ -318,7 +337,8 @@
     {
       "files": ["tests/**"],
       "rules": {
-        "no-unsafe-optional-chaining": "off"
+        "no-unsafe-optional-chaining": "off",
+        "vue/require-typed-ref": "off"
       }
     },
     {

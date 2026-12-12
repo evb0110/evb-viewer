@@ -5,11 +5,6 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
-vi.mock('vue', async () => ({
-    ...(await vi.importActual('vue')),
-    onUnmounted: vi.fn(),
-}));
-
 const localeTranslator = vi.hoisted(() => ({ translate: (key: string): string => key }));
 vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => localeTranslator.translate(key) }) }));
 const toastAddMock = vi.fn();

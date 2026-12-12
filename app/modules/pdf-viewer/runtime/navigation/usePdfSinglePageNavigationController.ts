@@ -1,7 +1,6 @@
 import { isAbortError } from '@contracts/isAbortError';
 import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
-import { queuePostFlushCb } from 'vue';
 import { tryOnScopeDispose } from '@vueuse/core';
 import { clamp } from 'es-toolkit/math';
 import type { IUsePdfSinglePageScrollOptions } from '@app/modules/pdf-viewer/runtime/navigation/pdfSinglePageScrollTypes';
@@ -120,6 +119,27 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     // settle into the shorter document.
     const toBoundedPageNumber = (page: number) => toPageNumber(clamp(Math.trunc(page), 1, pageCount()));
     let intentSequence = 0;
+    const postFlushTick = ref(0);
+    let postFlushQueue: Array<() => void> = [];
+    const stopPostFlushWatch = watch(
+        postFlushTick,
+        () => {
+            const callbacks = postFlushQueue;
+            postFlushQueue = [];
+            for (const place of callbacks) {
+                try {
+                    place();
+                } catch (error) {
+                    if (!isAbortError(error)) {
+                        BrowserLogger.error('pdf-viewer', 'Failed to place the PDF viewport after a layout change', error, {
+                            code: 'RENDERER_PDF_VIEWPORT_PLACEMENT_FAILED',
+                        });
+                    }
+                }
+            }
+        },
+        { flush: 'post' },
+    );
     const wheelFlipGate = createWheelFlipGate();
     let geometry: IPdfViewportGeometry | null = null;
     const navigationRuntime = options.chassisAuthority;
@@ -804,17 +824,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
      * flush that runs the other callbacks.
      */
     function afterLayoutPatch(place: () => void) {
-        queuePostFlushCb(() => {
-            try {
-                place();
-            } catch (error) {
-                if (!isAbortError(error)) {
-                    BrowserLogger.error('pdf-viewer', 'Failed to place the PDF viewport after a layout change', error, {
-                        code: 'RENDERER_PDF_VIEWPORT_PLACEMENT_FAILED',
-                    });
-                }
-            }
-        });
+        postFlushQueue.push(place);
+        postFlushTick.value += 1;
     }
 
     function resolvePlacementForLayout(anchor: IPdfSemanticAnchor) {
@@ -1131,6 +1142,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     }
 
     tryOnScopeDispose(() => {
+        postFlushQueue = [];
+        stopPostFlushWatch();
         // A closed view places nothing; a pending layout change still answers.
         pendingRelayout?.settle({ outcome: 'cancelled' });
         pendingRelayout = null;

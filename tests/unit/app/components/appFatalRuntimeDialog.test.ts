@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
 import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
@@ -164,5 +164,23 @@ describe('AppFatalRuntimeDialog', () => {
         expect(mounted.copiedText()).toContain(`Error ID: ${failure.eventId}`);
         expect(mounted.copiedText()).toContain('EVB Viewer stopped');
         expect(mounted.copiedText()).toContain('Renderer stack details');
+    });
+
+    it('does not leak a document focusin listener if unmounted immediately after opening', async () => {
+        const addSpy = vi.spyOn(document, 'addEventListener');
+        const removeSpy = vi.spyOn(document, 'removeEventListener');
+        try {
+            const mounted = mountDialog('Crash', false);
+            mounted.open.value = true;
+            mounted.unmount();
+            await nextTick();
+
+            const focusinAdds = addSpy.mock.calls.filter(([eventName]) => eventName === 'focusin').length;
+            const focusinRemoves = removeSpy.mock.calls.filter(([eventName]) => eventName === 'focusin').length;
+            expect(focusinRemoves).toBeGreaterThanOrEqual(focusinAdds);
+        } finally {
+            addSpy.mockRestore();
+            removeSpy.mockRestore();
+        }
     });
 });

@@ -5,7 +5,7 @@ import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type { TPdfSource } from '@app/types/pdfUi';
 import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
-import { until } from '@vueuse/core';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IDocumentOperationOwnership, TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -95,6 +95,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
     const toast = useToast();
     const { t } = useTypedI18n();
     const { presentFailureToast } = useFailureToast();
+    const { waitForCondition } = useScopedConditionWait();
     const requestDirtyTabCloseConfirmation =
         requestDirtyTabCloseConfirmationFromDeps ?? (getCurrentInstance() ? inject(dirtyTabCloseConfirmationKey, null) : null);
     const pendingDirectOpenRequests = new Map<TDocumentRef, Promise<boolean>>();
@@ -449,7 +450,9 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             );
         }
         // A note window's save writes outside the lease.
-        await until(isAnyAnnotationNoteSaving).toBe(false);
+        if (!(await waitForCondition(() => !isAnyAnnotationNoteSaving.value))) {
+            return false;
+        }
         if (options.persist) {
             try {
                 if (!(await persistOpenAnnotationNotes()) || !(await savePendingChangesBeforeSwitch(ownership))) {

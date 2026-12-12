@@ -86,7 +86,7 @@ export interface IBrowserDocumentCapabilities {
     pageOps: IPageOpsCapability;
 }
 
-type TLoadedDocumentsFileCapability = IDocumentsFileCapability & IDocxExportFileCapability;
+type TLoadedDocumentsFileCapability = Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
 type TPickedSaveTarget = Awaited<ReturnType<typeof pickSaveTarget>>;
 
 interface IPendingPreLoadPageOperation {
@@ -493,6 +493,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     } satisfies IDocumentsPdfCapability;
 
     const recentFiles = {
+        // An entry whose stored copy and picked file are both gone leaves the list. Listing reads no file, so it never
+        // asks for access; storage that cannot answer keeps the entry.
         async get() {
             const entries = browserDocumentStore.getRecentFiles();
             const kept: IRecentFile[] = [];
@@ -506,8 +508,10 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             }
             return kept;
         },
+        // Asked by a Recent open: its picked file is gone once the browser, given the access the open would ask
+        // for, reports it missing. A refusal, a read fault or storage that cannot answer keeps the entry.
         async removeIfMissing(path: TDocumentRef) {
-            if (await browserDocumentStore.isStored(path).catch(() => true)) {
+            if (!(await browserDocumentStore.isGone(path, { ask: true }).catch(() => false))) {
                 return false;
             }
             const removed = await browserDocumentStore.removeRecentFile(path);

@@ -7,11 +7,12 @@
             />
             <div class="annotation-tool-options">
                 <UCheckbox
-                    v-model="keepActiveModel"
+                    :model-value="keepActive"
                     color="neutral"
                     size="xs"
                     :disabled="tool === 'note'"
                     :label="t('annotations.keepActive')"
+                    @update:model-value="handleKeepActiveUpdate"
                 />
             </div>
         </div>
@@ -119,17 +120,12 @@ const emit = defineEmits<{
     'delete-comment': [comment: IAnnotationCommentSummary];
 }>();
 
-const keepActiveModel = computed({
-    get() {
-        return keepActive;
-    },
-    set(value: boolean | 'indeterminate') {
-        if (value === 'indeterminate' || value === keepActive) {
-            return;
-        }
-        emit('update:keep-active', value);
-    },
-});
+function handleKeepActiveUpdate(value: boolean | 'indeterminate') {
+    if (value === 'indeterminate' || value === keepActive) {
+        return;
+    }
+    emit('update:keep-active', value);
+}
 
 function setTool(nextTool: TAnnotationTool) {
     emit('set-tool', nextTool);

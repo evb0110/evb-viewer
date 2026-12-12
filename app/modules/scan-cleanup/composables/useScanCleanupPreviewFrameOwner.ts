@@ -192,7 +192,7 @@ export interface IUseScanCleanupPreviewFrameOwnerOptions<TPresentation> {
     rawResult?: MaybeRefOrGetter<IScanCleanupRawPreviewResult | null>;
     detailResult?: MaybeRefOrGetter<IScanCleanupPreviewResult | null>;
     captureFramePresentation?: () => TPresentation;
-    presentationTransitionKey?: MaybeRefOrGetter<string> | undefined;
+    presentationTransitionKey?: MaybeRefOrGetter<string | undefined> | undefined;
     frameIsSettled?: (presentation: TPresentation) => boolean;
     /**
      * While true the presented frame stays: a gesture reads one frame from
@@ -425,10 +425,9 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
         if (signal?.aborted) {
             return Promise.resolve('dropped');
         }
+        const resolvedTransitionKey = presentationTransitionKey === undefined ? undefined : toValue(presentationTransitionKey);
         const transitionKey =
-            presentationTransitionKey === undefined
-                ? `run-reveal:${String(++unscopedFrameGeneration)}`
-                : toValue(presentationTransitionKey);
+            resolvedTransitionKey === undefined ? `run-reveal:${String(++unscopedFrameGeneration)}` : resolvedTransitionKey;
         retireIncomingFrame();
         presentationPin = {
             settledResultState: 'committed',
@@ -489,7 +488,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
     );
 
     watch(
-        [() => toRaw(toValue(result)), () => (presentationTransitionKey === undefined ? null : toValue(presentationTransitionKey))],
+        [() => toRaw(toValue(result)), () => (presentationTransitionKey === undefined ? undefined : toValue(presentationTransitionKey))],
         ([nextResult, scopedTransitionKey]) => {
             if (!nextResult) {
                 retireIncomingFrame();

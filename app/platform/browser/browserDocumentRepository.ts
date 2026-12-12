@@ -21,6 +21,7 @@ import {
     fileFact,
     handleDestination,
     handleKeyOf,
+    isPickedFileGone,
     readPickedFile,
     readPickedFileItself,
     rememberFileHandle,
@@ -917,6 +918,24 @@ export class BrowserDocumentStore {
     public async isStored(ref: string) {
         const id = browserDocumentRefId(ref);
         return this.entries.has(ref) || Boolean(await fileHandleStore.get(id)) || this.hasStoredDoc((await this.stores()).durable, id);
+    }
+
+    /**
+     * Whether an open of `ref` would find nothing to read, judged as `hydrate` reads it: a picked file is its own source,
+     * so its source is gone when the browser reports that file missing; otherwise it is gone with no copy stored here.
+     * `ask` lets a Recent open request the read access its open would request.
+     */
+    public async isGone(ref: string, options: { ask?: boolean } = {}) {
+        const id = browserDocumentRefId(ref);
+        const live = this.entries.get(ref);
+        if (live?.doc) {
+            return false;
+        }
+        const handle = live?.saveHandle ?? (await fileHandleStore.get(id))?.handle;
+        if (handle) {
+            return isPickedFileGone(id, handle, options);
+        }
+        return !live && !(await this.hasStoredDoc((await this.stores()).durable, id));
     }
 
     public getRecentFiles() {

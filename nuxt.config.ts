@@ -477,7 +477,16 @@ export default defineNuxtConfig({
     // Remove when `vite/client` resolves in the main app type environment (a
     // declared root `vite` dependency, or Nuxt emitting the style declarations
     // itself); then this lane inherits the TS6 default again.
-    typescript: { tsConfig: { compilerOptions: { noUncheckedSideEffectImports: false } } },
+    typescript: {
+        tsConfig: {
+            compilerOptions: { noUncheckedSideEffectImports: false },
+            vueCompilerOptions: {
+                checkUnknownComponents: true,
+                checkUnknownDirectives: true,
+                strictVModel: true,
+            },
+        },
+    },
 
     i18n: {
         restructureDir: 'app',

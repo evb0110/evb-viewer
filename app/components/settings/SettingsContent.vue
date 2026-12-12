@@ -157,6 +157,9 @@ import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewer
 import { useShortcutHelpItems } from '@app/constants/shortcuts';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { TSettingsDisclosure } from '@app/types/startSection';
+// The panels hand these classes to Nuxt UI slots through `:ui`. Slot
+// elements do not carry a panel's scope attribute, so the classes are global.
+import '@app/assets/css/_settings-panel-shared.scss';
 
 const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', { default: () => [] });
 
@@ -763,10 +766,4 @@ onBeforeUnmount(() => {
         grid-template-columns: minmax(0, 1fr);
     }
 }
-</style>
-
-<!-- The panels hand these classes to Nuxt UI slots through `:ui`. Slot
-elements do not carry a panel's scope attribute, so the classes are global. -->
-<style lang="scss">
-@use '@app/assets/css/settings-panel-shared';
 </style>

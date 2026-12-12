@@ -430,7 +430,7 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             return true;
         },
         getInteractionEpoch: () => interactionEpoch,
-        interactionEpochSignal: readonly(interactionEpochSignal),
+        interactionEpochSignal: shallowReadonly(interactionEpochSignal),
         observeUserInteraction,
         observeZoomPacket(packet, container) {
             if (retired) {

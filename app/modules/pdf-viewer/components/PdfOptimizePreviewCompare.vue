@@ -192,7 +192,13 @@ interface IPreviewImages {
     after: string;
 }
 
-const pageNumber = ref(pageNumbers[0] ?? 1);
+const selectedPageNumber = ref<number | null>(null);
+const pageNumber = computed<number>({
+    get: () => selectedPageNumber.value ?? pageNumbers[0] ?? 1,
+    set: (value) => {
+        selectedPageNumber.value = value;
+    },
+});
 const layout = ref<TLayout>('sideBySide');
 const zoom = ref<TZoom>('fit');
 const side = ref<TSide>('after');
@@ -321,9 +327,15 @@ function selectPage(value: number | undefined) {
     }
 }
 
-if (load) {
-    watch(pageNumber, (page) => void loadPage(page), { immediate: true });
-}
+watch(
+    [() => load, pageNumber],
+    ([currentLoad, page]) => {
+        if (currentLoad) {
+            void loadPage(page);
+        }
+    },
+    { immediate: true },
+);
 // A loading draft that still carries the shown frame keeps it under the
 // loading indicator; one without a frame (another page, or none) clears the
 // stage, which keeps its size.
