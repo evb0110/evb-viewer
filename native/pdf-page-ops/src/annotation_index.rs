@@ -104,15 +104,22 @@ pub(crate) fn write_annotation_name_index_path(
 pub(crate) fn write_annotation_name_index_to_sink<S: ByteSource>(
     source: S,
     len: u64,
-    mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
+    write_chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u32> {
-    let document = SourcePdf::open(source, len)
+    let document = SourcePdf::open_for_annotation_name_index(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
         .document;
     assert_plaintext_base(
         &document,
         "Encrypted PDFs are not supported by the annotation index operation",
     )?;
+    write_annotation_name_index_entries(&document, write_chunk)
+}
+
+fn write_annotation_name_index_entries(
+    document: &Document,
+    mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<u32> {
     let page_ids = document.page_ids();
     let page_count = u64::try_from(page_ids.len())?;
     let page_count_u32 = u32::try_from(page_count)?;
@@ -129,7 +136,7 @@ pub(crate) fn write_annotation_name_index_to_sink<S: ByteSource>(
                 .checked_sub(1)
                 .ok_or("PDF page numbering must start at one")?,
         );
-        for object in get_page_annots(&document, page_id)? {
+        for object in get_page_annots(document, page_id)? {
             let entry = if let Ok(object_id) = object.as_reference() {
                 let Ok(annotation) = document.dictionary(object_id) else {
                     continue;
@@ -714,5 +721,72 @@ mod tests {
         fn root_id(&self) -> Result<ObjectId> {
             Ok((1, 0))
         }
+    }
+}
+
+#[cfg(test)]
+mod targeted_open_parity {
+    use super::*;
+
+    fn index(document: &Document) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_annotation_name_index_entries(document, |bytes| {
+            out.extend_from_slice(bytes);
+            Ok(())
+        })
+        .expect("annotation name index");
+        out
+    }
+
+    #[test]
+    fn targeted_index_follows_indirect_page_types_and_annotation_arrays() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let first = doc.add_object(dictionary! {"Type" => "Page", "Parent" => pages});
+        let kind = doc.add_object(Object::Name(b"Page".to_vec()));
+        let name = Object::string_literal("second");
+        let annot = doc.add_object(dictionary! {"Subtype" => "Text", "NM" => name});
+        let annots = doc.add_object(Object::Array(vec![annot.into()]));
+        let second =
+            doc.add_object(dictionary! {"Type" => kind, "Parent" => pages, "Annots" => annots});
+        doc.set_object(pages, dictionary! {"Type" => "Pages", "Count" => 2, "Kids" => vec![first.into(), second.into()]});
+        let root = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let expected = index(&doc);
+        assert!(String::from_utf8_lossy(&expected).contains("second"));
+        let targeted =
+            SourcePdf::open_for_annotation_name_index(bytes.as_slice(), bytes.len() as u64)
+                .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&index(&targeted.document)),
+            String::from_utf8_lossy(&expected)
+        );
+    }
+
+    #[test]
+    fn targeted_open_indexes_like_the_whole_document_on_every_fixture() {
+        let mut compared = 0;
+        for path in crate::pdf_source::repository_fixture_pdfs() {
+            let bytes = std::fs::read(&path).expect("read fixture");
+            let len = bytes.len() as u64;
+            let Ok(whole) = SourcePdf::open(bytes.as_slice(), len) else {
+                continue;
+            };
+            if whole.document.trailer.has(b"Encrypt") {
+                continue;
+            }
+            let targeted = SourcePdf::open_for_annotation_name_index(bytes.as_slice(), len)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert_eq!(
+                String::from_utf8_lossy(&index(&targeted.document)),
+                String::from_utf8_lossy(&index(&whole.document)),
+                "{path:?}"
+            );
+            compared += 1;
+        }
+        assert!(compared >= 40, "compared only {compared} indexes");
     }
 }

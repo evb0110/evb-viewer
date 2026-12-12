@@ -328,6 +328,37 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         expectBoxesClose(rustBoxes.get(2), refBoxes.get(2));
     });
 
+    it('honors cancellation even when an untagged page can skip the structure query', async () => {
+        const controller = new AbortController();
+        const pdfPath = resolve('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
+        const doc = await openRustPdfViewerDocument({ pdfPath, signal: controller.signal });
+        try {
+            const page = await doc.getPage(1);
+            expect(await page.getStructTree()).toBeNull();
+            controller.abort();
+            await expect(page.getStructTree()).rejects.toMatchObject({ name: 'AbortError' });
+        } finally {
+            await doc.destroy();
+        }
+    });
+
+    it('reads the same text and structure through a text page as through a full page', async () => {
+        for (const relativePath of ['tests/fixtures/pdf-text/tagged-prose-table.pdf', 'tests/fixtures/pdf-text/s2-crop-boundary.pdf']) {
+            const doc = await openRustPdfViewerDocument({ pdfPath: resolve(relativePath) });
+            try {
+                for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+                    const page = await doc.getPage(pageNumber);
+                    const textPage = await doc.getTextPage(pageNumber);
+                    const options = { applyActualText: true, includeAnnotationText: true, textBox: 'media' as const };
+                    expect(await textPage.getTextContent(options), relativePath).toEqual(await page.getTextContent(options));
+                    expect(await textPage.getStructTree(), relativePath).toEqual(await page.getStructTree());
+                }
+            } finally {
+                await doc.destroy();
+            }
+        }
+    });
+
     it('matches visible and appearance text independently across the catalog, search and OCR', async () => {
         const annotationFixtures = [
             'tests/fixtures/electron/generated-text.pdf',

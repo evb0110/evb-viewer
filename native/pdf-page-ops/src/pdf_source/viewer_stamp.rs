@@ -1397,14 +1397,15 @@ fn prepare_validated_stamp_image<S: ByteSource + ?Sized>(
 /// `image_id` belongs to a validated `/Stamp` annotation on `page_number` and
 /// satisfies all bounds (`<= 32,768` per edge, `<= 16,777,216` total pixels),
 /// or `{"kind": "unsupported"}` otherwise.
-pub(super) fn read_stamp_size<S: crate::ByteSource>(
-    source: S,
+pub(super) fn read_stamp_size<B: crate::ByteSource + ?Sized>(
+    source: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     image_id: lopdf::ObjectId,
 ) -> crate::Result<serde_json::Value> {
-    let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-    let mut target = TargetedLoader::new(&reader, &index);
+    let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+    let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     match prepare_validated_stamp_image(&mut target, len, page_number, image_id, None) {
         Ok(prepared) => Ok(json!({
             "kind": "stampSize",
@@ -1430,12 +1431,22 @@ pub(super) fn read_stamp_slice<S: crate::ByteSource>(
     image_id: lopdf::ObjectId,
     max_bytes: usize,
 ) -> crate::Result<Vec<u8>> {
-    read_stamp_slice_with_prefix(source, len, page_number, image_id, max_bytes, 0)
+    let mut session = ViewerSourceSession::request(source, len)?;
+    read_stamp_slice_with_prefix(
+        &session.source,
+        len,
+        &mut session.indexes,
+        page_number,
+        image_id,
+        max_bytes,
+        0,
+    )
 }
 
-pub(super) fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
-    source: S,
+pub(super) fn read_stamp_slice_with_prefix<B: crate::ByteSource + ?Sized>(
+    source: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     image_id: lopdf::ObjectId,
     max_bytes: usize,
@@ -1445,11 +1456,9 @@ pub(super) fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
         return Err(slice_too_large(max_bytes));
     }
 
-    let source = RangeCacheSource::new(source);
-
     let prepared = {
-        let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-        let mut target = TargetedLoader::new(&reader, &index);
+        let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+        let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
         prepare_validated_stamp_image(&mut target, len, page_number, image_id, Some(max_bytes))
             .map_err(StampError::into_slice_error)?
     };

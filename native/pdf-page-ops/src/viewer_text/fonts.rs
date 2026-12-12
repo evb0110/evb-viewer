@@ -359,7 +359,33 @@ fn resolve_single_glyph_component(name: &str) -> Option<String> {
     None
 }
 
+/// Glyph names the memo below keeps: the Adobe Glyph List has about 4,500,
+/// and retained names use at most 512 KiB of string storage.
+const AGL_MEMO_MAX_NAMES: usize = 8_192;
+const AGL_MEMO_MAX_NAME_BYTES: usize = 64;
+
+/// Looks a glyph name up in `lopdf`'s Adobe Glyph List table. Each lookup
+/// builds an encoding, so each name's answer is kept for the thread's life:
+/// the table is static, so an answer never goes stale.
 fn lookup_lopdf_agl_glyph(name: &str) -> Option<char> {
+    thread_local! {
+        static MEMO: std::cell::RefCell<HashMap<Box<str>, Option<char>>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(known) = MEMO.with(|memo| memo.borrow().get(name).copied()) {
+        return known;
+    }
+    let found = lookup_lopdf_agl_glyph_uncached(name);
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if name.len() <= AGL_MEMO_MAX_NAME_BYTES && memo.len() < AGL_MEMO_MAX_NAMES {
+            memo.insert(name.into(), found);
+        }
+    });
+    found
+}
+
+fn lookup_lopdf_agl_glyph_uncached(name: &str) -> Option<char> {
     let font_dict = dictionary! {
         "Type" => "Font",
         "Encoding" => dictionary! {

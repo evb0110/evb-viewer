@@ -139,9 +139,11 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     page_number: u32,
     max_bytes: usize,
 ) -> crate::Result<Vec<u8>> {
+    let mut session = ViewerSourceSession::request(source, len)?;
     read_selected_page_slice(
-        source,
+        &session.source,
         len,
+        &mut session.indexes,
         page_number,
         max_bytes,
         0,
@@ -149,9 +151,10 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     )
 }
 
-pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
-    source: S,
+pub(super) fn read_selected_page_slice<B: crate::ByteSource + ?Sized>(
+    source: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     max_bytes: usize,
     prefix_len: usize,
@@ -165,11 +168,9 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         return Err(slice_too_large(max_bytes));
     }
 
-    let source = RangeCacheSource::new(source);
-
     let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, parts) = {
-        let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-        let mut target = TargetedLoader::new(&reader, &index);
+        let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+        let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
         let (sparse_page_id, raw_ancestors) = target.load_viewer_page_branch(page_number)?;
 
         let resolver = PageTreeResolver::new(&target.document)?;
@@ -260,9 +261,10 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         options.select(&mut target, resolved_page_id, page_number, &mut page_dict)?;
         let streams =
             validate_page_contents(&mut target, &mut page_dict, &mut alias_map, &forbidden_ids)?;
-        // Selected appearances can inherit page resources. A single-annotation
-        // slice has no page content and edits may introduce new references.
-        if !streams.is_empty() && !page_dict.has(b"Annots") && !options.has_edits() {
+        // A single-annotation slice has no page content and edits may
+        // introduce new references. Selected appearances that inherit page
+        // resources are scanned with the page content.
+        if !streams.is_empty() && !options.has_edits() {
             if let Some(resources) = scan_image_resources(
                 &mut target,
                 &page_dict,
@@ -809,6 +811,10 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
     if !raw.has(b"XObject") {
         return None;
     }
+    let appearances = inheriting_appearance_streams(target, page, aliases, forbidden)?;
+    if streams.len() + appearances.len() > MAX_SCAN_STREAMS {
+        return None;
+    }
 
     // Both these dictionaries become direct objects in the slice. Apply
     // the same reference exclusions as the ordinary graph walk first.
@@ -866,7 +872,7 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
         }
     }
 
-    let names = painted_image_names(target, streams, max_bytes)?;
+    let names = painted_image_names(target, streams, &appearances, max_bytes)?;
     if names.is_empty() || names.len() >= images.len() {
         return None;
     }
@@ -893,15 +899,105 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
     Some(resources)
 }
 
+/// The selected appearance streams that can paint the page's XObjects: those
+/// without an XObject dictionary of their own fall back to the page's
+/// resources. Declines (`None`) when an appearance cannot be read, names the
+/// page's own resource objects, or carries a transparency group with
+/// resources, so the page keeps every image.
+fn inheriting_appearance_streams<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    page: &Dictionary,
+    aliases: &mut HashMap<ObjectId, Option<ObjectId>>,
+    forbidden: &HashSet<ObjectId>,
+) -> Option<Vec<ObjectId>> {
+    let Ok(annots) = page.get(b"Annots") else {
+        return Some(Vec::new());
+    };
+    // The value behind `value`'s references: `Some(None)` for a null target,
+    // `None` when the chain cannot be followed.
+    let resolve = |target: &mut TargetedLoader<'_, '_, S>,
+                   aliases: &mut HashMap<ObjectId, Option<ObjectId>>,
+                   value: &Object| match value {
+        Object::Reference(id) => {
+            let id = resolve_alias_strict(target, *id, aliases, forbidden).ok()?;
+            Some(id.and_then(|id| target.document.objects.get(&id).cloned()))
+        }
+        value => Some(Some(value.clone())),
+    };
+    let page_resources = page.get(b"Resources").ok()?.clone();
+    let page_xobjects = match resolve(target, aliases, &page_resources)? {
+        Some(Object::Dictionary(resources)) => resources.get(b"XObject").ok()?.clone(),
+        _ => return None,
+    };
+    let mut streams = Vec::new();
+    // `select` copies each kept annotation into a direct dictionary whose
+    // normal appearance is a stream reference.
+    for annot in annots.as_array().ok()? {
+        let annot = annot.as_dict().ok()?;
+        let Ok(appearance) = annot.get(b"AP") else {
+            continue;
+        };
+        let Object::Reference(normal) = appearance.as_dict().ok()?.get(b"N").ok()? else {
+            return None;
+        };
+        let id = resolve_alias_strict(target, *normal, aliases, forbidden).ok()??;
+        if is_forbidden_object(target, id, aliases, forbidden).ok()? {
+            return None;
+        }
+        let Some(Object::Stream(stream)) = target.document.objects.get(&id) else {
+            return None;
+        };
+        let group = stream.dict.get(b"Group").ok().cloned();
+        let resources = stream.dict.get(b"Resources").ok().cloned();
+        if let Some(group) = group {
+            match resolve(target, aliases, &group)? {
+                None => {}
+                Some(Object::Dictionary(group)) if !group.has(b"Resources") => {}
+                _ => return None,
+            }
+        }
+        let own_xobjects = match resources {
+            None => None,
+            Some(resources) if resources == page_resources => return None,
+            Some(resources) => match resolve(target, aliases, &resources)? {
+                None => None,
+                Some(Object::Dictionary(resources)) => match resources.get(b"XObject") {
+                    Err(_) => None,
+                    Ok(xobjects) if *xobjects == page_xobjects => return None,
+                    Ok(xobjects) => resolve(target, aliases, xobjects)?,
+                },
+                Some(_) => return None,
+            },
+        };
+        match own_xobjects {
+            None | Some(Object::Null) => {
+                if !streams.contains(&id) {
+                    streams.push(id);
+                }
+            }
+            Some(Object::Dictionary(_)) => {}
+            Some(_) => return None,
+        }
+    }
+    Some(streams)
+}
+
+/// The image names `Do` paints in the page content and in `appearances`.
+/// Page content streams concatenate; each appearance is a stream of its own.
 fn painted_image_names<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     streams: &[ObjectId],
+    appearances: &[ObjectId],
     max_bytes: usize,
 ) -> Option<HashSet<Vec<u8>>> {
     let mut names = HashSet::new();
     let mut raw_left = max_bytes.min(MAX_SCAN_BYTES);
     let mut decoded_left = raw_left;
-    for (i, id) in streams.iter().enumerate() {
+    let page_streams = streams
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id, i + 1 == streams.len()));
+    for (id, ends_stream) in page_streams.chain(appearances.iter().map(|id| (id, true))) {
         let (offset, length) = *target.loader.streams.get(id)?;
         let length = usize::try_from(length).ok()?;
         raw_left = raw_left.checked_sub(length)?;
@@ -933,9 +1029,10 @@ fn painted_image_names<S: ByteSource + ?Sized>(
             .ok()?;
         }
         decoded_left = decoded_left.checked_sub(bytes.len())?;
-        // A comment may end at EOF. Only the final stream has an implicit
-        // end of line. Decline ambiguous tokens split between streams.
-        if i + 1 == streams.len() {
+        // A comment may end at EOF. Only the final page stream and each
+        // appearance have an implicit end of line. Decline ambiguous tokens
+        // split between page streams.
+        if ends_stream {
             bytes.push(b'\n');
         }
         crate::content_parse::collect_direct_image_names(&bytes, &mut names)?;

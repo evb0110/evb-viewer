@@ -7,16 +7,15 @@
 //! host files (`HostSource`), and byte-buffer requests all use the same code.
 use super::*;
 use lopdf::xref::{Xref, XrefType};
-use std::{io, rc::Rc};
+use std::{collections::BTreeSet, io, rc::Rc};
 
 mod range_cache;
 mod viewer;
 
 pub(crate) use range_cache::RangeCacheSource;
-pub(crate) use viewer::{
-    has_annotations, load_viewer_image_source, load_viewer_page_source, read_viewer_data,
-    read_viewer_slice_with_prefix, viewer_page_needs_appearance,
-};
+pub(crate) use viewer::{has_annotations, viewer_page_needs_appearance, ViewerSourceSession};
+#[cfg(test)]
+pub(crate) use viewer::{load_viewer_page_source, read_viewer_data};
 
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
@@ -193,6 +192,64 @@ enum OpenMode {
 thread_local! {
     static SOURCE_PDF_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_PDF_LOADED_OBJECT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every PDF under the crate's and the repository's `tests/fixtures`.
+#[cfg(test)]
+pub(crate) fn repository_fixture_pdfs() -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries = std::fs::read_dir(dir)
+            .expect("read fixture dir")
+            .map(|entry| entry.expect("fixture entry").path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "pdf") {
+                out.push(path);
+            }
+        }
+    }
+    // The crate's own fixtures and the repository's.
+    let mut pdfs = Vec::new();
+    for dir in std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("tests/fixtures"))
+        .filter(|dir| dir.is_dir())
+    {
+        walk(&dir, &mut pdfs);
+    }
+    assert!(pdfs.len() > 100, "expected both fixture corpora");
+    pdfs
+}
+
+/// The catalog read of the outline, labels and destinations matches the read
+/// of the whole document.
+#[cfg(test)]
+mod targeted_catalog_parity {
+    use super::*;
+
+    #[test]
+    fn targeted_open_reads_the_catalog_like_the_whole_document_on_every_fixture() {
+        let mut compared = 0;
+        for path in repository_fixture_pdfs() {
+            let bytes = std::fs::read(&path).expect("read fixture");
+            let len = bytes.len() as u64;
+            let Ok(whole) = SourcePdf::open(bytes.as_slice(), len) else {
+                continue;
+            };
+            let targeted = SourcePdf::open_for_catalog(bytes.as_slice(), len)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert_eq!(
+                crate::catalog::read_pdf_document_catalog(&targeted.document),
+                crate::catalog::read_pdf_document_catalog(&whole.document),
+                "{path:?}"
+            );
+            compared += 1;
+        }
+        assert!(compared >= 40, "compared only {compared} catalogs");
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +523,147 @@ impl<S: ByteSource> SourcePdf<S> {
             })?;
         base.located_pages = located_pages;
         Ok((pdf, base))
+    }
+
+    /// Opens a plaintext document through `load`, which picks the objects a
+    /// read needs from the page tree outward. An encrypted document opens
+    /// whole, as `open` does.
+    fn open_targeted(
+        bytes: S,
+        len: u64,
+        load: impl FnOnce(&mut TargetedLoader<'_, '_, RangeCacheSource<&S>>) -> Result<()>,
+    ) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let parts = {
+            let cached = RangeCacheSource::new(&bytes);
+            // Keeps real spellings, as `open` does: geometry reads an
+            // out-of-range `f32` from its spelling.
+            let reader = Reader::new(&cached, len)?;
+            let index = reader.index()?;
+            if index
+                .trailer
+                .get(b"Encrypt")
+                .is_ok_and(|value| !matches!(value, Object::Null))
+            {
+                let start = index.start;
+                drop(index);
+                drop(reader);
+                drop(cached);
+                return Self::open_decrypted(bytes, len, start);
+            }
+            let mut target = TargetedLoader::new(&reader, &index);
+            load(&mut target)?;
+            target.into_parts()
+        };
+        Ok(Self::from_targeted_parts(parts, bytes, len))
+    }
+
+    /// The catalog read: the page tree with its geometry (outline targets
+    /// resolve to page positions) and the outline, label and destination
+    /// subgraphs, never page content, resources or annotations.
+    pub(crate) fn open_for_catalog(bytes: S, len: u64) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            let mut names = None;
+            if let Ok(catalog) = target.document.catalog() {
+                for key in [b"Outlines".as_slice(), b"PageLabels", b"Dests"] {
+                    if let Ok(value) = catalog.get(key) {
+                        collect_object_references(value, &mut seeds);
+                    }
+                }
+                names = catalog.get(b"Names").ok().cloned();
+            }
+            if let Some(names) = names {
+                if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
+                    if let Ok(dests) = names.get(b"Dests") {
+                        collect_object_references(dests, &mut seeds);
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)
+        })
+    }
+
+    /// The annotation parse: the page tree with its geometry, the form
+    /// dictionary, and each selected page's annotation subgraph (zero-based
+    /// `page_indexes`, or every page), never page content or resources.
+    pub(crate) fn open_for_annotations(
+        bytes: S,
+        len: u64,
+        page_indexes: Option<&BTreeSet<u32>>,
+    ) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_trailer_id();
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
+                collect_object_references(form, &mut seeds);
+            }
+            // Match the parse's page routing, including scoped page lookups.
+            let mut collect_annots = |page_id| -> Result<()> {
+                if let Ok(annots) = target.document.get_dictionary(page_id)?.get(b"Annots") {
+                    collect_object_references(annots, &mut seeds);
+                }
+                Ok(())
+            };
+            if let Some(indexes) = page_indexes {
+                for page_id in LocatedPages::resolve(&target.document, indexes)?
+                    .ids
+                    .into_values()
+                {
+                    collect_annots(page_id)?;
+                }
+            } else {
+                PageTreeResolver::new(&target.document)?
+                    .for_each_page_id_with_count(&target.document, collect_annots)?;
+            }
+            target.load_subgraph_stopping_at_pages(seeds)
+        })
+    }
+
+    /// The annotation name index: the page tree and the keys of each
+    /// annotation that name it (`/Subtype`, `/NM`, `/Popup`, `/Parent`).
+    pub(crate) fn open_for_annotation_name_index(bytes: S, len: u64) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_page_tree_all(false)?;
+            let pages =
+                collect_document_pages_bounded(&target.document, Some(MAX_PATH_INPUT_PDF_PAGES))?;
+            if pages.is_empty() {
+                return Err(no_pages_error(has_indexed_pages_entry(
+                    &target.document,
+                    target.index,
+                )));
+            }
+            const KEYS: &[&[u8]] = &[b"Subtype", b"NM", b"Popup", b"Parent"];
+            let annots = pages
+                .into_values()
+                .filter_map(|page_id| {
+                    let page = target.document.get_dictionary(page_id).ok()?;
+                    page.get(b"Annots").ok().cloned()
+                })
+                .collect::<Vec<_>>();
+            let mut seen = HashSet::new();
+            for annots in annots {
+                let Object::Array(items) = target.ensure_resolved_object(annots)? else {
+                    continue;
+                };
+                for item in items {
+                    match item {
+                        Object::Reference(id) if seen.insert(id) => {
+                            let id = target.resolve_object_id(id)?;
+                            target.load_direct_keys(id, KEYS)?;
+                        }
+                        Object::Dictionary(annot) => target.load_dict_keys_shallow(&annot, KEYS)?,
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn from_targeted_parts(parts: TargetedParts, bytes: S, len: u64) -> Self {
@@ -899,7 +1097,7 @@ pub(crate) struct ScanCleanupSourceSession<S> {
     base: u64,
     version: String,
     index: XrefIndex,
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     deep_loaded: HashSet<ObjectId>,
     loaded_pages: HashSet<ObjectId>,
     values: usize,
@@ -1418,13 +1616,31 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         }
     }
 
-    fn into_parts(self) -> TargetedParts {
+    /// A loader that decodes object streams into `object_streams`, which
+    /// other loaders of the same source may share.
+    fn sharing_object_streams(
+        reader: &'r Reader<'a, S>,
+        index: &'r XrefIndex,
+        object_streams: SharedObjectStreams,
+    ) -> Self {
+        let mut target = Self::new(reader, index);
+        target.loader.object_streams = object_streams;
+        target
+    }
+
+    fn into_parts(mut self) -> TargetedParts {
+        self.take_parts()
+    }
+
+    /// The loaded objects, leaving the loader empty but its object stream
+    /// cache in place for its owner to keep.
+    fn take_parts(&mut self) -> TargetedParts {
         let mut xref_budget = self.index.budget;
         xref_budget.values = self.loader.values;
         TargetedParts {
-            document: self.document,
-            streams: self.loader.streams,
-            reals: self.loader.reals,
+            document: std::mem::take(&mut self.document),
+            streams: std::mem::take(&mut self.loader.streams),
+            reals: std::mem::take(&mut self.loader.reals),
             tracks_reals: self.loader.reader.track_reals,
             xref_start: self.index.start,
             xref_budget,
@@ -1531,7 +1747,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         let keys: &[&[u8]] = if with_geometry {
             PAGE_GEOMETRY_KEYS
         } else {
-            &[b"Pages", b"Kids", b"Count"]
+            &[b"Pages", b"Kids", b"Count", b"Type"]
         };
         let mut pending = Vec::new();
         if let Ok(root) = self.document.trailer.get(b"Root") {
@@ -3584,9 +3800,9 @@ impl ObjectStreamData {
 }
 
 /// Decoded object streams, least recently used first, within
-/// `MAX_CACHED_OBJECT_STREAMS` and `OBJECT_STREAM_CACHE_BYTES`. A member is
-/// parsed from its stream when it is read, so a stream evicted while some of
-/// its members are unread is decoded again only when one of them is.
+/// `MAX_CACHED_OBJECT_STREAMS` and `OBJECT_STREAM_CACHE_BYTES`. A member is parsed from its
+/// stream when it is read, so a stream evicted while some of its members are
+/// unread is decoded again only when one of them is.
 #[derive(Default)]
 struct ObjectStreamCache {
     /// Each stream by the extent of its data, as the reading revision
@@ -3615,15 +3831,21 @@ impl ObjectStreamCache {
         }
         self.bytes += data.bytes();
         self.entries.push((extent, data.clone()));
-        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS
-            || self.bytes > OBJECT_STREAM_CACHE_BYTES
-        {
+        self.trim_to(OBJECT_STREAM_CACHE_BYTES);
+        data
+    }
+
+    fn trim_to(&mut self, max_bytes: usize) {
+        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS || self.bytes > max_bytes {
             let (_, evicted) = self.entries.remove(0);
             self.bytes -= evicted.bytes();
         }
-        data
     }
 }
+
+/// The decoded object streams a loader reads through, which a viewer session
+/// shares between the loaders of its requests.
+type SharedObjectStreams = Rc<std::cell::RefCell<ObjectStreamCache>>;
 
 /// The cross-references a loader reads objects through: the terminal
 /// revision's merged index, or one revision's view of a file's history.
@@ -3652,7 +3874,7 @@ type DirectObject = (Object, RealSpellings, Option<(u64, u64)>);
 struct Loader<'r, 'a, S: ?Sized> {
     reader: &'r Reader<'a, S>,
     index: &'r dyn XrefView,
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     /// Object streams being decoded, which read as empty meanwhile, so a
     /// stream whose `/Length` lives in itself cannot recurse.
     decoding: HashSet<u32>,
@@ -3675,7 +3897,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         Self {
             reader,
             index,
-            object_streams: ObjectStreamCache::default(),
+            object_streams: SharedObjectStreams::default(),
             decoding: HashSet::new(),
             containers: HashMap::new(),
             prefetched_streams: HashSet::new(),
@@ -3913,7 +4135,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             return Err(corrupt(format!("PDF object stream {container} is missing")));
         };
         if let Some((_, extent)) = self.containers.get(&offset) {
-            if let Some(data) = self.object_streams.get(*extent) {
+            if let Some(data) = self.object_streams.borrow_mut().get(*extent) {
                 return Ok(Some(data));
             }
         }
@@ -3949,9 +4171,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
                 (stream.dict, extent)
             }
         };
-        if let Some(data) = self.object_streams.get(extent) {
-            return Ok(data);
-        }
         let first = match dict.get(b"First") {
             Ok(Object::Reference(id)) => self.length(*id)?,
             Ok(first) => first.as_i64().ok(),
@@ -3959,6 +4178,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         }
         .and_then(|first| usize::try_from(first).ok())
         .ok_or_else(|| corrupt(format!("PDF object stream {container} has no valid /First")))?;
+        // Validate an indirect /First under this reader's header rules even
+        // when a more permissive viewer request decoded the same bytes.
+        if let Some(data) = self.object_streams.borrow_mut().get(extent) {
+            return Ok(data);
+        }
         let mut content = self.reader.stream_content(&dict, extent.0, extent.1)?;
         if first > content.len() {
             return Err(corrupt(format!(
@@ -4033,7 +4257,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             slots,
             first: usable,
         };
-        Ok(self.object_streams.insert(extent, data))
+        Ok(self.object_streams.borrow_mut().insert(extent, data))
     }
 }
 
@@ -4062,7 +4286,7 @@ struct RevisionHistory<'a> {
     /// body ends before the next of them.
     boundaries: Vec<u64>,
     /// The object streams any revision's lookups decoded, by their extent.
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     /// The values every lookup parsed, against one read-wide ceiling.
     values: usize,
 }
@@ -4133,7 +4357,7 @@ impl<'a> IndirectStreamEnds<'a> {
                 entries,
                 objects,
                 boundaries,
-                object_streams: ObjectStreamCache::default(),
+                object_streams: SharedObjectStreams::default(),
                 values: 0,
             });
         }
@@ -4148,7 +4372,7 @@ impl<'a> IndirectStreamEnds<'a> {
             (
                 indexed.entries.values().map(Vec::len).sum(),
                 indexed.objects.len(),
-                indexed.object_streams.bytes,
+                indexed.object_streams.borrow().bytes,
                 indexed.values,
             )
         })
@@ -4985,6 +5209,24 @@ mod tests {
     }
 
     #[test]
+    fn viewer_session_reads_only_the_requested_object_in_a_large_stream() {
+        // Sharing the page's object stream with a large, unrelated array
+        // must not make reading the page parse that array too.
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >> ";
+        let pdf = page_with_object_stream(
+            &format!("3 0 20 {} ", page.len()),
+            &format!("{page}[{}]", "121.5 341.5 140.5 350.5 ".repeat(500_001)),
+            &[(3, 10, 0), (20, 10, 1)],
+        );
+        let len = pdf.len() as u64;
+        let query = br#"{"kind":"page","pageNumber":1}"#;
+        let mut single = ViewerSourceSession::request(pdf.as_slice(), len).unwrap();
+        let mut session = ViewerSourceSession::persistent(pdf.as_slice(), len).unwrap();
+        let expected = single.read_viewer_data(query).unwrap();
+        assert_eq!(session.read_viewer_data(query).unwrap(), expected);
+    }
+
+    #[test]
     fn an_object_stream_larger_than_the_cache_serves_its_read_without_being_kept() {
         let pad = "A".repeat(OBJECT_STREAM_CACHE_BYTES + 1);
         let pdf = page_with_object_stream("20 0 ", &format!("<< /Pad ({pad}) >>"), &[(20, 10, 0)]);
@@ -5000,8 +5242,8 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(read.len(), OBJECT_STREAM_CACHE_BYTES + 1);
-        assert!(loader.object_streams.entries.is_empty());
-        assert_eq!(loader.object_streams.bytes, 0);
+        assert!(loader.object_streams.borrow().entries.is_empty());
+        assert_eq!(loader.object_streams.borrow().bytes, 0);
         let source = SourcePdf::open(&pdf[..], pdf.len() as u64).unwrap();
         assert!(source.document.get_object((20, 0)).is_ok());
     }
@@ -5025,7 +5267,7 @@ mod tests {
         // serves the rest without decoding again.
         assert!(loader.prefetched_streams.contains(&10));
         assert_eq!(loader.prefetched.len(), 3);
-        assert!(loader.object_streams.entries.is_empty());
+        assert!(loader.object_streams.borrow().entries.is_empty());
         for (number, value) in [(21, 21), (22, 22), (23, 23)] {
             assert_eq!(loader.load((number, 0)).unwrap().as_i64().unwrap(), value);
         }

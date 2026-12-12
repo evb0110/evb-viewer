@@ -18,6 +18,11 @@ pub(crate) const RANGE_CACHE_MAX_SPANS: usize = 64;
 /// so the terminal xref window is cached while multi-hundred-KiB image streams
 /// do not evict metadata).
 pub(crate) const RANGE_CACHE_MAX_SINGLE_SPAN_BYTES: usize = 64 * 1024;
+/// The bytes, spans and largest span a viewer session keeps across requests:
+/// its page tree, fonts and small streams outlive one page read.
+pub(crate) const SESSION_RANGE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const SESSION_RANGE_CACHE_MAX_SPANS: usize = 256;
+const SESSION_RANGE_CACHE_MAX_SINGLE_SPAN_BYTES: usize = 128 * 1024;
 /// Minimum interior cache hit worth splitting a host read into multiple calls.
 const READ_SPLIT_MIN_SAVINGS: usize = 8 * 1024;
 
@@ -33,14 +38,30 @@ impl CachedSpan {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy)]
+struct RangeCacheLimits {
+    max_bytes: usize,
+    max_spans: usize,
+    max_single_span_bytes: usize,
+}
+
 struct RangeCache {
     spans: Vec<CachedSpan>,
     total_bytes: usize,
     tick: u64,
+    limits: RangeCacheLimits,
 }
 
 impl RangeCache {
+    fn new(limits: RangeCacheLimits) -> Self {
+        Self {
+            spans: Vec::new(),
+            total_bytes: 0,
+            tick: 0,
+            limits,
+        }
+    }
+
     fn next_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick
@@ -132,7 +153,7 @@ impl RangeCache {
     }
 
     fn insert(&mut self, start: u64, bytes: &[u8]) {
-        if bytes.is_empty() || bytes.len() > RANGE_CACHE_MAX_SINGLE_SPAN_BYTES {
+        if bytes.is_empty() || bytes.len() > self.limits.max_single_span_bytes {
             return;
         }
         let Some(end) = start.checked_add(bytes.len() as u64) else {
@@ -163,7 +184,7 @@ impl RangeCache {
 
         let merged_len =
             usize::try_from(merged_end.saturating_sub(merged_start)).unwrap_or(usize::MAX);
-        if !overlapping_indices.is_empty() && merged_len <= RANGE_CACHE_MAX_SINGLE_SPAN_BYTES {
+        if !overlapping_indices.is_empty() && merged_len <= self.limits.max_single_span_bytes {
             let mut combined = vec![0u8; merged_len];
             for &idx in &overlapping_indices {
                 let span = &self.spans[idx];
@@ -205,7 +226,7 @@ impl RangeCache {
             });
         }
 
-        while (self.total_bytes > RANGE_CACHE_MAX_BYTES || self.spans.len() > RANGE_CACHE_MAX_SPANS)
+        while (self.total_bytes > self.limits.max_bytes || self.spans.len() > self.limits.max_spans)
             && self.spans.len() > 1
         {
             if let Some((evict_idx, _)) = self
@@ -230,10 +251,34 @@ pub(crate) struct RangeCacheSource<S> {
 }
 
 impl<S> RangeCacheSource<S> {
+    /// A cache for one request.
     pub(crate) fn new(inner: S) -> Self {
+        Self::with_limits(
+            inner,
+            RangeCacheLimits {
+                max_bytes: RANGE_CACHE_MAX_BYTES,
+                max_spans: RANGE_CACHE_MAX_SPANS,
+                max_single_span_bytes: RANGE_CACHE_MAX_SINGLE_SPAN_BYTES,
+            },
+        )
+    }
+
+    /// A cache a viewer session keeps across requests.
+    pub(crate) fn for_session(inner: S) -> Self {
+        Self::with_limits(
+            inner,
+            RangeCacheLimits {
+                max_bytes: SESSION_RANGE_CACHE_MAX_BYTES,
+                max_spans: SESSION_RANGE_CACHE_MAX_SPANS,
+                max_single_span_bytes: SESSION_RANGE_CACHE_MAX_SINGLE_SPAN_BYTES,
+            },
+        )
+    }
+
+    fn with_limits(inner: S, limits: RangeCacheLimits) -> Self {
         Self {
             inner,
-            cache: RefCell::new(RangeCache::default()),
+            cache: RefCell::new(RangeCache::new(limits)),
         }
     }
 
@@ -265,7 +310,7 @@ impl<S: ByteSource> ByteSource for RangeCacheSource<S> {
                 gaps.push((start, end));
             }
         }
-        let cacheable = buffer.len() <= RANGE_CACHE_MAX_SINGLE_SPAN_BYTES;
+        let cacheable = buffer.len() <= self.cache.borrow().limits.max_single_span_bytes;
         for (start, end) in gaps {
             let slice = &mut buffer[start..end];
             self.inner.read_at(offset + start as u64, slice)?;
@@ -282,7 +327,7 @@ impl<S: ByteSource> ByteSource for RangeCacheSource<S> {
         }
         let max_prefix = usize::try_from(len)
             .unwrap_or(usize::MAX)
-            .min(RANGE_CACHE_MAX_BYTES);
+            .min(self.cache.borrow().limits.max_bytes);
         if let Some(prefix) = self.cached_prefix(offset, max_prefix) {
             output.write_all(&prefix)?;
             let consumed = prefix.len() as u64;

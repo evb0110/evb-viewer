@@ -199,6 +199,7 @@ pub struct FileRequestRunner<H> {
     written: RefCell<Option<PendingVerification<H>>>,
     visibility_sessions: RefCell<Vec<(u32, OcrTextVisibilitySession<HostSource<H>>)>>,
     scan_cleanup_sessions: RefCell<Vec<(u32, ScanCleanupSourceSession<HostSource<H>>)>>,
+    viewer_sessions: RefCell<Vec<(u32, ViewerSourceSession<HostSource<H>>)>>,
 }
 
 impl<H: FileRequestIo> FileRequestRunner<H> {
@@ -209,6 +210,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             written: RefCell::new(None),
             visibility_sessions: RefCell::new(Vec::new()),
             scan_cleanup_sessions: RefCell::new(Vec::new()),
+            viewer_sessions: RefCell::new(Vec::new()),
         }
     }
 
@@ -366,19 +368,28 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             });
             return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
         }
+        // Viewer reads name their host session in `after_page`: zero reads
+        // statelessly, and `close` with no source ends the session.
+        if operation == ReadViewerData
+            && after_page != 0
+            && source_count == 0
+            && pages.is_empty()
+            && tail == b"close"
+        {
+            with_sessions(&self.viewer_sessions, |sessions| {
+                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
+            });
+            return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
+        }
         let valid_shape = source_count == 1
             && match operation {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
-                ReadViewerSlice => {
-                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && !tail.is_empty()
-                }
-                ReadViewerData => after_page == 0 && pages.is_empty() && !tail.is_empty(),
+                ReadViewerSlice => pages.len() == 1 && pages[0] != 0 && !tail.is_empty(),
+                ReadViewerData => pages.is_empty() && !tail.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
-                ReadPageDisplayList => {
-                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && tail.is_empty()
-                }
+                ReadPageDisplayList => pages.len() == 1 && pages[0] != 0 && tail.is_empty(),
                 _ => pages.is_empty() && tail.is_empty(),
             };
         if !valid_shape {
@@ -386,33 +397,28 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
-            ReadViewerSlice => {
-                // The slice is the reply, never a host file. Stream bodies must pass
-                // through the same bounded writer as their dictionaries and xref.
-                // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
-                // is framed in place without a second full-sized WASM allocation.
-                let mut input = self.source(0);
-                input.copy_to_host_sink = false;
-                finish_framed_bytes(
-                    RESPONSE_VIEWER_SLICE,
-                    crate::pdf_source::read_viewer_slice_with_prefix(
-                        input,
-                        len,
-                        pages[0],
-                        tail,
-                        BYTES_HEADER.bytes,
-                    )?,
-                )
-            }
+            // The slice is the reply, never a host file. Stream bodies must pass
+            // through the same bounded writer as their dictionaries and xref.
+            // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
+            // is framed in place without a second full-sized WASM allocation.
+            ReadViewerSlice => finish_framed_bytes(
+                RESPONSE_VIEWER_SLICE,
+                self.with_viewer_session(after_page, len, |session| {
+                    session.read_viewer_slice_with_prefix(pages[0], tail, BYTES_HEADER.bytes)
+                })?,
+            ),
             ReadViewerData => encode_bytes(
                 RESPONSE_JSON,
-                crate::pdf_source::read_viewer_data(self.source(0), len, tail)?,
+                self.with_viewer_session(after_page, len, |session| {
+                    session.read_viewer_data(tail)
+                })?,
             ),
-            ReadPageDisplayList => {
-                let (pdf, id) = crate::load_viewer_page_source(self.source(0), len, pages[0])?;
-                let data = crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?;
-                encode_bytes(RESPONSE_JSON, data)
-            }
+            ReadPageDisplayList => encode_bytes(
+                RESPONSE_JSON,
+                self.with_viewer_session(after_page, len, |session| {
+                    session.read_page_display_list(pages[0])
+                })?,
+            ),
             GetPageGeometry => encode_bytes(
                 RESPONSE_JSON,
                 serde_json::to_vec(&get_page_geometry_from_source(
@@ -445,7 +451,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 )?,
             ),
             ReadCatalog => {
-                let source = &SourcePdf::open(self.source(0), len)?.document;
+                let source = &SourcePdf::open_for_catalog(self.source(0), len)?.document;
                 let catalog = if tail.is_empty() {
                     read_pdf_document_catalog(source)
                 } else {
@@ -875,6 +881,45 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(page_count, self.sink_len.get()))
     }
 
+    /// Runs a viewer read through host session `session_id`'s parsed source
+    /// state, or through a fresh one when the ID is zero. A failed read drops
+    /// the session. The host closes a session when its file changes; at most
+    /// `MAX_CACHED_VISIBILITY_SESSIONS` stay open, oldest evicted first.
+    fn with_viewer_session<T>(
+        &self,
+        session_id: u32,
+        len: u64,
+        read: impl FnOnce(&mut ViewerSourceSession<HostSource<H>>) -> Result<T>,
+    ) -> Result<T> {
+        // Viewer replies are built in memory; no read copies into the sink.
+        let mut input = self.source(0);
+        input.copy_to_host_sink = false;
+        if session_id == 0 {
+            return read(&mut ViewerSourceSession::request(input, len)?);
+        }
+        let cached = with_sessions(&self.viewer_sessions, |sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions
+                .iter()
+                .position(|(id, _)| *id == session_id)
+                .map(|index| sessions.remove(index).1)
+        });
+        let mut session = match cached {
+            Some(session) if session.source_len() == len => session,
+            _ => ViewerSourceSession::persistent(input, len)?,
+        };
+        let result = read(&mut session)?;
+        session.finish_request();
+        with_sessions(&self.viewer_sessions, |sessions| {
+            let mut sessions = sessions.borrow_mut();
+            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
+                sessions.remove(0);
+            }
+            sessions.push((session_id, session));
+        });
+        Ok(result)
+    }
+
     fn with_scan_cleanup_session<T>(
         &self,
         session_id: u32,
@@ -994,9 +1039,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         tail: &[u8],
         source_count: u32,
     ) -> Result<Vec<u8>> {
-        use crate::scan_cleanup_pdf::viewer::images::{decode_page_image, DecodePageImageReport};
+        use crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport;
 
-        if after_page != 0 || source_count != 1 || !pages.is_empty() || tail.is_empty() {
+        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(
                 NativeErrorCode::InvalidRequest,
                 "decode-page-image takes one source and a JSON request",
@@ -1004,7 +1049,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = decode_page_image(self.source(0), len, tail, &mut self.sink())?;
+        let report = self.with_viewer_session(after_page, len, |session| {
+            session.decode_page_image(tail, &mut self.sink())
+        })?;
         let written_pages = match &report {
             DecodePageImageReport::Decoded { .. } => 1,
             DecodePageImageReport::Unsupported { .. } => 0,
@@ -1193,3 +1240,7 @@ fn written_response(page_count: u32, len: u64) -> Vec<u8> {
         .copy_from_slice(&(len as f64).to_le_bytes());
     output
 }
+
+#[cfg(test)]
+#[path = "viewer_session_tests.rs"]
+mod viewer_session_tests;
