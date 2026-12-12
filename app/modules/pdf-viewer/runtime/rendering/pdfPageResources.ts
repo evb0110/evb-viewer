@@ -14,7 +14,7 @@ export interface IPdfCommittedRasterQuality {
     readonly grantedPixels: number;
     readonly pixelScaleFactor: number;
     readonly wasClamped: boolean;
-    readonly intent: 'buffer-preview' | 'settled';
+    readonly intent: 'budget-limited' | 'settled';
     readonly paintsAnnotations?: boolean;
 }
 

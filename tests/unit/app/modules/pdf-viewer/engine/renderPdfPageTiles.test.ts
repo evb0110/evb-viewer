@@ -219,7 +219,7 @@ describe('renderPdfPageTiles', () => {
 
             await task.promise;
 
-            expect(fixture.rawCanvas.getContext).toHaveBeenCalledWith('2d');
+            expect(fixture.rawCanvas.getContext).toHaveBeenCalledWith('2d', { alpha: false });
             expect(requests).toHaveLength(1);
             expect(requests[0]!.opaque).toBe(true);
             expect(requests[0]!.matrix).toEqual([1, 0, 0, -1, 0, 200]);

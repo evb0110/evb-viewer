@@ -57,7 +57,6 @@ export interface IRenderVisiblePagesOptions {
     contentIntent?: TPdfPageRenderContentIntent;
     maxCanvasPixels?: number;
     rasterDemandPages?: readonly number[];
-    bufferMaxCanvasPixels?: number;
 }
 
 export type TPdfOpenSurfaceRenderContext = Pick<Required<IRenderVisiblePagesOptions>, 'openSurfaceGeneration' | 'openSurfaceRevision'>;

@@ -491,12 +491,14 @@ export const usePdfCanvasRenderer = (deps: {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} canvas exceeds the available workspace surface budget`);
         }
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d', { alpha: false });
-        if (!context) {
+        // Context attributes are fixed on first acquisition. Let the page
+        // painter choose them once it has the display list.
+        const context = deps.paintPage ? undefined : canvas.getContext('2d', { alpha: false });
+        if (context === null) {
             surfaceReservation?.release();
             throw new Error(`PDF page ${pdfPage.pageNumber} has no 2D context`);
         }
-        if (typeof context.isContextLost === 'function' && context.isContextLost()) {
+        if (context?.isContextLost?.()) {
             lostCanvases.add(canvas);
             surfaceReservation?.release();
             options?.onContextLost?.(canvas);

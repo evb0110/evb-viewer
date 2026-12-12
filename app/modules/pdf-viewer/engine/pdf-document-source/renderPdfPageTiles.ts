@@ -58,7 +58,7 @@ export function renderPdfPageTiles(
     const layerIntent = intent === 'none' && options.intent === 'print' ? 'print' : undefined;
     const viewport = options.viewport.transform;
     const matrix = options.transform ? concat(options.transform, viewport) : ([...viewport] as TMatrix);
-    const context = options.canvasContext ?? options.canvas?.getContext('2d');
+    const context = options.canvasContext ?? options.canvas?.getContext('2d', { alpha: false });
     const edits = captureEdits(options.nativeAnnotationAppearance);
 
     async function paint() {

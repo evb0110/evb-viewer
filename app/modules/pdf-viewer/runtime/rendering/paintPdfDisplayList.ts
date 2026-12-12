@@ -78,12 +78,20 @@ function transform(ctx: TCanvas2DContext, m: readonly number[]) {
 }
 
 export function paintPdfDisplayList(
-    ctx: CanvasRenderingContext2D,
+    surface: HTMLCanvasElement | CanvasRenderingContext2D,
     commands: TPdfPageDisplayList,
     viewport: readonly number[],
     device?: readonly number[],
     images?: ReadonlyMap<string, ImageBitmap>,
 ) {
+    // On Chromium, accelerated Path2D fills can quantize glyph edges to four
+    // coverage samples. Request software antialiasing when painting outlines
+    // and leave image-only pages eligible for acceleration.
+    const willReadFrequently = commands.some((item) => item.op === 'drawGlyph');
+    const ctx = 'getContext' in surface ? surface.getContext('2d', { alpha: false, willReadFrequently }) : surface;
+    if (!ctx) {
+        throw new Error('Could not allocate a PDF display list canvas context');
+    }
     const saved: ISavedPaintState[] = [];
     const glyphs: Path2D[] = [];
     let width = 1;
@@ -105,7 +113,7 @@ export function paintPdfDisplayList(
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         if (needsIsolatedBackdrop) {
             layer = new OffscreenCanvas(ctx.canvas.width, ctx.canvas.height);
-            const layerCtx = layer.getContext('2d');
+            const layerCtx = layer.getContext('2d', { willReadFrequently });
             if (!layerCtx) {
                 throw new Error('Could not allocate a PDF blend layer canvas');
             }

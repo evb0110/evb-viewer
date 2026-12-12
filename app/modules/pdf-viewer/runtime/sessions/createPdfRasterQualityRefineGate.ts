@@ -13,7 +13,7 @@ export interface ICreatePdfRasterQualityRefineGateOptions {
 
 export interface IPdfRasterQualityRefineGate {
     /**
-     * Whether a clamped buffer-preview raster may be refined to full quality
+     * Whether a budget-limited raster may be refined to full quality
      * now. Under the constrained policy the refine waits for the viewport to
      * stay quiet, so a scroll or zoom is never competing with a repaint.
      */

@@ -13,25 +13,20 @@ export interface IPdfRasterResidencyPlanOptions {
     estimatePagePixels: (pageNumber: TPageNumber) => number;
 }
 
-export interface IPdfRasterResidencyPlan extends Omit<IDocumentRasterResidencyPlan, 'maxPixelsPerBufferSurface'> {
-    maxPixelsPerBufferCanvas: number;
-}
-
 /** PDF visibility adapter for the shared document raster admission policy. */
-export function resolvePdfRasterResidencyPlan(options: IPdfRasterResidencyPlanOptions): IPdfRasterResidencyPlan {
+export function resolvePdfRasterResidencyPlan(options: IPdfRasterResidencyPlanOptions): IDocumentRasterResidencyPlan {
     const start = Math.max(1, Math.trunc(options.visibleRange.start));
     const end = Math.max(start, Math.trunc(options.visibleRange.end));
-    const plan = resolveDocumentRasterResidencyPlan({
+    const visiblePages = Array.from({ length: end - start + 1 }, (_, index) => start + index);
+    return resolveDocumentRasterResidencyPlan({
         mountedPages: options.mountedPages,
-        visiblePages: Array.from({ length: end - start + 1 }, (_, index) => start + index),
+        visiblePages,
         bufferRadius: options.bufferRadius,
+        // Charge the full reading resolution of each candidate. At high zoom
+        // the nearest page in the scroll direction may use the whole budget.
+        minimumBufferPages: 1,
         maxBufferPixels: options.maxBufferPixels,
         ...(options.preferredDirection === undefined ? {} : { preferredDirection: options.preferredDirection }),
         estimatePagePixels: (pageNumber) => options.estimatePagePixels(requirePageNumber(pageNumber)),
     });
-    const { maxPixelsPerBufferSurface, ...residency } = plan;
-    return {
-        ...residency,
-        maxPixelsPerBufferCanvas: maxPixelsPerBufferSurface,
-    };
 }

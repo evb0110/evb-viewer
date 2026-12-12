@@ -51,11 +51,11 @@ function resolveSource({ document, source, path, revision }: IPdfPaintSource) {
 /** The raster scheduler owns a single task from source selection through final paint. */
 export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPagePainter {
     return (page, options, annotations) => {
-        const context = options.canvasContext;
+        const canvas = options.canvasContext?.canvas ?? options.canvas;
         const source = resolveSource(readSource());
         if (
             !source ||
-            !context ||
+            !canvas ||
             options.nativeAnnotationAppearance ||
             annotations?.nativeTextBoxInputs?.length ||
             annotations?.semanticInputs.length ||
@@ -163,7 +163,7 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             return images;
         }
 
-        async function run(canvas: CanvasRenderingContext2D) {
+        async function run(canvas: HTMLCanvasElement) {
             const commands = await readCommands();
             signal.throwIfAborted();
             if (commands !== undefined && isCurrent()) {
@@ -179,12 +179,18 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     }
                     const leases: IPdfPageImageLease[] = [];
                     try {
-                        const images = isCurrent() ? await prepareImages(commands, canvas.canvas, leases) : null;
+                        const images = isCurrent() ? await prepareImages(commands, canvas, leases) : null;
                         if (images === 'declined') {
                             cache.set(pageNumber, null);
                         } else if (images && isCurrent()) {
                             signal.throwIfAborted();
-                            paintPdfDisplayList(canvas, commands, options.viewport.transform, options.transform, images);
+                            paintPdfDisplayList(
+                                options.canvasContext ?? canvas,
+                                commands,
+                                options.viewport.transform,
+                                options.transform,
+                                images,
+                            );
                             return;
                         }
                     } catch (error) {
@@ -212,7 +218,7 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
         }
 
         return {
-            promise: run(context),
+            promise: run(canvas),
             cancel(extraDelay) {
                 if (!signal.aborted) {
                     controller.abort();

@@ -58,7 +58,6 @@ export interface IPdfViewportDemand {
     readonly nearbyPages: readonly number[];
     readonly residentPages: readonly number[];
     readonly mountedPages: readonly number[];
-    readonly maxBufferSurfacePixels: number;
     readonly currentPage: number;
     readonly destinationPage: number | null;
     readonly operational: boolean;
@@ -86,7 +85,6 @@ export interface ICreatePdfViewportSessionOptions {
     reconcileCommittedVisual?: (() => void) | undefined;
     chassisAuthority: IDocumentViewerRuntime | null;
     performancePolicy: IPdfRenderPerformancePolicy;
-    maxBufferCanvasPixels: number;
     settledMaxCanvasPixels: number;
     settledMaxCanvasDimension?: number | undefined;
     rasterDisplayProfile?: ComputedRef<TPdfRasterDisplayProfile | null> | undefined;
@@ -610,7 +608,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         nearbyPages: [],
         residentPages: [],
         mountedPages: [],
-        maxBufferSurfacePixels: 0,
         currentPage: 1,
         destinationPage: null,
         operational: false,
@@ -640,7 +637,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             previous.currentPage === next.currentPage &&
             previous.destinationPage === next.destinationPage &&
             previous.mandatoryRaster === next.mandatoryRaster &&
-            previous.maxBufferSurfacePixels === next.maxBufferSurfacePixels &&
             areNumberArraysEqual(previous.requiredPages, next.requiredPages) &&
             areNumberArraysEqual(previous.nearbyPages, next.nearbyPages) &&
             areNumberArraysEqual(previous.residentPages, next.residentPages) &&
@@ -661,7 +657,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 nearbyPages: [],
                 residentPages: [],
                 mountedPages: [],
-                maxBufferSurfacePixels: 0,
                 currentPage: currentPage.value,
                 destinationPage: singlePageScroll.renderTargetPage.value,
                 operational: false,
@@ -673,7 +668,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             mountedPages,
             visibleRange: range,
             bufferRadius: options.bufferPages.value,
-            maxBufferPixels: options.maxBufferCanvasPixels,
+            // Spend at most one settled canvas worth of pixels on neighboring
+            // pages. The workspace scheduler only grants these when they fit.
+            maxBufferPixels: options.settledMaxCanvasPixels,
             preferredDirection: preferredScrollDirection,
             estimatePagePixels: estimatePageRasterPixels,
         });
@@ -697,7 +694,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 ]),
             ],
             mountedPages,
-            maxBufferSurfacePixels: plan.maxPixelsPerBufferCanvas,
             currentPage: currentPage.value,
             destinationPage: singlePageScroll.renderTargetPage.value,
             operational: true,
