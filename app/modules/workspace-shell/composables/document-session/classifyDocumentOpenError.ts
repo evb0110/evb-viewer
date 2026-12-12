@@ -72,6 +72,12 @@ function findStructuredOpenErrorKind(error: unknown): TStructuredOpenErrorKind |
     return null;
 }
 
+/** The open found no file, or no stored copy, to read. */
+export function isDocumentOpenNotFound(error: unknown) {
+    const openError = findSerializableErrorEnvelope(error, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
+    return openError ? openError.code === 'not-found' : findStructuredOpenErrorKind(error) === 'not-found';
+}
+
 export function classifyDocumentOpenError(error: unknown, path: TDocumentRef | null, t: TTranslateFn) {
     if (isBrowserFilePickerSetupDeniedError(error)) {
         return t('errors.browser.filePickerSetupDenied');

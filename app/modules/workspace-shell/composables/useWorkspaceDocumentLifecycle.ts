@@ -104,23 +104,26 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         // A gone Recent file is told, and the place in the document this open
         // replaces is remembered, before the open claims the tab; a tab its
         // caller already claimed (a drop's new tab) and other files open at once.
-        const opensNew = request.kind === 'open' && !activeOpen.value;
-        const sourcePath = opensNew ? request.target?.originalPath : null;
+        // A claim for this same file is the tab's own, made before its workspace
+        // mounted, which ends with this open.
+        const targetPath = request.target?.originalPath ?? null;
+        const opensNew =
+            request.kind === 'open' && (!activeOpen.value || (targetPath !== null && activeOpen.value.target?.originalPath === targetPath));
+        const sourcePath = opensNew ? targetPath : null;
+        const tabClaim = opensNew ? (activeOpen.value?.id ?? null) : null;
+        const recentSource = sourcePath && recent.recentFiles.value.some((file) => file.originalPath === sourcePath) ? sourcePath : null;
         if (opensNew) {
             checkingOpenSource = true;
             const gone = await rememberReadingView(session, view.tabId)
-                .then(async () =>
-                    Boolean(
-                        sourcePath &&
-                        recent.recentFiles.value.some((file) => file.originalPath === sourcePath) &&
-                        (await recent.forgetRecentFileIfMissing(sourcePath)),
-                    ),
-                )
+                .then(async () => Boolean(recentSource && (await recent.forgetRecentFileIfMissing(recentSource))))
                 .finally(() => {
                     checkingOpenSource = false;
                 });
             if (gone) {
                 pendingPage = null;
+                if (tabClaim) {
+                    session.cancelOpen(tabClaim);
+                }
                 return false;
             }
         }
@@ -134,6 +137,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         let transactionId = null as string | null;
         let stopMeasuredFit = () => {};
         let finish: TWorkspaceOpenFinish = { status: 'cancelled' };
+        let vanished = false;
         try {
             finish = await session.runOpen(
                 {
@@ -195,9 +199,19 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                             pendingPage = null;
                         }
                     }
-                    const admission = admitOpenedDocument(await run(), options.readOpenFailure);
+                    const outcome = await run();
+                    const admission = admitOpenedDocument(outcome, options.readOpenFailure);
+                    // A Recent file gone after the check above, before its open read it, is told as gone too.
+                    vanished =
+                        !admission &&
+                        outcome.status === 'failed' &&
+                        outcome.missing === true &&
+                        !hadDocument &&
+                        recentSource !== null &&
+                        activeOpen.value?.id === id &&
+                        (await recent.forgetRecentFileIfMissing(recentSource));
                     if (!admission && activeOpen.value?.id === id) {
-                        session.markFailed(options.readOpenFailure());
+                        session.markFailed(vanished ? null : options.readOpenFailure());
                     }
                     // A generated or recovered document needs no paint, only its
                     // source job's load, unless it is staged to be shown painted.
@@ -233,11 +247,12 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         } else {
             presentWhenShown();
         }
-        // An open that fails on an empty tab gives the tab back to Start,
-        // which then says why the file did not open. A generated result
-        // belongs to the page that made it, which reports its own failure and
-        // keeps an adopted working copy for Retry and Save As.
-        if (!presented && request.kind === 'open' && !hadDocument && snapshot.value.phase === 'failed') {
+        // An open that fails on an empty tab, or finds its Recent file gone,
+        // gives the tab back to Start, which then says why the file did not
+        // open. A generated result belongs to the page that made it, which
+        // reports its own failure and keeps an adopted working copy for Retry
+        // and Save As.
+        if (!presented && request.kind === 'open' && !hadDocument && (snapshot.value.phase === 'failed' || vanished)) {
             const generated = request.acceptDocumentWithoutVisual === true;
             if (!generated || !options.hasWorkingCopy()) {
                 await options.closeFailedDocument();
