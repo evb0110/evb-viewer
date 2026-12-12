@@ -60,6 +60,29 @@ describe('getPdfPageCount', () => {
         expect(mocks.runDesktopQpdfWasm).toHaveBeenCalledOnce();
     });
 
+    it('reads the page count from the in-memory page-ops document query without qpdf or a scratch sidecar', async () => {
+        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce({kind: 'document', pageCount: 9_515, hasLabels: false, hasDestinations: false});
+
+        const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
+        await expect(getPdfPageCount(join(tempDir, 'book.pdf'))).resolves.toBe(9_515);
+
+        expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledExactlyOnceWith(
+            '/fake/evb-pdf-page-ops.wasm',
+            {kind: 'readViewerData', inputPath: join(tempDir, 'book.pdf'), query: {kind: 'document'}},
+            expect.objectContaining({commandLabel: 'evb-pdf-page-ops(page-count)'}),
+        );
+        expect(mocks.runDesktopQpdfWasm).not.toHaveBeenCalled();
+    });
+
+    it('falls back to qpdf when the document query is unsupported', async () => {
+        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce({kind: 'unsupported'});
+        mocks.runDesktopQpdfWasm.mockResolvedValueOnce({stdout: '4\n', stderr: '', exitCode: 0});
+
+        const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
+        await expect(getPdfPageCount(join(tempDir, 'unsupported.pdf'))).resolves.toBe(4);
+        expect(mocks.runDesktopQpdfWasm).toHaveBeenCalledOnce();
+    });
+
     it('never falls back to qpdf on abort, timeout, or unproven termination', async () => {
         const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
 
