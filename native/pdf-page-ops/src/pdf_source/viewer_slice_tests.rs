@@ -2378,3 +2378,133 @@ fn jpx_color_changes_only_for_explicit_rgb_without_a_mask_or_palette() {
         }
     }
 }
+
+/// A page of a scanned book that shares one `/XObject` dictionary across
+/// pages keeps only the images its content and its inheriting appearances
+/// paint, and keeps them all when an appearance cannot be scanned.
+#[test]
+fn shared_page_images_are_pruned_around_annotation_appearances() {
+    fn image(doc: &mut Document, i: usize) -> ObjectId {
+        let tag = format!("IMG_{i:02}_PAYLOAD_");
+        doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1_i64,
+                "Height" => 1_i64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8_i64,
+            },
+            tag.repeat(256).into_bytes(),
+        ))
+    }
+    fn appearance(doc: &mut Document, content: &[u8], resources: Option<Object>) -> ObjectId {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        };
+        if let Some(resources) = resources {
+            dict.set("Resources", resources);
+        }
+        doc.add_object(Stream::new(dict, content.to_vec()))
+    }
+    // Builds the book page with annotations made by `annotations`.
+    let build = |annotations: &dyn Fn(&mut Document, ObjectId, ObjectId) -> Vec<Object>| {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let mut images = Dictionary::new();
+        for i in 0..16 {
+            let id = image(&mut doc, i);
+            images.set(format!("Im{i}"), id);
+        }
+        let images_id = doc.add_object(images);
+        let resources = doc.add_object(dictionary! { "XObject" => images_id });
+        let content = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 100 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let annots = annotations(&mut doc, resources, images_id);
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => resources,
+            "Contents" => content,
+            "Annots" => annots,
+        });
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1_i64 },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let bytes = save_pdf(&mut doc);
+        appearances::read_viewer_slice(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            1,
+            br#"{"intent":"display"}"#,
+        )
+        .unwrap()
+    };
+    let stamp = |doc: &mut Document, normal: ObjectId| {
+        Object::Reference(doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+            "F" => 4_i64,
+            "AP" => dictionary! { "N" => normal },
+        }))
+    };
+    let kept = |slice: &[u8]| {
+        (0..16)
+            .filter(|i| find_subslice(slice, format!("IMG_{i:02}_PAYLOAD_").as_bytes()).is_some())
+            .collect::<Vec<_>>()
+    };
+
+    // An appearance without resources paints the page's /Im1; an annotation
+    // without an appearance is drawn by the renderer.
+    let slice = build(&|doc, _, _| {
+        let normal = appearance(doc, b"q 20 0 0 20 0 0 cm /Im1 Do Q", None);
+        let highlight = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Highlight",
+            "Rect" => vec![40.into(), 40.into(), 90.into(), 55.into()],
+            "QuadPoints" => vec![40.into(), 55.into(), 90.into(), 55.into(), 40.into(), 40.into(), 90.into(), 40.into()],
+            "F" => 4_i64,
+        });
+        vec![stamp(doc, normal), highlight.into()]
+    });
+    assert_eq!(kept(&slice), [0, 1]);
+
+    // An appearance with its own images does not reach the page's.
+    let slice = build(&|doc, _, _| {
+        let own = image(doc, 99);
+        let normal = appearance(
+            doc,
+            b"/Own Do",
+            Some(dictionary! { "XObject" => dictionary! { "Own" => own } }.into()),
+        );
+        vec![stamp(doc, normal)]
+    });
+    assert_eq!(kept(&slice), [0]);
+    assert!(find_subslice(&slice, b"IMG_99_PAYLOAD_").is_some());
+
+    // An appearance that names the page's resources, or paints a form,
+    // keeps every image.
+    let slice = build(&|doc, resources, _| {
+        let normal = appearance(doc, b"/Im3 Do", Some(resources.into()));
+        vec![stamp(doc, normal)]
+    });
+    assert_eq!(kept(&slice).len(), 16);
+    let slice = build(&|doc, _, images| {
+        let form = appearance(doc, b"0 0 10 10 re f", None);
+        if let Ok(Object::Dictionary(images)) = doc.get_object_mut(images) {
+            images.set("Fm0", form);
+        }
+        let normal = appearance(doc, b"/Fm0 Do", None);
+        vec![stamp(doc, normal)]
+    });
+    assert_eq!(kept(&slice).len(), 16);
+}
