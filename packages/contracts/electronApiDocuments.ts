@@ -533,6 +533,10 @@ export interface IPdfNativeMutationSet extends IPdfNativeNoteChanges {
     textBoxes?: IPdfNativeTextBoxMutation[];
     freeTextEditors?: IPdfNativeFreeTextEditor[];
     pageRotations?: IPdfNativePageRotationMutation[];
+    ocrCorrection?: {
+        pageIndex: TPageIndex;
+        words: Array<{ index: number; before: string; after: string }>;
+    };
     pageCrops?: IPdfNativePageCropMutation[];
     pageCropRemovals?: TPageIndex[];
     pageLabels?: IPdfNativePageLabelsMutation;
@@ -802,6 +806,7 @@ export interface IDocumentsFileCapability {
     /** Ends a pin `pinDocumentRevision` returned, removing any copy it made. */
     releasePinnedDocumentRevision?: (pinnedRef: TDocumentRef) => Promise<void>;
     setWindowTitle: (title: string) => Promise<void>;
+    openExport: (path: TDocumentRef) => Promise<boolean>;
     showItemInFolder: (path: TDocumentRef) => Promise<boolean>;
     onDocumentRevisionChanged: (callback: (event: IDocumentRevisionChangedEvent) => void) => TMenuEventUnsubscribe;
 
@@ -941,4 +946,4 @@ export interface IDocumentsPdfCapability extends IDocumentsPdfValidationCapabili
 
 export interface IDocumentsRecentFilesCapability extends Pick<IDocumentsFileCapability, 'recentFiles'> {}
 
-export interface IDocumentsWindowCapability extends Pick<IDocumentsFileCapability, 'setWindowTitle' | 'showItemInFolder'> {}
+export interface IDocumentsWindowCapability extends Pick<IDocumentsFileCapability, 'setWindowTitle' | 'showItemInFolder' | 'openExport'> {}

@@ -89,6 +89,15 @@
                 type="button"
                 class="pdf-context-menu__action"
                 role="menuitem"
+                :disabled="!canCopySelection"
+                @click="emit('copy-paragraphs')"
+            >
+                {{ t('textReview.paragraphs') }}
+            </button>
+            <button
+                type="button"
+                class="pdf-context-menu__action"
+                role="menuitem"
                 @click="markupHighlight"
             >
                 {{ t('contextMenu.highlight') }}
@@ -201,6 +210,7 @@ const emit = defineEmits<{
     'open-note': [];
     'copy-text': [];
     'copy-selection-text': [];
+    'copy-paragraphs': [];
     delete: [];
     'update-color': [color: string];
     markup: [tool: TAnnotationTool];

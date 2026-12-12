@@ -74,7 +74,11 @@
         @page-reorder="handlePageReorder"
         @page-move="handlePageMove"
         @page-file-drop="pageOps.handlePageFileDrop"
-    />
+    >
+        <template #text>
+            <WorkspaceTextReview :viewer-host="viewerHost" />
+        </template>
+    </PdfSidebar>
     <DocumentSourceSidebar
         v-else-if="renderedSidebar === 'source'"
         :active-tab="sidebarTabs.effectiveTab.value"
@@ -96,6 +100,7 @@
 </template>
 
 <script setup lang="ts">
+import WorkspaceTextReview from '@app/modules/workspace-shell/components/WorkspaceTextReview.vue';
 import { isAbortError } from '@contracts/isAbortError';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isFailurePresentation } from '@app/composables/useFailureToast';
@@ -110,6 +115,7 @@ import { useDocumentContext } from '@app/modules/workspace-shell/documentContext
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 const { documentOpening, isOpen, isActive, isSourceResizing, pageLabels } = defineProps<{
+    viewerHost: HTMLElement | null;
     documentOpening: boolean;
     isOpen: boolean;
     isActive: boolean;

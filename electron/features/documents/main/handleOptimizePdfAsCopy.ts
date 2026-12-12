@@ -16,7 +16,7 @@ import {
     getProtectedSignedOriginal,
     isSameProtectedSignedOriginalPath,
 } from '@electron/features/documents/main/signedOriginalProtection';
-import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import { allowExportPath, allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import { isReservedTempPath } from '@electron/utils/pathValidator';
 import { addRecentFile } from '@electron/recentFiles';
 import { updateRecentFilesMenu } from '@electron/menu';
@@ -139,6 +139,7 @@ export async function handleOptimizePdfAsCopy(
 
     if (result.path) {
         allowOpenPath(result.path, context.sender);
+        allowExportPath(result.path, context.sender);
         await addRecentFile(result.path);
         updateRecentFilesMenu();
 

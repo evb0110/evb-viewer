@@ -278,6 +278,9 @@ fn apply_native_mutations_internal(
     mut identity_bindings: Option<&mut Vec<AnnotationIdentityBinding>>,
 ) -> Result<()> {
     let mut annotation_visits = 0usize;
+    if let Some(edit) = &mutations.ocr_correction {
+        crate::ocr_layer::correction::apply(document, edit)?;
+    }
     validate_text_box_targets(document, mutations)?;
     if !mutations.updates.is_empty() {
         update_note_text(document, &mutations.updates, modified_at)?;
@@ -378,6 +381,10 @@ pub(crate) fn open_mutation_base<S: ByteSource>(
 ) -> Result<IncrementalDocument> {
     let (source, mut incremental) = SourcePdf::open_mutation_append_base(source, len, mutations)?;
     let streams = &source as StructuralSource;
+    if let Some(edit) = &mutations.ocr_correction {
+        let (_, stream_id) = crate::ocr_layer::correction::target(&incremental, edit)?;
+        incremental.materialize_base_stream(streams, stream_id, MAX_OCR_CONTENT_STREAM_BYTES)?;
+    }
     materialize_stamp_recovery_sources(
         &mut incremental,
         Some(streams),

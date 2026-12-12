@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     commitDocxFileStream: vi.fn(),
     cancelDocxFileStream: vi.fn(),
     cleanupFile: vi.fn(async () => undefined),
+    openExport: vi.fn(async () => true),
     showItemInFolder: vi.fn(async () => true),
     prepareDocumentTextCatalogTextPages: vi.fn(),
 }));
@@ -32,6 +33,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     getDocumentWindowCapability: () => ({
         setWindowTitle: async () => undefined,
         showItemInFolder: mocks.showItemInFolder,
+        openExport: mocks.openExport,
     }),
 }));
 
@@ -94,20 +96,23 @@ describe('exportTextAsDocx reveal action', () => {
             description: 'notifications.docxSavedDescription:{"name":"Report.docx"}',
             duration: 8_000,
         });
-        expect(toastPayload.actions).toHaveLength(1);
-        expect(toastPayload.actions![0]).toMatchObject({
+        expect(toastPayload.actions).toHaveLength(2);
+        expect(mocks.openExport).not.toHaveBeenCalled();
+        toastPayload.actions![0]!.onClick();
+        expect(mocks.openExport).toHaveBeenCalledExactlyOnceWith(outPath);
+        expect(toastPayload.actions![1]).toMatchObject({
             label: 'status.showInFolder',
             icon: 'i-ph-folder-open',
         });
 
-        toastPayload.actions![0]!.onClick();
+        toastPayload.actions![1]!.onClick();
         await vi.waitFor(() => {
             expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(outPath);
         });
 
         // When reveal returns false, a failure toast is presented.
         mocks.showItemInFolder.mockResolvedValueOnce(false);
-        toastPayload.actions![0]!.onClick();
+        toastPayload.actions![1]!.onClick();
         await vi.waitFor(() => {
             expect(toastAdd).toHaveBeenCalledTimes(2);
         });
@@ -186,7 +191,7 @@ describe('exportTextAsDocx reveal action', () => {
         const toastPayload = toastAdd.mock.calls[0]![0] as {
             actions?: Array<{ onClick: () => void }>;
         };
-        toastPayload.actions![0]!.onClick();
+        toastPayload.actions![1]!.onClick();
         await vi.waitFor(() => {
             expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(outPath);
         });

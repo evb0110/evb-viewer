@@ -1,4 +1,4 @@
-import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, shell, type IpcMainInvokeEvent } from 'electron';
 import type {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
@@ -6,7 +6,7 @@ import type {
 } from '@contracts/documentsPlatformFeature';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
 import { handleSetWindowTitle } from '@electron/features/documents/main/windowTitleHandler';
-import { allowRevealPaths, removeAllowedRevealPath } from '@electron/file-access/openPathCapabilities';
+import { resolveExportPath, allowRevealPaths, removeAllowedRevealPath } from '@electron/file-access/openPathCapabilities';
 import { setMenuDocumentState, setMenuTabCount, updateRecentFilesMenu } from '@electron/menu';
 import { clearRecentFiles, getRecentFiles, removeRecentFile, removeRecentFileIfMissing } from '@electron/recentFiles';
 
@@ -41,6 +41,10 @@ export const documentWindowMainBindings = {
             title,
         );
         return undefined;
+    },
+    openExport: async (context, filePath) => {
+        const path = resolveExportPath(filePath, context.sender);
+        return path !== null && (await shell.openPath(path)) === '';
     },
     showItemInFolder: async (context, filePath) => {
         const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');

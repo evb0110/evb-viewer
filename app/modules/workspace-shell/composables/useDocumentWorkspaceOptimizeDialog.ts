@@ -18,7 +18,7 @@ import { resolvePdfOptimizeSettings } from '@pdf-core/pdfOptimization';
 import { getDocumentMenuCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
-import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
+import { createSavedFileActions, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
 import { getErrorMessage } from '@app/utils/error';
 import { formatBytes } from '@app/utils/formatters';
 import type {
@@ -597,7 +597,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
 
     function announceSaved(result: IPdfOptimizeResult, adoptionFailed: boolean) {
         const sizes = sizesOf(result.originalBytes, result.optimizedBytes);
-        const revealAction = createRevealInFolderToastAction(result.path, {
+        const actions = createSavedFileActions(result.path, {
             t,
             toast,
             logScope: 'workspace',
@@ -608,7 +608,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 color: 'warning',
                 title: t('optimizePdf.adoptionFailedTitle'),
                 description: t('optimizePdf.adoptionFailedDescription', { name: getDocumentRefBaseName(result.path) ?? '' }),
-                ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
+                ...(actions ? { duration: REVEAL_TOAST_DURATION_MS, actions } : {}),
             });
             return;
         }
@@ -616,7 +616,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             color: 'success',
             title: t('optimizePdf.successTitle'),
             ...(sizes ? { description: t('optimizePdf.savedSizes', sizes) } : {}),
-            ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
+            ...(actions ? { duration: REVEAL_TOAST_DURATION_MS, actions } : {}),
         });
     }
 

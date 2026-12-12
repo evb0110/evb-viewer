@@ -13,9 +13,9 @@ import {
 } from '@app/utils/docxStreaming';
 import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
 import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
-import { loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';
+import { type ITextExportOptions, loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
-import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
+import { createSavedFileActions, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
 
 type TDocxChunkBuilder = (
     pages: TDocxTextPageSource,
@@ -115,6 +115,7 @@ export async function exportTextAsDocx(params: {
     documentRevisionToken: TDocumentRevisionToken | null;
     pdfDocument: IPdfDocument | null;
     hasRtl?: boolean;
+    textOptions?: ITextExportOptions;
     buildDocxChunks: TDocxChunkBuilder;
     signal?: AbortSignal;
     t: TTranslateFn;
@@ -156,6 +157,7 @@ export async function exportTextAsDocx(params: {
                     knownPageCount,
                     params.signal,
                     noteUnavailable,
+                    params.textOptions,
                 );
                 if (!textPages) {
                     throwIfAborted(params.signal);
@@ -197,7 +199,7 @@ export async function exportTextAsDocx(params: {
                         : await params.buildDocxChunks(getNonEmptyPages(catalogPages), direction, params.signal);
                 await writeDocxChunksThroughSerialTransport(documentFiles, outPath, docxChunks, params.signal);
             }
-            const revealAction = createRevealInFolderToastAction(outPath, {
+            const actions = createSavedFileActions(outPath, {
                 t: params.t,
                 toast: params.toast,
                 logScope: 'ocr',
@@ -211,7 +213,7 @@ export async function exportTextAsDocx(params: {
                 description: pages
                     ? params.t('notifications.docxPartialDescription', { name, pages })
                     : params.t('notifications.docxSavedDescription', { name }),
-                ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
+                ...(actions ? { duration: REVEAL_TOAST_DURATION_MS, actions } : {}),
             });
             return true;
         } finally {

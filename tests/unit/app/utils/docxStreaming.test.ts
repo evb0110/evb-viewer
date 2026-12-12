@@ -17,6 +17,8 @@ import {
     PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
     type IPdfOcrLayerLine,
 } from '@contracts/pdfOcrTextVisibility';
+import { reviewLines, reviewedPage, reviewParagraphs, ocrCorrection, joinTextLines } from '@app/utils/textReview';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import { RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS } from '@tests/helpers/rtlOcrLayerLines';
 
 // Each platform's text catalog reads a page's EVB OCR layer lines from the
@@ -361,6 +363,53 @@ describe('createDocxFromTextChunks', () => {
             expect(xml).not.toMatch(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">[^<]*ABC/u);
         },
     );
+
+    it('keeps edits in place and respects a direction override without joining disjoint pages', async () => {
+        const source = {
+            pageNumber: requirePageNumber(1),
+            source: 'pdf-native' as const,
+            text: 'A misred word',
+            contentDigest: 'one',
+            layout: { regions: [{ direction: 'ltr' as const, columns: [['A misred word']] }] },
+        };
+        const paragraphs = reviewParagraphs(source);
+        paragraphs[0]!.text = 'A corrected word';
+        paragraphs[0]!.direction = 'rtl';
+        const xml = await collectDocumentXml([reviewedPage(source, paragraphs)]);
+        expect(xml).toContain('<w:bidi/>');
+        expect(xml).toContain('A corrected word');
+        expect(ocrCorrection(source, paragraphs)).toEqual({ pageIndex: 0, words: [{ index: 1, before: 'misred', after: 'corrected' }] });
+        expect(reviewLines({ ...source, text: 'A misred\nword' }, paragraphs)).toBe('A corrected\nword');
+        paragraphs[0]!.text = 'A  corrected word';
+        expect(ocrCorrection(source, paragraphs)).toBeUndefined();
+        paragraphs[0]!.text = 'A new corrected word';
+        expect(ocrCorrection(source, paragraphs)).toBeUndefined();
+        const separate = await collectDocumentXml([
+            source,
+            { pageNumber: 3, text: 'continues', layout: { regions: [{ direction: 'ltr', columns: [['continues']] }] } },
+        ]);
+        expect(separate).toContain('<w:br w:type="page"/>');
+        expect(joinTextLines('First hy-\nphenated line\nwraps.\n\nSection II')).toBe('First hyphenated line wraps.\n\nSection II');
+    });
+
+    it('keeps Latin witness labels on the right of Syriac prose and English headings LTR', async () => {
+        const body = ['L', 'P', 'V', 'NV'].map((label) => label + ' ܟܕ ܕܝܢ ܟܬܒܐ ܣܓܝ̈ܐܐ ܐܟܬܒ ܗܘܐ.');
+        const xml = await collectDocumentXml([
+            {
+                text: body.join('\n'),
+                layout: {
+                    regions: [
+                        { direction: 'ltr', columns: [['MEETING OF EPHREM AND BASIL 51']] },
+                        { direction: 'rtl', columns: [body] },
+                    ],
+                },
+            },
+        ]);
+        expect(xml.match(/<w:bidi\/>/gu)).toHaveLength(4);
+        for (const label of ['L', 'P', 'V', 'NV']) {
+            expect(xml).toContain(`<w:pPr><w:bidi/></w:pPr><w:r><w:t xml:space="preserve">${label}</w:t></w:r>`);
+        }
+    });
 
     it('splits runs where text changes strong direction, in either paragraph direction', async () => {
         const xml = await collectDocumentXml(['מספר (ABC-123) ושם John Smith 2024 סוף\nSee ספר בראשית 3 here']);

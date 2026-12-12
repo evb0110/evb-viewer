@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import type { WebContents } from 'electron';
 import { sep } from 'path';
 import { createLogger } from '@electron/utils/createLogger';
@@ -15,6 +16,7 @@ interface IOpenPathGrant {
 }
 
 const allowedOpenPathsByOwner = new Map<number, Map<string, IOpenPathGrant>>();
+const exportsByOwner = new Map<number, Map<string, IOpenPathGrant>>();
 const allowedRevealPathsByOwner = new Map<number, Map<string, IOpenPathGrant>>();
 const ownerCleanupRegistered = new Set<number>();
 export const MAX_ALLOWED_OPEN_PATHS = 2_048;
@@ -45,6 +47,7 @@ function pruneAllowedPathMap(allowedPathsByOwner: Map<number, Map<string, IOpenP
 function pruneAllowedPaths(now = Date.now()) {
     pruneAllowedPathMap(allowedOpenPathsByOwner, now);
     pruneAllowedPathMap(allowedRevealPathsByOwner, now);
+    pruneAllowedPathMap(exportsByOwner, now);
 }
 
 function getAllowedPaths(allowedPathsByOwner: Map<number, Map<string, IOpenPathGrant>>, ownerId: number) {
@@ -59,6 +62,7 @@ function getAllowedPaths(allowedPathsByOwner: Map<number, Map<string, IOpenPathG
 function removeAllowedPathsForOwner(ownerId: number) {
     allowedOpenPathsByOwner.delete(ownerId);
     allowedRevealPathsByOwner.delete(ownerId);
+    exportsByOwner.delete(ownerId);
     ownerCleanupRegistered.delete(ownerId);
 }
 
@@ -149,6 +153,24 @@ export function allowOpenPath(filePath: string, owner: WebContents) {
 
 export function allowOpenPaths(filePaths: readonly string[], owner: WebContents) {
     return allowPathsForWebContents(allowedOpenPathsByOwner, owner, filePaths);
+}
+
+const OPENABLE_EXPORT = /\.(?:docx|pdf|png|jpe?g|webp|tiff?|bmp)$/iu;
+
+// Only completed exports may be opened in the OS default application.
+export function allowExportPath(filePath: string, owner: WebContents) {
+    const path = allowRevealPath(filePath, owner);
+    if (path && OPENABLE_EXPORT.test(path)) {
+        allowPathsForWebContents(exportsByOwner, owner, [path]);
+    }
+}
+
+export function resolveExportPath(filePath: string, owner: WebContents) {
+    const path = normalizeExistingPath(filePath);
+    if (!path || !OPENABLE_EXPORT.test(path) || !isAllowedPath(exportsByOwner, path, owner)) {
+        return null;
+    }
+    return lstatSync(path, { throwIfNoEntry: false })?.isFile() ? path : null;
 }
 
 export function allowRevealPath(filePath: string, owner: WebContents) {

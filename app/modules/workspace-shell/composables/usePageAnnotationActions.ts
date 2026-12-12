@@ -1,3 +1,4 @@
+import { joinTextLines } from '@app/utils/textReview';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import type { Ref } from 'vue';
@@ -396,8 +397,9 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         }
     }
 
-    function copyContextMenuSelectionText() {
-        return copyAnnotationText(annotationContextMenu.value.selectionText.trim());
+    function copyContextMenuSelectionText(paragraphs = false) {
+        const text = annotationContextMenu.value.selectionText.trim();
+        return copyAnnotationText(paragraphs ? joinTextLines(text) : text);
     }
 
     function deleteContextMenuComment() {

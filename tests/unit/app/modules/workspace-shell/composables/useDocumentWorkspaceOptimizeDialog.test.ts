@@ -330,13 +330,13 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         };
         expect(payload.color).toBe('warning');
         expect(payload.duration).toBe(8_000);
-        expect(payload.actions).toHaveLength(1);
-        expect(payload.actions![0]).toMatchObject({
+        expect(payload.actions).toHaveLength(2);
+        expect(payload.actions![1]).toMatchObject({
             label: 'Reveal in Folder',
             icon: 'i-ph-folder-open',
         });
 
-        payload.actions![0]!.onClick();
+        payload.actions![1]!.onClick();
         await vi.waitFor(() => {
             expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(desktopPath);
         });

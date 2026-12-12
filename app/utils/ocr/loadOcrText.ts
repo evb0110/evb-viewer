@@ -1,3 +1,5 @@
+import { createAllPageSelection, iteratePageSelectionRanges, type TPageSelection } from '@pdf-core/pdfPageSelection';
+import type { TDocxTextPage } from '@app/utils/docxStreaming';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -77,7 +79,7 @@ async function withAbort<T>(
     });
 }
 
-function loadDocumentTextCatalogWindow(
+export function loadDocumentTextCatalogWindow(
     capability: ReturnType<typeof getOcrCapability>,
     workingCopyPath: TDocumentRef,
     revision: TDocumentRevisionToken,
@@ -161,78 +163,59 @@ export async function loadDocumentTextCatalogPages(
 
 const DOCUMENT_TEXT_CATALOG_PAGE_WINDOW = 64;
 
-/**
- * Streams canonical text windows from the desktop main process. The caller
- * receives one page at a time while each IPC response stays bounded.
- */
+export interface ITextExportOptions {
+    selection?: TPageSelection;
+    reviewPage?: (page: IDocumentTextCatalogPage) => Exclude<TDocxTextPage, string>;
+}
 
-/**
- * Prepares a replayable text-page stream after checking for at least one
- * non-empty page. Only the current IPC window is retained while the stream
- * advances through the remaining windows.
- */
+/** Stream only selected runs. Prime through the first readable page before creating a file. */
 export async function prepareDocumentTextCatalogTextPages(
     workingCopyPath: TDocumentRef,
     documentRevisionToken: string,
     pageCount: number,
     signal?: AbortSignal,
     onTextUnavailable?: (pageNumber: number) => void,
-): Promise<AsyncIterable<Pick<IDocumentTextCatalogPage, 'text' | 'layout'>> | null> {
+    options: ITextExportOptions = {},
+): Promise<AsyncIterable<Exclude<TDocxTextPage, string>> | null> {
     throwIfAborted(signal);
     const revision = parseDocumentRevisionToken(documentRevisionToken);
     if (revision === null || !Number.isSafeInteger(pageCount) || pageCount < 1) {
         return null;
     }
+    const selection = options.selection ?? createAllPageSelection(pageCount);
     const capability = getOcrCapability();
-    const loadWindow = async (firstPage: number, lastPage: number) => {
-        const window = await loadDocumentTextCatalogWindow(capability, workingCopyPath, revision, firstPage, lastPage, pageCount, signal);
-        for (const page of window.pages) {
-            if (page.textUnavailable) {
-                onTextUnavailable?.(page.pageNumber);
-            }
-        }
-        return window;
-    };
-    let bufferedWindow: IDocumentTextCatalogWindow | null = null;
-    let bufferedFirstPage = 1;
-    for (; bufferedFirstPage <= pageCount; bufferedFirstPage += DOCUMENT_TEXT_CATALOG_PAGE_WINDOW) {
-        throwIfAborted(signal);
-        const lastPage = Math.min(pageCount, bufferedFirstPage + DOCUMENT_TEXT_CATALOG_PAGE_WINDOW - 1);
-        const candidate = await loadWindow(bufferedFirstPage, lastPage);
-        throwIfAborted(signal);
-        if (candidate.pages.some((page) => page.text.trim().length > 0)) {
-            bufferedWindow = candidate;
-            break;
-        }
-    }
-    if (!bufferedWindow) {
-        return null;
-    }
-    const firstWindow = bufferedWindow;
-
-    return (async function* () {
-        const emitWindow = function* (window: IDocumentTextCatalogWindow) {
-            for (const page of window.pages) {
+    const stream = async function* (token: TDocumentRevisionToken) {
+        for (const { startPage, endPage } of iteratePageSelectionRanges(selection)) {
+            for (let first = startPage; first <= endPage; first += DOCUMENT_TEXT_CATALOG_PAGE_WINDOW) {
                 throwIfAborted(signal);
-                const text = page.text.trim();
-                if (text) {
-                    yield {
-                        text,
-                        ...(page.layout === undefined ? {} : { layout: page.layout }),
-                    };
+                const last = Math.min(endPage, first + DOCUMENT_TEXT_CATALOG_PAGE_WINDOW - 1);
+                const window = await loadDocumentTextCatalogWindow(capability, workingCopyPath, token, first, last, pageCount, signal);
+                for (const page of window.pages) {
+                    throwIfAborted(signal);
+                    if (page.textUnavailable) {
+                        onTextUnavailable?.(page.pageNumber);
+                    }
+                    const output = options.reviewPage?.(page) ?? page;
+                    const text = output.text.trim();
+                    if (text) {
+                        yield {
+                            text,
+                            pageNumber: page.pageNumber,
+                            ...(output.layout ? { layout: output.layout } : {}),
+                            ...('directions' in output ? { directions: output.directions } : {}),
+                        };
+                    }
                 }
             }
-        };
-        throwIfAborted(signal);
-        yield* emitWindow(firstWindow);
-        for (
-            let firstPage = bufferedFirstPage + DOCUMENT_TEXT_CATALOG_PAGE_WINDOW;
-            firstPage <= pageCount;
-            firstPage += DOCUMENT_TEXT_CATALOG_PAGE_WINDOW
-        ) {
-            throwIfAborted(signal);
-            const lastPage = Math.min(pageCount, firstPage + DOCUMENT_TEXT_CATALOG_PAGE_WINDOW - 1);
-            yield* emitWindow(await loadWindow(firstPage, lastPage));
         }
+    };
+    const pages = stream(revision);
+    const first = await pages.next();
+    if (first.done) {
+        return null;
+    }
+    return (async function* () {
+        yield first.value;
+        yield* pages;
     })();
 }

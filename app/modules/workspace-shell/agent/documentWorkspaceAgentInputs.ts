@@ -5,7 +5,13 @@ import { awaitWithAbort } from '@app/utils/asyncHelpers';
 import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public';
 import type { TWorkspaceAgentSidebarTab } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
 
-const AGENT_SIDEBAR_TABS = ['annotations', 'bookmarks', 'thumbnails', 'search'] as const satisfies readonly TWorkspaceAgentSidebarTab[];
+const AGENT_SIDEBAR_TABS = [
+    'annotations',
+    'bookmarks',
+    'thumbnails',
+    'search',
+    'text',
+] as const satisfies readonly TWorkspaceAgentSidebarTab[];
 
 const AGENT_TEXT_MARKUP_KINDS = ['highlight', 'underline', 'strikethrough', 'squiggly'] as const satisfies readonly TAgentTextMarkupKind[];
 

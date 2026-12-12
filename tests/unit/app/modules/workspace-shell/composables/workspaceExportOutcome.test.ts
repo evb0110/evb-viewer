@@ -92,13 +92,13 @@ describe('an image export outcome', () => {
             description: 'export.pageCount:{"count":2}',
             duration: 8_000,
         });
-        expect(toastPayload.actions).toHaveLength(1);
-        expect(toastPayload.actions![0]).toMatchObject({
+        expect(toastPayload.actions).toHaveLength(2);
+        expect(toastPayload.actions![1]).toMatchObject({
             label: 'status.showInFolder',
             icon: 'i-ph-folder-open',
         });
 
-        toastPayload.actions![0]!.onClick();
+        toastPayload.actions![1]!.onClick();
         await vi.waitFor(() => {
             expect(imageExportMocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith('/out/page-1.png');
         });
