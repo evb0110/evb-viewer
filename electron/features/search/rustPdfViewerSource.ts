@@ -383,6 +383,7 @@ function openZeroCopyAppendedSource(pdfPath: string, increment: Uint8Array): IZe
 
 function normalizeTextQueryOptions(options: IPdfPageTextOptions | undefined) {
     return {
+        ...(options?.omitUnmappedText === undefined ? {} : {omitUnmappedText: options.omitUnmappedText}),
         ...(options?.includeMarkedContent === undefined ? {} : {includeMarkedContent: options.includeMarkedContent}),
         ...(options?.disableNormalization === undefined ? {} : {disableNormalization: options.disableNormalization}),
         ...(options?.textBox === undefined ? {} : {textBox: options.textBox}),

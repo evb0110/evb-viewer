@@ -36,6 +36,7 @@ export interface IBrowserSearchPageData {
     /** True when extraction stopped because this page exceeded its UTF-8 byte budget. */
     overBudget?: true;
     textUnavailable?: true;
+    incompleteText?: true;
 }
 
 function createBrowserSearchCanceledError() {
@@ -157,6 +158,7 @@ async function runVisibleSearchRead(
         }
         return {
             text: result.text,
+            ...(result.incompleteText ? {incompleteText: true} : {}),
             ...(result.words === undefined ? {} : {words: result.words}),
             ...(result.pageWidth === undefined ? {} : {pageWidth: result.pageWidth}),
             ...(result.pageHeight === undefined ? {} : {pageHeight: result.pageHeight}),

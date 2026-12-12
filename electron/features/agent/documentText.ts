@@ -99,7 +99,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
         status:
             pageCount === 0
                 ? ('unknown' as const)
-                : textPageCount === pageCount
+                : textPageCount === pageCount && !coverage.incompleteText
                   ? ('complete' as const)
                   : textPageCount === 0
                     ? ('none' as const)
@@ -119,7 +119,12 @@ function buildRequestedPagesTextStatus(pageTexts: readonly IPageText[], requeste
     const missingTextPages = pageTexts.filter((page) => page.text.trim().length === 0).map((page) => page.pageNumber);
     const textPageCount = pageTexts.length - missingTextPages.length;
     return {
-        status: textPageCount === pageTexts.length ? ('complete' as const) : textPageCount === 0 ? ('none' as const) : ('partial' as const),
+        status:
+            textPageCount === pageTexts.length && !pageTexts.some((page) => page.incompleteText)
+                ? ('complete' as const)
+                : textPageCount === 0
+                  ? ('none' as const)
+                  : ('partial' as const),
         textPageCount,
         missingTextPages,
         missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),
@@ -141,7 +146,7 @@ function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus
             reason:
                 textStatus.status === 'none'
                     ? 'No searchable page text was found, so document search and page reading will be unreliable until OCR is run.'
-                    : 'Some pages lack searchable text; OCRing all pages gives agents consistent page text.',
+                    : 'Some text could not be searched. OCR can recover text from page images.',
             toolName: 'ocr.start',
         },
     ];

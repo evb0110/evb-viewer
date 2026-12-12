@@ -567,6 +567,7 @@ async function openBrowserSearchDocument(
             return {
                 pageNumber,
                 text: pageData.text,
+                ...(pageData.incompleteText ? {incompleteText: true} : {}),
                 ...(pageData.croppedText === undefined ? {} : {croppedText: pageData.croppedText}),
             };
         } finally {

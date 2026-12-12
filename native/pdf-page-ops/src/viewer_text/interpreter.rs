@@ -182,6 +182,16 @@ pub(super) fn extract_text<S: ByteSource>(
     engine.run_root(operations, resources, annotation_appearances)
 }
 
+/// Keep a gap only between readable words. Marked-content entries, empty
+/// Forms and repeated omissions must not consume it or add trailing spaces.
+#[derive(PartialEq, Eq)]
+enum TextEnd {
+    LineStart,
+    Word,
+    Space,
+    Omission,
+}
+
 struct TextExtractor<'a, 'b, S: ByteSource> {
     pdf: &'a SourcePdf<S>,
     options: &'a TextOptions,
@@ -199,8 +209,8 @@ struct TextExtractor<'a, 'b, S: ByteSource> {
     output_bytes: usize,
     styles: BTreeMap<String, PdfTextStyle>,
     has_unsupported_actual_text: bool,
-    has_emitted_text: bool,
-    last_item_has_eol: bool,
+    has_unmapped_text: bool,
+    text_end: TextEnd,
     pending_boundary_eol: bool,
     intersector: Option<&'b mut LinkTextIntersector>,
 }
@@ -225,13 +235,16 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             glyphs_left,
             visited_forms: 0,
             form_path: Vec::new(),
-            fonts: FontCache::new(max_total_cmap_bytes, context.options.apply_actual_text),
+            fonts: FontCache::new(
+                max_total_cmap_bytes,
+                context.options.apply_actual_text || context.options.omit_unmapped_text,
+            ),
             items: Vec::new(),
             output_bytes: 0,
             styles: BTreeMap::new(),
             has_unsupported_actual_text: false,
-            has_emitted_text: false,
-            last_item_has_eol: true,
+            has_unmapped_text: false,
+            text_end: TextEnd::LineStart,
             pending_boundary_eol: false,
             intersector,
         }
@@ -253,6 +266,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             styles: std::mem::take(&mut self.styles),
             lang: self.lang.take(),
             has_unsupported_actual_text: self.has_unsupported_actual_text,
+            has_unmapped_text: self.has_unmapped_text,
         })
     }
 
@@ -282,7 +296,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
 
         let ap_resources = local.as_ref().unwrap_or(page_resources);
         let initial_state = TextState::new(appearance.matrix);
-        self.pending_boundary_eol = self.has_emitted_text && !self.last_item_has_eol;
+        self.pending_boundary_eol = self.text_end != TextEnd::LineStart;
         if let Some(id) = appearance.stream_id {
             self.form_path.push(id);
         }
@@ -296,22 +310,33 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
 
     fn push_entry(&mut self, entry: PdfTextContentEntry) -> Result<(), Decline> {
         if let PdfTextContentEntry::Item(ref item) = entry {
-            if self.pending_boundary_eol {
-                self.pending_boundary_eol = false;
-                let boundary = PdfTextItem {
-                    str: String::new(),
+            let new_line = std::mem::take(&mut self.pending_boundary_eol);
+            let need_space = self.text_end == TextEnd::Omission
+                && !item.str.is_empty()
+                && !item.str.starts_with(char::is_whitespace);
+            if new_line || need_space {
+                self.push_entry_raw(PdfTextContentEntry::Item(PdfTextItem {
+                    str: if new_line {
+                        String::new()
+                    } else {
+                        " ".to_string()
+                    },
                     dir: "ltr".to_string(),
                     transform: item.transform,
                     width: 0.0,
                     height: 0.0,
                     font_name: item.font_name.clone(),
-                    has_eol: true,
+                    has_eol: new_line,
                     actual_text: false,
-                };
-                self.push_entry_raw(PdfTextContentEntry::Item(boundary))?;
+                }))?;
             }
-            self.has_emitted_text = true;
-            self.last_item_has_eol = item.has_eol;
+            if item.has_eol {
+                self.text_end = TextEnd::LineStart;
+            } else if item.str.ends_with(char::is_whitespace) {
+                self.text_end = TextEnd::Space;
+            } else if !item.str.is_empty() {
+                self.text_end = TextEnd::Word;
+            }
         }
         self.push_entry_raw(entry)
     }
@@ -1107,10 +1132,15 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             return Ok(());
         }
 
-        let glyphs = font.decode_codes(raw_bytes, &mut self.glyphs_left)?;
+        let glyphs = font.decode_codes(
+            raw_bytes,
+            &mut self.glyphs_left,
+            self.options.omit_unmapped_text,
+        )?;
         let count = glyphs.len();
         for (i, glyph) in glyphs.into_iter().enumerate() {
-            let glyph_unicode = glyph.text;
+            let omitted = glyph.text.is_none();
+            let glyph_unicode = glyph.text.unwrap_or_default();
             let category = classify_glyph_text(&glyph_unicode);
             if category.is_invisible_format_mark {
                 continue;
@@ -1124,15 +1154,25 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             if font.word_spacing_applies(glyph.code) {
                 char_spacing += state.word_spacing;
             }
-            if category.is_whitespace {
-                if !vertical {
-                    char_spacing += scaled_dim;
-                    state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+            if category.is_whitespace || omitted {
+                if omitted {
+                    self.has_unmapped_text = true;
+                    self.flush_chunk(chunk)?;
+                    reset_last_chars(two_last_chars, two_last_chars_pos);
+                    if self.text_end == TextEnd::Word {
+                        self.text_end = TextEnd::Omission;
+                    }
                 } else {
-                    char_spacing += -scaled_dim;
-                    state.translate_text_matrix(0.0, -char_spacing)?;
+                    save_last_char(two_last_chars, two_last_chars_pos, ' ');
                 }
-                save_last_char(two_last_chars, two_last_chars_pos, ' ');
+                if vertical {
+                    state.translate_text_matrix(0.0, scaled_dim - char_spacing)?;
+                } else {
+                    state.translate_text_matrix(
+                        (scaled_dim + char_spacing) * state.text_h_scale,
+                        0.0,
+                    )?;
+                }
                 continue;
             }
             if !category.is_zero_width_diacritic

@@ -1728,6 +1728,7 @@ export default {
         }),
         noResults: 'Geen resultaten gevonden',
         noResultsInCoverage: 'Geen overeenkomsten op de doorzochte pagina’s',
+        incompleteText: 'Een deel van de tekst kon niet worden gelezen. De zoekresultaten zijn mogelijk onvolledig.',
         incompleteCoverage:
             'Slechts {processed} van de {total} pagina’s zijn doorzocht omdat de tekstindex de maximale grootte heeft bereikt.',
         incompleteCoverageHint: 'Extraheer pagina’s {nextPage}–{total} naar een nieuwe PDF en doorzoek die om verder te zoeken.',

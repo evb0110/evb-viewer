@@ -3,7 +3,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
-import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
+import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT, EXPECTED_VISIBLE_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
 import {PDFDocument, StandardFonts, degrees} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
@@ -395,7 +395,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
                 pdfPath,
                 outputPath: path,
                 firstPage: 1,
-                lastPage: 4,
+                lastPage: 5,
                 purpose,
                 maxPageBytes: 1024,
                 maxBatchBytes: 4096,
@@ -409,14 +409,15 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
                 {
                     lastPageNumber: 0,
                     sliceFirstPage: 1,
-                    sliceLastPage: 4,
+                    sliceLastPage: 5,
                     sliceAllowedPages: null,
-                    sliceExpectedCount: 4,
+                    sliceExpectedCount: 5,
                 },
             );
-            expect(progressMessages.map((m) => m.pageNumber)).toEqual([1, 2, 3, 4]);
-            expect(batch.pages).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
-            expect(await extractPdfDocumentText(pdfPath, {}, {purpose, maxBatchBytes: 20})).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+            expect(progressMessages.map((m) => m.pageNumber)).toEqual([1, 2, 3, 4, 5]);
+            const expected = purpose === 'visible-search' ? EXPECTED_VISIBLE_PDF_TEXT : EXPECTED_PARTIAL_PDF_TEXT;
+            expect(batch.pages).toEqual(expected);
+            expect(await extractPdfDocumentText(pdfPath, {}, {purpose, maxBatchBytes: 20})).toEqual(expected);
         }
     });
 

@@ -150,6 +150,35 @@ describe('shared pdfPageText owner', () => {
         }
     });
 
+    it('keeps mapped spans only for visible search, including omissions reported on an empty final chunk', async () => {
+        const page: IPdfPageTextSource = {
+            getTextContent: async () => {
+                throw new Error('expected streaming');
+            },
+            streamTextContent: () =>
+                new ReadableStream({
+                    start(controller) {
+                        controller.enqueue({items: [{str: 'legible'}]});
+                        controller.enqueue({items: [], hasUnmappedText: true});
+                        controller.close();
+                    },
+                }),
+        };
+        await expect(readPdfPageText(page, {purpose: 'visible-search'})).resolves.toEqual({
+            status: 'available',
+            text: 'legible',
+            incompleteText: true,
+        });
+        for (const purpose of ['ocr-probe', 'catalog'] as const) {
+            await expect(readPdfPageText(page, {purpose})).resolves.toMatchObject({status: 'unavailable', reason: 'unsupported-text'});
+        }
+        const unmapped = {getTextContent: async () => ({items: [], hasUnmappedText: true})};
+        await expect(readPdfPageText(unmapped, {purpose: 'visible-search'})).resolves.toMatchObject({
+            status: 'unavailable',
+            reason: 'unsupported-text',
+        });
+    });
+
     it('returns discriminated unavailable status on unsupported ActualText and extraction failures, and propagates abort/stale/unproven errors', async () => {
         const unassociated = buildSyntheticPdf({
             pageExtra: '/MediaBox [0 0 600 800]',

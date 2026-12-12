@@ -3079,6 +3079,7 @@ mod viewer_source {
             text_box: crate::viewer_text::TextBox::Media,
             apply_actual_text: true,
             include_annotation_text: true,
+            omit_unmapped_text: false,
         };
         let raw = crate::viewer_text::read_page_text(&pdf, resolved_id, &opts).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -3112,6 +3113,7 @@ mod viewer_source {
             text_box: crate::viewer_text::TextBox::Media,
             apply_actual_text: true,
             include_annotation_text: true,
+            omit_unmapped_text: false,
         };
         let expected: &[(&str, u32, &str)] = &[
             (

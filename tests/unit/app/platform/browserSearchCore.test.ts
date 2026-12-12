@@ -4,7 +4,7 @@ import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 import type * as TExtractBrowserSearchPageTextModule from '@app/platform/browser-api/extractBrowserSearchPageText';
 import type * as TLoadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
 import type {IBrowserPageOpsWorkerRequestMap} from '@contracts/browserPageOpsWorker';
-import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
+import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT, EXPECTED_VISIBLE_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
 import {PDFDocument, StandardFonts} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
@@ -1158,9 +1158,9 @@ describe('browserSearchCore', () => {
         for await (const page of streamBrowserSearchDocumentPages(ref)) {
             pages.push(page);
         }
-        expect(pages).toEqual(EXPECTED_PARTIAL_PDF_TEXT.map((page) => ({...page, pageCount: 4})));
-        const snapshot = await readBrowserDocumentTextSnapshot(ref, token, 4);
-        expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.slice(0, 3));
+        expect(pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT.map((page) => ({...page, pageCount: 5})));
+        const snapshot = await readBrowserDocumentTextSnapshot(ref, token, 5);
+        expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.filter((page) => page.pageNumber !== 4));
         expect(blob.log.wholeReads).toBe(0);
     });
 

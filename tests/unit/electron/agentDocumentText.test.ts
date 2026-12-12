@@ -146,6 +146,20 @@ describe('agent documentText', () => {
         });
     });
 
+    it('reports partial text even when every page has a searchable word', async () => {
+        const tab = createPdfTab();
+        mocks.ensureSearchIndex.mockResolvedValueOnce({
+            pageCount: 1,
+            pagesScanned: 1,
+            pagesWritten: 1,
+            truncated: false,
+            incompleteText: true,
+            missingTextPageSample: [],
+        });
+        const result = await inspectAgentDocumentText(fakeWindow, {tab, options: {}});
+        expect(result.textStatus).toMatchObject({status: 'partial', scanComplete: true, missingTextPageCount: 0});
+    });
+
     it('scopes missingTextPageCount to scanned pages and omits ocr_all_pages when scan is incomplete', async () => {
         const tab = createPdfTab();
         mocks.ensureSearchIndex.mockResolvedValueOnce({

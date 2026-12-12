@@ -34,6 +34,7 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
 import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
 import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {guardAsync} from '@app/utils/asyncGuard';
@@ -370,22 +371,8 @@ export const usePdfTextLayerRenderer = (deps: {
         return Boolean(textContent?.items.some((item) => 'str' in item && String(item.str ?? '').trim().length > 0));
     }
 
-    async function getPdfTextContent(pdfPage: IPdfPage) {
-        return pdfPage.getTextContent({
-            includeMarkedContent: true,
-            disableNormalization: true,
-        });
-    }
-
     async function getPdfTextContentSource(pdfPage: IPdfPage): Promise<TTextLayerTextContentSource> {
-        if (typeof pdfPage.streamTextContent === 'function') {
-            return pdfPage.streamTextContent({
-                includeMarkedContent: true,
-                disableNormalization: true,
-            });
-        }
-
-        return getPdfTextContent(pdfPage);
+        return pdfPage.streamTextContent?.(PDF_SELECTABLE_TEXT_OPTIONS) ?? pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
     }
 
     function exposeMarkedContentNames(structure: HTMLElement, textLayerDiv: HTMLElement) {
@@ -1016,7 +1003,7 @@ export const usePdfTextLayerRenderer = (deps: {
             return getPdfTextContentSource(pdfPage);
         }
         // Native PDF text wins; OCR text stands in only for a page without any.
-        const pageTextContent = await getPdfTextContent(pdfPage);
+        const pageTextContent = await pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
         throwIfAborted(signal);
         if (hasUsablePdfTextContent(pageTextContent)) {
             return pageTextContent;

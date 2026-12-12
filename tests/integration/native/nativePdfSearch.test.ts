@@ -1250,26 +1250,28 @@ describe('native PDF search integration', () => {
         try {
             const pdfPath = join(tempDir, 'mixed.pdf');
             await writeFile(pdfPath, await buildPdfWithUnsupportedText());
-            expect(await readPdfPageTexts(pdfPath, [1, 2, 3, 4])).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+            expect(await readPdfPageTexts(pdfPath, [1, 2, 3, 4, 5])).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
             const document: ISearchIndexedDocument = {
                 indexPath: join(tempDir, 'mixed.evb-search-index'),
                 documentRevision: 'mixed',
                 readPages: (signal, _, onProgress) => streamPdfPageTexts(pdfPath, {signal, visiblePageOnly: true}, onProgress),
             };
             const search = await searchIndexedDocument(document, 'readable', {matchCase: false, wholeWord: false, useRegex: false});
-            expect(search.results.map((result) => result.pageNumber)).toEqual([1, 3]);
+            expect(search.results.map((result) => result.pageNumber)).toEqual([1, 3, 5]);
             expect(await ensureSearchIndex(document)).toMatchObject({
-                pageCount: 4,
-                pagesScanned: 4,
+                pageCount: 5,
+                pagesScanned: 5,
+                pagesWritten: 3,
+                incompleteText: true,
                 missingTextPageSample: [2, 4],
                 truncated: false,
             });
             await setDocumentStoreRootForTests(join(tempDir, 'store'));
             const opened = await openDocumentFromFile(pdfPath, {});
             const snapshot = await runWithWorkingCopyReadBacking(opened.ref, (physicalPath) =>
-                readDocumentTextSnapshot(opened.ref, physicalPath, requireDocumentRevisionToken(opened.session.token()), 4),
+                readDocumentTextSnapshot(opened.ref, physicalPath, requireDocumentRevisionToken(opened.session.token()), 5),
             );
-            expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.slice(0, 3));
+            expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.filter((page) => page.pageNumber !== 4));
             expectNativeCommandSlotsFree();
         } finally {
             await setDocumentStoreRootForTests(null);

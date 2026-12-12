@@ -1730,6 +1730,7 @@ export default {
         }),
         noResults: 'Nessun risultato trovato',
         noResultsInCoverage: 'Nessuna corrispondenza nelle pagine esaminate',
+        incompleteText: 'Non è stato possibile leggere parte del testo. I risultati della ricerca potrebbero essere incompleti.',
         incompleteCoverage:
             'Sono state esaminate solo {processed} pagine su {total} perché l’indice di testo ha raggiunto il limite di dimensione.',
         incompleteCoverageHint: 'Per continuare, estrai le pagine {nextPage}–{total} in un nuovo PDF ed esegui la ricerca al suo interno.',

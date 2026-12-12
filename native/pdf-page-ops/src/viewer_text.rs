@@ -2,8 +2,8 @@
 //!
 //! Emits JSON matching EVB Viewer's `IPdfTextContent` TypeScript contract
 //! (`app/types/pdfDocument.ts`) bounded to 1 MiB via `BoundedPdfWriter`, or
-//! `b"null"` on any unsupported, incomplete, malformed, or over-budget page so
-//! callers can fall back cleanly rather than observing partial or guessed text.
+//! `b"null"` on unsupported, malformed or over-budget pages. Only an explicit
+//! viewer request may skip measurable, unmapped glyphs and reports that omission.
 
 mod annotations;
 mod cjk_cmap;
@@ -108,6 +108,10 @@ pub(crate) struct TextOptions {
     pub(crate) text_box: TextBox,
     pub(crate) apply_actual_text: bool,
     pub(crate) include_annotation_text: bool,
+    /// When `true`, reliably measurable glyphs without a Unicode mapping are
+    /// omitted instead of declining the whole page, while setting
+    /// `hasUnmappedText: true` on the returned `PdfTextContent`.
+    pub(crate) omit_unmapped_text: bool,
 }
 
 /// Hard execution ceilings for one page extraction.
@@ -182,6 +186,8 @@ struct PdfTextContent {
     lang: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     has_unsupported_actual_text: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    has_unmapped_text: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -273,6 +279,7 @@ pub(crate) fn extract_link_captions<S: ByteSource>(
         text_box: TextBox::View,
         apply_actual_text: false,
         include_annotation_text: false,
+        omit_unmapped_text: false,
     };
     extract_page_content_inner(
         pdf,
@@ -360,6 +367,7 @@ fn extract_page_content_inner<S: ByteSource>(
             styles: BTreeMap::new(),
             lang,
             has_unsupported_actual_text: false,
+            has_unmapped_text: false,
         });
     }
 

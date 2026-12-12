@@ -1727,6 +1727,7 @@ export default {
         }),
         noResults: 'Nenhum resultado encontrado',
         noResultsInCoverage: 'Nenhuma correspondência nas páginas pesquisadas',
+        incompleteText: 'Não foi possível ler parte do texto. Os resultados da pesquisa podem estar incompletos.',
         incompleteCoverage: 'Apenas {processed} de {total} páginas foram pesquisadas porque o índice de texto atingiu o limite de tamanho.',
         incompleteCoverageHint: 'Para continuar, extraia as páginas {nextPage}–{total} para um novo PDF e pesquise nesse arquivo.',
         noResultsHint: 'Tente outro termo ou execute OCR se o texto visível em páginas digitalizadas não for encontrado.',

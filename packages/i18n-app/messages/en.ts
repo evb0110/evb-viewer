@@ -1703,6 +1703,7 @@ export default {
         }),
         noResults: 'No results found',
         noResultsInCoverage: 'No matches in the pages searched',
+        incompleteText: 'Some text could not be read. Search results may be incomplete.',
         incompleteCoverage: 'Only {processed} of {total} pages were searched because the text index reached its size limit.',
         incompleteCoverageHint: 'To continue, extract pages {nextPage}–{total} into a new PDF and search it.',
         noResultsHint: 'Try a different term or run OCR if visible scanned text is not found.',

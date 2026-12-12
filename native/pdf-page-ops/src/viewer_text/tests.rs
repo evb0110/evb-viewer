@@ -168,6 +168,7 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
             text_box: TextBox::View,
             apply_actual_text: false,
             include_annotation_text: false,
+            omit_unmapped_text: false,
         }
     );
 
@@ -177,7 +178,8 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
             "disableNormalization": true,
             "textBox": "media",
             "applyActualText": true,
-            "includeAnnotationText": true
+            "includeAnnotationText": true,
+            "omitUnmappedText": true
         }"#,
     )
     .unwrap();
@@ -186,6 +188,7 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
     assert_eq!(full.text_box, TextBox::Media);
     assert!(full.apply_actual_text);
     assert!(full.include_annotation_text);
+    assert!(full.omit_unmapped_text);
 
     let bad = serde_json::from_str::<TextOptions>(r#"{"unknownFlag": true}"#);
     assert!(bad.is_err());
@@ -2165,30 +2168,46 @@ fn build_single_page_with_font(
     content: &[u8],
     doc: &mut Document,
 ) -> (Vec<u8>, ObjectId) {
-    let cid = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
-    let pages_id = doc.new_object_id();
-    let page_id = doc.new_object_id();
+    build_text_page(
+        doc,
+        dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        content,
+        &[],
+    )
+}
+
+fn build_text_page(
+    doc: &mut Document,
+    resources: Dictionary,
+    content: &[u8],
+    annotations: &[Object],
+) -> (Vec<u8>, ObjectId) {
+    let content = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
+    let pages = doc.new_object_id();
+    let page = doc.new_object_id();
     doc.objects.insert(
-        pages_id,
-        Object::Dictionary(
-            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
-        ),
+        pages,
+        dictionary! {
+            "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1
+        }
+        .into(),
     );
-    doc.objects.insert(
-        page_id,
-        Object::Dictionary(dictionary! {
-            "Type" => "Page",
-            "Parent" => pages_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
-            "Contents" => cid,
-        }),
-    );
-    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
-    doc.trailer.set("Root", catalog_id);
+    let mut dictionary = dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => resources,
+        "Contents" => content,
+    };
+    if !annotations.is_empty() {
+        dictionary.set("Annots", annotations.to_vec());
+    }
+    doc.objects.insert(page, dictionary.into());
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
-    (bytes, page_id)
+    (bytes, page)
 }
 
 #[test]
@@ -6049,4 +6068,305 @@ fn actual_text_deferred_unicode_stays_strict_outside_span_and_on_malformed_input
             "{file}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// 13. Opt-in Mixed-Font Partial Extraction (`omitUnmappedText`)
+// ---------------------------------------------------------------------------
+
+const PARTIAL_AB_CMAP: &[u8] = b"begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+4 beginbfchar <0020> <0020> <0041> <0041> <0042> <0042> <0043> <0301> endbfchar endcmap";
+
+// Text item, transform component, expected coordinate in points, tolerance.
+type ExpectedCoordinate = (usize, usize, f64, f64);
+
+fn op54_text(pdf: &[u8], opts: Value) -> Value {
+    let q = serde_json::json!({ "kind": "text", "pageNumber": 1, "options": opts });
+    let qb = serde_json::to_vec(&q).unwrap();
+    let raw = crate::pdf_source::read_viewer_data(pdf, pdf.len() as u64, &qb).unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
+fn check_partial(
+    pdf: &[u8],
+    opts: Value,
+    want: &str,
+    pts: &[ExpectedCoordinate],
+) -> (Value, usize) {
+    let env = op54_text(pdf, opts);
+    let c = &env["content"];
+    assert_eq!(env["kind"], "text");
+    assert_eq!(c["hasUnmappedText"], true);
+    assert_eq!(joined_text(c), want);
+    let items: Vec<_> = c["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["str"].as_str().is_some_and(|s| !s.trim().is_empty()))
+        .collect();
+    for &(i, ax, exp, tol) in pts {
+        let got = items[i]["transform"][ax].as_f64().unwrap();
+        assert!((got - exp).abs() < tol, "{i}:{ax} got={got} want={exp}");
+    }
+    (c.clone(), items.len())
+}
+
+fn add_partial_type0(
+    d: &mut Document,
+    w: &[(i64, i64)],
+    v: Option<i64>,
+    tu: Option<&[u8]>,
+) -> ObjectId {
+    let mut ws = Vec::new();
+    for &(c, n) in w {
+        ws.extend([c.into(), vec![n.into()].into()]);
+    }
+    let csi = dictionary! { "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 };
+    let mut cid = dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "MixedT0", "CIDSystemInfo" => csi, "DW" => if v.is_some() { 1000 } else { 600 }, "W" => ws };
+    if let Some(vy) = v {
+        cid.set("DW2", vec![880.into(), vy.into()]);
+    }
+    let cid_id = d.add_object(cid);
+    let mut f = dictionary! { "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "MixedT0", "Encoding" => if v.is_some() { "Identity-V" } else { "Identity-H" }, "DescendantFonts" => vec![cid_id.into()] };
+    if let Some(b) = tu {
+        let cmap_id = d.add_object(Stream::new(dictionary! {}, b.to_vec()));
+        f.set("ToUnicode", cmap_id);
+    }
+    d.add_object(f)
+}
+
+fn mixed_pair() -> (Document, ObjectId, ObjectId) {
+    let mut d = Document::with_version("1.7");
+    let fm = add_partial_type0(&mut d, &[], None, Some(PARTIAL_AB_CMAP));
+    let fu = add_partial_type0(&mut d, &[], None, None);
+    (d, fm, fu)
+}
+
+#[test]
+fn mixed_fonts_expose_only_verified_text_and_keep_strict_readers_unchanged() {
+    use serde_json::json;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read_fix = |p| std::fs::read(root.join(p)).unwrap();
+    let unsup = json!({"kind": "unsupported"});
+    let ocr = json!({"textBox": "media", "applyActualText": true, "includeAnnotationText": true, "disableNormalization": true});
+    // Public mixed-font reference: strict & OCR probe decline; opt-in emits only mapped "ABC"
+    //    with `hasUnmappedText: true`, exact geometry, no leaked styles, and unread FontFile2.
+    let bytes = read_fix("tests/fixtures/electron/interop/print-semitic/reference.pdf");
+    assert_eq!(op54_text(&bytes, json!({})), unsup);
+    assert_eq!(op54_text(&bytes, ocr.clone()), unsup);
+    let view = json!({"includeMarkedContent": true, "disableNormalization": true, "textBox": "view", "omitUnmappedText": true});
+    let (c, _) = check_partial(&bytes, view, "ABC", &[]);
+    let all = c["items"].as_array().unwrap();
+    let items: Vec<&Value> = all.iter().filter(|e| e.get("str").is_some()).collect();
+    assert_eq!(items.len(), 1, "expected single ABC item, got {items:?}");
+    let abc = items[0];
+    assert_eq!(abc["str"], "ABC");
+    assert_eq!(abc["dir"], "ltr");
+    assert_eq!(abc["hasEOL"], false);
+    assert_eq!(abc["fontName"], "f_11_0");
+    assert!((abc["width"].as_f64().unwrap() - 41.01078).abs() < 1e-4);
+    assert_approx(abc["height"].as_f64().unwrap(), 20.0, "abc height");
+    for (i, w) in [20.0, 0.0, 0.0, 20.0, 136.0, 166.57617].iter().enumerate() {
+        let got = abc["transform"][i].as_f64().unwrap();
+        assert!((got - w).abs() < 1e-4, "trm[{i}]={got}");
+    }
+    assert_eq!(c["styles"].as_object().unwrap().len(), 1);
+    let st = &c["styles"]["f_11_0"];
+    assert_eq!(st["fontFamily"], "sans-serif");
+    assert_eq!(st["vertical"], false);
+    assert_approx(st["ascent"].as_f64().unwrap(), 0.928, "ascent");
+    assert_approx(st["descent"].as_f64().unwrap(), -0.235, "descent");
+    let (pdf, pid) = crate::load_viewer_page_source(&bytes[..], bytes.len() as u64, 1).unwrap();
+    let r = [100., 140., 220., 200.];
+    let tgt = LinkTextTarget {
+        rect: r,
+        quads: vec![],
+    };
+    assert!(extract_link_captions(&pdf, pid, &[tgt]).is_none());
+    for id in [(25, 0), (26, 0), (27, 0), (28, 0)] {
+        if let Some(o) = pdf.document.objects.get(&id) {
+            assert!(o.as_stream().is_ok_and(|s| s.content.is_empty()));
+        }
+    }
+    // All 6 public purely-unmapped fixtures never return complete text or fake glyphs.
+    for path in [
+        "tests/fixtures/electron/interop/print-semitic/hebrew-reference.pdf",
+        "tests/fixtures/electron/interop/print-semitic/hebrew-punctuation-reference.pdf",
+        "tests/fixtures/electron/interop/print-semitic/syriac-punctuation-reference.pdf",
+        "native/pdf-page-ops/tests/fixtures/semtext/arabic-reference.pdf",
+        "native/pdf-page-ops/tests/fixtures/semtext/hebrew-reference.pdf",
+        "native/pdf-page-ops/tests/fixtures/semtext/syriac-reference.pdf",
+    ] {
+        let b = read_fix(path);
+        assert_eq!(op54_text(&b, json!({})), unsup, "strict {path}");
+        assert_eq!(op54_text(&b, ocr.clone()), unsup, "ocr {path}");
+        let (p, _) = check_partial(&b, json!({"omitUnmappedText": true}), "", &[]);
+        assert_eq!(p["items"], json!([]), "{path}");
+        assert_eq!(p["styles"], json!({}), "{path}");
+    }
+    // Fully mapped public fixture matches strict output without `hasUnmappedText`.
+    let h = read_fix("native/pdf-page-ops/tests/fixtures/damaged-recovery/healthy.pdf");
+    let strict = op54_text(&h, json!({}));
+    let optin = op54_text(&h, json!({"omitUnmappedText": true}));
+    assert_eq!(strict["kind"], "text");
+    assert_eq!(optin, strict);
+    assert!(optin["content"].get("hasUnmappedText").is_none());
+}
+
+#[test]
+fn unmapped_glyphs_advance_without_joining_adjacent_words() {
+    use serde_json::json;
+    let optin = json!({"omitUnmappedText": true});
+    let unsup = json!({"kind": "unsupported"});
+    let fm_w: &[(i64, i64)] = &[(0x20, 300), (0x41, 600), (0x42, 600), (0x43, 0), (0x99, 0)];
+    let fu_w: &[(i64, i64)] = &[(0x01, 1500), (0x02, 0)];
+    // Type0 horizontal & vertical: Tc/TJ, zero-width & combining, whitespace, EOL, RTL, Identity-V.
+    type Case<'a> = (&'a [u8], bool, &'a str, &'a [ExpectedCoordinate]);
+    let cases: &[Case<'_>] = &[
+        (b"BT /FM 10 Tf 1 Tc 1 0 0 1 72 700 Tm <0041> Tj /FU 10 Tf <0001> Tj /FM 10 Tf <0042> Tj 0 Tc 1 0 0 1 72 660 Tm [<0041> -200 <9999> -300 <0042>] TJ ET", false, "A B\nA B", &[(0, 4, 72.0, 1e-6), (1, 4, 95.0, 1e-6), (2, 4, 72.0, 1e-6), (3, 4, 89.0, 1e-6)]),
+        (b"BT /FM 10 Tf 1 0 0 1 72 700 Tm <004100990042> Tj 1 0 0 1 72 660 Tm <004100990043> Tj ET", false, "A B\nA \u{0301}", &[(1, 4, 78.0, 1e-6)]),
+        (b"BT /FM 10 Tf 1 0 0 1 72 700 Tm <00410020> Tj /FU 10 Tf <0001> Tj /FM 10 Tf <0042> Tj ET", false, "A B", &[]),
+        (b"BT /FU 10 Tf 1 0 0 1 72 700 Tm <0001> Tj /FM 10 Tf <0041> Tj /FU 10 Tf <0001> Tj ET", false, "A", &[]),
+        (b"BT /FM 12 Tf 1 0 0 1 72 700 Tm <0041> Tj /FU 12 Tf 1 0 0 1 72 650 Tm <00010002> Tj /FM 12 Tf 1 0 0 1 72 600 Tm <0042> Tj ET", false, "A\nB", &[]),
+        (b"BT /FM 10 Tf 1 0 0 1 200 700 Tm <0041> Tj /FU 10 Tf 1 0 0 1 180 700 Tm <0001> Tj /FM 10 Tf 1 0 0 1 160 700 Tm <0042> Tj ET", false, "A B", &[]),
+        (b"BT /FM 10 Tf 1 0 0 1 100 700 Tm <0041> Tj /FU 10 Tf <0001> Tj /FM 10 Tf <0042> Tj ET", true, "A B", &[(1, 5, 675.0, 1e-6)]),
+    ];
+    for &(stream, vert, want, pts) in cases {
+        let mut d = Document::with_version("1.7");
+        let wm = if vert { &[] } else { fm_w };
+        let wu = if vert { &[] } else { fu_w };
+        let fm = add_partial_type0(&mut d, wm, vert.then_some(-1000), Some(PARTIAL_AB_CMAP));
+        let fu = add_partial_type0(&mut d, wu, vert.then_some(-1500), None);
+        let res = dictionary! { "Font" => dictionary! { "FM" => fm, "FU" => fu } };
+        let (bytes, _) = build_text_page(&mut d, res, stream, &[]);
+        assert_eq!(op54_text(&bytes, json!({})), unsup);
+        check_partial(&bytes, optin.clone(), want, pts);
+    }
+}
+
+#[test]
+fn partial_text_accounts_for_simple_and_type3_widths() {
+    use serde_json::json;
+    let optin = json!({"omitUnmappedText": true});
+    let unsup = json!({"kind": "unsupported"});
+    // Simple embedded TrueType with /Widths + Tw word spacing on code 0x20.
+    let mut ds = Document::with_version("1.7");
+    let ff2 = ds.add_object(Stream::new(dictionary! {}, b"dummy-ttf".to_vec()));
+    let fd = ds.add_object(dictionary! { "Type" => "FontDescriptor", "FontName" => "UnmapTT", "Flags" => 4, "FontFile2" => ff2 });
+    let fus = ds.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "UnmapTT", "FontDescriptor" => fd, "FirstChar" => 32, "LastChar" => 33, "Widths" => vec![400.into(), 800.into()] });
+    let fh = add_helv_winansi(&mut ds);
+    let ress = dictionary! { "Font" => dictionary! { "FH" => fh, "FU" => fus } };
+    let ss = b"BT /FH 10 Tf 5 Tw 1 0 0 1 72 700 Tm (A) Tj /FU 10 Tf ( !) Tj /FH 10 Tf (B) Tj ET";
+    let (bs, _) = build_text_page(&mut ds, ress, ss, &[]);
+    assert_eq!(op54_text(&bs, json!({})), unsup);
+    check_partial(&bs, optin.clone(), "A B", &[(1, 4, 95.67, 1e-4)]);
+    // Type3 with explicit /Widths and partial /Differences (reusing Type3TestSpec).
+    let nm = |s: &[u8]| Object::Name(s.to_vec());
+    let diffs = vec![65.into(), nm(b"A"), nm(b"customUnknownGlyph"), nm(b"C")];
+    let mut spec = Type3TestSpec::with_to_unicode(b"BT /F1 10 Tf 72 700 Td (ABC) Tj ET", b"");
+    (spec.to_unicode, spec.first_char, spec.last_char) = (None, Some(65), Some(67));
+    spec.widths = Some(vec![500.into(), 700.into(), 600.into()]);
+    spec.encoding = Some(dictionary! { "Type" => "Encoding", "Differences" => diffs }.into());
+    let (bt3, _) = build_type3_single_page_pdf(spec);
+    assert_eq!(op54_text(&bt3, json!({})), unsup);
+    let (_, t3_n) = check_partial(&bt3, optin.clone(), "A C", &[(1, 4, 84.0, 1e-6)]);
+    assert_eq!(t3_n, 2);
+}
+
+#[test]
+fn omitted_text_separates_form_and_annotation_runs() {
+    use serde_json::json;
+    let optin = json!({"omitUnmappedText": true});
+    let unsup = json!({"kind": "unsupported"});
+    let mk_form = |d: &mut Document, f: ObjectId, s: &[u8]| {
+        let res = dictionary! { "Font" => dictionary! { "F" => f } };
+        let dict = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()], "Resources" => res };
+        d.add_object(Stream::new(dict, s.to_vec()))
+    };
+    let (mut df, fm, fu) = mixed_pair();
+    let form = mk_form(&mut df, fu, b"BT /F 10 Tf 1 0 0 1 78 700 Tm <0001> Tj ET");
+    let resf = dictionary! { "Font" => dictionary! { "FM" => fm }, "XObject" => dictionary! { "Fm1" => form } };
+    let sf = b"BT /FM 10 Tf 1 0 0 1 72 700 Tm <0041> Tj ET /Fm1 Do BT /FM 10 Tf 1 0 0 1 78 700 Tm <0042> Tj ET";
+    let (bf, _) = build_text_page(&mut df, resf, sf, &[]);
+    assert_eq!(op54_text(&bf, json!({})), unsup);
+    check_partial(&bf, optin, "A B", &[]);
+    let (mut da, fma, fua) = mixed_pair();
+    let ap_u = mk_form(&mut da, fua, b"BT /F 10 Tf 1 0 0 1 0 4 Tm <0001> Tj ET");
+    let ap_m = mk_form(&mut da, fma, b"BT /F 10 Tf 1 0 0 1 0 4 Tm <0042> Tj ET");
+    let an = |d: &mut Document, y: i64, ap: ObjectId| -> Object {
+        d.add_object(dictionary! { "Type" => "Annot", "Subtype" => "FreeText", "Rect" => vec![72.into(), y.into(), 172.into(), (y + 20).into()], "AP" => dictionary! { "N" => ap } }).into()
+    };
+    let ans = [an(&mut da, 600, ap_u), an(&mut da, 550, ap_m)];
+    let resa = dictionary! { "Font" => dictionary! { "FM" => fma } };
+    let (ba, _) = build_text_page(&mut da, resa, b"BT /FM 10 Tf 72 700 Td <0041> Tj ET", &ans);
+    assert_eq!(op54_text(&ba, json!({"includeAnnotationText":true})), unsup);
+    let ao = json!({"includeAnnotationText": true, "omitUnmappedText": true});
+    check_partial(&ba, ao, "A\nB", &[]);
+}
+
+#[test]
+fn actual_text_can_cover_unmapped_glyphs_but_cannot_bypass_limits() {
+    use serde_json::json;
+    let optin = json!({"omitUnmappedText": true});
+    let unsup = json!({"kind": "unsupported"});
+    // /ActualText covering unmapped font is complete; uncovered glyph marks incomplete + separates.
+    let at_opts = json!({"applyActualText": true, "omitUnmappedText": true});
+    let at1: &[u8] =
+        b"BT /F1 12 Tf 72 700 Td /Span << /ActualText (Covered) >> BDC <0001> Tj EMC ET";
+    let at2: &[u8] = b"BT /F1 12 Tf 72 700 Td /Span << /ActualText (Covered) >> BDC <0001> Tj EMC <0002> Tj /Span << /ActualText (Next) >> BDC <0003> Tj EMC ET";
+    for (s, want, unm) in [(at1, "Covered", false), (at2, "Covered Next", true)] {
+        let mut d = Document::with_version("1.7");
+        let f1 = add_partial_type0(&mut d, &[], None, None);
+        let (bytes, _) = build_single_page_with_font(f1, s, &mut d);
+        let env = op54_text(&bytes, at_opts.clone());
+        assert_eq!(env["kind"], "text");
+        assert_eq!(joined_text(&env["content"]), want);
+        let flag = env["content"].get("hasUnmappedText");
+        assert_eq!(flag, unm.then_some(&json!(true)));
+    }
+    // Missing metrics or malformed codes still invalidate the page.
+    let s_sim: &[u8] = b"BT /FOK 12 Tf 72 700 Td <0041> Tj /FBAD 12 Tf (x) Tj ET";
+    let s_cid: &[u8] = b"BT /FOK 12 Tf 72 700 Td <0041> Tj /FBAD 12 Tf <0001> Tj ET";
+    let s_odd: &[u8] = b"BT /FOK 12 Tf 72 700 Td <0041> Tj /FBAD 12 Tf <0001FF> Tj ET";
+    let bad_cm: &[u8] = b"begincmap 1 begincodespacerange <0000> endcmap";
+    for lbl in ["no_widths", "mmtype1", "bad_cmap", "odd_bytes", "bad_dw"] {
+        let (mut d, f_ok, f_u) = mixed_pair();
+        let stream = match lbl {
+            "no_widths" | "mmtype1" => s_sim,
+            "odd_bytes" => s_odd,
+            _ => s_cid,
+        };
+        let f_bad = match lbl {
+            "no_widths" => d.add_object(dictionary! { "Type" => "Font", "Subtype" => "TrueType", "BaseFont" => "UnknownNoWidthsFont", "Encoding" => "WinAnsiEncoding" }),
+            "mmtype1" => d.add_object(dictionary! { "Type" => "Font", "Subtype" => "MMType1", "BaseFont" => "SomeMMFont" }),
+            "bad_cmap" => add_partial_type0(&mut d, &[], None, Some(bad_cm)),
+            "odd_bytes" => f_u,
+            _ => {
+                let csi = dictionary! { "Registry" => Object::string_literal("Adobe"), "Ordering" => Object::string_literal("Identity"), "Supplement" => 0 };
+                let cid = d.add_object(dictionary! { "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => "BadDW", "CIDSystemInfo" => csi, "DW" => Object::string_literal("not-a-number") });
+                d.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type0", "BaseFont" => "BadDW", "Encoding" => "Identity-H", "DescendantFonts" => vec![cid.into()] })
+            }
+        };
+        let res = dictionary! { "Font" => dictionary! { "FOK" => f_ok, "FBAD" => f_bad } };
+        let (bytes, _) = build_text_page(&mut d, res, stream, &[]);
+        assert_eq!(op54_text(&bytes, optin.clone()), unsup, "{lbl}");
+    }
+    // Glyph budget is enforced across unmapped glyphs; strict default remains `b"null"`.
+    let (mut d, f_ok, f_u) = mixed_pair();
+    let res = dictionary! { "Font" => dictionary! { "FOK" => f_ok, "FU" => f_u } };
+    let s = b"BT /FOK 12 Tf 72 700 Td <0041> Tj /FU 12 Tf <000100020003> Tj ET";
+    let (bytes, pid) = build_text_page(&mut d, res, s, &[]);
+    let pdf = SourcePdf::open_plaintext(&bytes[..], bytes.len() as u64).unwrap();
+    let opts: TextOptions = serde_json::from_value(optin).unwrap();
+    let mut lim = Limits::PRODUCTION;
+    lim.max_glyphs = 3;
+    let r3 = read_page_text_with_limits(&pdf, pid, &opts, lim).unwrap();
+    assert_eq!(r3, b"null");
+    lim.max_glyphs = 4;
+    let r4 = read_page_text_with_limits(&pdf, pid, &opts, lim).unwrap();
+    let ok: Value = serde_json::from_slice(&r4).unwrap();
+    assert_eq!(ok["hasUnmappedText"], true);
+    assert_eq!(joined_text(&ok), "A");
+    let def = TextOptions::default();
+    assert_eq!(read_page_text(&pdf, pid, &def).unwrap(), b"null");
 }

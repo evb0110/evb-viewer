@@ -1742,6 +1742,7 @@ export default {
         }),
         noResults: 'Keine Ergebnisse gefunden',
         noResultsInCoverage: 'Keine Treffer auf den durchsuchten Seiten',
+        incompleteText: 'Ein Teil des Textes konnte nicht gelesen werden. Die Suchergebnisse sind möglicherweise unvollständig.',
         incompleteCoverage: 'Nur {processed} von {total} Seiten wurden durchsucht, da der Textindex seine Größenbegrenzung erreicht hat.',
         incompleteCoverageHint:
             'Um fortzufahren, extrahieren Sie die Seiten {nextPage}–{total} in eine neue PDF-Datei und durchsuchen Sie diese.',

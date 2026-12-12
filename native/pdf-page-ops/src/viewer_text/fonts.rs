@@ -483,7 +483,7 @@ enum ResolvedFontMetrics {
 pub(super) struct DecodedGlyph {
     pub code: u32,
     pub advance: f64,
-    pub text: String,
+    pub text: Option<String>,
     pub from_encoding: bool,
 }
 
@@ -533,18 +533,23 @@ impl ResolvedFont {
     /// Decodes a raw PDF show-string into measured glyphs,
     /// reusing `FontMetrics::{glyphs, width}` (or `Type0CMapFont::decode_glyphs`
     /// for vertical / embedded-CMap / predefined-CJK `Type0` fonts) and enforcing
-    /// the page glyph budget.
+    /// the page glyph budget. When `omit_unmapped` is `true`, reliably measurable
+    /// glyphs without a Unicode mapping yield `text: None` instead of declining.
     pub(super) fn decode_codes(
         &self,
         bytes: &[u8],
         glyphs_left: &mut usize,
+        omit_unmapped: bool,
     ) -> Result<Vec<DecodedGlyph>, Decline> {
         let measured = self.measure_glyphs(bytes, glyphs_left)?;
         let mut out = Vec::with_capacity(measured.len());
         for (code, cid, advance) in measured {
             let mut from_encoding = false;
             let text = match &self.unicode {
-                FontUnicode::ActualTextOnly => return Err(Decline::UnsupportedEncoding),
+                FontUnicode::ActualTextOnly if !omit_unmapped => {
+                    return Err(Decline::UnsupportedEncoding)
+                }
+                FontUnicode::ActualTextOnly => None,
                 FontUnicode::Simple {
                     encoding,
                     to_unicode,
@@ -557,17 +562,16 @@ impl ResolvedFont {
                         Some(cmap) => cmap.lookup_or_else(code, fallback),
                         None => fallback(),
                     }
-                    .ok_or(Decline::UnmappedCharacterCode)?
-                    .into_owned()
+                    .map(Cow::into_owned)
                 }
-                FontUnicode::Type0ToUnicode { to_unicode } => to_unicode
-                    .lookup(code)
-                    .ok_or(Decline::UnmappedCharacterCode)?
-                    .into_owned(),
-                FontUnicode::Type0CidUcs2 { collection } => collection
-                    .lookup_unicode(cid)
-                    .ok_or(Decline::UnmappedCharacterCode)?,
+                FontUnicode::Type0ToUnicode { to_unicode } => {
+                    to_unicode.lookup(code).map(Cow::into_owned)
+                }
+                FontUnicode::Type0CidUcs2 { collection } => collection.lookup_unicode(cid),
             };
+            if text.is_none() && !omit_unmapped {
+                return Err(Decline::UnmappedCharacterCode);
+            }
             out.push(DecodedGlyph {
                 code,
                 advance,
@@ -635,16 +639,16 @@ pub(super) struct FontCache {
     by_id: HashMap<ObjectId, Rc<ResolvedFont>>,
     inline_count: usize,
     remaining_cmap_bytes: usize,
-    apply_actual_text: bool,
+    allow_unmapped_fonts: bool,
 }
 
 impl FontCache {
-    pub(super) fn new(max_total_cmap_bytes: usize, apply_actual_text: bool) -> Self {
+    pub(super) fn new(max_total_cmap_bytes: usize, allow_unmapped_fonts: bool) -> Self {
         Self {
             by_id: HashMap::new(),
             inline_count: 0,
             remaining_cmap_bytes: max_total_cmap_bytes,
-            apply_actual_text,
+            allow_unmapped_fonts,
         }
     }
 
@@ -670,7 +674,7 @@ impl FontCache {
         };
         let resolved =
             resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)?;
-        if !self.apply_actual_text && matches!(resolved.unicode, FontUnicode::ActualTextOnly) {
+        if !self.allow_unmapped_fonts && matches!(resolved.unicode, FontUnicode::ActualTextOnly) {
             return Err(Decline::UnsupportedEncoding);
         }
         if let Some(id) = obj_id {

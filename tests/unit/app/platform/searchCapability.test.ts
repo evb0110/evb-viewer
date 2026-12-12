@@ -429,6 +429,52 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockReset();
     });
 
+    it.each(['cold', 'warm'])('reports partial text across %s reads, cached searches and persisted indexes', async (mode) => {
+        const pdfPath = '/tmp/mixed.pdf';
+        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 4,
+            getPage: async (pageNumber: number) => ({
+                view: searchPageView,
+                getTextContent: async () => ({
+                    ...makeTextContent(pageNumber === 1 || pageNumber === 4 ? 'mapped needle' : ''),
+                    ...(pageNumber <= 2 ? {hasUnmappedText: true} : {}),
+                }),
+            }),
+            loadingTask: {destroy: async () => {}},
+        });
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const {capability} = createBrowserSearchCapability();
+        const coverage = {
+            pageCount: 4,
+            pagesScanned: 4,
+            pagesWritten: 2,
+            truncated: false,
+            incompleteText: true,
+            missingTextPageSample: [2, 3],
+        };
+        const progress = vi.fn();
+        capability.onProgress(progress);
+        const options = {requestId: requireRequestId('partial-search')};
+        if (mode === 'warm') {
+            await expect(capability.warmIndex(pdfPath, options)).resolves.toBe(true);
+        }
+        const first = await capability.run(pdfPath, 'needle', options);
+        expect(first.results.map((hit) => hit.pageNumber)).toEqual([1, 4]);
+        expect(first.coverage).toEqual(coverage);
+        expect(progress).toHaveBeenCalledWith(expect.objectContaining({processed: 4, coverage}));
+        await vi.waitFor(() =>
+            expect(
+                requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2')?.getStoreRecords('document-text').has(pdfPath),
+            ).toBe(true),
+        );
+        loadBrowserPdfDocumentMock.mockRejectedValue(new Error('PDF source unavailable'));
+        for (const cached of [capability, createBrowserSearchCapability().capability]) {
+            await expect(cached.run(pdfPath, 'absent')).resolves.toEqual({results: [], truncated: false, coverage});
+        }
+    });
+
     it.each([25])('matches complete cached text for a %i-page PDF without requiring geometry', async (pageCount) => {
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));

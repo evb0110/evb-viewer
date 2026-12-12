@@ -30,6 +30,7 @@ describe('extractBrowserSearchPageText', () => {
             includeMarkedContent: true,
             disableNormalization: true,
             textBox: 'view',
+            omitUnmappedText: true,
         });
         expect(cleanup).toHaveBeenCalledOnce();
     });

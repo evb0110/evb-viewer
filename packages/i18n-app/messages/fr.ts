@@ -1734,6 +1734,7 @@ export default {
         }),
         noResults: 'Aucun résultat trouvé',
         noResultsInCoverage: 'Aucun résultat dans les pages examinées',
+        incompleteText: 'Certains passages sont illisibles. Les résultats de recherche peuvent être incomplets.',
         incompleteCoverage: 'Seules {processed} pages sur {total} ont été examinées, car l’index de texte a atteint sa taille limite.',
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',

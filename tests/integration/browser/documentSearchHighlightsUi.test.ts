@@ -36,14 +36,29 @@ describe('browser document lifecycle UI', () => {
             await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible', timeout: 30_000});
             await searchFor(page, 'readable');
             const hits = page.locator('.document-search-result:visible');
-            await expect.poll(() => hits.count(), {timeout: 30_000}).toBe(2);
+            await expect.poll(() => hits.count(), {timeout: 30_000}).toBe(3);
+            const notice = page.getByText('Some text could not be read. Search results may be incomplete.');
+            await notice.waitFor({state: 'visible'});
             for (const [label, number] of [
+                ['Fifth', 5],
                 ['Third', 3],
                 ['First', 1],
             ] as const) {
                 await hits.filter({hasText: label}).click();
                 await page.locator(`.page_container[data-page="${number}"] .pdf-word-box:visible`).first().waitFor();
             }
+            await searchFor(page, 'Fifth');
+            await expect.poll(() => hits.count()).toBe(1);
+            await hits.first().click();
+            await page.locator('.page_container[data-page="5"] .pdf-word-box--current:visible').first().waitFor();
+            await page
+                .locator('.page_container[data-page="5"] .textLayer')
+                .getByText('Fifth readable page')
+                .first()
+                .waitFor({state: 'attached'});
+            await searchFor(page, 'Unknown encoding');
+            await expect.poll(() => hits.count()).toBe(0);
+            await notice.waitFor({state: 'visible'});
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();

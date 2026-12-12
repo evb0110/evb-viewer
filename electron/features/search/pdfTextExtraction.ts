@@ -203,7 +203,7 @@ export async function extractPdfPageTexts(
             onPage({
                 pageNumber,
                 text,
-                ...(result.status === 'unavailable' ? {textUnavailable: true} : {}),
+                ...(result.status === 'unavailable' ? {textUnavailable: true} : result.incompleteText ? {incompleteText: true} : {}),
             });
             const nextPage = requestedPages[index + 1];
             if (nextPage !== undefined && isMemoryPressureHigh(readMemoryStats())) {

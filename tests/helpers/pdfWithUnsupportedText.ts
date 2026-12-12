@@ -44,6 +44,9 @@ export async function buildPdfWithUnsupportedText() {
     await addUnsupportedText(page);
     pdf.addPage().drawText('Third readable page', {font: regular});
     pdf.addPage();
+    const mixed = pdf.addPage();
+    await addUnsupportedText(mixed);
+    mixed.drawText('Fifth readable page', {font: regular, x: 72, y: 700});
     return pdf.save();
 }
 
@@ -52,4 +55,10 @@ export const EXPECTED_PARTIAL_PDF_TEXT = [
     {pageNumber: 2, text: '', textUnavailable: true},
     {pageNumber: 3, text: 'Third readable page'},
     {pageNumber: 4, text: ''},
+    {pageNumber: 5, text: '', textUnavailable: true},
+];
+
+export const EXPECTED_VISIBLE_PDF_TEXT = [
+    ...EXPECTED_PARTIAL_PDF_TEXT.slice(0, 4),
+    {pageNumber: 5, text: 'Fifth readable page', incompleteText: true},
 ];

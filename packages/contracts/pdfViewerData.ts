@@ -36,6 +36,7 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
         pageNumber,
         options: v.strictObject({
             includeMarkedContent: v.optional(v.boolean()),
+            omitUnmappedText: v.optional(v.boolean()),
             disableNormalization: v.optional(v.boolean()),
             textBox: v.optional(v.picklist(['view', 'media'])),
             applyActualText: v.optional(v.boolean()),
@@ -70,6 +71,7 @@ export const PDF_VIEWER_TEXT_CONTENT_SCHEMA = v.strictObject({
     styles: v.record(v.string(), style),
     lang: v.nullable(v.string()),
     hasUnsupportedActualText: v.exactOptional(v.boolean()),
+    hasUnmappedText: v.exactOptional(v.boolean()),
 });
 
 const explicitDestination = v.tupleWithRest(

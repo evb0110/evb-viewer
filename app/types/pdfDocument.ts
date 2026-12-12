@@ -73,6 +73,7 @@ export type TPdfTextBox = 'view' | 'media';
 
 export interface IPdfTextContentOptions {
     includeMarkedContent?: boolean | undefined;
+    omitUnmappedText?: boolean | undefined;
     disableNormalization?: boolean | undefined;
     textBox?: TPdfTextBox | undefined;
     applyActualText?: boolean | undefined;
@@ -135,6 +136,7 @@ export interface IPdfTextContent {
     readonly styles: Record<string, IPdfTextStyle>;
     readonly lang: string | null;
     readonly hasUnsupportedActualText?: boolean | undefined;
+    readonly hasUnmappedText?: boolean | undefined;
 }
 
 export interface IPdfTextContentChunk extends IPdfTextContent {

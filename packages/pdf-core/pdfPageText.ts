@@ -126,15 +126,26 @@ export interface IPdfRawTextContent {
     readonly styles?: Readonly<Record<string, IPdfRawTextStyle>> | undefined;
     readonly lang?: string | null | undefined;
     readonly hasUnsupportedActualText?: boolean | undefined;
+    readonly hasUnmappedText?: boolean | undefined;
 }
 
 export interface IPdfPageTextOptions {
     includeMarkedContent?: boolean | undefined;
+    omitUnmappedText?: boolean | undefined;
     disableNormalization?: boolean | undefined;
     textBox?: 'view' | 'media' | undefined;
     applyActualText?: boolean | undefined;
     includeAnnotationText?: boolean | undefined;
 }
+
+// Selection, saved highlights and search all use the same positioned runs.
+// Only these consumers can work with a partial Unicode mapping.
+export const PDF_SELECTABLE_TEXT_OPTIONS = {
+    includeMarkedContent: true,
+    disableNormalization: true,
+    textBox: 'view',
+    omitUnmappedText: true,
+} as const satisfies IPdfPageTextOptions;
 
 export interface IPdfPageTextSource {
     getTextContent(options?: IPdfPageTextOptions): Promise<IPdfRawTextContent>;
@@ -165,6 +176,7 @@ export type TPdfPageTextResult =
           readonly pageWidth?: number;
           readonly pageHeight?: number;
           readonly croppedText?: true;
+          readonly incompleteText?: true;
           readonly layout?: IDocumentTextPageLayout;
       }
     | {
@@ -602,7 +614,7 @@ async function consumePdfTextChunks<TStop>(
         const action = onChunk({
             ...content,
             items: content.items.slice(index, end),
-            ...(index > 0 ? {styles: undefined, hasUnsupportedActualText: undefined} : {}),
+            ...(index > 0 ? {styles: undefined, hasUnsupportedActualText: undefined, hasUnmappedText: undefined} : {}),
         });
         if (action) {
             return action.result;
@@ -757,6 +769,12 @@ async function resolveDeferredBandTableVetoes(
     return {ok: true};
 }
 
+const UNMAPPED_TEXT = {
+    status: 'unavailable',
+    reason: 'unsupported-text',
+    message: 'Page contains text without a usable Unicode mapping',
+} as const;
+
 /**
  * Reads whole-page MediaBox + `/ActualText` + annotation appearance items
  * (streaming incrementally when available), preserving meaningful spacing,
@@ -785,6 +803,9 @@ async function readWholePageText(
         signal,
         yieldControl,
         onChunk(chunk) {
+            if (chunk.hasUnmappedText) {
+                return {cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT};
+            }
             if (chunk.hasUnsupportedActualText === true) {
                 const message = 'Page contains /ActualText that cannot be associated with a source text span';
                 return {
@@ -1013,24 +1034,19 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     }
 
     throwIfAborted(signal);
-    // Visible search always uses the default view box (CropBox ∩ MediaBox)
-    // and never opts into whole-page MediaBox or ActualText substitution.
-    const visibleTextOptions: IPdfPageTextOptions = {
-        includeMarkedContent: true,
-        disableNormalization: true,
-        textBox: 'view',
-    };
     const visibleBox: IPdfPageViewBox | undefined = pageWidth > 0 && pageHeight > 0 ? pageBox : undefined;
     const accumulator = createBoundedVisibleSearchAccumulator();
     const wordBoxBuilder = includeWordBoxes === true && visibleBox !== undefined ? createPdfTextItemWordBoxBuilder(pageBox) : undefined;
+    let hasUnmappedText = false;
     let hiddenItems = 0;
     let accumulatedBytes = 0;
 
     const mergedStyles: Record<string, IPdfRawTextStyle> = {};
-    const consumed = await consumePdfTextChunks<TPdfPageTextResult>(page, visibleTextOptions, {
+    const consumed = await consumePdfTextChunks<TPdfPageTextResult>(page, PDF_SELECTABLE_TEXT_OPTIONS, {
         signal,
         yieldControl,
         onChunk(chunk) {
+            hasUnmappedText ||= chunk.hasUnmappedText === true;
             if (chunk.styles) {
                 Object.assign(mergedStyles, chunk.styles);
             }
@@ -1071,6 +1087,9 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     }
 
     const {text: assembledText, hasVerticalText} = accumulator.finish();
+    if (hasUnmappedText && !assembledText.trim()) {
+        return UNMAPPED_TEXT;
+    }
 
     if (maxOutputBytes !== undefined && measureUtf8Bytes(assembledText) > maxOutputBytes) {
         return {
@@ -1089,6 +1108,7 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     return {
         status: 'available',
         text: assembledText,
+        ...(hasUnmappedText ? {incompleteText: true as const} : {}),
         ...(attachedWordGeometry === undefined
             ? {}
             : {
