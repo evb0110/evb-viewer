@@ -208,7 +208,7 @@ fn validate_page_contents(
     match contents {
         Object::Stream(stream) => {
             if budget.enter_stream(&stream)? {
-                let len = validate_stream_decompression(&stream, MAX_CONTENT_STREAM_BYTES, false)?;
+                let len = validate_stream_decompression(&stream, MAX_CONTENT_STREAM_BYTES, None)?;
                 total_content_bytes = total_content_bytes.saturating_add(len);
                 budget.charge_decoded(len)?;
             }
@@ -224,7 +224,7 @@ fn validate_page_contents(
                 }
                 if budget.enter_stream(&stream)? {
                     let remaining = MAX_CONTENT_STREAM_BYTES.saturating_sub(total_content_bytes);
-                    let len = validate_stream_decompression(&stream, remaining, false)?;
+                    let len = validate_stream_decompression(&stream, remaining, None)?;
                     total_content_bytes = total_content_bytes.saturating_add(len);
                     budget.charge_decoded(len)?;
                 }
@@ -315,7 +315,8 @@ fn scan_xobject_stream(
     match subtype.as_deref() {
         Some(b"Image") => {
             budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict, depth)?);
-            let decoded_len = validate_stream_decompression(stream, MAX_IMAGE_DECODED_BYTES, true)?;
+            let decoded_len =
+                validate_stream_decompression(stream, MAX_IMAGE_DECODED_BYTES, Some(budget))?;
             budget.charge_image_decoded(decoded_len)?;
             if let Some(smask) = dict.get::<Stream<'_>>(b"SMask") {
                 scan_xobject_stream(&smask, depth + 1, budget)?;
@@ -329,7 +330,7 @@ fn scan_xobject_stream(
         }
         Some(b"Form") => {
             let decoded_len =
-                validate_stream_decompression(stream, MAX_CONTENT_STREAM_BYTES, false)?;
+                validate_stream_decompression(stream, MAX_CONTENT_STREAM_BYTES, None)?;
             budget.charge_decoded(decoded_len)?;
             if let Some(res) = dict.get::<Dict<'_>>(b"Resources") {
                 validate_resources_dict(&res, depth + 1, budget)?;
@@ -345,7 +346,7 @@ fn scan_xobject_stream(
         }
         _ => {
             let decoded_len =
-                validate_stream_decompression(stream, MAX_CONTENT_STREAM_BYTES, false)?;
+                validate_stream_decompression(stream, MAX_CONTENT_STREAM_BYTES, None)?;
             budget.charge_decoded(decoded_len)?;
         }
     }
@@ -367,7 +368,7 @@ fn scan_patterns(
                         continue;
                     }
                     let decoded_len =
-                        validate_stream_decompression(&stream, MAX_CONTENT_STREAM_BYTES, false)?;
+                        validate_stream_decompression(&stream, MAX_CONTENT_STREAM_BYTES, None)?;
                     budget.charge_decoded(decoded_len)?;
                     if let Some(res) = stream.dict().get::<Dict<'_>>(b"Resources") {
                         validate_resources_dict(&res, depth + 1, budget)?;
@@ -567,7 +568,7 @@ fn scan_non_image_stream(
     if !budget.enter_stream(stream)? {
         return Ok(());
     }
-    let decoded_len = validate_stream_decompression(stream, max_bytes, false)?;
+    let decoded_len = validate_stream_decompression(stream, max_bytes, None)?;
     budget.charge_decoded(decoded_len)
 }
 
@@ -711,7 +712,7 @@ fn parse_stream_filters<'a>(dict: &Dict<'a>) -> Result<Vec<(StreamFilter, Dict<'
 fn validate_stream_decompression(
     stream: &Stream<'_>,
     max_decoded_bytes: usize,
-    is_image: bool,
+    image_budget: Option<&mut ResourceBudget>,
 ) -> Result<usize, NativeError> {
     let dict = stream.dict();
     if matches!(
@@ -735,7 +736,7 @@ fn validate_stream_decompression(
                 }
                 expanding = true;
             }
-            StreamFilter::CcittFax if is_image => check_ccitt_params(dict, params)?,
+            StreamFilter::CcittFax if image_budget.is_some() => check_ccitt_params(dict, params)?,
             _ => {}
         }
     }
@@ -764,9 +765,29 @@ fn validate_stream_decompression(
                 let early_change = params.get::<u8>(b"EarlyChange") != Some(0);
                 return measure_lzw_bounded(&data, early_change, max_decoded_bytes);
             }
+            StreamFilter::Jbig2 => {
+                if let Some(budget) = image_budget {
+                    if let Some(globals) = params.get::<Stream<'_>>(b"JBIG2Globals") {
+                        scan_non_image_stream(&globals, MAX_CONTENT_STREAM_BYTES, budget)?;
+                    }
+                    // The codec allocates its bitmap from PageInformation (and
+                    // EndOfStripe for unknown heights), independently of the
+                    // XObject dictionary. Parsing this header needs no symbol
+                    // decoding or page-sized allocation.
+                    if let Ok(page) =
+                        hayro_jbig2::Page::new_embedded(&data, None, &Default::default())
+                    {
+                        let pixels = u64::from(page.width()) * u64::from(page.height());
+                        if pixels > MAX_IMAGE_PIXELS {
+                            return Err(too_large("JBIG2 bitmap exceeds the image pixel budget"));
+                        }
+                        budget.max_image_pixels = budget.max_image_pixels.max(pixels);
+                    }
+                }
+                return Ok(0);
+            }
             StreamFilter::Dct
             | StreamFilter::Jpx
-            | StreamFilter::Jbig2
             | StreamFilter::CcittFax
             | StreamFilter::Crypt => {
                 return Ok(0);

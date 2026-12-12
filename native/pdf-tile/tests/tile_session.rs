@@ -1152,3 +1152,52 @@ fn high_resolution_fax_scans_require_a_single_mask_free_grayscale_draw() {
         );
     }
 }
+
+#[test]
+fn jbig2_checks_bitmap_size_from_the_codec_and_charges_shared_globals() {
+    let open = |width: u32, height: u32, stripe: Option<u32>, globals: &[u8]| {
+        // A PageInformation segment followed, for an unknown height, by EndOfStripe.
+        let mut data = vec![0, 0, 0, 1, 48, 0, 1, 0, 0, 0, 19];
+        data.extend(width.to_be_bytes());
+        data.extend(height.to_be_bytes());
+        data.extend([0; 8]);
+        data.extend([5, 0, 0]); // lossless, black default pixel
+        if let Some(last_row) = stripe {
+            data.extend([0, 0, 0, 2, 50, 0, 1, 0, 0, 0, 4]);
+            data.extend(last_row.to_be_bytes());
+        }
+        let mut pdf = MiniPdfBuilder::new();
+        pdf.add_obj(stream_obj("/Filter /FlateDecode", globals));
+        pdf.add_obj(stream_obj(
+            "/Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray \
+             /BitsPerComponent 1 /Filter [/JBIG2Decode] /DecodeParms [<< /JBIG2Globals 1 0 R >>]",
+            &data,
+        ));
+        pdf.add_obj(stream_obj("", b"q 100 0 0 100 0 0 cm /Scan Do Q"));
+        pdf.add_obj(
+            "<< /Type /Page /Parent 5 0 R /MediaBox [0 0 100 100] /Contents 3 0 R \
+            /Resources << /XObject << /Scan 2 0 R >> >> >>",
+        );
+        pdf.add_obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>");
+        let catalog = pdf.add_obj("<< /Type /Catalog /Pages 5 0 R >>");
+        SinglePageSlice::open(pdf.finish(catalog))
+    };
+    let empty = miniz_oxide::deflate::compress_to_vec_zlib(&[], 1);
+    let mut page = open(100, 100, None, &empty).unwrap();
+    let tile = page
+        .render_tile(
+            100,
+            100,
+            TileBackground::OpaqueWhite,
+            [1., 0., 0., -1., 0., 100.],
+        )
+        .unwrap();
+    assert_eq!(pixel_at(&tile, 100, 50, 50), [0, 0, 0, 255]);
+    for result in [
+        open(20_000, 20_000, None, &empty),
+        open(20_000, u32::MAX, Some(19_999), &empty),
+        open(100, 100, None, &build_deflate_zero_bomb(17 * 1024 * 1024)),
+    ] {
+        assert_eq!(result.unwrap_err().code, NativeErrorCode::TooLarge);
+    }
+}
