@@ -238,6 +238,41 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         expect(rgbaAt(pixels, 300, 205, 205)).toEqual(blue);
     });
 
+    it('keeps only the last translucent fill in a triple overlap when the soft mask is explicitly off', async () => {
+        const read = await tileReader();
+        const pdf = await PDFDocument.create();
+        const page = pdf.addPage([300, 120]);
+        const {context} = pdf;
+        const fills = '1 0 0 rg 0 0 120 120 re f /Half gs 0 1 0 rg 180 0 -120 120 re f 0 0 1 rg 90 0 160 120 re f*';
+        const group = context.register(
+            context.flateStream(fills, {
+                Type: 'XObject',
+                Subtype: 'Form',
+                BBox: [0, 0, 300, 120],
+                Group: {S: 'Transparency', I: true, K: true},
+                Resources: {ExtGState: {Half: {BM: 'Multiply', ca: 0.5, SMask: 'None'}}},
+            }),
+        );
+        page.node.set(PDFName.of('Resources'), context.obj({XObject: {Group: group}}));
+        page.node.set(PDFName.of('Contents'), context.register(context.flateStream('/Group Do')));
+        const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-knockout-'));
+        try {
+            const path = join(scratch, 'overlap.pdf');
+            await writeFile(path, await pdf.save());
+            const pixels = read(path, 1, 'display');
+            const sample = (x: number) => rgbaAt(pixels, 300, x, 60);
+            expect(sample(30)).toEqual([255, 0, 0, 255]);
+            expect(sample(75)[1]).toBe(255);
+            const blue = sample(220);
+            expect(blue[2]).toBe(255);
+            expect(blue[0]).toBeCloseTo(127.5, -1);
+            expect(sample(100)).toEqual(blue);
+            expect(sample(150)).toEqual(blue);
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+
     it('matches a separate translated render across both internal tile seams, including a blend boundary', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
         const host = {tileWasmModule: await loadPdfTileWasmModule()};

@@ -93,6 +93,7 @@ fn clip_program(doc: &Document, id: ObjectId, bytes: &[u8]) -> Option<Vec<u8>> {
                     match key.as_slice() {
                         b"Type" if value.as_name().ok()? == b"ExtGState" => {}
                         b"BM" if value.as_name().is_ok() => {}
+                        b"SMask" if value.as_name().ok()? == b"None" => {}
                         b"ca" | b"CA" if (0.0..=1.0).contains(&value.as_float().ok()?) => {}
                         _ => return None,
                     }
