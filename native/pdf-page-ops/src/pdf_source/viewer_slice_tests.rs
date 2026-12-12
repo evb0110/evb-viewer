@@ -1893,3 +1893,359 @@ fn choice_widgets_resolve_indices_locally_and_retain_the_stored_appearance_when_
         render(&mut doc, true);
     }
 }
+
+/// Two pages share an indirect image dictionary. Keep the payloads away from
+/// each other and the trailer so the range cache cannot hide sibling reads.
+struct SharedScans {
+    doc: Document,
+    page: ObjectId,
+    resources: ObjectId,
+    images: ObjectId,
+    front: ObjectId,
+}
+
+fn shared_scans() -> SharedScans {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let mut images = Dictionary::new();
+    let mut kids = Vec::new();
+    for name in ["Front", "Back"] {
+        add_spacer_stream(&mut doc, 80 * 1024);
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 256, "Height" => 128,
+                "ColorSpace" => "DeviceRGB", "BitsPerComponent" => 8,
+            },
+            name.as_bytes()
+                .iter()
+                .copied()
+                .cycle()
+                .take(256 * 128 * 3)
+                .collect(),
+        ));
+        images.set(name, image);
+        let stream = doc.add_object(Stream::new(
+            Dictionary::new(),
+            format!("q 612 0 0 792 0 0 cm /{name} Do Q").into_bytes(),
+        ));
+        kids.push(
+            doc.add_object(
+                dictionary! { "Type" => "Page", "Parent" => pages, "Contents" => stream },
+            ),
+        );
+    }
+    add_spacer_stream(&mut doc, 80 * 1024);
+    let page = kids[0];
+    let front = images.get(b"Front").unwrap().as_reference().unwrap();
+    let images = doc.add_object(images);
+    let resources = doc.add_object(dictionary! { "XObject" => images });
+    doc.set_object(pages, dictionary! {
+        "Type" => "Pages", "Kids" => kids.into_iter().map(Object::from).collect::<Vec<_>>(),
+        "Count" => 2, "Resources" => resources, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+    });
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    SharedScans {
+        doc,
+        page,
+        resources,
+        images,
+        front,
+    }
+}
+
+#[test]
+fn shared_scans_charge_and_read_only_the_painted_image_and_its_dependencies() {
+    let SharedScans {
+        mut doc,
+        page,
+        resources,
+        front,
+        ..
+    } = shared_scans();
+    let mask = doc.add_object(Stream::new(dictionary! {
+        "Subtype" => "Image", "Width" => 256, "Height" => 128, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+    }, b"Mask".repeat(8192)));
+    let subtype = doc.add_object(Object::Name(b"Image".to_vec()));
+    let image = &mut doc
+        .get_object_mut(front)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .dict;
+    image.set("SMask", mask);
+    image.set("Subtype", subtype);
+    let font_type = doc.add_object(Object::Name(b"Type1".to_vec()));
+    let font = doc.add_object(
+        dictionary! { "Type" => "Font", "Subtype" => font_type, "BaseFont" => "Helvetica" },
+    );
+    let ocg = doc
+        .add_object(dictionary! { "Type" => "OCG", "Name" => Object::string_literal("visible") });
+    let empty = doc.add_object(Dictionary::new());
+    let res = doc.get_dictionary_mut(resources).unwrap();
+    res.set("Font", dictionary! { "F" => font });
+    res.set("Properties", dictionary! { "Layer" => ocg });
+    for key in ["Pattern", "ExtGState", "Shading"] {
+        res.set(key, empty);
+    }
+    let mut bytes = vec![b' '; 128];
+    bytes.extend_from_slice(b"/OC /Layer BDC q 612 0 0 792 0 0 cm /Fr#6Fnt Do Q EMC");
+    let mut scan = Stream::new(Dictionary::new(), bytes);
+    scan.compress().unwrap();
+    scan.dict.set(
+        "Filter",
+        doc.add_object(Object::Name(b"FlateDecode".to_vec())),
+    );
+    scan.dict.set(
+        "DecodeParms",
+        doc.add_object(dictionary! { "Predictor" => 1 }),
+    );
+    let scan = doc.add_object(scan);
+    let ocr = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F 12 Tf 3 Tr (/Back Do) Tj ET % /Back Do".to_vec(),
+    ));
+    let array = doc.add_object(Object::Array(vec![scan.into(), ocr.into()]));
+    let alias = doc.add_object(Object::Reference(resources));
+    let first = doc.get_dictionary_mut(page).unwrap();
+    first.set("Contents", array);
+    first.set("Resources", alias);
+    first.set(
+        "Group",
+        dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+    );
+
+    let bytes = save_pdf(&mut doc);
+    for (number, live, dead) in [(1, "Front", "Back"), (2, "Back", "Front")] {
+        let source = RecordingSource::new(&bytes);
+        let sibling = find_subslice(&bytes, dead.repeat(4).as_bytes()).unwrap() as u64;
+        // Both streams together exceed the ceiling. Each page fits on its own.
+        let result =
+            read_viewer_page_slice(&source, bytes.len() as u64, number, 150 * 1024).unwrap();
+        assert!(!source.overlaps(sibling + 8192, sibling + 64 * 1024));
+        assert!(find_subslice(&result, live.repeat(4).as_bytes()).is_some());
+        assert!(find_subslice(&result, dead.repeat(4).as_bytes()).is_none());
+        assert_eq!(find_subslice(&result, b"MaskMask").is_some(), number == 1);
+        SourcePdf::open_strict_verify(result.as_slice(), result.len() as u64).unwrap();
+        let out = load_slice(&result);
+        let r = slice_page_dict(&out)
+            .get_deref(b"Resources", &out)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert!(r.has(b"Font") && r.has(b"Properties"));
+        let x = r.get_deref(b"XObject", &out).unwrap().as_dict().unwrap();
+        assert_eq!(x.len(), 1);
+        assert!(x.has(live.as_bytes()));
+    }
+}
+
+#[test]
+fn shared_scans_keep_every_resource_if_direct_image_use_is_uncertain() {
+    let keep = |doc: &mut Document| {
+        let data = save_pdf(doc);
+        let result =
+            read_viewer_page_slice(data.as_slice(), data.len() as u64, 1, 1024 * 1024).unwrap();
+        assert!(find_subslice(&result, b"BackBack").is_some());
+        let out = load_slice(&result);
+        assert!(slice_page_dict(&out)
+            .get(b"Resources")
+            .unwrap()
+            .as_reference()
+            .is_ok());
+    };
+    let SharedScans {
+        doc: original,
+        page,
+        resources,
+        images,
+        front,
+    } = shared_scans();
+    let mut doc = original.clone();
+    for body in [
+        "BI /W 1 /H 1 /CS /G /BPC 8 ID x EI /Front Do",
+        "BX /FutureOp EX /Front Do",
+        "unknownOp /Front Do",
+        "1 /Front Do",
+        "123 Do /Front Do",
+        "/Front Do 42",
+        "/Fr#ZZ Do /Front Do",
+        "(unterminated /Front Do",
+        "/G gs /Front Do",
+        "/S sh /Front Do",
+        "10 0 d0 /Front Do",
+        "/Pattern cs /Front Do",
+        "/P scn /Front Do",
+        "0 0 100 100 re f",
+        "/Front Do /Back Do",
+        "/Missing Do",
+    ] {
+        let stream = doc.add_object(Stream::new(Dictionary::new(), body.as_bytes().to_vec()));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
+        keep(&mut doc);
+    }
+    let mut doc = original.clone();
+    let a = doc.add_object(Stream::new(Dictionary::new(), b"q 612 0 0 792 0".to_vec()));
+    let b = doc.add_object(Stream::new(Dictionary::new(), b"0 cm /Front Do Q".to_vec()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", vec![a.into(), b.into()]);
+    keep(&mut doc);
+
+    for key in [
+        "Font",
+        "Pattern",
+        "ExtGState",
+        "Shading",
+        "Group",
+        "Form",
+        "Image",
+    ] {
+        let mut doc = original.clone();
+        let nested = doc.add_object(Stream::new(
+            dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] },
+            b"/Back Do".to_vec(),
+        ));
+        match key {
+            "Form" => doc.get_dictionary_mut(images).unwrap().set("Front", nested),
+            "Image" => doc
+                .get_object_mut(front)
+                .unwrap()
+                .as_stream_mut()
+                .unwrap()
+                .dict
+                .set("Resources", dictionary! {}),
+            "Group" => doc.get_dictionary_mut(page).unwrap().set(
+                key,
+                dictionary! { "S" => "Transparency", "Resources" => dictionary! {}},
+            ),
+            "Font" => {
+                let font = dictionary! { "Subtype" => "Type3", "CharProcs" => dictionary! { "a" => nested } };
+                doc.get_dictionary_mut(resources)
+                    .unwrap()
+                    .set(key, dictionary! { "F" => font });
+            }
+            _ => doc
+                .get_dictionary_mut(resources)
+                .unwrap()
+                .set(key, dictionary! { "Entry" => nested }),
+        }
+        keep(&mut doc);
+    }
+    let mut doc = original.clone();
+    let mut bytes = vec![b' '; 256 * 1024];
+    bytes.extend_from_slice(b"/Front Do");
+    let mut scan = Stream::new(Dictionary::new(), bytes);
+    for compressed in [false, true] {
+        if compressed {
+            scan.compress().unwrap();
+        }
+        let stream = doc.add_object(scan.clone());
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
+        keep(&mut doc);
+    }
+    let mut doc = original.clone();
+    let stream = doc
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Contents")
+        .unwrap()
+        .clone();
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", vec![stream; 33]);
+    keep(&mut doc);
+    let mut doc = original.clone();
+    let mut fonts = Dictionary::new();
+    for i in 0..65 {
+        fonts.set(
+            format!("F{i}"),
+            dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+    }
+    doc.get_dictionary_mut(resources)
+        .unwrap()
+        .set("Font", fonts);
+    keep(&mut doc);
+    let mut doc = original.clone();
+    let mut commands = String::new();
+    for i in 0..257 {
+        doc.get_dictionary_mut(images)
+            .unwrap()
+            .set(format!("I{i}"), front);
+        commands.push_str(&format!("/I{i} Do "));
+    }
+    let stream = doc.add_object(Stream::new(Dictionary::new(), commands.into_bytes()));
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Contents", stream);
+    keep(&mut doc);
+    for (dict, code) in [
+        (
+            dictionary! { "F" => Object::string_literal("external.bin") },
+            NativeErrorCode::InvalidRequest,
+        ),
+        (
+            dictionary! { "Filter" => "Crypt" },
+            NativeErrorCode::Encrypted,
+        ),
+    ] {
+        let mut doc = original.clone();
+        let stream = doc.add_object(Stream::new(dict, b"/Front Do".to_vec()));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Contents", stream);
+        let bytes = save_pdf(&mut doc);
+        let err = read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 1024 * 1024)
+            .unwrap_err();
+        assert_eq!(err.downcast_ref::<NativeError>().unwrap().code, code);
+    }
+}
+
+#[test]
+fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
+    let SharedScans { mut doc, page, .. } = shared_scans();
+    let ap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+        },
+        b"/Back Do".to_vec(),
+    ));
+    let annot = doc.add_object(dictionary!{
+        "Type" => "Annot", "Subtype" => "Stamp", "Rect" => vec![10.into(), 10.into(), 60.into(), 60.into()], "F" => 4, "AP" => dictionary! { "N" => ap },
+    });
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", vec![annot.into()]);
+    let bytes = save_pdf(&mut doc);
+    let id = format!("{}R", annot.0);
+    for (options, expected) in [
+        (serde_json::json!({ "intent": "display" }), true),
+        (
+            serde_json::json!({ "intent": "display", "annotationId": id }),
+            true,
+        ),
+        (
+            serde_json::json!({ "intent": "display", "edits": {"documents": [], "entries": [{"action": "delete", "id": id}] }}),
+            true,
+        ),
+        (serde_json::json!({ "intent": "none" }), false),
+    ] {
+        let out = read_viewer_slice(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            1,
+            options.to_string().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            find_subslice(&out, b"BackBack").is_some(),
+            expected,
+            "{options}"
+        );
+    }
+}

@@ -132,6 +132,10 @@ impl SliceOptions {
         self.intent == Intent::Print
     }
 
+    pub(super) fn has_edits(&self) -> bool {
+        self.edits.is_some()
+    }
+
     pub(super) fn layer_config(&self) -> layers::LayerConfig {
         let intent = self.layer_intent.unwrap_or(match self.intent {
             Intent::Print => layers::LayerIntent::Print,

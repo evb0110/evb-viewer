@@ -3,9 +3,9 @@
 //!
 //! Reads only the cross-reference index, the requested page's branch, inherited
 //! geometry/resources, paint-relevant subgraphs, optional content, and output
-//! intents via `TargetedLoader`. Binary streams stay as unread byte-range
-//! skeletons until admitted under `max_bytes` and streamed directly into a
-//! bounded writer.
+//! intents via `TargetedLoader`. A bounded scan of the page program can exclude
+//! unused sibling images. Binary resources stay as unread ranges until
+//! admitted under `max_bytes` and streamed directly into a bounded writer.
 
 use super::*;
 
@@ -252,7 +252,22 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         }
 
         options.select(&mut target, resolved_page_id, page_number, &mut page_dict)?;
-        validate_page_contents(&mut target, &mut page_dict, &mut alias_map, &forbidden_ids)?;
+        let streams =
+            validate_page_contents(&mut target, &mut page_dict, &mut alias_map, &forbidden_ids)?;
+        // Selected appearances can inherit page resources. A single-annotation
+        // slice has no page content and edits may introduce new references.
+        if !streams.is_empty() && !page_dict.has(b"Annots") && !options.has_edits() {
+            if let Some(resources) = scan_image_resources(
+                &mut target,
+                &page_dict,
+                &streams,
+                &mut alias_map,
+                &forbidden_ids,
+                max_bytes,
+            ) {
+                page_dict.set("Resources", resources);
+            }
+        }
 
         let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();
         let catalog_dict = build_sanitized_catalog(
@@ -685,31 +700,194 @@ fn preload_inherited_page_keys<S: ByteSource + ?Sized>(
     Ok(())
 }
 
+// Bounds on the optional scan only. Larger programs use the full graph.
+const MAX_SCAN_STREAMS: usize = 32;
+const MAX_SCAN_BYTES: usize = 256 * 1024;
+
+/// A book of scans may put all of its images in one inherited dictionary.
+/// Only narrow the page-local copy if every possible Do is accounted for.
+/// Declining this optimization leaves the original graph walk in charge.
+fn scan_image_resources<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    page: &Dictionary,
+    streams: &[ObjectId],
+    aliases: &mut HashMap<ObjectId, Option<ObjectId>>,
+    forbidden: &HashSet<ObjectId>,
+    max_bytes: usize,
+) -> Option<Dictionary> {
+    // Inherited resources are already loaded. Avoid cloning large font
+    // dictionaries on pages with no image or Form resources.
+    let raw = page
+        .get_deref(b"Resources", &target.document)
+        .ok()?
+        .as_dict()
+        .ok()?;
+    if !raw.has(b"XObject") {
+        return None;
+    }
+
+    // Both these dictionaries become direct objects in the slice. Apply
+    // the same reference exclusions as the ordinary graph walk first.
+    let mut resolve = |value: &Object| match value {
+        Object::Reference(id) => {
+            let id = resolve_alias_strict(target, *id, aliases, forbidden).ok()??;
+            if is_forbidden_object(target, id, aliases, forbidden).ok()? {
+                return None;
+            }
+            target.document.objects.get(&id).cloned()
+        }
+        value => Some(value.clone()),
+    };
+    let Object::Dictionary(mut resources) = resolve(page.get(b"Resources").ok()?)? else {
+        return None;
+    };
+    let Object::Dictionary(images) = resolve(resources.get(b"XObject").ok()?)? else {
+        return None;
+    };
+    if !(2..=16_384).contains(&images.len()) {
+        return None;
+    }
+    if let Ok(group) = page.get(b"Group") {
+        if resolve(group)?.as_dict().ok()?.has(b"Resources") {
+            return None;
+        }
+    }
+    for key in [b"Pattern".as_slice(), b"ExtGState", b"Shading"] {
+        if let Ok(value) = resources.get(key) {
+            if !resolve(value)?.as_dict().ok()?.is_empty() {
+                return None;
+            }
+        }
+    }
+    if let Ok(fonts) = resources.get(b"Font") {
+        let Object::Dictionary(fonts) = resolve(fonts)? else {
+            return None;
+        };
+        if fonts.len() > 64 {
+            return None;
+        }
+        for (_, font) in &fonts {
+            let Object::Dictionary(font) = resolve(font)? else {
+                return None;
+            };
+            if font.has(b"Resources")
+                || font.has(b"CharProcs")
+                || !matches!(
+                    resolve(font.get(b"Subtype").ok()?)?.as_name().ok()?,
+                    b"Type1" | b"MMType1" | b"TrueType" | b"Type0"
+                )
+            {
+                return None;
+            }
+        }
+    }
+
+    let names = painted_image_names(target, streams, max_bytes)?;
+    if names.is_empty() || names.len() >= images.len() {
+        return None;
+    }
+    let mut used = Dictionary::new();
+    for (name, value) in &images {
+        if !names.contains(name) {
+            continue;
+        }
+        let Object::Stream(image) = target.ensure_resolved_object(value.clone()).ok()? else {
+            return None;
+        };
+        let subtype = target
+            .ensure_resolved_object(image.dict.get(b"Subtype").ok()?.clone())
+            .ok()?;
+        if image.dict.has(b"Resources") || subtype.as_name().ok()? != b"Image" {
+            return None;
+        }
+        used.set(name.clone(), value.clone());
+    }
+    if used.len() != names.len() {
+        return None;
+    }
+    resources.set("XObject", used);
+    Some(resources)
+}
+
+fn painted_image_names<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    streams: &[ObjectId],
+    max_bytes: usize,
+) -> Option<HashSet<Vec<u8>>> {
+    let mut names = HashSet::new();
+    let mut raw_left = max_bytes.min(MAX_SCAN_BYTES);
+    let mut decoded_left = raw_left;
+    for (i, id) in streams.iter().enumerate() {
+        let (offset, length) = *target.loader.streams.get(id)?;
+        let length = usize::try_from(length).ok()?;
+        raw_left = raw_left.checked_sub(length)?;
+        let dict = target
+            .document
+            .objects
+            .get(id)?
+            .as_stream()
+            .ok()?
+            .dict
+            .clone();
+        if dict.has(b"F") {
+            return None;
+        }
+        let mut bytes = vec![0; length];
+        target
+            .loader
+            .reader
+            .bytes
+            .read_at(offset, &mut bytes)
+            .ok()?;
+        if dict.has(b"Filter") {
+            target.load_stream_filters_for_scan_cleanup(&dict).ok()?;
+            bytes = crate::load_policy::decompressed_stream_with_limit_in_document(
+                &target.document,
+                &Stream::new(dict, bytes),
+                decoded_left,
+            )
+            .ok()?;
+        }
+        decoded_left = decoded_left.checked_sub(bytes.len())?;
+        // A comment may end at EOF. Only the final stream has an implicit
+        // end of line. Decline ambiguous tokens split between streams.
+        if i + 1 == streams.len() {
+            bytes.push(b'\n');
+        }
+        crate::content_parse::collect_direct_image_names(&bytes, &mut names)?;
+    }
+    Some(names)
+}
+
 fn validate_page_contents<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     page_dict: &mut Dictionary,
     alias_map: &mut HashMap<ObjectId, Option<ObjectId>>,
     forbidden_ids: &HashSet<ObjectId>,
-) -> Result<()> {
+) -> Result<Vec<ObjectId>> {
     let Some(contents_value) = page_dict.get(b"Contents").ok().cloned() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let resolved = match &contents_value {
+    let resolved = match contents_value {
         Object::Null => {
             page_dict.remove(b"Contents");
-            return Ok(());
+            return Ok(Vec::new());
         }
         Object::Reference(id) => {
-            let terminal = resolve_alias_strict(target, *id, alias_map, forbidden_ids)?
+            let terminal = resolve_alias_strict(target, id, alias_map, forbidden_ids)?
                 .ok_or_else(|| corrupt("PDF page /Contents reference is missing or null"))?;
-            target.document.objects.get(&terminal).cloned()
+            match target.document.objects.get(&terminal) {
+                Some(Object::Stream(_)) => return Ok(vec![terminal]),
+                other => other.cloned(),
+            }
         }
-        other => Some(other.clone()),
+        other => Some(other),
     };
 
     match resolved {
-        Some(Object::Stream(_)) => Ok(()),
         Some(Object::Array(items)) => {
+            let mut streams = Vec::new();
+            let collect = items.len() <= MAX_SCAN_STREAMS;
             for item in items {
                 let Object::Reference(item_id) = item else {
                     return Err(corrupt(
@@ -724,8 +902,11 @@ fn validate_page_contents<S: ByteSource + ?Sized>(
                 ) {
                     return Err(corrupt("PDF page /Contents entry is not a readable stream"));
                 }
+                if collect {
+                    streams.push(terminal);
+                }
             }
-            Ok(())
+            Ok(streams)
         }
         _ => Err(corrupt(
             "PDF page /Contents must be a stream or array of streams",
