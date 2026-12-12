@@ -91,6 +91,13 @@ impl PageGrid {
         width: u32,
         height: u32,
     ) -> Option<(usize, usize)> {
+        // PDF.js reduces the source *before* cropping when the intermediate
+        // RGBA canvas exceeds 128 MiB. Even a small visible crop can then
+        // contain resampled pixels. Check the original plane, not the output.
+        if u64::from(width) * u64::from(height) > 128 * 1024 * 1024 / 4 || width.max(height) > 32768
+        {
+            return None;
+        }
         let [a, b, c, d, e, f] = compose(self.device, placement);
         if b != 0.0 || c != 0.0 || a <= 0.0 || d >= 0.0 {
             return None;
@@ -1236,6 +1243,22 @@ mod tests {
             left,
             page_height as f64 - top - height,
         ]
+    }
+
+    #[test]
+    fn native_window_checks_the_uncropped_image_before_copying_samples() {
+        let grid = PageGrid {
+            page_rect: [10.0, 20.0, 14.0, 22.0],
+            width: 4,
+            height: 2,
+            device: [1.0, 0.0, 0.0, -1.0, -10.0, 22.0],
+        };
+        let window =
+            |w: u32, h: u32| grid.native_window([w.into(), 0.0, 0.0, h.into(), 0.0, 0.0], w, h);
+        assert_eq!(window(8192, 4096), Some((10, 4074)));
+        assert_eq!(window(8192, 4097), None);
+        assert_eq!(window(32769, 100), None);
+        assert_eq!(window(13, 22), None);
     }
 
     #[test]
