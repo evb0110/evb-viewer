@@ -291,6 +291,73 @@ fn build_lzw_bomb(target_bytes: usize) -> Vec<u8> {
 }
 
 #[test]
+fn baseline_jpeg_with_separate_component_scans_preserves_color_through_the_last_row() {
+    // A 43x49 image, red through row 30 then blue. cjpeg -quality 90 -sample 2x2
+    // -optimize -scans with "0; 1; 2;" writes three sequential scans like DjVu
+    // print. jpegtran -optimize interleaves the same coefficients for comparison.
+    fn render(jpeg: &[u8]) -> Vec<u8> {
+        let mut pdf = MiniPdfBuilder::new();
+        pdf.add_obj(stream_obj(
+            "/Type /XObject /Subtype /Image /Width 43 /Height 49 /BitsPerComponent 8 \
+             /ColorSpace /DeviceRGB /Filter /DCTDecode",
+            jpeg,
+        ));
+        pdf.add_obj(stream_obj("", b"q 43 0 0 49 0 0 cm /Img Do Q"));
+        pdf.add_obj(
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 43 49] /Contents 2 0 R \
+             /Resources << /XObject << /Img 1 0 R >> >> >>",
+        );
+        pdf.add_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let catalog = pdf.add_obj("<< /Type /Catalog /Pages 4 0 R >>");
+        let mut session = TileSession::new();
+        session
+            .handle_request(&encode_open(&pdf.finish(catalog)))
+            .unwrap();
+        session
+            .handle_request(&encode_render(43, 49, 1, [1.0, 0.0, 0.0, -1.0, 0.0, 49.0]))
+            .unwrap()
+    }
+
+    let reference = render(include_bytes!("fixtures/red-blue-interleaved.jpg"));
+
+    for y in [1, 20, 38, 48] {
+        let rgb = pixel_at(&reference, 43, 21, y);
+        let [r, g, b, a] = rgb;
+        assert!(
+            a == 255
+                && g < 80
+                && if y < 31 {
+                    r > 190 && b < 70
+                } else {
+                    b > 190 && r < 70
+                },
+            "row {y}: {rgb:?}"
+        );
+    }
+    // -restart 2B inserts restart markers. The mixed case additionally
+    // uses "0,1; 2;" to put two components together in the first scan.
+    for (layout, jpeg) in [
+        (
+            "planar",
+            include_bytes!("fixtures/red-blue-planar.jpg").as_slice(),
+        ),
+        (
+            "restart",
+            include_bytes!("fixtures/red-blue-restart.jpg").as_slice(),
+        ),
+        (
+            "mixed",
+            include_bytes!("fixtures/red-blue-mixed.jpg").as_slice(),
+        ),
+    ] {
+        let actual = render(jpeg);
+        assert_eq!(actual.len(), reference.len());
+        let first_diff = actual.iter().zip(&reference).position(|(a, b)| a != b);
+        assert_eq!(first_diff, None, "{layout}: first differing RGBA byte");
+    }
+}
+
+#[test]
 fn transforms_crop_rotation_shear_and_translated_tiling() {
     let mut session = TileSession::new();
     let pdf = build_four_quadrant_pdf("[0 0 200 100]", None, None);

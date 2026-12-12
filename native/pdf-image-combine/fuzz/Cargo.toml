@@ -14,6 +14,9 @@ evb-raster-io = { path = "../../evb-raster-io" }
 
 [workspace]
 
+[patch.crates-io]
+zune-jpeg = { path = "../../jpeg-decoder-compat" }
+
 [[bin]]
 name = "png"
 path = "fuzz_targets/png.rs"

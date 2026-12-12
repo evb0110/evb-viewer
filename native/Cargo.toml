@@ -13,7 +13,13 @@ members = [
     "scan-primitives",
     "windows-job-launcher",
 ]
+exclude = ["jpeg-decoder-compat"]
 resolver = "2"
+
+# 0.5.15 loses chroma on valid sequential multi-scan JPEGs in both Hayro
+# and Optimize PDF. Use one decoder throughout until the next stable release.
+[patch.crates-io]
+zune-jpeg = { path = "jpeg-decoder-compat" }
 
 [workspace.lints.rust]
 warnings = "deny"

@@ -29,6 +29,9 @@ texts are included in the `licenses/` directory alongside this file.
     https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
     with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
 - Key statically linked transitive Rust crates in `evb-pdf-tile.wasm`:
+  - [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745),
+    also used in the PDF tools. Copyright (c) zune-image developers.
+    MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
   - `brotli` 8.0.4 (with `brotli-decompressor` 5.0.3, `alloc-no-stdlib` 2.0.4,
     `alloc-stdlib` 0.2.4): BSD-3-Clause AND MIT (`licenses/Brotli-BSD-3-Clause-MIT.txt`).
   - `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8

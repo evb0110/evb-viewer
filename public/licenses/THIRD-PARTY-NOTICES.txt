@@ -66,6 +66,9 @@ texts are included in the `licenses/` directory alongside this file.
     https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
     with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
 - Key statically linked transitive Rust crates in `evb-pdf-tile.wasm`:
+  - [zune-jpeg 0.5.16-rc4 and zune-core 0.5.4](https://github.com/etemesi254/zune-image/tree/8fa2e50c31750f50768bd2eb919f4b7fc0c9e745),
+    also used in the PDF tools. Copyright (c) zune-image developers.
+    MIT license (`licenses/Hayro-and-Rust-PDF-Crates.txt`).
   - `brotli` 8.0.4 (with `brotli-decompressor` 5.0.3, `alloc-no-stdlib` 2.0.4,
     `alloc-stdlib` 0.2.4): BSD-3-Clause AND MIT (`licenses/Brotli-BSD-3-Clause-MIT.txt`).
   - `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8
@@ -963,6 +966,30 @@ See `Apache-2.0.txt`, `Brotli-BSD-3-Clause-MIT.txt`, `Unicode-3.0.txt`,
 `Foxit-PDFium-BSD-3-Clause.txt`, `Adobe-CMap-BSD-3-Clause.txt`,
 and `CC0-1.0.txt` in this directory for
 standalone full license texts.
+
+zune-jpeg 0.5.16-rc4 and zune-core 0.5.4
+----------------------------------------
+MIT License
+
+Copyright (c) zune-image developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ------------------------------------------------------------------------------
 1. MIT / Apache-2.0 Dual-Licensed and MIT-Licensed Crates

@@ -148,8 +148,13 @@ pub fn decode_dct_rust_with_color_transform(
         Cursor::new(bytes),
         base_options.jpeg_set_out_colorspace(default_out),
     );
-    let out_color_space = if components == 3 && jpeg_adobe_app14_color_transform(bytes).is_none() {
-        match color_transform {
+    let out_color_space = if components == 3 {
+        // JPEG libraries prefer JFIF when both markers are present. In a PDF
+        // an Adobe transform of zero must still return the raw components.
+        let transform = jpeg_adobe_app14_color_transform(bytes)
+            .map(i64::from)
+            .or(color_transform);
+        match transform {
             None => default_out,
             Some(0) => {
                 decoder

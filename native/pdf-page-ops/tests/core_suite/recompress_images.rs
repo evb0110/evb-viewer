@@ -1914,3 +1914,107 @@ fn image_scale_downscales_72_dpi_scan_and_rejects_out_of_range() {
         assert!(!bad_run.is_ok(), "expected imageScale={bad} to fail");
     }
 }
+
+#[test]
+fn sequential_separate_scan_color_jpeg_preserves_chroma_when_recompressed() {
+    // Odd 4:2:0 dimensions before and after downsampling expose partial MCU rows.
+    let mut pixels = Vec::new();
+    for y in 0..243 {
+        for x in 0..195 {
+            let t = ((x * 17 + y * 31) % 13) as u8;
+            pixels.extend(if y < 147 {
+                [214 + t, 30 + t, 30 + t]
+            } else {
+                [30 + t, 34 + t, 214 + t]
+            });
+        }
+    }
+    let render = |separate_scans: bool| {
+        let mut jpeg = Vec::new();
+        let mut encoder = Encoder::new(&mut jpeg, 96);
+        encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
+        // Optimized Huffman tables make jpeg-encoder write one scan per component.
+        encoder.set_optimized_huffman_tables(separate_scans);
+        encoder.encode(&pixels, 195, 243, ColorType::Rgb).unwrap();
+        let scans: Vec<_> = jpeg
+            .windows(5)
+            .filter(|w| w.starts_with(&[0xff, 0xda]))
+            .map(|w| w[4])
+            .collect();
+        assert_eq!(
+            scans,
+            if separate_scans {
+                &[1, 1, 1][..]
+            } else {
+                &[3][..]
+            }
+        );
+
+        let scratch = Scratch::new("recompress-chroma");
+        let mut pdf = Pdf::new();
+        let image = pdf.document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 195, "Height" => 243,
+                "BitsPerComponent" => 8, "ColorSpace" => "DeviceRGB", "Filter" => "DCTDecode",
+            },
+            jpeg,
+        ));
+        let page = add_page_with_box(
+            &mut pdf,
+            81,
+            dictionary! { "XObject" => dictionary! { "Photo" => image } },
+            "q 65 0 0 81 0 0 cm /Photo Do Q\n",
+        );
+        pdf.document
+            .get_dictionary_mut(page)
+            .unwrap()
+            .set("MediaBox", vec![0.into(), 0.into(), 65.into(), 81.into()]);
+        let source = scratch.path("source.pdf");
+        let output = scratch.path("output.pdf");
+        pdf.save(&source);
+        let report = run_with(&scratch, "source.pdf", "output.pdf", 72.0, 82, 0.98, &[]);
+        assert_eq!(report["pages"], json!([1]));
+        let row = image_report(&report, image, "recompressed");
+        assert_eq!(row["method"], "jpeg-recompress");
+        assert!(row["recompressedBytes"].as_u64().unwrap() < row["sourceBytes"].as_u64().unwrap());
+        let rows = pdfimages_list(&output);
+        assert_eq!(rows.len(), 1);
+        let photo = &rows[0];
+        assert_eq!(photo.object_number, image.0);
+        assert_eq!(
+            (
+                photo.width,
+                photo.height,
+                photo.color.as_str(),
+                photo.components
+            ),
+            (65, 81, "rgb", 3)
+        );
+
+        // Verify the saved PDF with Poppler, independent of the decoder under test.
+        let before = pdftoppm_page_pixels(&source, 1);
+        let after = pdftoppm_page_pixels(&output, 1);
+        assert_eq!(after.len(), 65 * 81 * 3);
+        for x in [4, 32, 64] {
+            for y in [2, 24, 45, 53, 67, 80] {
+                let start = (y * 65 + x) * 3;
+                let rgb = &after[start..start + 3];
+                let expected = if y < 49 { [220, 36, 36] } else { [36, 40, 220] };
+                for c in 0..3 {
+                    assert!(
+                        rgb[c].abs_diff(expected[c]) <= 25
+                            && rgb[c].abs_diff(before[start + c]) <= 25,
+                        "separate scans {separate_scans}, pixel ({x}, {y}) was {rgb:?}"
+                    );
+                }
+            }
+        }
+        after
+    };
+    let interleaved = render(false);
+    let planar = render(true);
+    assert!(interleaved
+        .iter()
+        .zip(planar)
+        .all(|(a, b)| a.abs_diff(b) <= 4));
+}
