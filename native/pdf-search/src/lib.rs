@@ -917,6 +917,49 @@ impl NormalizedText {
         };
         (original_offset(start, false), original_offset(end, true))
     }
+
+    /// Shrinks the buffers to their contents and answers their heap size.
+    fn shrink_to_heap_bytes(&mut self) -> usize {
+        self.text.shrink_to_fit();
+        self.spans.shrink_to_fit();
+        self.text.capacity() + std::mem::size_of_val(self.spans.as_slice())
+    }
+}
+
+/// The fold of every literal query that writes no marks, `MarkScripts::ALL`,
+/// for each page of one index: computed when a search first reads the page
+/// and kept while within a byte budget.
+struct PageFolds {
+    /// `None` until computed; `Some(None)` for a page the fold leaves as is.
+    pages: Vec<Option<Option<NormalizedText>>>,
+    remaining_bytes: usize,
+}
+
+impl PageFolds {
+    /// The folded `text` of page `record_index`, kept for later searches when
+    /// it fits the budget and returned through `uncached` otherwise.
+    fn fold<'a>(
+        &'a mut self,
+        record_index: usize,
+        text: &str,
+        scratch: &mut String,
+        uncached: &'a mut Option<NormalizedText>,
+    ) -> Option<&'a NormalizedText> {
+        if self.pages[record_index].is_none() {
+            let mut folded = needs_normalization(text, MarkScripts::ALL)
+                .then(|| NormalizedText::new(text, MarkScripts::ALL, scratch));
+            let bytes = folded
+                .as_mut()
+                .map_or(0, NormalizedText::shrink_to_heap_bytes);
+            if bytes > self.remaining_bytes {
+                *uncached = folded;
+                return uncached.as_ref();
+            }
+            self.remaining_bytes -= bytes;
+            self.pages[record_index] = Some(folded);
+        }
+        self.pages[record_index].as_ref().and_then(Option::as_ref)
+    }
 }
 
 /// Scalars that are their own composition, combine with nothing before them
@@ -1128,6 +1171,7 @@ fn search_with_visitor(
     coverage: Coverage,
     selected: &[usize],
     options: &SearchOptions,
+    mut page_folds: Option<&mut PageFolds>,
     mut visit_pages: impl FnMut(
         &[usize],
         &mut dyn FnMut(usize, u32, &str) -> Result<bool, NativeError>,
@@ -1144,11 +1188,18 @@ fn search_with_visitor(
     let mut match_count = 0;
     let mut scratch = String::new();
     visit_pages(selected, &mut |record_index, _, text| {
-        let normalized = needs_normalization(text, matcher.mark_folds)
-            .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
-        let haystack = normalized
-            .as_ref()
-            .map_or(text, |value| value.text.as_str());
+        let mut uncached = None;
+        let normalized = match page_folds.as_deref_mut() {
+            Some(folds) if matcher.mark_folds == MarkScripts::ALL => {
+                folds.fold(record_index, text, &mut scratch, &mut uncached)
+            }
+            _ => {
+                uncached = needs_normalization(text, matcher.mark_folds)
+                    .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
+                uncached.as_ref()
+            }
+        };
+        let haystack = normalized.map_or(text, |value| value.text.as_str());
         let mut ascii = None;
         let (mut mapped_byte, mut mapped_utf16) = (0, 0);
         for (page_match_index, (start, end)) in matcher.matches(haystack).enumerate() {
@@ -1164,7 +1215,7 @@ fn search_with_visitor(
                 truncated = true;
                 return Ok(false);
             }
-            let bytes = match &normalized {
+            let bytes = match normalized {
                 Some(value) => value.original_byte_range(start, end),
                 None => (start, end),
             };
@@ -1233,16 +1284,17 @@ pub fn search_index<R: Read + Seek>(
         coverage,
         &selected,
         options,
+        None,
         |indices, visit| index.visit_pages(indices, visit),
     )
 }
 
-/// Zero-copy search over an in-memory `SearchIndex<Cursor<T>>` (`Cursor<&[u8]>`
-/// or `Cursor<Vec<u8>>`), avoiding the 4 MiB chunk buffer used for generic
-/// readers.
-pub fn search_index_borrowed<T: AsRef<[u8]>>(
-    index: &SearchIndex<Cursor<T>>,
+/// Zero-copy search over an in-memory index, avoiding the 4 MiB chunk buffer
+/// used for generic readers, with the page folds of the resident index.
+fn search_index_borrowed(
+    index: &SearchIndex<Cursor<&[u8]>>,
     options: &SearchOptions,
+    page_folds: Option<&mut PageFolds>,
 ) -> Result<SearchResponse, NativeError> {
     let selected: Vec<usize> = (0..index.records.len())
         .filter(|&record_index| {
@@ -1259,6 +1311,7 @@ pub fn search_index_borrowed<T: AsRef<[u8]>>(
         coverage,
         &selected,
         options,
+        page_folds,
         |indices, visit| index.visit_pages_borrowed(indices, visit),
     )
 }
@@ -1427,6 +1480,75 @@ impl WireSearchQuery {
     }
 }
 
+/// Byte budget of the resident index: its copied bytes, page slots and the
+/// page folds kept for it. A larger index is searched without one.
+const RESIDENT_INDEX_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// The index the last search read, with the page folds it computed, so the
+/// next query of the same document skips folding: typing a query searches
+/// once per keystroke, and folding vocalized pages costs more than matching.
+///
+/// The WASM instance owns it. A search reuses it only when the request
+/// carries the same index bytes, which embed the document revision, so a
+/// rebuilt or replaced index is never answered from it; any other index
+/// replaces it. It is freed with the instance, which the desktop runner
+/// drops past its memory high-water mark, after a panic and with its idle
+/// lane, and the browser drops with its search worker.
+struct ResidentIndex {
+    bytes: Vec<u8>,
+    folds: PageFolds,
+}
+
+impl ResidentIndex {
+    fn new(bytes: &[u8], record_count: usize, max_bytes: usize) -> Option<Self> {
+        let slots =
+            record_count.checked_mul(std::mem::size_of::<Option<Option<NormalizedText>>>())?;
+        let remaining_bytes = max_bytes.checked_sub(bytes.len().checked_add(slots)?)?;
+        let mut pages = Vec::new();
+        pages.resize_with(record_count, || None);
+        Some(Self {
+            bytes: bytes.to_vec(),
+            folds: PageFolds {
+                pages,
+                remaining_bytes,
+            },
+        })
+    }
+}
+
+thread_local! {
+    static RESIDENT_INDEX: std::cell::RefCell<Option<ResidentIndex>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Searches the index `bytes` with the page folds of `resident`, which is
+/// replaced unless it holds these bytes. `None` answers a stale index.
+fn search_resident(
+    resident: &mut Option<ResidentIndex>,
+    bytes: &[u8],
+    document_revision: &str,
+    options: &SearchOptions,
+    max_bytes: usize,
+) -> Result<Option<SearchResponse>, NativeError> {
+    let Some(index) = load_index_bytes(bytes, document_revision)? else {
+        return Ok(None);
+    };
+    if resident
+        .as_ref()
+        .is_none_or(|current| current.bytes != bytes)
+    {
+        // Free the old copy before taking the new one.
+        *resident = None;
+        *resident = ResidentIndex::new(bytes, index.records.len(), max_bytes);
+    }
+    search_index_borrowed(
+        &index,
+        options,
+        resident.as_mut().map(|current| &mut current.folds),
+    )
+    .map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum WasmRequestHeader {
@@ -1574,9 +1696,18 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 ));
             }
             let options = search.into_options()?;
-            match load_index_bytes(payload, &document_revision)? {
+            let response = RESIDENT_INDEX.with_borrow_mut(|resident| {
+                search_resident(
+                    resident,
+                    payload,
+                    &document_revision,
+                    &options,
+                    RESIDENT_INDEX_MAX_BYTES,
+                )
+            })?;
+            match response {
                 None => encode_json(&serde_json::json!({ "stale": true })),
-                Some(index) => encode_json(&search_index_borrowed(&index, &options)?),
+                Some(response) => encode_json(&response),
             }
         }
         WasmRequestHeader::SearchPages {
@@ -1608,6 +1739,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 parsed.coverage(),
                 &selected,
                 &options,
+                None,
                 |indices, visit| {
                     for &index in indices {
                         let (page_number, text) = parsed.pages[index];

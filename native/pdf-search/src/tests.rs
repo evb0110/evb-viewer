@@ -1665,3 +1665,148 @@ fn marks_newer_than_the_regex_tables_cluster_with_their_base() {
         assert_eq!(normalized.spans, [(0..2, 0..text.len())]);
     }
 }
+
+fn serialized_index(revision: &str, pages: &[(u32, &str)]) -> Vec<u8> {
+    let request = encode_request(
+        &serde_json::json!({ "op": "index", "documentRevision": revision }),
+        &encode_pages(pages),
+    );
+    let output = handle_wasm_request(&request).unwrap();
+    let coverage_len = u32::from_le_bytes(output[0..4].try_into().unwrap()) as usize;
+    output[4 + coverage_len..].to_vec()
+}
+
+fn wasm_search(revision: &str, index: &[u8], query: serde_json::Value) -> serde_json::Value {
+    let mut header = serde_json::json!({ "op": "search", "documentRevision": revision });
+    header
+        .as_object_mut()
+        .unwrap()
+        .extend(query.as_object().unwrap().clone());
+    serde_json::from_slice(&handle_wasm_request(&encode_request(&header, index)).unwrap()).unwrap()
+}
+
+fn uncached_search(revision: &str, index: &[u8], options: &SearchOptions) -> SearchResponse {
+    search_index_borrowed(
+        &load_index_bytes(index, revision).unwrap().unwrap(),
+        options,
+        None,
+    )
+    .unwrap()
+}
+
+const VOCALIZED_PAGES: &[(u32, &str)] = &[
+    (1, "בְּרֵאשִׁית בָּרָא אֱלֹהִים אֵת הַשָּׁמַיִם"),
+    (2, "plain ascii page with a needle"),
+    (3, "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ needle"),
+    (4, "ܒ݁ܪܺܫܺܝܬ݂ ܐܺܝܬ݂ܰܘܗ݈ܝ ܗ݈ܘܳܐ ܡܶܠܬ݂ܳܐ"),
+    (5, "Ἐν ἀρχῇ ἦν ὁ λόγος ﬁnal ſtate"),
+];
+
+#[test]
+fn resident_page_folds_answer_repeated_queries_like_a_fresh_search() {
+    let index = serialized_index(REVISION, VOCALIZED_PAGES);
+    let mut resident = None;
+    let queries = [
+        ("ברא", false, false, false),
+        ("בָּרָא", false, false, false),
+        ("الرحمن", false, true, false),
+        ("ܡܠܬܐ", false, false, false),
+        ("λογος", false, false, false),
+        ("Λόγος", true, false, false),
+        ("final state", false, false, false),
+        ("needle|ברא", false, false, true),
+        ("missing", false, false, false),
+    ];
+    for _round in 0..2 {
+        for (query, match_case, whole_word, use_regex) in queries {
+            let mut search_options = options(query);
+            search_options.match_case = match_case;
+            search_options.whole_word = whole_word;
+            search_options.use_regex = use_regex;
+            let expected = uncached_search(REVISION, &index, &search_options);
+            let actual = search_resident(
+                &mut resident,
+                &index,
+                REVISION,
+                &search_options,
+                RESIDENT_INDEX_MAX_BYTES,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual, expected, "{query:?}");
+        }
+    }
+    let folds = &resident.as_ref().unwrap().folds;
+    // The literal queries without marks folded every page once; the ASCII
+    // page needs no fold.
+    assert!(folds.pages.iter().all(Option::is_some));
+    assert!(folds.pages[1].as_ref().unwrap().is_none());
+    assert!(folds.pages[0].as_ref().unwrap().is_some());
+}
+
+#[test]
+fn a_replaced_index_is_never_answered_from_the_resident_folds() {
+    let first = serialized_index(REVISION, &[(1, "שָׁלוֹם עוֹלָם"), (2, "other")]);
+    // The same revision with different text, as a rebuilt index file holds.
+    let rebuilt = serialized_index(REVISION, &[(1, "other"), (2, "שָׁלוֹם עוֹלָם")]);
+    let next_revision = serialized_index("rev-2", &[(1, "nothing here")]);
+    let pages = |response: serde_json::Value| {
+        response["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["pageNumber"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let query = || serde_json::json!({ "query": "שלום" });
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    assert_eq!(pages(wasm_search(REVISION, &rebuilt, query())), [2]);
+    assert_eq!(
+        pages(wasm_search("rev-2", &next_revision, query())),
+        Vec::<u64>::new()
+    );
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    // A request for another revision of the resident bytes is stale.
+    assert_eq!(
+        wasm_search("rev-2", &first, query()),
+        serde_json::json!({ "stale": true })
+    );
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+}
+
+#[test]
+fn resident_folds_stay_within_their_byte_budget() {
+    let page = "בְּרֵאשִׁית בָּרָא אֱלֹהִים ".repeat(200);
+    let pages: Vec<(u32, &str)> = (1..=8).map(|number| (number, page.as_str())).collect();
+    let index = serialized_index(REVISION, &pages);
+    let search_options = options("אלהים");
+    let expected = uncached_search(REVISION, &index, &search_options);
+
+    // An index larger than the budget is searched without a resident copy.
+    let mut resident = None;
+    let response = search_resident(
+        &mut resident,
+        &index,
+        REVISION,
+        &search_options,
+        index.len(),
+    )
+    .unwrap();
+    assert_eq!(response.unwrap(), expected);
+    assert!(resident.is_none());
+
+    // Room for the bytes and about three folded pages: the rest fold per search.
+    let slot_bytes = pages.len() * std::mem::size_of::<Option<Option<NormalizedText>>>();
+    let one_fold =
+        NormalizedText::new(&page, MarkScripts::ALL, &mut String::new()).shrink_to_heap_bytes();
+    let budget = index.len() + slot_bytes + one_fold * 3 + one_fold / 2;
+    for _ in 0..2 {
+        let response =
+            search_resident(&mut resident, &index, REVISION, &search_options, budget).unwrap();
+        assert_eq!(response.unwrap(), expected);
+    }
+    let folds = &resident.as_ref().unwrap().folds;
+    assert_eq!(folds.pages.iter().filter(|page| page.is_some()).count(), 3);
+    assert_eq!(folds.remaining_bytes, one_fold / 2);
+}
