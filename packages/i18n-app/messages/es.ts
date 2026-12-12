@@ -840,6 +840,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX guardado',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'En {name} se omitió el texto que no se pudo leer en estas páginas ({pages}).',
         documentBusyTitle: 'El documento está ocupado',
         closingAfterPageProcessing: 'El cierre continuará cuando termine el procesamiento de las páginas.',
         closingWhenFinished: 'Se cerrará cuando termine esta tarea.',

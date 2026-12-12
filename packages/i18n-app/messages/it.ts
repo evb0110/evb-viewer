@@ -843,6 +843,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX salvato',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} è stato omesso il testo illeggibile delle seguenti pagine ({pages}).',
         documentBusyTitle: 'Il documento è occupato',
         closingAfterPageProcessing: 'La chiusura riprenderà al termine dell’elaborazione delle pagine.',
         closingWhenFinished: 'La chiusura riprenderà al termine di questa attività.',

@@ -534,6 +534,10 @@ async function openBrowserSearchDocument(
             throwIfDestroyedOrFailed();
             await throwIfBrowserSearchCanceled(options.shouldContinue, options.signal, loadOptions.signal);
             await assertRevisionCurrent(options.signal, options.shouldContinue);
+            if (pageData.textUnavailable === true) {
+                wordBoxSupport.set(pageNumber, false);
+                return {pageNumber, text: '', textUnavailable: true};
+            }
             if (pageData.overBudget === true) {
                 wordBoxSupport.set(pageNumber, false);
                 return {

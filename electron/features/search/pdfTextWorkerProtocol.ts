@@ -71,6 +71,7 @@ const PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA = v.object({
     pageNumber: positiveSafeInt,
     text: v.string(),
     overBudget: v.optional(v.literal(true)),
+    textUnavailable: v.optional(v.literal(true)),
 });
 
 const PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA = v.variant('kind', [
@@ -86,6 +87,7 @@ const PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA = v.variant('kind', [
                 status: v.literal('unavailable'),
                 reason: v.union([
                     v.literal('extraction-failed'),
+                    v.literal('unsupported-text'),
                     v.literal('unsupported-actual-text'),
                     v.literal('output-budget-exceeded'),
                 ]),
@@ -410,6 +412,9 @@ export function createAuthorizedPdfTextExtractReader(
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained an invalid page record');
         }
         const page = parsed.output;
+        if (page.textUnavailable && (page.text !== '' || page.overBudget)) {
+            throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained contradictory page status');
+        }
         if (sawOverBudget) {
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained records after overBudget marker');
         }
@@ -452,6 +457,7 @@ export function createAuthorizedPdfTextExtractReader(
             pageNumber: page.pageNumber,
             text: page.text,
             ...(page.overBudget === true ? {overBudget: true as const} : {}),
+            ...(page.textUnavailable === true ? {textUnavailable: true as const} : {}),
         };
     };
 

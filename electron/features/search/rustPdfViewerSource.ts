@@ -28,7 +28,7 @@ import {
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import {readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';
-import type {IPdfPageTextOptions, IPdfPageTextSource} from '@pdf-core/pdfPageText';
+import {UnsupportedPdfPageTextError, type IPdfPageTextOptions, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
 
 const DEFAULT_RUST_VIEWER_HIGH_WATER_BYTES = 64 * 1024 * 1024;
 const PDF_VIEWER_DATA_MAX_OUTPUT_BYTES = PDF_VIEWER_DATA_MAX_JSON_BYTES + BYTES_HEADER.bytes;
@@ -39,8 +39,7 @@ const textEncoder = new TextEncoder();
 const utf8FatalDecoder = new TextDecoder('utf-8', {fatal: true});
 const requestMagicBytes = textEncoder.encode(REQUEST_MAGIC);
 
-export type TRustPdfViewerCompatibilityReason =
-    'unsupported-document' | 'unsupported-page-geometry' | 'unsupported-annotation-text' | 'unsupported-text' | 'unsupported-structure';
+export type TRustPdfViewerCompatibilityReason = 'unsupported-document' | 'unsupported-page-geometry' | 'unsupported-structure';
 
 export class RustPdfViewerCompatibilityError extends Error {
     readonly reason: TRustPdfViewerCompatibilityReason;
@@ -54,10 +53,6 @@ export class RustPdfViewerCompatibilityError extends Error {
             this.pageNumber = pageNumber;
         }
     }
-}
-
-export function isRustPdfViewerCompatibilityError(error: unknown): error is RustPdfViewerCompatibilityError {
-    return error instanceof RustPdfViewerCompatibilityError;
 }
 
 export interface IRustPdfPageViewport {
@@ -580,19 +575,11 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                             pageNumber,
                             options: normalizedOptions,
                         });
+                        if (textResult.kind === 'unsupported') {
+                            throw new UnsupportedPdfPageTextError(pageNumber);
+                        }
                         if (textResult.kind !== 'text') {
-                            if (normalizedOptions.includeAnnotationText === true && hasAnnotations) {
-                                throw new RustPdfViewerCompatibilityError(
-                                    'unsupported-annotation-text',
-                                    `Rust viewer text query is unsupported for page ${pageNumber}: could not extract complete text including annotation appearances`,
-                                    pageNumber,
-                                );
-                            }
-                            throw new RustPdfViewerCompatibilityError(
-                                'unsupported-text',
-                                `Rust viewer text query returned unsupported for page ${pageNumber}`,
-                                pageNumber,
-                            );
+                            throw new Error('Unexpected PDF text response');
                         }
                         return textResult.content;
                     },

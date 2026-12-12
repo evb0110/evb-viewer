@@ -286,6 +286,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX saved',
         docxSavedDescription: '{name}',
+        docxPartialDescription: '{name} omits text that could not be read from these pages ({pages}).',
         documentBusyTitle: 'Document is busy',
         closingAfterPageProcessing: 'Closing after page processing finishes.',
         closingWhenFinished: 'Closing once this finishes.',

@@ -844,6 +844,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX opgeslagen',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} ontbreekt de onleesbare tekst van de volgende pagina’s ({pages}).',
         documentBusyTitle: 'Document is bezig',
         closingAfterPageProcessing: 'Sluiten gaat verder zodra de paginaverwerking is voltooid.',
         closingWhenFinished: 'Sluiten gaat verder zodra dit is voltooid.',

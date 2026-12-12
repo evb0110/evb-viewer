@@ -1,6 +1,7 @@
 import type {IPdfDocument, IPdfPage, IPdfTextContentChunk} from '@app/types/pdfDocument';
 import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
+import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {renderPdfPageTiles, type TPdfTileReader} from './renderPdfPageTiles';
@@ -51,6 +52,9 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
             },
             async getTextContent(options = {}) {
                 const result = await query({kind: 'text', pageNumber, options});
+                if (result.kind === 'unsupported') {
+                    throw new UnsupportedPdfPageTextError(pageNumber);
+                }
                 if (result.kind !== 'text') {
                     throw new Error(`Unable to extract complete text from PDF page ${pageNumber}`);
                 }

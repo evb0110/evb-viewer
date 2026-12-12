@@ -14,7 +14,6 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock('@electron/features/search/rustPdfViewerSource', () => ({
     PDF_SOURCE_CHANGED_ERROR_MESSAGE: 'PDF source changed during text extraction',
-    isRustPdfViewerCompatibilityError: () => false,
     openRustPdfViewerDocument: async () => ({
         numPages: mockState.numPages,
         hasLabels: false,

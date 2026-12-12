@@ -82,7 +82,16 @@ export function resolvePdfPageCropStatus(
     return isExactMatch ? 'uncropped' : 'cropped';
 }
 
-export type TPdfPageTextUnavailableReason = 'extraction-failed' | 'unsupported-actual-text' | 'output-budget-exceeded';
+// Only an explicit decline from the PDF text reader may be skipped in a
+// document scan. Read failures, cancellation and revision changes still stop it.
+export class UnsupportedPdfPageTextError extends Error {
+    constructor(pageNumber: number) {
+        super(`Unable to extract complete text from PDF page ${pageNumber}`);
+        this.name = 'UnsupportedPdfPageTextError';
+    }
+}
+
+export type TPdfPageTextUnavailableReason = 'extraction-failed' | 'unsupported-text' | 'unsupported-actual-text' | 'output-budget-exceeded';
 
 export interface IPdfPageTextEvbLayer {
     readonly text: string;
@@ -1151,7 +1160,7 @@ export async function readPdfPageText(page: IPdfPageTextSource, options: IReadPd
         }
         return {
             status: 'unavailable',
-            reason: 'extraction-failed',
+            reason: error instanceof UnsupportedPdfPageTextError ? 'unsupported-text' : 'extraction-failed',
             message: getErrorMessage(error),
         };
     }

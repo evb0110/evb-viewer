@@ -4,6 +4,7 @@ import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 import type * as TExtractBrowserSearchPageTextModule from '@app/platform/browser-api/extractBrowserSearchPageText';
 import type * as TLoadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
 import type {IBrowserPageOpsWorkerRequestMap} from '@contracts/browserPageOpsWorker';
+import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
 import {PDFDocument, StandardFonts} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
@@ -1141,6 +1142,26 @@ describe('browserSearchCore', () => {
         } finally {
             await doc.destroy();
         }
+    });
+
+    it('keeps readable pages around unsupported text in Rust browser search and catalog', async () => {
+        await stubRealPageOpsWasmAndLoader();
+        const blob = createRangeBlob(await buildPdfWithUnsupportedText());
+        const {requireDocumentRef} = await import('@contracts/documentRef');
+        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
+        const ref = requireDocumentRef('browser://documents/test/partial.pdf');
+        const token = requireDocumentRevisionToken('drt1:browser:partial');
+        mocks.readableRevision.mockResolvedValue({blob, token, byteRevision: 1, instance: 1});
+        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+        const pages = [];
+        for await (const page of streamBrowserSearchDocumentPages(ref)) {
+            pages.push(page);
+        }
+        expect(pages).toEqual(EXPECTED_PARTIAL_PDF_TEXT.map((page) => ({...page, pageCount: 4})));
+        const snapshot = await readBrowserDocumentTextSnapshot(ref, token, 4);
+        expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.slice(0, 3));
+        expect(blob.log.wholeReads).toBe(0);
     });
 
     it('measures bounded Rust op54 read/request counts on a 40-page generated vector PDF with zero whole-blob reads and single open', async () => {

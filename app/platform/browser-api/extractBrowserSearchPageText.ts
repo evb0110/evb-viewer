@@ -35,6 +35,7 @@ export interface IBrowserSearchPageData {
     croppedText?: true;
     /** True when extraction stopped because this page exceeded its UTF-8 byte budget. */
     overBudget?: true;
+    textUnavailable?: true;
 }
 
 function createBrowserSearchCanceledError() {
@@ -148,6 +149,9 @@ async function runVisibleSearchRead(
                     text: '',
                     overBudget: true,
                 };
+            }
+            if (result.reason === 'unsupported-text') {
+                return {text: '', textUnavailable: true};
             }
             throw new Error(result.message);
         }

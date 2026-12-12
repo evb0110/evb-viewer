@@ -3,6 +3,7 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
+import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
 import {PDFDocument, StandardFonts, degrees} from 'pdf-lib';
 import {afterEach, describe, expect, it} from 'vitest';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
@@ -23,11 +24,7 @@ import {
     readAuthorizedPdfTextExtractBatch,
     readAuthorizedPdfTextOcrProbeBatch,
 } from '@electron/features/search/pdfTextWorkerProtocol';
-import {
-    isRustPdfViewerCompatibilityError,
-    openRustPdfViewerDocument,
-    PDF_SOURCE_CHANGED_ERROR_MESSAGE,
-} from '@electron/features/search/rustPdfViewerSource';
+import {openRustPdfViewerDocument, PDF_SOURCE_CHANGED_ERROR_MESSAGE} from '@electron/features/search/rustPdfViewerSource';
 import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {readPdfPageText, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
@@ -387,19 +384,48 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         expectBoxesClose(boxes.get(1), (await readReferencePdfjsBoxes(pdfPath, [1])).get(1));
     });
 
+    it('keeps readable pages around unsupported text through worker framing and continuation', async () => {
+        const dir = await ensureTempDir();
+        const pdfPath = join(dir, 'partial.pdf');
+        await writeFile(pdfPath, await buildPdfWithUnsupportedText());
+        for (const purpose of ['visible-search', 'catalog'] as const) {
+            const path = join(dir, purpose + '.bin');
+            const {result, progressMessages} = await runRealPdfTextWorker({
+                op: 'extract-pages',
+                pdfPath,
+                outputPath: path,
+                firstPage: 1,
+                lastPage: 4,
+                purpose,
+                maxPageBytes: 1024,
+                maxBatchBytes: 4096,
+                maxResultBytes: 65536,
+            });
+            expect(result.ok, result.error).toBe(true);
+            const batch = await readAuthorizedPdfTextExtractBatch(
+                path,
+                65536,
+                v.parse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, result.data),
+                {
+                    lastPageNumber: 0,
+                    sliceFirstPage: 1,
+                    sliceLastPage: 4,
+                    sliceAllowedPages: null,
+                    sliceExpectedCount: 4,
+                },
+            );
+            expect(progressMessages.map((m) => m.pageNumber)).toEqual([1, 2, 3, 4]);
+            expect(batch.pages).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+            expect(await extractPdfDocumentText(pdfPath, {}, {purpose, maxBatchBytes: 20})).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+        }
+    });
+
     it('reports unavailable text instead of a blank page on unsupported font data', async () => {
         const pdfPath = join(await ensureTempDir(), 'invalid-type3.pdf');
         const {bytes} = buildMinimalSyntheticPdf('BT /F1 12 Tf 72 720 Td (unreadable) Tj ET');
         await writeFile(pdfPath, bytes.toString('latin1').replace('/Subtype /Type1', '/Subtype /Type3'), 'latin1');
         for (const purpose of ['visible-search', 'catalog'] as const) {
-            let err: unknown;
-            try {
-                await extractPdfDocumentText(pdfPath, {}, {purpose});
-            } catch (caught) {
-                err = caught;
-            }
-            expect(isRustPdfViewerCompatibilityError(err), purpose).toBe(true);
-            expect((err as {reason?: string}).reason).toBe('unsupported-text');
+            expect(await extractPdfDocumentText(pdfPath, {}, {purpose})).toEqual([{pageNumber: 1, text: '', textUnavailable: true}]);
         }
 
         const probe = await probePdfOcrPageBatchInWorker({
@@ -408,7 +434,7 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
             lastPage: 1,
             maxOutputBytes: 4 * 1024 * 1024,
         });
-        expect(probe.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'extraction-failed'})]]);
+        expect(probe.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'unsupported-text'})]]);
         expect(probe.warnings).toHaveLength(1);
 
         // Painted-text box probe must omit the unsupported page rather than returning `[]`.

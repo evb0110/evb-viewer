@@ -7,15 +7,13 @@ import {getErrorMessage} from '@electron/utils/error';
 import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
 import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
-import {readPdfPageText, type IPdfPageTextSource, type TPdfPageTextPurpose, type TPdfPageTextResult} from '@pdf-core/pdfPageText';
+import {readPdfPageText, type TPdfPageTextPurpose, type TPdfPageTextResult} from '@pdf-core/pdfPageText';
 import type {IPageText} from '@electron/features/search/pageText';
 import {
-    isRustPdfViewerCompatibilityError,
     openRustPdfViewerDocument,
     PDF_SOURCE_CHANGED_ERROR_MESSAGE,
     type IRustPdfViewerDocument,
     type IRustPdfViewerPage,
-    type RustPdfViewerCompatibilityError,
 } from '@electron/features/search/rustPdfViewerSource';
 
 const PDF_TEXT_CLEANUP_HEAP_RATIO = 0.5;
@@ -91,28 +89,6 @@ function resolveRequestedPageNumbers(range: IPdfPageRange, numPages: number, spa
     return pages;
 }
 
-function wrapPageWithCompatibilityCapture(
-    page: IRustPdfViewerPage,
-    onCompatibilityError: (error: RustPdfViewerCompatibilityError) => void,
-): IPdfPageTextSource {
-    return {
-        view: page.view,
-        async getTextContent(textOptions) {
-            try {
-                return await page.getTextContent(textOptions);
-            } catch (error) {
-                if (isRustPdfViewerCompatibilityError(error)) {
-                    onCompatibilityError(error);
-                }
-                throw error;
-            }
-        },
-        async getStructTree() {
-            return page.getStructTree();
-        },
-    };
-}
-
 /**
  * Reads the PDF text layer page by page through the shared `readPdfPageText`
  * owner (`'catalog'` or `'visible-search'`) backed directly by verified Rust
@@ -172,13 +148,9 @@ export async function extractPdfPageTexts(
                 (options.maxPageBytes === undefined || remainingBatchBytes < options.maxPageBytes);
             const effectiveMaxBytes = cappedByBatch ? remainingBatchBytes : options.maxPageBytes;
             const page = await doc.getPage(pageNumber);
-            let compatibilityError: RustPdfViewerCompatibilityError | null = null;
             let result: TPdfPageTextResult;
             try {
-                const source = wrapPageWithCompatibilityCapture(page, (error) => {
-                    compatibilityError = error;
-                });
-                result = await readPdfPageText(source, {
+                result = await readPdfPageText(page, {
                     purpose,
                     ...(effectiveMaxBytes === undefined ? {} : {maxOutputBytes: effectiveMaxBytes}),
                     ...(signal === undefined ? {} : {signal}),
@@ -203,12 +175,12 @@ export async function extractPdfPageTexts(
                     });
                     return {batchLimitReached: false};
                 }
-                if (compatibilityError !== null) {
-                    throw compatibilityError;
+                if (result.reason === 'extraction-failed') {
+                    throw new Error(result.message);
                 }
-                throw new Error(result.message);
             }
-            const pageBytes = Buffer.byteLength(result.text, 'utf8');
+            const text = result.status === 'available' ? result.text : '';
+            const pageBytes = Buffer.byteLength(text, 'utf8');
             if (
                 (options.maxPageBytes !== undefined && pageBytes > options.maxPageBytes) ||
                 (options.maxTotalTextBytes !== undefined && batchBytes + pageBytes > options.maxTotalTextBytes)
@@ -230,7 +202,8 @@ export async function extractPdfPageTexts(
             emittedCount += 1;
             onPage({
                 pageNumber,
-                text: result.text,
+                text,
+                ...(result.status === 'unavailable' ? {textUnavailable: true} : {}),
             });
             const nextPage = requestedPages[index + 1];
             if (nextPage !== undefined && isMemoryPressureHigh(readMemoryStats())) {

@@ -199,7 +199,7 @@ parentPort.postMessage({
             lastPage: 1,
             maxOutputBytes: 64 * 1024 * 1024,
         });
-        expect(damaged.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'extraction-failed'})]]);
+        expect(damaged.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'unsupported-text'})]]);
         expect(damaged.warnings).toHaveLength(1);
 
         // A page with text only in the stamp appearance is not blank.

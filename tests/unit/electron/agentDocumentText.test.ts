@@ -169,6 +169,22 @@ describe('agent documentText', () => {
         expect(result.recommendations).toEqual([]);
     });
 
+    it('distinguishes an unreadable page from a blank page while retaining available text', async () => {
+        mocks.readPdfPageTexts.mockResolvedValueOnce([
+            {pageNumber: 1, text: 'Search me'},
+            {pageNumber: 2, text: '', textUnavailable: true},
+            {pageNumber: 3, text: ''},
+        ]);
+        const result = await readAgentDocumentPages(fakeWindow, {tab: createPdfTab({totalPages: 3}), options: {pages: [1, 2, 3]}});
+        expect(result.pages).toMatchObject([
+            {page: 1, hasText: true, text: 'Search me'},
+            {page: 2, hasText: false, textUnavailable: true},
+            {page: 3, hasText: false},
+        ]);
+        expect(result.pages[2]).not.toHaveProperty('textUnavailable');
+        expect(result.textStatus).toMatchObject({status: 'partial', missingTextPages: [2, 3]});
+    });
+
     it('truncates page text without splitting UTF-16 surrogate pairs', async () => {
         const tab = createPdfTab({totalPages: 2});
         mocks.readPdfPageTexts.mockResolvedValueOnce([

@@ -848,6 +848,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX guardado',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'O texto que não foi possível ler nas seguintes páginas foi omitido em {name} ({pages}).',
         documentBusyTitle: 'Documento ocupado',
         closingAfterPageProcessing: 'O fecho continuará quando o processamento das páginas terminar.',
         closingWhenFinished: 'O fecho continuará quando esta tarefa terminar.',

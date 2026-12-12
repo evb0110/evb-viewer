@@ -852,6 +852,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX gespeichert',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} fehlt der nicht lesbare Text folgender Seiten ({pages}).',
         documentBusyTitle: 'Dokument ist beschäftigt',
         closingAfterPageProcessing: 'Das Schließen wird nach der Seitenverarbeitung fortgesetzt.',
         closingWhenFinished: 'Wird geschlossen, sobald dieser Vorgang beendet ist.',

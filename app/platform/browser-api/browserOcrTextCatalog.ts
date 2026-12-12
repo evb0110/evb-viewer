@@ -240,7 +240,17 @@ async function readTextPages(
                         if (result.reason === 'output-budget-exceeded') {
                             throw createBudgetExceededError();
                         }
-                        throw new Error(result.message);
+                        if (result.reason === 'extraction-failed') {
+                            throw new Error(result.message);
+                        }
+                        pages.push({
+                            pageNumber: requirePageNumber(pageNumber),
+                            text: '',
+                            textUnavailable: true,
+                            source: 'pdf-native',
+                            contentDigest: await digest([String(pageNumber), '']),
+                        });
+                        continue;
                     }
                     pageText = result.text;
                     pageLayout = result.layout;

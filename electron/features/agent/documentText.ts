@@ -148,17 +148,14 @@ function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus
 }
 
 function mapReadPageTextsOrThrow(readPages: readonly IPageText[], requestedPages: readonly number[]): IPageText[] {
-    const extracted = new Map<number, string>();
+    const extracted = new Map<number, IPageText>();
     for (const page of readPages) {
         if (page.overBudget === true) {
             throw new RangeError(`Page ${page.pageNumber} text exceeds the extraction size budget; request fewer or smaller pages.`);
         }
-        extracted.set(page.pageNumber, page.text);
+        extracted.set(page.pageNumber, page);
     }
-    return requestedPages.map((pageNumber) => ({
-        pageNumber,
-        text: extracted.get(pageNumber) ?? '',
-    }));
+    return requestedPages.map((pageNumber) => extracted.get(pageNumber) ?? {pageNumber, text: ''});
 }
 
 export async function inspectAgentDocumentText(
@@ -285,6 +282,7 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
     return {
         page: page.pageNumber,
         hasText: normalizedText.length > 0,
+        ...(page.textUnavailable ? {textUnavailable: true} : {}),
         textLength: normalizedText.length,
         truncated,
         source: 'direct-pdf' as const,

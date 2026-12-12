@@ -50,7 +50,7 @@ async function readTextPages(
         if (page.overBudget === true) {
             throw new RangeError(`Document text exceeds ${maxTextLength} characters; export it in page windows`);
         }
-        if (!page.text.trim()) {
+        if (!page.textUnavailable && !page.text.trim()) {
             continue;
         }
         textLength +=
@@ -64,6 +64,7 @@ async function readTextPages(
             pageNumber: requirePageNumber(page.pageNumber),
             text: page.text,
             source: 'pdf-native',
+            ...(page.textUnavailable ? {textUnavailable: true} : {}),
             ...(page.layout === undefined ? {} : {layout: page.layout}),
             contentDigest: digest([String(page.pageNumber), page.text]),
         });

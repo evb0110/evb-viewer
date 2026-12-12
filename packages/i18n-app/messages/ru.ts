@@ -294,6 +294,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX сохранён',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'В {name} пропущен текст со страниц, которые не удалось прочитать ({pages}).',
         documentBusyTitle: 'Документ занят',
         closingAfterPageProcessing: 'Закрытие продолжится после завершения обработки страниц.',
         closingWhenFinished: 'Закрытие продолжится после завершения этой операции.',

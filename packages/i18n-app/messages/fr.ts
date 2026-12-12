@@ -843,6 +843,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX enregistré',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'Le texte illisible des pages suivantes a été omis dans {name} ({pages}).',
         documentBusyTitle: 'Le document est occupé',
         closingAfterPageProcessing: 'La fermeture reprendra une fois le traitement des pages terminé.',
         closingWhenFinished: 'La fermeture reprendra une fois cette tâche terminée.',
