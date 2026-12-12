@@ -104,8 +104,9 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             }
         }
 
-        // Decode all resources before touching the visible canvas. The page
-        // remains eligible for a single fallback if any codec declines.
+        // Decode all resources before touching the visible canvas. A codec
+        // that declines an image declines it for this revision, so the page
+        // falls back to the tile renderer from then on.
         async function prepareImages(commands: TPdfPageDisplayList, leases: IPdfPageImageLease[]) {
             const teardown = readPdfPageDocumentTeardownSignal(page);
             const images = new Map<string, ImageBitmap>();
@@ -135,7 +136,10 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     signal,
                 );
                 signal.throwIfAborted();
-                if (!pixels || pixels.byteLength !== width * height * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
+                if (pixels === null) {
+                    return 'declined';
+                }
+                if (pixels.byteLength !== width * height * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
                     return null;
                 }
                 const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
@@ -167,7 +171,9 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                     const leases: IPdfPageImageLease[] = [];
                     try {
                         const images = isCurrent() ? await prepareImages(commands, leases) : null;
-                        if (images && isCurrent()) {
+                        if (images === 'declined') {
+                            cache.set(pageNumber, null);
+                        } else if (images && isCurrent()) {
                             signal.throwIfAborted();
                             paintPdfDisplayList(canvas, commands, options.viewport.transform, options.transform, images);
                             return;

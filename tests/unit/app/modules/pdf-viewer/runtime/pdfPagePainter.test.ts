@@ -382,4 +382,16 @@ describe('decoded page images across repaints', () => {
         await view.paint(1);
         expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
     });
+
+    it('sends a page whose codec declines an image straight to the tile renderer on later repaints', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        readImage.mockResolvedValue({pixels: null});
+        await view.paint(9);
+        await view.paint(9, 2);
+        await view.paint(9, 3);
+        expect(readImage).toHaveBeenCalledOnce();
+        expect(render).toHaveBeenCalledTimes(3);
+        expect(view.context.fillRect).not.toHaveBeenCalled();
+    });
 });
