@@ -289,10 +289,10 @@ jobs:
                 '',
               ];
               if (Array.isArray(report.cases)) {
-                lines.push('| Case | Lang | Preprocessing | Words | Raw CER | PDF.js CER | Poppler CER | Duration (ms) | Pass |');
+                lines.push('| Case | Lang | Preprocessing | Words | Raw CER | Viewer CER | Poppler CER | Duration (ms) | Pass |');
                 lines.push('|---|---|---|---:|---:|---:|---:|---:|:---:|');
                 for (const c of report.cases) {
-                  lines.push(\`| \${c.id} | \${c.language} | \${c.preprocessing ?? 'n/a'} | \${c.wordCount} | \${c.metrics.rawOcr.faithfulCer.toFixed(4)} | \${c.metrics.pdfjsText.faithfulCer.toFixed(4)} | \${c.metrics.popplerText.faithfulCer.toFixed(4)} | \${c.durationMs.toFixed(0)} | \${c.passed ? 'yes' : 'no'} |\`);
+                  lines.push(\`| \${c.id} | \${c.language} | \${c.preprocessing ?? 'n/a'} | \${c.wordCount} | \${c.metrics.rawOcr.faithfulCer.toFixed(4)} | \${c.metrics.viewerText.faithfulCer.toFixed(4)} | \${c.metrics.popplerText.faithfulCer.toFixed(4)} | \${c.durationMs.toFixed(0)} | \${c.passed ? 'yes' : 'no'} |\`);
                 }
                 lines.push('');
               }
