@@ -36,7 +36,7 @@ import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCo
 const CHECKPOINT_VERSION = 6;
 const OCR_JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const OCR_RASTER_BACKEND_SCHEMA = v.literal('pdf-raster-host');
+const OCR_RASTER_BACKEND_SCHEMA = v.literal('rust-scan-with-pdfjs-fallback');
 
 const checkpointSchema = v.object({
     version: v.literal(CHECKPOINT_VERSION),
@@ -157,7 +157,7 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
     });
 }
 
-export type TOcrRasterBackend = 'pdf-raster-host';
+export type TOcrRasterBackend = 'rust-scan-with-pdfjs-fallback';
 
 export interface IOcrRasterRecipeIdentity {
     backend: TOcrRasterBackend;
@@ -180,7 +180,7 @@ export interface IOcrRasterRecipeIdentity {
 export function resolveOcrRasterRecipeIdentity(): IOcrRasterRecipeIdentity {
     const pdfjs = getBundledPdfjsSnapshot();
     return {
-        backend: 'pdf-raster-host',
+        backend: 'rust-scan-with-pdfjs-fallback',
         policyVersion: OCR_RASTER_POLICY_VERSION,
         paintOptions: {
             intent: OCR_RASTER_PAINT_OPTIONS.intent,

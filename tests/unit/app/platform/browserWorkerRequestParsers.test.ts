@@ -339,6 +339,15 @@ describe('browser worker request parsers', () => {
             type: 'renderScanCleanupRaster',
             payload: {source: blobSource, sessionId: 9, request: rasterRequest},
         });
+        const ocrRaster = {
+            id: 24,
+            type: 'renderScanCleanupRaster',
+            payload: {
+                source: blobSource,
+                request: {...rasterRequest, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(ocrRaster)).toEqual(ocrRaster);
         // A raster reads its document by range: session 0 is the engine's one-shot open, never named, and
         // a document in the request buffer is refused.
         for (const [id, payload] of [

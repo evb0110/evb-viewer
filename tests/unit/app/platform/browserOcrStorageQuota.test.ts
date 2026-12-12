@@ -91,8 +91,7 @@ function mockOcrJobPorts(options: {
     vi.doMock('@app/platform/browserDocumentStore', () => ({
         browserDocumentStore: {
             stores: async () => ({durable: options.port ? {port: options.port} : null, memory: null}),
-            getDocumentRevision: async () => ({token: 'drt1:browser:doc:1'}),
-            readableBlob: async () => new Blob([new Uint8Array(100)]),
+            readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
             stageAppend: vi.fn(async () => null),
             discardAppend: vi.fn(async () => undefined),
         },

@@ -3,6 +3,8 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import {encodePnm} from '@ocr-core/ppmRaster';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
 const MOCKED_MODULES = [
@@ -85,8 +87,7 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
     vi.doMock('@app/platform/browserDocumentStore', () => ({
         browserDocumentStore: {
             stores: async () => ({durable: null, memory: null}),
-            getDocumentRevision: async () => ({token: 'drt1:browser:doc:1'}),
-            readableBlob: async () => new Blob([new Uint8Array(100)]),
+            readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
             stageAppend: async (_ref: string, _token: string, append: (file: unknown, base: number) => Promise<number | null>) =>
                 (await append({}, 100)) === null ? null : 'lease-1',
             discardAppend: vi.fn(async () => undefined),
@@ -288,6 +289,387 @@ describe('browser OCR job recovery', () => {
             expect(outcome.omittedCount).toBe(5);
         },
     );
+});
+
+describe('browser OCR Rust raster fast path and fallback', () => {
+    beforeEach(() => {
+        vi.resetModules();
+        vi.stubGlobal('navigator', {deviceMemory: 4, hardwareConcurrency: 4});
+    });
+
+    afterEach(() => {
+        for (const path of MOCKED_MODULES) {
+            vi.doUnmock(path);
+        }
+        vi.unstubAllGlobals();
+    });
+
+    function createScale1Viewport(width = 72, height = 72, userUnit = 1) {
+        const make = (scale: number) => ({
+            width: width * scale * userUnit,
+            height: height * scale * userUnit,
+            userUnit,
+            scale,
+            rotation: 0,
+            viewBox: [0, 0, width, height],
+            clone: ({scale: nextScale = scale}: {scale?: number} = {}) => make(nextScale),
+        });
+        return make(1);
+    }
+
+    function setupRustRasterJob(options: {
+        widthPt?: number;
+        heightPt?: number;
+        rasterReply: (
+            payload: {
+                source: Blob;
+                request: {pageNumber: number; dpi: number; renderBox: string; includeAnnotations?: boolean; maxPixels: number};
+            },
+            callOptions: {signal?: AbortSignal; requireWorker?: boolean; admissionPriority?: string},
+        ) => Promise<unknown>;
+        preprocessImpl?: (payload: {image: unknown; mode: string; dpi: number}) => Promise<unknown>;
+        lanes?: number;
+        recognizeLaneCount?: number;
+    }) {
+        const pinnedBlob = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])]);
+        const revisionToken = requireDocumentRevisionToken('drt1:browser:rust-ocr:1');
+        const loadPdfCalls: Array<{stored: unknown; options: unknown}> = [];
+        const pageOpensByDoc: number[][] = [];
+        const workerCalls: Array<{type: string; payload: unknown; options: unknown}> = [];
+        const engineImages: unknown[] = [];
+        const preprocessImages: unknown[] = [];
+        const appendedLayers: Uint8Array[] = [];
+        const pdfjsRenderSpy = vi.fn(async () => ({
+            image: encodePnm(100, 100, 3, new Uint8Array(100 * 100 * 3).fill(200)),
+        }));
+
+        vi.doMock('@app/platform/browserDocumentStore', () => ({
+            browserDocumentStore: {
+                stores: async () => ({durable: null, memory: null}),
+                readableRevision: vi.fn(async () => ({
+                    blob: pinnedBlob,
+                    token: revisionToken,
+                    byteRevision: 1,
+                    instance: 'inst-1',
+                })),
+                assertDocumentRevisionCurrent: vi.fn(async () => undefined),
+                stageAppend: async (_ref: string, _token: string, append: (file: unknown, base: number) => Promise<number | null>) =>
+                    (await append({}, 100)) === null ? null : 'lease-rust-1',
+                discardAppend: vi.fn(async () => undefined),
+            },
+        }));
+        vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
+            BrowserOcrCanonicalRasterLostError: class BrowserOcrCanonicalRasterLostError extends Error {},
+            BrowserOcrEngineUnavailableError: class BrowserOcrEngineUnavailableError extends Error {},
+            resolveBrowserOcrLanes: () => ({lanes: options.lanes ?? 1, preprocessLanes: options.preprocessImpl ? 1 : 0}),
+            getBrowserOcrRecognizeLaneCount: () => options.recognizeLaneCount ?? 1,
+            preprocessBrowserOcrRaster: vi.fn(async (payload: {image: unknown; mode: string; dpi: number}) => {
+                preprocessImages.push(payload.image);
+                return options.preprocessImpl ? options.preprocessImpl(payload) : {image: payload.image, width: 100, height: 100};
+            }),
+            analyzeBrowserOcrLayout: vi.fn(async () => ({analysis: null})),
+            analyzeBrowserOcrTableGridInWorker: vi.fn(async () => ({grid: null})),
+            detectBrowserOcrOrientationInWorker: vi.fn(async () => ({prediction: null})),
+            takeBrowserOcrCanonicalRaster: vi.fn(async () => encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(210))),
+            releaseBrowserOcrCanonicalRaster: vi.fn(),
+            runBrowserOcrEngine: vi.fn(
+                async (
+                    payload: {image?: unknown},
+                    _signal: AbortSignal,
+                    callOptions?: {copyImage?: boolean; onImageTransferred?: () => void},
+                ) => {
+                    if ('image' in payload) {
+                        engineImages.push(payload.image);
+                        if (callOptions?.copyImage === false) {
+                            callOptions.onImageTransferred?.();
+                        }
+                    }
+                    return TESSERACT_PAGE;
+                },
+            ),
+        }));
+        vi.doMock('@app/platform/browser-api/browserOcrModels', () => ({
+            ensureBrowserOcrModel: vi.fn(async () => undefined),
+            isBrowserOcrStorageFullError: () => false,
+            readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
+        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
+            BROWSER_OCR_ANNOTATION_MODE: 1,
+            BrowserOcrRasterTooLargeError: class BrowserOcrRasterTooLargeError extends Error {},
+            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+            readBrowserOcrPageSourceDpi: async () => 144,
+            renderBrowserOcrRaster: pdfjsRenderSpy,
+        }));
+        vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+            runBrowserPageOpsWorkerRequest: vi.fn(async (type: string, payload: unknown, callOptions: unknown) => {
+                workerCalls.push({type, payload, options: callOptions});
+                if (type === 'ocrTextVisibility') {
+                    return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []};
+                }
+                if (type === 'renderScanCleanupRaster') {
+                    return options.rasterReply(payload as never, callOptions as never);
+                }
+                throw new Error(`Unexpected worker request: ${type}`);
+            }),
+        }));
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
+            loadBrowserPdfjsDocument: vi.fn(async (stored: unknown, loadOptions: unknown) => {
+                loadPdfCalls.push({stored, options: loadOptions});
+                const openedPages: number[] = [];
+                pageOpensByDoc.push(openedPages);
+                return {
+                    numPages: 2,
+                    getPage: async (pageNumber: number) => {
+                        openedPages.push(pageNumber);
+                        return {
+                            pageNumber,
+                            getTextContent: async () => ({items: []}),
+                            getViewport: () => createScale1Viewport(options.widthPt ?? 72, options.heightPt ?? 72, 1),
+                            getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                            cleanup: vi.fn(),
+                        };
+                    },
+                    loadingTask: {destroy: vi.fn(async () => undefined)},
+                };
+            }),
+        }));
+        vi.doMock('@app/platform/browser/browserStorePort', () => ({
+            appendPdfMutationsToStoreFile: vi.fn(
+                async (_file: unknown, base: number, request: {instructions: {pages: unknown[]}; pageLayers: Uint8Array[]}) => {
+                    appendedLayers.push(...request.pageLayers);
+                    return {
+                        pageCount: request.instructions.pages.length,
+                        length: base + 50,
+                        identityBindings: [],
+                        sha256: 'b'.repeat(64),
+                    };
+                },
+            ),
+        }));
+
+        return {pinnedBlob, loadPdfCalls, pageOpensByDoc, workerCalls, engineImages, preprocessImages, appendedLayers, pdfjsRenderSpy};
+    }
+
+    it('routes browser OCR rasters through op 48 on the same revision-pinned Blob without opening renderPdf when renderDpi is set', async () => {
+        const ppm = encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(245));
+        const harness = setupRustRasterJob({
+            widthPt: 72,
+            heightPt: 72,
+            rasterReply: async () => ({
+                data: ppm,
+                report: {status: 'rendered', format: 'ppm', width: 150, height: 150, compatibility: 'exact', byteLength: ppm.byteLength},
+            }),
+        });
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/rust/exact.pdf'),
+            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        // Only `probePdf` opened; lazy `renderPdf` was never loaded and PDF.js rasterizer never ran.
+        expect(harness.loadPdfCalls).toHaveLength(1);
+        expect(harness.loadPdfCalls[0]!.stored).toMatchObject({token: 'drt1:browser:rust-ocr:1'});
+        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+
+        // Both visibility and renderScanCleanupRaster read the exact same revision-pinned Blob.
+        const visibilityCall = harness.workerCalls.find((call) => call.type === 'ocrTextVisibility');
+        const rasterCall = harness.workerCalls.find((call) => call.type === 'renderScanCleanupRaster');
+        expect((visibilityCall?.payload as {source: Blob}).source).toBe(harness.pinnedBlob);
+        expect(rasterCall?.payload).toMatchObject({
+            source: harness.pinnedBlob,
+            request: {
+                pageNumber: 1,
+                dpi: 150,
+                renderBox: 'viewport',
+                includeAnnotations: true,
+                nativeSamplesOnly: true,
+            },
+        });
+        expect(rasterCall?.options).toMatchObject({requireWorker: true, admissionPriority: 'batch'});
+        // Engine received the exact Rust P6 Uint8Array and layer preserved the 150x150 viewport geometry.
+        expect(harness.engineImages).toHaveLength(1);
+        expect(harness.engineImages[0]).toBeInstanceOf(Uint8Array);
+        expect(decodeOcrStructuredPageLayer(harness.appendedLayers[0]!)).toMatchObject({
+            rasterWidthPx: 150,
+            rasterHeightPx: 150,
+        });
+    });
+
+    it('avoids PDF.js rasterization during recognition even when dpi-inspection opens renderPdf', async () => {
+        const harness = setupRustRasterJob({
+            widthPt: 72,
+            heightPt: 72,
+            rasterReply: async ({request}) => {
+                const side = Math.ceil(72 * (request.dpi / 72));
+                const ppm = encodePnm(side, side, 3, new Uint8Array(side * side * 3).fill(240));
+                return {
+                    data: ppm,
+                    report: {
+                        status: 'rendered',
+                        format: 'ppm',
+                        width: side,
+                        height: side,
+                        compatibility: 'exact',
+                        byteLength: ppm.byteLength,
+                    },
+                };
+            },
+        });
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/rust/auto-dpi.pdf'),
+            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        // probePdf + dpi-inspection renderPdf opened once each, and page 1 was opened only once on renderPdf (for DPI inspection, never for rasterization).
+        expect(harness.loadPdfCalls).toHaveLength(2);
+        expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
+        expect(harness.pageOpensByDoc[1]).toEqual([1]);
+        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back to PDF.js on annotated/unsupported, near compatibility, or 1-pixel viewport drift using the same pinned Blob', async () => {
+        const driftedPpm = encodePnm(150, 149, 3, new Uint8Array(150 * 149 * 3).fill(240));
+        const nearPpm = encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(240));
+        const scenarios = [
+            {
+                name: 'unsupported-annotations',
+                reply: {
+                    data: new Uint8Array(0),
+                    report: {status: 'unsupported', unsupported: 'page has annotations to draw', reason: 'page has annotations to draw'},
+                },
+            },
+            {
+                name: 'near-compatibility',
+                reply: {
+                    data: nearPpm,
+                    report: {
+                        status: 'rendered',
+                        format: 'ppm',
+                        width: 150,
+                        height: 150,
+                        compatibility: 'near',
+                        byteLength: nearPpm.byteLength,
+                    },
+                },
+            },
+            {
+                name: 'viewport-drift',
+                reply: {
+                    data: driftedPpm,
+                    report: {
+                        status: 'rendered',
+                        format: 'ppm',
+                        width: 150,
+                        height: 149,
+                        compatibility: 'exact',
+                        byteLength: driftedPpm.byteLength,
+                    },
+                },
+            },
+        ] as const;
+
+        for (const scenario of scenarios) {
+            vi.resetModules();
+            const harness = setupRustRasterJob({
+                widthPt: 72,
+                heightPt: 72,
+                rasterReply: async () => scenario.reply,
+            });
+            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const outcome = await runBrowserOcrJob({
+                sourceRef: requireDocumentRef(`browser://documents/rust/fallback-${scenario.name}.pdf`),
+                selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+                options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            });
+            expect(outcome.kind).toBe('written');
+            expect(harness.pdfjsRenderSpy).toHaveBeenCalledOnce();
+            // Fallback renderPdf opened on the exact same revision-pinned Blob.
+            expect(harness.loadPdfCalls).toHaveLength(2);
+            expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
+        }
+    });
+
+    it('propagates cancellation during Rust rasterization without falling back to PDF.js', async () => {
+        const controller = new AbortController();
+        const harness = setupRustRasterJob({
+            widthPt: 72,
+            heightPt: 72,
+            rasterReply: async () => {
+                controller.abort(new DOMException('Canceled in Rust raster', 'AbortError'));
+                throw controller.signal.reason;
+            },
+        });
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/rust/cancel.pdf'),
+                selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+                options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                signal: controller.signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(harness.loadPdfCalls).toHaveLength(1);
+        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+    });
+
+    it('reuses the Rust P6 Uint8Array through preprocessing and preprocess-throw recovery without opening renderPdf', async () => {
+        const ppm = encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(230));
+        let rasterCalls = 0;
+        const harness = setupRustRasterJob({
+            widthPt: 72,
+            heightPt: 72,
+            rasterReply: async () => {
+                rasterCalls += 1;
+                return {
+                    data: ppm.slice(),
+                    report: {
+                        status: 'rendered',
+                        format: 'ppm',
+                        width: 150,
+                        height: 150,
+                        compatibility: 'exact',
+                        byteLength: ppm.byteLength,
+                    },
+                };
+            },
+            preprocessImpl: async () => {
+                throw new Error('cleanup worker crashed');
+            },
+        });
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        const outcome = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/rust/preprocess-recovery.pdf'),
+            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+            options: {renderDpi: 150, preprocessingMode: 'clean', supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+
+        expect(outcome.kind).toBe('written');
+        // Initial render + raw recovery render after preprocess threw both ran via Rust without PDF.js fallback.
+        expect(rasterCalls).toBe(2);
+        expect(harness.preprocessImages).toHaveLength(1);
+        expect(harness.preprocessImages[0]).toBeInstanceOf(Uint8Array);
+        expect(harness.loadPdfCalls).toHaveLength(1);
+        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+        expect(outcome.diagnostics.some((d) => d.code === 'OCR_PREPROCESSING_FAILED')).toBe(true);
+    });
 });
 
 describe('browser OCR model cache self-heal', () => {

@@ -49,6 +49,8 @@ pub type Affine = [f64; 6];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Resolution {
     Dpi(f64),
+    /// Browser page viewport, in device pixels per PDF user unit.
+    ViewportScale(f64),
     ScaleTo(u32),
 }
 
@@ -73,9 +75,40 @@ pub struct PageBox {
 /// The output bitmap and the PDF-user-space to top-down device transform.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PageGrid {
+    /// Selected box before rotation, scaling, slicing or pixel rounding.
+    pub page_rect: [f64; 4],
     pub width: usize,
     pub height: usize,
     pub device: Affine,
+}
+
+impl PageGrid {
+    /// The source window for an upright, unscaled scan covering this grid.
+    /// PDF.js snaps the two image edges independently to device pixels.
+    pub fn native_window(
+        &self,
+        placement: Affine,
+        width: u32,
+        height: u32,
+    ) -> Option<(usize, usize)> {
+        let [a, b, c, d, e, f] = compose(self.device, placement);
+        if b != 0.0 || c != 0.0 || a <= 0.0 || d >= 0.0 {
+            return None;
+        }
+        let origin = |start: f64, end: f64, samples: u32, extent: usize| {
+            let first = start.round();
+            let last = first + f64::from(samples);
+            (first <= 0.0
+                && last >= extent as f64
+                && (start - first).abs() < 0.5
+                && (end - last).abs() < 0.5)
+                .then_some((-first) as usize)
+        };
+        Some((
+            origin(e, a + e, width, self.width)?,
+            origin(f + d, f, height, self.height)?,
+        ))
+    }
 }
 
 pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) -> Result<PageGrid> {
@@ -96,14 +129,34 @@ pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) ->
     };
     let (point_width, point_height) = (right - left, top - bottom);
     // The unrotated extent, as the utility evaluates it.
-    let (dpi, mut extent_width, mut extent_height) = match resolution {
+    let (s, r, mut extent_width, mut extent_height) = match resolution {
         Resolution::Dpi(dpi) => {
             if !(dpi.is_finite() && dpi > 0.0) {
                 return Err(SourceRasterError::Invalid(
                     "resolution must be positive".into(),
                 ));
             }
-            (dpi, (point_width * dpi) / 72.0, (point_height * dpi) / 72.0)
+            (
+                dpi / 72.0,
+                72.0 / dpi,
+                (point_width * dpi) / 72.0,
+                (point_height * dpi) / 72.0,
+            )
+        }
+        Resolution::ViewportScale(scale) => {
+            if !(scale.is_finite() && scale > 0.0) {
+                return Err(SourceRasterError::Invalid(
+                    "viewport scale must be positive".into(),
+                ));
+            }
+            // PageViewport applies the scale before ceil. Reordering the division
+            // loses a pixel at common sizes, e.g. 792 pt at 150 DPI.
+            (
+                scale,
+                1.0 / scale,
+                point_width * scale,
+                point_height * scale,
+            )
         }
         Resolution::ScaleTo(pixels) => {
             if pixels == 0 {
@@ -114,9 +167,9 @@ pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) ->
             let pixels = f64::from(pixels);
             let dpi = (72.0 * pixels) / point_width.max(point_height);
             if point_width > point_height {
-                (dpi, pixels, point_height * (dpi / 72.0))
+                (dpi / 72.0, 72.0 / dpi, pixels, point_height * (dpi / 72.0))
             } else {
-                (dpi, point_width * (dpi / 72.0), pixels)
+                (dpi / 72.0, 72.0 / dpi, point_width * (dpi / 72.0), pixels)
             }
         }
     };
@@ -156,7 +209,6 @@ pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) ->
         }
     };
     // The PDF-space box of the slice, then the device transform built from it.
-    let r = 72.0 / dpi;
     let (sx, sy, sxu, syv) = (x as f64, y as f64, (x + width) as f64, (y + height) as f64);
     let [l, b, rgt, t] = match page.rotation {
         0 => [left + r * sx, top - r * syv, left + r * sxu, top - r * sy],
@@ -174,7 +226,6 @@ pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) ->
         ],
         _ => [right - r * syv, top - r * sxu, right - r * sy, top - r * sx],
     };
-    let s = dpi / 72.0;
     let device = match page.rotation {
         0 => [s, 0.0, 0.0, -s, -s * l, s * t],
         90 => [0.0, s, s, 0.0, -s * b, -s * l],
@@ -182,6 +233,7 @@ pub fn page_grid(page: PageBox, resolution: Resolution, slice: Option<Slice>) ->
         _ => [0.0, -s, -s, 0.0, s * t, s * rgt],
     };
     Ok(PageGrid {
+        page_rect: page.rect,
         width,
         height,
         device,
@@ -212,6 +264,8 @@ pub struct Plane {
 /// One paint of the admitted program, in painting order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
+    /// Opaque source pixels aligned one-to-one with the page grid.
+    NativeImage { image: Plane, x: usize, y: usize },
     /// An image painted opaquely, or through its own same-size gray soft mask.
     Image {
         image: Plane,
@@ -410,6 +464,34 @@ impl<'p> Layer<'p> {
     /// The paint's checks in painting order; `None` when no pixel is visible.
     fn new(grid: &PageGrid, paint: &'p Paint) -> Result<Option<Self>> {
         match paint {
+            Paint::NativeImage { image: plane, x, y } => {
+                validate_plane(plane, &[1, 3])?;
+                let (width, height) = (grid.width, grid.height);
+                if x.checked_add(width).is_none_or(|end| end > plane.width)
+                    || y.checked_add(height).is_none_or(|end| end > plane.height)
+                {
+                    return Err(SourceRasterError::Unsupported(
+                        "decoded image dimensions differ from page",
+                    ));
+                }
+                Ok(Some(Self {
+                    target: Target {
+                        left: 0,
+                        top: 0,
+                        width,
+                        height,
+                        visible_x: 0..width,
+                        visible_y: 0..height,
+                    },
+                    paint: LayerPaint::Opaque {
+                        color: Scaler {
+                            plane,
+                            visible_width: width,
+                            method: ScaleMethod::Native { x: *x, y: *y },
+                        },
+                    },
+                }))
+            }
             Paint::Image {
                 image,
                 soft_mask,
@@ -608,6 +690,10 @@ struct Scaler<'p> {
 }
 
 enum ScaleMethod {
+    Native {
+        x: usize,
+        y: usize,
+    },
     /// Both axes shrink: whole source pixels per output pixel, zero phase,
     /// then the fixed-point divisor of the group's size.
     Average {
@@ -717,6 +803,13 @@ impl<'p> Scaler<'p> {
         output.clear();
         output.resize(rows.len() * visible_width * channels, 0);
         match &self.method {
+            ScaleMethod::Native { x, y } => {
+                let stride = visible_width * channels;
+                for (row, destination) in rows.zip(output.chunks_exact_mut(stride)) {
+                    let start = ((y + row) * plane.width + x) * channels;
+                    destination.copy_from_slice(&plane.samples[start..start + stride]);
+                }
+            }
             ScaleMethod::Average {
                 rows: row_groups,
                 columns,
@@ -1149,6 +1242,7 @@ mod tests {
     fn rows_are_the_same_bytes_whatever_the_band_height() {
         let (width, height) = (301, 389);
         let grid = PageGrid {
+            page_rect: [0.0, 0.0, width as f64, height as f64],
             width,
             height,
             device: [1.0, 0.0, 0.0, -1.0, 0.0, height as f64],
@@ -1205,6 +1299,7 @@ mod tests {
     fn a_failing_page_writes_no_rows_and_reports_its_first_failure() {
         let (width, height) = (40, 300);
         let grid = PageGrid {
+            page_rect: [0.0, 0.0, width as f64, height as f64],
             width,
             height,
             device: [1.0, 0.0, 0.0, -1.0, 0.0, height as f64],

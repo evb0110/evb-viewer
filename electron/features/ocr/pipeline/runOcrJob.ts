@@ -1038,7 +1038,7 @@ async function recognizeOcrJobPages(stage: {
                                 prefetchedRasters.set(rendered.pageNumber, {
                                     path: rendered.outputPath,
                                     dpi: planByPage.get(rendered.pageNumber)!.dpi,
-                                    rasterBackend: 'pdf-raster-host',
+                                    rasterBackend: 'rust-scan-with-pdfjs-fallback',
                                 });
                             }
                         }
@@ -1305,7 +1305,7 @@ async function recognizeOcrJobPages(stage: {
                     if (renderedPath === undefined) {
                         throw new Error(`PDF raster host did not produce a raster for page ${pageNumber}`);
                     }
-                    rasterBackendByPage.set(pageNumber, 'pdf-raster-host');
+                    rasterBackendByPage.set(pageNumber, 'rust-scan-with-pdfjs-fallback');
                     if (tookPrefetchedRaster && prefetchedRasters.size === 0) {
                         maybeStartEagerRasterPrefetch();
                     }
@@ -1574,7 +1574,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             throw new Error('replace-all OCR requires explicit acknowledgement');
         }
 
-        const activeRasterBackend: TOcrRasterBackend = 'pdf-raster-host';
+        const activeRasterBackend: TOcrRasterBackend = 'rust-scan-with-pdfjs-fallback';
         throwIfAborted(jobSignal);
         const scanCleanup = await raceWithAbortSignal(getScanCleanupEngineIdentity(), jobSignal);
         throwIfAborted(jobSignal);

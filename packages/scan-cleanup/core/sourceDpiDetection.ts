@@ -38,7 +38,7 @@ const PAGE_OPS_INSPECT_TIMEOUT_MS = 2 * 60 * 1000;
 const PAGE_OPS_INSPECT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 let nextInspectSessionId = 0;
 
-function allocateInspectSessionId() {
+export function allocateScanCleanupSessionId() {
     nextInspectSessionId = (nextInspectSessionId % 0x7fff_ffff) + 1;
     return nextInspectSessionId;
 }
@@ -218,7 +218,7 @@ async function inspectSourceDpiWithPageOps(input: {
 }> {
     const validPages = getUniqueValidPages(input.pages);
     const wholeDocument = input.pages === undefined;
-    const sessionId = allocateInspectSessionId();
+    const sessionId = allocateScanCleanupSessionId();
     let openedSession = false;
     let terminationUnproven = false;
     const rows: IScanCleanupRasterRow[] = [];

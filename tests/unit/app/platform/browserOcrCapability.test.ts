@@ -767,8 +767,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 stores: async () => ({durable: {port: opfs}, memory: {port: opfs}}),
-                getDocumentRevision: async () => ({token: 'drt1:browser:doc:1'}),
-                readableBlob: async () => new Blob([new Uint8Array(100)]),
+                readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
                 stageAppend: async (_ref: string, _token: string, fn: (file: unknown, base: number) => Promise<number | null>) => {
                     const length = await fn({}, 100);
                     return length === null ? null : 'lease-1';
@@ -1248,8 +1247,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 stores: async () => ({durable: null, memory: null}),
-                getDocumentRevision: async () => ({token: 'drt1:browser:doc:1'}),
-                readableBlob: async () => new Blob([new Uint8Array(100)]),
+                readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
                 stageAppend,
                 discardAppend: vi.fn(async () => undefined),
             },

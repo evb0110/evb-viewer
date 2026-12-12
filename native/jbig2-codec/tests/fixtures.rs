@@ -124,6 +124,48 @@ fn decodes_mmr_implicit_white_rows_after_eofb_and_rejects_empty_payload() {
 }
 
 #[test]
+fn accepts_pdf_framing_variants_only_when_reading_sources() {
+    let image = OwnedBilevel {
+        width: 11,
+        height: 5,
+        rows: vec![0x55, 0x40, 0xaa, 0xa0, 0xff, 0xe0, 0x00, 0x00, 0x81, 0x20],
+    };
+    for base in [
+        encode_pdf_generic(image.as_bilevel()).unwrap(),
+        wrap_mmr_pdf_generic(image.width, image.height, &encode_g4(&image)),
+    ] {
+        let check = |data: &[u8]| {
+            assert_eq!(
+                decode_pdf_generic_source(data, DecodeLimits::default()).unwrap(),
+                image
+            );
+            assert!(decode_pdf_generic(data, DecodeLimits::default()).is_err());
+        };
+        let mut numbered = base.clone();
+        numbered[..4].copy_from_slice(&1u32.to_be_bytes());
+        numbered[30..34].copy_from_slice(&3u32.to_be_bytes());
+        check(&numbered);
+        let mut unmarked = base.clone();
+        unmarked[11 + 16] = 0;
+        check(&unmarked);
+        for long in [false, true] {
+            let append = if long {
+                write_empty_long_page_segment
+            } else {
+                write_empty_segment
+            };
+            let mut eop = base.clone();
+            append(&mut eop, 2, 49, 1);
+            check(&eop);
+            for mut data in [base.clone(), eop] {
+                append(&mut data, 3, 51, 0);
+                check(&data);
+            }
+        }
+    }
+}
+
+#[test]
 fn pins_template0_f0_lookahead_and_tpgdon_transitions() {
     let rows = [
         0x00, 0x00, 0xf0, // row 0: sets n_a1 = 0xf0 for row 1 lookahead
@@ -268,6 +310,14 @@ fn write_empty_segment(output: &mut Vec<u8>, number: u32, segment_type: u8, page
     output.push(segment_type);
     output.push(0);
     output.push(page);
+    output.extend_from_slice(&0u32.to_be_bytes());
+}
+
+fn write_empty_long_page_segment(output: &mut Vec<u8>, number: u32, segment_type: u8, page: u8) {
+    output.extend_from_slice(&number.to_be_bytes());
+    output.push(segment_type | 0x40);
+    output.push(0);
+    output.extend_from_slice(&u32::from(page).to_be_bytes());
     output.extend_from_slice(&0u32.to_be_bytes());
 }
 
