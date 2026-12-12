@@ -33,7 +33,7 @@ permissions:
 env:
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  EVB_E2E_PRESERVE_ARTIFACTS: '1'
+  EVB_E2E_PRESERVE_ARTIFACTS: '0'
 
 jobs:
   nightly_browser_store_port:
@@ -50,11 +50,45 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
+
+      - name: Identify Playwright version
+        id: playwright_ver
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const lock = fs.readFileSync("pnpm-lock.yaml", "utf8");
+            const versions = new Set([...lock.matchAll(/^  playwright-core@(\d+\.\d+\.\d+):/gm)].map((m) => m[1]));
+            const ver = versions.size === 1 ? [...versions][0] : "";
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${ver}\n`);
+          '
+
+      - name: Restore Playwright Firefox and WebKit cache
+        id: playwright_ff_wk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ff-wk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_ver.outputs.version || hashFiles('pnpm-lock.yaml') }}
 
       - name: Install Playwright Firefox and WebKit
+        env:
+          NEEDRESTART_SUSPEND: '1'
+          NEEDRESTART_MODE: l
         run: |
           scripts/ci/apt-install.sh --configure-only
-          pnpm exec playwright install --with-deps firefox webkit
+          if [ '${{ steps.playwright_ff_wk.outputs.cache-hit }}' = 'true' ]; then
+            pnpm exec playwright install-deps firefox webkit
+          else
+            pnpm exec playwright install --with-deps firefox webkit
+          fi
+
+      - name: Save Playwright Firefox and WebKit cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.playwright_ff_wk.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright_ff_wk.outputs.cache-primary-key }}
 
       - name: Browser store-port acceptance
         env:
@@ -82,6 +116,8 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
 
       - name: Check latest public release and updater mirror
         env:
@@ -103,6 +139,7 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          install-dependencies: 'false'
           ubuntu-package-group: pdf-poppler
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
@@ -111,10 +148,15 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
+          shared-key: scan-cleanup-oracle
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Canonical scan-cleanup identity
-        run: pnpm run test:scan-cleanup:canonical-identity
+        run: >-
+          cargo test --profile oracle --locked --manifest-path native/Cargo.toml
+          -p evb-scan-cleanup --bin scan-cleanup-harness
+          tests::tracked_corpus_routes_reconciliation_and_leaf_resolution_are_dpi_identical
+          -- --ignored --exact
 
       - name: Compare stroke-weight eval history
         env:
@@ -263,9 +305,19 @@ jobs:
   # catches a logic regression on the push that caused it; this
   # one exists for the architecture-specific failure, which no commit predicts.
   nightly_rust_tests_arm64:
-    name: Rust Tests (Linux arm64)
+    name: Rust Tests (Linux arm64 - ${{ matrix.shard }})
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: scan-cleanup
+            cache_key: arm64-scan-cleanup
+            needs_pdf_tools: false
+          - shard: workspace-other
+            cache_key: arm64-other
+            needs_pdf_tools: true
 
     steps:
       - name: Checkout
@@ -273,25 +325,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup CI environment
-        uses: ./.github/actions/setup-ci-env
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
       - name: Identify qpdf cache key
+        if: ${{ matrix.needs_pdf_tools }}
         id: qpdf-cache-key
         run: |
-          image_version=$(printf '%s' "${ImageVersion:-ubuntu-24.04-arm}" | tr -dc 'A-Za-z0-9._-')
-          printf 'image_version=%s\n' "${image_version:-ubuntu-24.04-arm}" >> "$GITHUB_OUTPUT"
+          os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
+          printf 'ubuntu_release=%s\n' "${os_codename:-ubuntu-24.04}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache compiled qpdf binary
+      - name: Restore compiled qpdf binary
+        if: ${{ matrix.needs_pdf_tools }}
         id: qpdf-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/evb-qpdf
-          key: qpdf-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.qpdf-cache-key.outputs.image_version }}-6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda-release-static
+          key: qpdf-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.qpdf-cache-key.outputs.ubuntu_release }}-6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda-release-static
+          restore-keys: |
+            qpdf-bin-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install PDF test tools
+        if: ${{ matrix.needs_pdf_tools }}
         timeout-minutes: 15
         run: |
           qpdf_cache="$HOME/.cache/evb-qpdf"
@@ -307,11 +359,46 @@ jobs:
           echo '6cba2f9f2cd887d905faeb99e0e51a307b217920d1bbf3e9cfbb2e8178a2deda  '"$RUNNER_TEMP/qpdf.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/qpdf.tar.gz" -C "$RUNNER_TEMP"
           cmake -S "$RUNNER_TEMP/qpdf-12.3.2" -B "$RUNNER_TEMP/qpdf-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
-          cmake --build "$RUNNER_TEMP/qpdf-build" --target qpdf --parallel 2
+          cmake --build "$RUNNER_TEMP/qpdf-build" --target qpdf --parallel "$(nproc)"
           mkdir -p "$qpdf_cache"
           cp "$RUNNER_TEMP/qpdf-build/qpdf/qpdf" "$qpdf_cache/qpdf"
           (cd "$qpdf_cache" && sha256sum qpdf > qpdf.sha256)
           echo "QPDF_PATH=$qpdf_cache/qpdf" >> "$GITHUB_ENV"
+
+      - name: Save compiled qpdf binary on main
+        if: ${{ matrix.needs_pdf_tools && github.ref == 'refs/heads/main' && steps.qpdf-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/evb-qpdf
+          key: ${{ steps.qpdf-cache.outputs.cache-primary-key }}
+
+      - name: Restore cargo-nextest archive (arm64)
+        id: nextest_arm64_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest-0.9.152-aarch64-unknown-linux-gnu.tar.gz
+          key: cargo-nextest-0.9.152-aarch64-unknown-linux-gnu
+
+      - name: Install cargo-nextest (arm64)
+        env:
+          CARGO_NEXTEST_ARCHIVE: ${{ runner.temp }}/cargo-nextest-0.9.152-aarch64-unknown-linux-gnu.tar.gz
+        run: |
+          set -euo pipefail
+          if [ ! -f "$CARGO_NEXTEST_ARCHIVE" ]; then
+            curl --fail --silent --show-error --location --output "$CARGO_NEXTEST_ARCHIVE" \
+              https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-aarch64-unknown-linux-gnu.tar.gz
+          fi
+          echo "ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07  $CARGO_NEXTEST_ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/cargo-nextest-bin"
+          tar -xzf "$CARGO_NEXTEST_ARCHIVE" -C "$RUNNER_TEMP/cargo-nextest-bin" cargo-nextest
+          echo "$RUNNER_TEMP/cargo-nextest-bin" >> "$GITHUB_PATH"
+
+      - name: Save cargo-nextest archive (arm64) on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.nextest_arm64_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest-0.9.152-aarch64-unknown-linux-gnu.tar.gz
+          key: ${{ steps.nextest_arm64_cache.outputs.cache-primary-key }}
 
       # Dependencies only: Cargo rebuilds workspace crates in a fresh
       # checkout anyway, and only main saves, so branches cannot add copies.
@@ -319,10 +406,18 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: native -> target
+          shared-key: ${{ matrix.cache_key }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Rust tests
-        run: pnpm run test:rust
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$SHARD" = "scan-cleanup" ]; then
+            RAYON_NUM_THREADS=1 cargo nextest run --manifest-path native/Cargo.toml --locked --cargo-profile test-fast -p evb-scan-cleanup
+          else
+            cargo nextest run --manifest-path native/Cargo.toml --locked --workspace --exclude evb-scan-cleanup
+          fi
 
   nightly_rust_fuzz:
     name: Native Parser Fuzz Canaries
@@ -344,12 +439,12 @@ jobs:
 
       - name: Restore cargo-fuzz
         id: cargo-fuzz-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-v1-${{ runner.os }}-${{ runner.arch }}-0.13.1
 
-      # Only main saves, so a dispatched branch run cannot add a copy.
+      # Rolling key hashed on sources too so edited crates save fresh fuzz builds.
       - name: Restore fuzz target builds
         id: fuzz-target-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -359,33 +454,65 @@ jobs:
             native/pdf-page-ops/fuzz/target
             native/jbig2-codec/fuzz/target
             native/pdf-search/fuzz/target
-          key: native-fuzz-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('native/Cargo.lock', 'native/pdf-image-combine/fuzz/Cargo.toml', 'native/pdf-image-combine/fuzz/Cargo.lock', 'native/pdf-page-ops/fuzz/Cargo.toml', 'native/pdf-page-ops/fuzz/Cargo.lock', 'native/jbig2-codec/fuzz/Cargo.toml', 'native/jbig2-codec/fuzz/Cargo.lock', 'native/pdf-search/fuzz/Cargo.toml', 'native/pdf-search/fuzz/Cargo.lock') }}
+          key: native-fuzz-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.FUZZ_TOOLCHAIN }}-${{ hashFiles('native/Cargo.lock', 'native/*/fuzz/Cargo.toml', 'native/*/fuzz/Cargo.lock', 'native/**/*.rs') }}
+          restore-keys: |
+            native-fuzz-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.FUZZ_TOOLCHAIN }}-
 
       - name: Install cargo-fuzz
         if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-fuzz --version 0.13.1 --locked
 
-      - name: Fuzz image decoders
-        run: |
-          for target in png jpeg tiff netpbm; do
-            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" --fuzz-dir native/pdf-image-combine/fuzz -- -max_total_time=15
-          done
+      - name: Save cargo-fuzz on main
+        if: github.ref == 'refs/heads/main' && steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: ${{ steps.cargo-fuzz-cache.outputs.cache-primary-key }}
 
-      - name: Fuzz xref parsers
+      - name: Run all 4 fuzz suites in parallel
+        shell: bash
         run: |
-          for target in xref-table xref-stream; do
-            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" --fuzz-dir native/pdf-page-ops/fuzz -- -max_total_time=15
-          done
+          set -euo pipefail
+          log_dir="$RUNNER_TEMP/fuzz-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
 
-      - name: Fuzz JBIG2 codec
-        run: |
-          for target in decode roundtrip; do
-            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" --fuzz-dir native/jbig2-codec/fuzz -- -max_total_time=15
-          done
+          run_suite() {
+            local name="$1"
+            local fuzz_dir="$2"
+            shift 2
+            (
+              set +e
+              rc=0
+              for target in "$@"; do
+                echo "=== $fuzz_dir :: $target ==="
+                cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" --fuzz-dir "$fuzz_dir" -- -max_total_time=15 || rc=$?
+                if [ "$rc" != "0" ]; then
+                  break
+                fi
+              done
+              echo "$rc" >"$log_dir/$name.rc"
+            ) >"$log_dir/$name.log" 2>&1 &
+          }
 
-      - name: Fuzz search index
-        run: >-
-          cargo "+$FUZZ_TOOLCHAIN" fuzz run index_parse --fuzz-dir native/pdf-search/fuzz -- -max_total_time=15
+          run_suite image-decoders native/pdf-image-combine/fuzz png jpeg tiff netpbm
+          run_suite xref-parsers native/pdf-page-ops/fuzz xref-table xref-stream
+          run_suite jbig2-codec native/jbig2-codec/fuzz decode roundtrip
+          run_suite search-index native/pdf-search/fuzz index_parse
+
+          wait
+          failed=0
+          for suite in image-decoders xref-parsers jbig2-codec search-index; do
+            rc="$(cat "$log_dir/$suite.rc" 2>/dev/null || echo 1)"
+            echo "::group::$suite (exit $rc)"
+            cat "$log_dir/$suite.log" || true
+            echo "::endgroup::"
+            if [ "$rc" != "0" ]; then
+              echo "::error::Fuzz suite '$suite' failed with exit code $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
       - name: Summarize fuzz crash replay commands
         if: failure()
@@ -448,8 +575,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Try downloading attested browser-wasm from CI
-        id: ci_wasm
+      - name: Try downloading CI build and attested browser-wasm
+        id: ci_artifacts
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -458,29 +585,44 @@ jobs:
           set -euo pipefail
           run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=10" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
+          e2e_downloaded=false
+          wasm_downloaded=false
           if [ -n "$run_id" ]; then
-            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
-              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
-            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
-              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
-              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
-              exit 0
+            has_e2e="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=electron-e2e-build&per_page=5" \
+              --jq '[.artifacts[] | select(.expired == false and .name == "electron-e2e-build")][0].id // empty' 2>/dev/null || true)"
+            if [ -n "$has_e2e" ] && gh run download "$run_id" --repo "$GH_REPO" --name electron-e2e-build --dir "$RUNNER_TEMP/ci-e2e-build" 2>/dev/null \
+              && [ -f "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar" ]; then
+              e2e_downloaded=true
+            else
+              rm -rf "$RUNNER_TEMP/ci-e2e-build"
+            fi
+            if [ "$e2e_downloaded" != 'true' ]; then
+              has_wasm="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
+                --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
+              if [ -n "$has_wasm" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
+                && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
+                wasm_downloaded=true
+              else
+                rm -rf "$RUNNER_TEMP/ci-wasm"
+              fi
             fi
           fi
-          rm -rf "$RUNNER_TEMP/ci-wasm"
-          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
+          printf 'e2e_downloaded=%s\nwasm_downloaded=%s\nrun_id=%s\n' "$e2e_downloaded" "$wasm_downloaded" "${run_id:-}" >> "$GITHUB_OUTPUT"
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          wasm: ${{ steps.ci_wasm.outputs.downloaded != 'true' }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: ${{ steps.ci_artifacts.outputs.e2e_downloaded != 'true' }}
+          runtime-data-cache: 'false'
+          wasm: ${{ steps.ci_artifacts.outputs.e2e_downloaded != 'true' && steps.ci_artifacts.outputs.wasm_downloaded != 'true' }}
 
       - name: Verify and restore browser WASM from CI
-        if: steps.ci_wasm.outputs.downloaded == 'true'
+        if: steps.ci_artifacts.outputs.e2e_downloaded != 'true' && steps.ci_artifacts.outputs.wasm_downloaded == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
+          PRODUCER_RUN_ID: ${{ steps.ci_artifacts.outputs.run_id }}
         run: |
           set -euo pipefail
           if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
@@ -495,15 +637,54 @@ jobs:
           fi
 
       - name: Restore staged Electron native binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: macos_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/windows-job-launcher
-          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/**', 'packages/contracts/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml', 'public/fonts/annotation/**', 'pnpm-lock.yaml') }}
+          key: electron-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'native/rust-toolchain.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             electron-native-v2-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Build renderer, Electron and native tools
-        run: pnpm run build && pnpm run build:electron && pnpm run build:native
+      - name: Restore macOS pdf-print-dialog Swift binary
+        id: pdf_print_dialog_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/pdf-print-dialog
+          key: macos-pdf-print-dialog-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/macos-pdf-print-dialog/**', 'scripts/build-macos-pdf-print-dialog.sh', 'electron-builder.yml') }}
+
+      - name: Stage macOS build (reuse CI JS/WASM or build locally)
+        env:
+          E2E_DOWNLOADED: ${{ steps.ci_artifacts.outputs.e2e_downloaded }}
+          PDF_PRINT_DIALOG_HIT: ${{ steps.pdf_print_dialog_cache.outputs.cache-hit }}
+          EVB_BUILD_ARTIFACTS_PREPARED: '1'
+        run: |
+          set -euo pipefail
+          if [ "$E2E_DOWNLOADED" = 'true' ]; then
+            tar -xf "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar" \
+              nuxt-output/public dist-electron public/wasm resources/wasm \
+              .tmp/wasm-build-ids.json app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
+            rm -rf "$RUNNER_TEMP/ci-e2e-build"
+            if [ "$PDF_PRINT_DIALOG_HIT" != 'true' ] || [ ! -x ".tmp/pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog" ]; then
+              bash scripts/build-macos-pdf-print-dialog.sh
+            fi
+            pnpm run build:native
+          else
+            pnpm run build:strict
+          fi
+
+      - name: Save staged Electron native binaries on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.macos_native_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/windows-job-launcher
+          key: ${{ steps.macos_native_cache.outputs.cache-primary-key }}
+
+      - name: Save macOS pdf-print-dialog Swift binary on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.pdf_print_dialog_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/pdf-print-dialog
+          key: ${{ steps.pdf_print_dialog_cache.outputs.cache-primary-key }}
 
       - name: List lanes
         id: lanes
@@ -516,11 +697,12 @@ jobs:
             node scripts/electron-e2e-lanes.mjs
           fi >> "$GITHUB_OUTPUT"
 
-      # Keep the same build inputs as the CI Electron archive, including the generated map.
+      # Keep the same build inputs as the CI Electron archive, including the generated map and macOS print helper.
       - name: Pack build
         run: >-
           tar -cf electron-e2e-build.tar nuxt-output/public dist-electron public/wasm resources/wasm
-          .tmp/wasm-build-ids.json .tmp/windows-job-launcher app/platform/browser/browserWasmAssets.generated.json
+          .tmp/wasm-build-ids.json .tmp/windows-job-launcher .tmp/pdf-print-dialog
+          app/platform/browser/browserWasmAssets.generated.json
 
       - name: Upload build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -555,7 +737,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
-          chromium: ${{ matrix.lane == 'e2e-drawing' }}
+          skip-install-scripts: 'true'
+          stage-tessdata: ${{ matrix.lane == 'e2e-smoke' || matrix.lane == 'e2e-annotations' }}
+          runtime-data-cache: 'false'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -565,19 +749,22 @@ jobs:
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
-      - name: Fetch pinned runtime data
-        run: node --import tsx scripts/fetchRuntimeBinaries.ts --target darwin-arm64
-
-      - name: Install PDF test tools
-        # The interop checks validate and render saved PDFs with independent
-        # qpdf and Poppler, as ci.yml installs them on Linux.
-        run: brew install ffmpeg imagemagick poppler qpdf
+      - name: Install lane-required PDF test tools
+        env:
+          E2E_LANE: ${{ matrix.lane }}
+        # Only e2e-annotations uses ImageMagick; all other lanes need poppler + qpdf only.
+        run: |
+          if [ "$E2E_LANE" = 'e2e-annotations' ]; then
+            brew install poppler qpdf imagemagick
+          else
+            brew install poppler qpdf
+          fi
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose
 
       - name: Upload Electron E2E artifacts
-        if: ${{ always() }}
+        if: ${{ failure() }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-macos-${{ matrix.lane }}-${{ github.run_attempt }}
@@ -596,8 +783,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Try downloading attested browser-wasm from CI
-        id: ci_wasm
+      - name: Try downloading CI electron-e2e-build or attested browser-wasm
+        id: ci_artifacts
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -606,30 +793,51 @@ jobs:
           set -euo pipefail
           run_id="$(gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=completed&per_page=10" \
             --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty' 2>/dev/null || true)"
+          e2e_downloaded=false
+          wasm_downloaded=false
           if [ -n "$run_id" ]; then
-            has_artifact="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
-              --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
-            if [ -n "$has_artifact" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
-              && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
-              printf 'downloaded=true\nrun_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
-              exit 0
+            has_e2e="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=electron-e2e-build&per_page=5" \
+              --jq '[.artifacts[] | select(.expired == false and .name == "electron-e2e-build")][0].id // empty' 2>/dev/null || true)"
+            if [ -n "$has_e2e" ] && gh run download "$run_id" --repo "$GH_REPO" --name electron-e2e-build --dir "$RUNNER_TEMP/ci-e2e-build" 2>/dev/null \
+              && [ -f "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar" ]; then
+              e2e_downloaded=true
+            else
+              rm -rf "$RUNNER_TEMP/ci-e2e-build"
+            fi
+            if [ "$e2e_downloaded" != 'true' ]; then
+              has_wasm="$(gh api "repos/${GH_REPO}/actions/runs/${run_id}/artifacts?name=browser-wasm&per_page=5" \
+                --jq '[.artifacts[] | select(.expired == false and .name == "browser-wasm")][0].id // empty' 2>/dev/null || true)"
+              if [ -n "$has_wasm" ] && gh run download "$run_id" --repo "$GH_REPO" --name browser-wasm --dir "$RUNNER_TEMP/ci-wasm" 2>/dev/null \
+                && [ -f "$RUNNER_TEMP/ci-wasm/browser-wasm.tar" ]; then
+                wasm_downloaded=true
+              else
+                rm -rf "$RUNNER_TEMP/ci-wasm"
+              fi
             fi
           fi
-          rm -rf "$RUNNER_TEMP/ci-wasm"
-          printf 'downloaded=false\n' >> "$GITHUB_OUTPUT"
+          printf 'e2e_downloaded=%s\nwasm_downloaded=%s\nrun_id=%s\n' "$e2e_downloaded" "$wasm_downloaded" "${run_id:-}" >> "$GITHUB_OUTPUT"
 
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
-          wasm: ${{ steps.ci_wasm.outputs.downloaded != 'true' }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: ${{ steps.ci_artifacts.outputs.e2e_downloaded != 'true' }}
+          runtime-data-cache: 'false'
+          wasm: ${{ steps.ci_artifacts.outputs.e2e_downloaded != 'true' && steps.ci_artifacts.outputs.wasm_downloaded != 'true' }}
+
+      - name: Unpack CI electron-e2e-build
+        if: steps.ci_artifacts.outputs.e2e_downloaded == 'true'
+        run: |
+          tar -xf "$RUNNER_TEMP/ci-e2e-build/electron-e2e-build.tar"
+          rm -rf "$RUNNER_TEMP/ci-e2e-build"
 
       - name: Verify and restore browser WASM from CI
-        if: steps.ci_wasm.outputs.downloaded == 'true'
+        if: steps.ci_artifacts.outputs.e2e_downloaded != 'true' && steps.ci_artifacts.outputs.wasm_downloaded == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCER_RUN_ID: ${{ steps.ci_wasm.outputs.run_id }}
+          PRODUCER_RUN_ID: ${{ steps.ci_artifacts.outputs.run_id }}
         run: |
           set -euo pipefail
           if GITHUB_RUN_ID="$PRODUCER_RUN_ID" EVB_WASM_PRODUCER_ATTEMPT="" \
@@ -643,11 +851,17 @@ jobs:
             node scripts/ensure-wasm-artifacts.mjs
           fi
 
+      - name: Build desktop bundle on CI artifact fallback
+        if: steps.ci_artifacts.outputs.e2e_downloaded != 'true'
+        env:
+          EVB_BUILD_ARTIFACTS_PREPARED: '1'
+        run: pnpm run build:strict
+
       - name: Electron E2E search match scroll
-        run: pnpm run test:e2e e2e-search --reporter verbose
+        run: bash scripts/test-electron-e2e-headless.sh --no-build e2e-search --reporter verbose
 
       - name: Upload Electron E2E artifacts
-        if: ${{ always() }}
+        if: ${{ failure() }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-search-match-scroll-${{ github.run_attempt }}
@@ -669,6 +883,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
+          skip-install-scripts: 'true'
+          runtime-data-cache: 'false'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -694,7 +910,7 @@ jobs:
           exit "$rc"
 
       - name: Upload Electron E2E large PDF artifacts
-        if: ${{ always() }}
+        if: ${{ failure() || steps.large_pdf.outputs.exit_code != '0' }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-large-pdf-${{ github.run_attempt }}
@@ -714,7 +930,7 @@ jobs:
           exit "$rc"
 
       - name: Upload Electron E2E visible-window artifacts
-        if: ${{ always() }}
+        if: ${{ failure() || steps.visible_window.outputs.exit_code != '0' }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
           artifact-name: electron-visible-window-${{ github.run_attempt }}
@@ -731,10 +947,12 @@ jobs:
             exit 1
           fi
 
-  # Keep main's Windows ARM64 pnpm and runtime-binary caches warm so tag-triggered
-  # release builds inherit them instead of cold-installing on every release.
+  # Keep main's Windows ARM64 pnpm and Electron caches warm weekly (within
+  # GitHub Actions' 7-day cache TTL) so tag-triggered release builds inherit
+  # them without booting a Windows ARM64 runner every weekday night.
   warm_windows_arm64_cache:
     name: Warm Windows ARM64 Release Caches
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '30 2 * * 0' }}
     runs-on: windows-11-arm
     timeout-minutes: 20
 
@@ -752,27 +970,68 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
+          skip-install-scripts: 'true'
           runtime-data-cache: 'false'
 
-  # Each group needs a fresh image so apt downloads its full missing set.
-  # The scan-cleanup job already warms pdf-poppler on this runner.
+  # Check which canonical Ubuntu package-group caches are missing on the current
+  # runner image in one lightweight job so fresh runners are only booted for
+  # missing groups (e.g. after weekly runner image bumps).
+  # The scan-cleanup job already warms pdf-poppler on ubuntu-26.04.
+  check_ubuntu_dependency_caches:
+    name: Check Ubuntu Dependency Caches
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      missing_groups: ${{ steps.check.outputs.missing_groups }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Find uncached Ubuntu package groups
+        id: check
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          APT_SCRIPT_HASH: ${{ hashFiles('scripts/ci/apt-install.sh') }}
+        run: |
+          set -euo pipefail
+          image_version=$(printf '%s' "${ImageVersion:-ubuntu-26.04}" | tr -dc 'A-Za-z0-9._-')
+          os_codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | tr -dc 'A-Za-z0-9._-' || true)
+          ubuntu_release="${os_codename:-ubuntu-26.04}"
+          missing=()
+          while IFS= read -r group; do
+            [ -n "$group" ] || continue
+            [ "$group" = "pdf-poppler" ] && continue
+            manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$group")
+            group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
+            cache_key="apt-debs-v2-${RUNNER_OS}-${RUNNER_ARCH}-${ubuntu_release}-${image_version:-ubuntu-26.04}-${group}-${group_digest}-${APT_SCRIPT_HASH}"
+            found="$(gh api "repos/${GH_REPO}/actions/caches?ref=refs/heads/main&key=${cache_key}" \
+              --jq --arg k "$cache_key" '[.actions_caches[] | select(.key == $k)] | length' 2>/dev/null || echo 0)"
+            if [ "${found:-0}" -eq 0 ]; then
+              missing+=("$group")
+            fi
+          done < <(scripts/ci/apt-install.sh --list-groups)
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo 'missing_groups=[]' >> "$GITHUB_OUTPUT"
+          else
+            printf '%s\n' "${missing[@]}" | jq -R . | jq -sc '{v: .} | "missing_groups=" + (.v | tojson)' -r >> "$GITHUB_OUTPUT"
+          fi
+
+  # Each missing group needs a fresh image so apt downloads its full missing set.
   warm_ubuntu_dependency_caches:
     name: Warm Ubuntu Dependency Caches (${{ matrix.group }})
-    if: github.ref == 'refs/heads/main'
+    needs: check_ubuntu_dependency_caches
+    if: github.ref == 'refs/heads/main' && fromJSON(needs.check_ubuntu_dependency_caches.outputs.missing_groups)[0] != null
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        group:
-          - pdf
-          - pdf-imagemagick
-          - pdf-ffmpeg-xdotool
-          - chromium
-          - chromium-poppler
-          - chromium-djvu-print
-          - chromium-pdf-ffmpeg
-          - scan-cleanup-oracles
+        group: ${{ fromJSON(needs.check_ubuntu_dependency_caches.outputs.missing_groups) }}
 
     steps:
       - name: Checkout
@@ -808,6 +1067,7 @@ jobs:
       - nightly_electron_e2e_search_match_scroll
       - nightly_electron_e2e_macos_extended
       - warm_windows_arm64_cache
+      - check_ubuntu_dependency_caches
       - warm_ubuntu_dependency_caches
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-26.04

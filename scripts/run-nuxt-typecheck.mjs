@@ -1,11 +1,11 @@
 import {spawn} from 'node:child_process';
-import {mkdirSync, rmSync} from 'node:fs';
+import {existsSync, mkdirSync, rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {withTypecheckNodeHeap} from './typecheckNodeEnv.mjs';
 
-/** @param {{argv?: string[], cwd?: string, env?: NodeJS.ProcessEnv}} options @returns {{cacheDir: string, cold: boolean, env: NodeJS.ProcessEnv, workspaceDir: string}} */
+/** @param {{argv?: string[], cwd?: string, env?: NodeJS.ProcessEnv}} options @returns {{cacheDir: string, cold: boolean, env: NodeJS.ProcessEnv, skipPrepare: boolean, workspaceDir: string}} */
 export function resolveNuxtTypecheckRun({argv = process.argv.slice(2), cwd = process.cwd(), env = process.env} = {}) {
     const cold = argv.includes('--cold') || env.EVB_TYPECHECK_COLD === '1' || env.EVB_GATE_NO_CACHE === '1';
     const workspaceArg = argv.find((argument) => !argument.startsWith('-'));
@@ -24,11 +24,13 @@ export function resolveNuxtTypecheckRun({argv = process.argv.slice(2), cwd = pro
     // `nuxi prepare` prepares Nitro, which empties Nitro's output directory.
     // Keep that away from nuxt-output, the renderer build Electron E2E loads.
     childEnv.EVB_NUXT_OUTPUT_DIR ??= path.join(cacheDir, 'nuxt-output');
+    const skipPrepare = !cold && env.EVB_NUXT_PREPARED === '1' && existsSync(path.join(workspaceDir, '.nuxt', 'tsconfig.json'));
 
     return {
         cacheDir,
         cold,
         env: childEnv,
+        skipPrepare,
         workspaceDir,
     };
 }
@@ -55,7 +57,7 @@ function runNode(args, cwd, env, output) {
 async function runTypecheck() {
     const require = createRequire(import.meta.url);
     const vueTscBin = require.resolve('vue-tsc/bin/vue-tsc.js');
-    const {cacheDir, cold, env, workspaceDir} = resolveNuxtTypecheckRun();
+    const {cacheDir, cold, env, skipPrepare, workspaceDir} = resolveNuxtTypecheckRun();
     mkdirSync(cacheDir, {recursive: true});
     if (cold) {
         rmSync(path.resolve(cacheDir, 'nuxt.tsbuildinfo'), {force: true});
@@ -67,9 +69,11 @@ async function runTypecheck() {
         return runNode([nuxtBin, 'typecheck'], workspaceDir, env);
     }
 
-    const prepareResult = await runNode([nuxtBin, 'prepare'], workspaceDir, env);
-    if (prepareResult.code !== 0) {
-        return prepareResult;
+    if (!skipPrepare) {
+        const prepareResult = await runNode([nuxtBin, 'prepare'], workspaceDir, env);
+        if (prepareResult.code !== 0) {
+            return prepareResult;
+        }
     }
 
     // Both compilers read Nuxt declarations, so start them after generation.

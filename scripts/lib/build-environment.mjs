@@ -1,5 +1,5 @@
 import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, readFileSync} from 'node:fs';
+import {existsSync, readdirSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
@@ -197,6 +197,49 @@ function getRustupHome(env, projectRoot) {
 /** @type {Map<string, string[]>} */
 const rustSourceRemaps = new Map();
 
+/** @param {string} projectRoot @returns {string | null} */
+function readPinnedRustToolchainChannel(projectRoot) {
+    for (const candidate of [path.join(projectRoot, 'rust-toolchain.toml'), path.join(projectRoot, 'native', 'rust-toolchain.toml')]) {
+        if (!existsSync(candidate)) {
+            continue;
+        }
+        try {
+            const match = /^\s*channel\s*=\s*"([^"]+)"/mu.exec(readFileSync(candidate, 'utf8'));
+            if (match?.[1]) {
+                return match[1];
+            }
+        } catch {
+            // Fall through to rustc lookup if the toolchain file is unreadable.
+        }
+    }
+    return null;
+}
+
+/**
+ * Returns whether the active toolchain's `rust-src` directory exists under
+ * `RUSTUP_HOME`. With `profile = "minimal"` (used on CI), `rust-src` is absent
+ * and `rustc` already emits `/rustc/<commit>`, so skipping `rustc` here avoids
+ * triggering a cold `rustup` toolchain download on WASM cache hits.
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} projectRoot
+ * @returns {boolean}
+ */
+function hasInstalledRustSrc(env, projectRoot) {
+    const toolchainsDir = path.join(getRustupHome(env, projectRoot), 'toolchains');
+    if (!existsSync(toolchainsDir)) {
+        return false;
+    }
+    let entries;
+    try {
+        entries = readdirSync(toolchainsDir);
+    } catch {
+        return false;
+    }
+    const pinnedChannel = env.RUSTUP_TOOLCHAIN?.trim() || readPinnedRustToolchainChannel(projectRoot);
+    const matching = pinnedChannel ? entries.filter((entry) => entry === pinnedChannel || entry.startsWith(`${pinnedChannel}-`)) : entries;
+    return matching.some((entry) => existsSync(path.join(toolchainsDir, entry, 'lib', 'rustlib', 'src', 'rust')));
+}
+
 /**
  * With the rust-src component installed, rustc names standard library files by
  * their path in the toolchain, which carries the host triple; without it, by
@@ -209,6 +252,10 @@ function getRustSourceRemap(env, projectRoot, runCommand) {
     const cached = runCommand === spawnSync ? rustSourceRemaps.get(key) : undefined;
     if (cached) {
         return cached;
+    }
+    if (runCommand === spawnSync && !env.RUSTC && !hasInstalledRustSrc(env, projectRoot)) {
+        rustSourceRemaps.set(key, []);
+        return [];
     }
     const run = (/** @type {string[]} */ args) =>
         runCommand(env.RUSTC || 'rustc', args, {

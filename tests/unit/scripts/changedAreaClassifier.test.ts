@@ -1,4 +1,16 @@
-import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {
+    chmodSync,
+    cpSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+    writeFileSync,
+} from 'node:fs';
 import {cp, mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, posix, resolve} from 'node:path';
@@ -64,13 +76,24 @@ interface IRustShard {
     needs_pdf_tools: boolean;
     save_cache: boolean;
     shard: string;
-    targets: 'all' | 'lib-bins' | 'suite';
+    targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins';
     workspace_checks: boolean;
 }
 
 interface IUnitAppShard {
     projects: string[];
     shard: number;
+}
+
+interface IBrowserShardEntry {
+    id: string;
+    mode: 'esbuild' | 'nuxt';
+    shard: number;
+    shardCount: number;
+    maxWorkers: number;
+    needsAppServer: boolean;
+    needsTessdata: boolean;
+    needsDjvu: boolean;
 }
 
 interface IChangedAreaClassifierModule {
@@ -86,9 +109,14 @@ interface IChangedAreaClassifierModule {
             readCargoWorkspace?: () => {name: string; manifest_path: string; dependencies: {path?: string | null}[]}[];
             reusedBaseline?: {runId: string; attempt: string; wasmAttempt: string; commit: string} | null;
             verifiedTree?: boolean;
+            wasmCacheHit?: boolean;
         },
     ) => IChangedAreaSelection;
     expandBrowserIntegrationShardMatrix: (browserSpecs: readonly string[]) => number[];
+    expandSplitBrowserIntegrationShards: (browserSpecs: readonly string[]) => {
+        esbuild: IBrowserShardEntry[];
+        nuxt: IBrowserShardEntry[];
+    };
     expandRustShardMatrix: (rustSelected: boolean, rustCrates?: readonly string[]) => IRustShard[];
     expandUnitAppShardMatrix: (unitAppSelected: boolean) => IUnitAppShard[];
     matchesChangedAreaPattern: (filePath: string, pattern: string) => boolean;
@@ -113,7 +141,15 @@ interface IChangedAreaClassifierModule {
 
 interface IElectronLanesModule {
     listRequiredElectronE2ELanes: () => IElectronLane[];
-    expandElectronE2ELaneMatrix: (lanes: string[]) => {lane: string; shard: number}[];
+    expandElectronE2ELaneMatrix: (lanes: string[]) => {
+        id: string;
+        label: string;
+        primaryLane: string;
+        lanes: string[];
+        aptGroup: string;
+        needsTessdata: boolean;
+        shardSpec: string;
+    }[];
 }
 
 function runGit(cwd: string, args: string[]) {
@@ -276,6 +312,7 @@ const {
     ALL_GATED_JOBS,
     classifyChangedFiles,
     expandBrowserIntegrationShardMatrix,
+    expandSplitBrowserIntegrationShards,
     expandRustShardMatrix,
     expandUnitAppShardMatrix,
     matchesChangedAreaPattern,
@@ -534,7 +571,6 @@ describe('changed-area classifier', () => {
     it.each([
         {file: 'tests/integration/stagedWasmFixture.ts', jobs: ALL_JOBS},
         {file: 'tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSaveShared.ts', jobs: ALL_JOBS},
-        {file: 'electron/native-tools/qpdfWasmWorkerClient.ts', jobs: PRODUCT_JOBS},
         {file: 'scripts/build-macos-pdf-print-dialog.sh', jobs: ALL_JOBS},
         {file: 'scripts/native-build-id.mjs', jobs: ALL_JOBS},
         {file: '.tmp/wasm-build-ids.json', jobs: ALL_JOBS},
@@ -564,6 +600,20 @@ describe('changed-area classifier', () => {
                 ]),
             });
         }
+    });
+
+    it('keeps electron/native-tools/qpdfWasmWorkerClient.ts broad on desktop lanes while scoping browser specs to @electron/ importers', () => {
+        const expectedElectronImportingBrowserSpecs = [
+            'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
+            'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
+            'tests/integration/browser/browserScanCleanupUi.test.ts',
+            'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
+            'tests/integration/browser/documentOptimizeSaveUi.test.ts',
+        ];
+        const selection = classifyChangedFiles(['electron/native-tools/qpdfWasmWorkerClient.ts'], RUST_PR);
+        expect(selection.selected).toEqual(PRODUCT_JOBS);
+        expect(selection.lanes).toEqual(ALL_LANES);
+        expect(selection.browser_specs).toEqual(expectedElectronImportingBrowserSpecs);
     });
 
     it.concurrent.each(['public/wasm', 'resources/wasm'])(
@@ -649,7 +699,6 @@ describe('changed-area classifier', () => {
         'packages/electron-worker-bundles/electronWorkerBundles.js',
         'public/pdf/assets.json',
         'scripts/package-pdfjs.cjs',
-        'scripts/release/assert-packaged-app-contents.mjs',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',
         'scripts/check-build-warnings.mjs',
@@ -667,6 +716,34 @@ describe('changed-area classifier', () => {
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
+        });
+    });
+
+    it.each([
+        'scripts/release/assert-packaged-app-contents.mjs',
+        'scripts/release/verifyPackagedCorePdfSmoke.ts',
+        'scripts/release/windows-pe-dependencies.mjs',
+        'scripts/release/assert-linux-glibc-baseline.mjs',
+    ])('routes release packaging validator %s to strict_build + native_pdf_integration + packaged_smoke without browser/E2E', (file) => {
+        expect(classifyChangedFiles([file], {event: 'pull_request'})).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration'],
+            lanes: [],
+            browser_specs: [],
+            packaged_smoke: true,
+        });
+    });
+
+    it.each([
+        'scripts/release/cut-release.mjs',
+        'scripts/release/wait-for-shared-build.mjs',
+        'scripts/release/verify-release-mirror.mjs',
+        'scripts/run-all-gates.mjs',
+    ])('keeps release orchestration and gate runner script %s on baseline checks only', (file) => {
+        expect(classifyChangedFiles([file], {event: 'pull_request'})).toMatchObject({
+            selected: BASE_JOBS,
+            lanes: [],
+            browser_specs: [],
+            packaged_smoke: false,
         });
     });
 
@@ -757,10 +834,7 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('keeps every electron module transitively imported by browser, app, or landing covered by browser_integration', () => {
-        const roots = runGit(process.cwd(), ['ls-files', 'app', 'landing', 'tests/integration/browser'])
-            .split('\n')
-            .filter((file) => /\.(?:[cm]?[jt]sx?|vue)$/u.test(file));
+    it('keeps every electron module transitively imported by browser, app, or landing covered by its exact browser_integration specs', () => {
         const importPattern = /(?:from|import|require)\s*\(?\s*['"]([^'"]+)['"]/gu;
         const aliases: readonly (readonly [string, string])[] = [
             ['@electron/', 'electron/'],
@@ -775,6 +849,7 @@ describe('changed-area classifier', () => {
             ['@i18n-core/', 'packages/i18n-core/'],
             ['@i18n-app/', 'packages/i18n-app/'],
             ['@scan-cleanup/', 'packages/scan-cleanup/'],
+            ['@evb/scan-cleanup/', 'packages/scan-cleanup/'],
             ['@document-store/', 'packages/document-store/'],
             ['@release-selection/', 'packages/release-selection/'],
             ['~/', 'app/'],
@@ -796,41 +871,137 @@ describe('changed-area classifier', () => {
             }
             for (const ext of ['', '.ts', '.mts', '.cts', '.js', '.mjs', '.cjs', '.vue', '/index.ts', '/index.js']) {
                 const full = candidate + ext;
-                if (existsSync(resolve(process.cwd(), full))) {
+                const fullPath = resolve(process.cwd(), full);
+                if (existsSync(fullPath) && statSync(fullPath).isFile()) {
                     return full;
                 }
             }
             return null;
         };
-        const visited = new Set<string>(roots);
-        const queue = [...roots];
-        const reachedElectron = new Set<string>();
-        while (queue.length > 0) {
-            const current = queue.shift()!;
-            if (!/\.(?:[cm]?[jt]sx?|vue)$/u.test(current)) {
-                continue;
+        const collectImports = (file: string): string[] => {
+            if (!/\.(?:[cm]?[jt]sx?|vue)$/u.test(file)) {
+                return [];
             }
-            const source = readFileSync(resolve(process.cwd(), current), 'utf8');
+            const source = readFileSync(resolve(process.cwd(), file), 'utf8');
+            const out: string[] = [];
             for (const match of source.matchAll(importPattern)) {
-                const resolved = resolveLocal(current, match[1]!);
-                if (!resolved) {
+                const resolved = resolveLocal(file, match[1]!);
+                if (resolved) {
+                    out.push(resolved);
+                }
+            }
+            return out;
+        };
+        const walkTransitive = (starts: readonly string[]): Set<string> => {
+            const visited = new Set<string>(starts);
+            const queue = [...starts];
+            while (queue.length > 0) {
+                const current = queue.shift()!;
+                for (const next of collectImports(current)) {
+                    if (!visited.has(next)) {
+                        visited.add(next);
+                        queue.push(next);
+                    }
+                }
+            }
+            return visited;
+        };
+
+        // 1. Neither app/ nor landing/ may transitively import electron/ (keeps electron browser scoping sound).
+        const appAndLandingRoots = runGit(process.cwd(), ['ls-files', 'app', 'landing'])
+            .split('\n')
+            .filter((file) => /\.(?:[cm]?[jt]sx?|vue)$/u.test(file));
+        const appAndLandingReachedElectron = [...walkTransitive(appAndLandingRoots)].filter((file) => file.startsWith('electron/'));
+        expect(appAndLandingReachedElectron).toEqual([]);
+
+        // 2. For every browser spec, record every electron/ file it transitively reaches.
+        const electronToSpecs = new Map<string, Set<string>>();
+        for (const spec of ALL_BROWSER_SPECS) {
+            for (const file of walkTransitive([spec])) {
+                if (!file.startsWith('electron/')) {
                     continue;
                 }
-                if (resolved.startsWith('electron/')) {
-                    reachedElectron.add(resolved);
-                }
-                if (!visited.has(resolved)) {
-                    visited.add(resolved);
-                    queue.push(resolved);
+                const set = electronToSpecs.get(file) ?? new Set<string>();
+                set.add(spec);
+                electronToSpecs.set(file, set);
+            }
+        }
+        expect(electronToSpecs.size).toBeGreaterThan(0);
+        for (const [electronFile, specs] of electronToSpecs) {
+            const selection = classifyChangedFiles([electronFile], {event: 'pull_request'});
+            expect(selection.selected, `${electronFile} is transitively imported by browser specs`).toContain('browser_integration');
+            for (const spec of specs) {
+                expect(selection.browser_specs, `${electronFile} must run ${spec}`).toContain(spec);
+            }
+        }
+
+        // 3. Every packages/scan-cleanup/ file transitively imported outside scan-cleanup must stay broad.
+        const nonScanCleanupRoots = runGit(process.cwd(), [
+            'ls-files',
+            'app',
+            'electron',
+            'landing',
+            'packages',
+            'tests/integration/browser',
+        ])
+            .split('\n')
+            .filter(
+                (file) =>
+                    /\.(?:[cm]?[jt]sx?|vue)$/u.test(file) &&
+                    !file.startsWith('packages/scan-cleanup/') &&
+                    !file.startsWith('electron/features/scan-cleanup/') &&
+                    !/scan-?cleanup/iu.test(file),
+            );
+        const directSharedScanCleanup = new Set<string>();
+        for (const root of nonScanCleanupRoots) {
+            for (const target of collectImports(root)) {
+                if (target.startsWith('packages/scan-cleanup/')) {
+                    directSharedScanCleanup.add(target);
                 }
             }
         }
-        expect(reachedElectron.size).toBeGreaterThan(0);
-        for (const electronFile of reachedElectron) {
-            const selection = classifyChangedFiles([electronFile], {event: 'pull_request'});
-            expect(selection.selected, `${electronFile} is transitively imported by browser/app/landing`).toContain('browser_integration');
-            expect(selection.browser_specs, electronFile).toEqual(ALL_BROWSER_SPECS);
+        const sharedScanCleanupClosure = [...walkTransitive([...directSharedScanCleanup])].filter((file) =>
+            file.startsWith('packages/scan-cleanup/'),
+        );
+        expect(sharedScanCleanupClosure.length).toBeGreaterThan(0);
+        for (const sharedFile of sharedScanCleanupClosure) {
+            const selection = classifyChangedFiles([sharedFile], {event: 'pull_request'});
+            expect(selection.lanes, `${sharedFile} is imported outside scan-cleanup`).toEqual(ALL_LANES);
+            expect(selection.browser_specs, `${sharedFile} is imported outside scan-cleanup`).toEqual(ALL_BROWSER_SPECS);
         }
+
+        // 4. Scan-cleanup-only files under packages/scan-cleanup/ stay scoped to scan-cleanup lanes, specs, and oracles.
+        const scanCleanupOnly = classifyChangedFiles(['packages/scan-cleanup/core/detection.ts'], {event: 'pull_request'});
+        expect(scanCleanupOnly.selected).toEqual([
+            ...BASE_JOBS,
+            'strict_build',
+            'browser_integration',
+            'scan_cleanup_oracles',
+            'electron_e2e',
+        ]);
+        expect(scanCleanupOnly.lanes).toEqual(['e2e-scan-cleanup', 'e2e-smoke']);
+        expect(scanCleanupOnly.browser_specs).toEqual([
+            'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
+            'tests/integration/browser/browserScanCleanupMrcAcceptance.test.ts',
+            'tests/integration/browser/browserScanCleanupUi.test.ts',
+        ]);
+
+        // 5. Desktop-only feature folders under electron/features/{ocr,scan-cleanup,djvu}/ stay scoped.
+        expect(classifyChangedFiles(['electron/features/ocr/main/ocrWorker.ts'], {event: 'pull_request'})).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'electron_e2e'],
+            lanes: ['e2e-annotations', 'e2e-smoke'],
+            browser_specs: [],
+        });
+        expect(classifyChangedFiles(['electron/features/scan-cleanup/main/controller.ts'], {event: 'pull_request'})).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'scan_cleanup_oracles', 'electron_e2e'],
+            lanes: ['e2e-scan-cleanup', 'e2e-smoke'],
+            browser_specs: [],
+        });
+        expect(classifyChangedFiles(['electron/features/djvu/main/djvuConversion.ts'], {event: 'pull_request'})).toMatchObject({
+            selected: [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'electron_e2e'],
+            lanes: ['e2e-documents', 'e2e-smoke'],
+            browser_specs: [],
+        });
     });
 
     it('requires every gated job and all lanes for unmatched files or null diffs', () => {
@@ -990,19 +1161,27 @@ describe('changed-area classifier', () => {
             verifiedTree = false,
             fastGateOnly = false,
             provedRust: IProvedRust | null = null,
+            wasmCacheHit = false,
         ): IWorkflowNeeds {
-            const selection = classifyChangedFiles(files, {...RUST_PR, event, fastGateOnly, provedRust, verifiedTree});
+            const selection = classifyChangedFiles(files, {...RUST_PR, event, fastGateOnly, provedRust, verifiedTree, wasmCacheHit});
+            const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             return {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
+                browser_integration: {result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped'},
+                browser_integration_esbuild: {result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped'},
                 changed_areas: {
                     result: 'success',
                     outputs: {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
                         verified_tree: JSON.stringify(selection.verifiedTree),
+                        wasm_cache_hit: JSON.stringify(wasmCacheHit),
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
+                        selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
                         browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
+                        browser_esbuild_shards: JSON.stringify(splitBrowser.esbuild),
+                        browser_nuxt_shards: JSON.stringify(splitBrowser.nuxt),
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(selection.rust_shards),
                         rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
@@ -1013,28 +1192,36 @@ describe('changed-area classifier', () => {
             };
         }
 
-        it('wires drawing, annotation, save, and scan-cleanup shards into the existing Electron gate', () => {
+        it('wires 6 duration-balanced cross-lane Electron E2E shards into the Electron gate', () => {
             const electron = jobs.electron_e2e!;
             expect(jobs.changed_areas?.outputs?.lanes).toBe('${{ steps.classify.outputs.lanes }}');
             expect(electron.strategy).toEqual({
                 'fail-fast': false,
                 matrix: {include: '${{ fromJSON(needs.changed_areas.outputs.lanes) }}'},
             });
-            expect(electron.env).toMatchObject({LANE: '${{ matrix.lane }}', LANE_SHARD: '${{ matrix.shard }}'});
-            expect(electron.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')?.run).toContain(
-                '--lane-shard "$LANE_SHARD"',
+            expect(electron.env).toMatchObject({
+                PRIMARY_LANE: '${{ matrix.primaryLane }}',
+                SHARD_SPEC: '${{ matrix.shardSpec }}',
+                EVB_E2E_MAX_WORKERS: '3',
+            });
+            expect(electron.steps.find(({name}) => name === 'Electron E2E ${{ matrix.label }}')?.run).toContain(
+                '--lane-shard "$SHARD_SPEC"',
             );
-            expect(electron.steps.find(({name}) => name === 'Upload Electron E2E artifacts')?.with?.['artifact-name']).toContain(
-                "format('-shard-{0}', matrix.shard)",
-            );
-            const shardedLanes = ['e2e-annotations', 'e2e-drawing', 'e2e-save', 'e2e-scan-cleanup'];
-            const laneMatrix = JSON.parse(makeNeeds(['app/app.vue']).changed_areas.outputs.lanes!) as {lane: string; shard: number}[];
-            expect(laneMatrix).toEqual(
-                ALL_LANES.flatMap((lane) => (shardedLanes.includes(lane) ? [1, 2] : [0]).map((shard) => ({lane, shard}))),
-            );
-            expect(laneMatrix).toHaveLength(11);
-            const artifactNames = laneMatrix.map(({lane, shard}) => `electron-${lane}${shard ? `-shard-${shard}` : ''}-1`);
-            expect(new Set(artifactNames).size).toBe(laneMatrix.length);
+            const uploadStep = electron.steps.find(({name}) => name === 'Upload Electron E2E artifacts');
+            expect(uploadStep?.if).toBe('${{ failure() }}');
+            expect(uploadStep?.with?.['artifact-name']).toContain('matrix.id');
+            const laneMatrix = JSON.parse(makeNeeds(['app/app.vue']).changed_areas.outputs.lanes!) as {
+                id: string;
+                lanes: string[];
+                aptGroup: string;
+                needsTessdata: boolean;
+            }[];
+            expect(laneMatrix).toHaveLength(6);
+            expect([...new Set(laneMatrix.flatMap((entry) => entry.lanes))].sort()).toEqual(ALL_LANES);
+            expect(new Set(laneMatrix.map(({id}) => id)).size).toBe(laneMatrix.length);
+            expect(laneMatrix.filter(({aptGroup}) => aptGroup === 'pdf-imagemagick')).toHaveLength(1);
+            expect(laneMatrix.filter(({aptGroup}) => aptGroup === 'pdf-xdotool')).toHaveLength(1);
+            expect(laneMatrix.filter(({needsTessdata}) => needsTessdata).length).toBeLessThanOrEqual(2);
         });
 
         function runGateCli(needs: IWorkflowNeeds, event = 'pull_request') {
@@ -1046,8 +1233,8 @@ describe('changed-area classifier', () => {
         }
 
         it('depends on the complete required graph and preserves build dependencies', () => {
-            expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', ...ALL_JOBS]));
-            expect(gate.needs).toHaveLength(ALL_JOBS.length + 1);
+            expect(gate.needs).toEqual(expect.arrayContaining(['changed_areas', 'browser_integration_esbuild', ...ALL_JOBS]));
+            expect(gate.needs).toHaveLength(ALL_JOBS.length + 2);
             expect(jobs.typecheck?.needs).toBe('changed_areas');
             expect(jobs.unit_app?.needs).toEqual(['changed_areas', 'build_wasm']);
             expect(jobs.unit?.needs).toEqual(['changed_areas', 'build_wasm']);
@@ -1057,30 +1244,28 @@ describe('changed-area classifier', () => {
             expect(jobs.electron_e2e?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.native_pdf_integration?.needs).toEqual(['changed_areas', 'strict_build']);
             expect(jobs.windows_atomic_pdf_replacement?.needs).toEqual(['changed_areas', 'build_wasm']);
-            expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm']);
+            expect(jobs.browser_integration_esbuild?.needs).toEqual(['changed_areas', 'build_wasm']);
+            expect(jobs.browser_integration?.needs).toEqual(['changed_areas', 'build_wasm', 'strict_build']);
         });
 
-        it('wires unit_app as a balanced 2-shard matrix preserving WASM transfer restore and core+policy grouping', () => {
+        it('wires unit_app as a single collapsed job with WASM transfer/cache restore and core+app+policy grouping', () => {
             const unitApp = jobs.unit_app!;
-            expect(unitApp.name).toBe('Unit App & Core (${{ matrix.shard }}/2)');
-            expect(jobs.changed_areas?.outputs?.unit_app_shards).toBe('${{ steps.classify.outputs.unit_app_shards }}');
-            expect(unitApp.strategy).toEqual({
-                'fail-fast': false,
-                matrix: {include: '${{ fromJSON(needs.changed_areas.outputs.unit_app_shards) }}'},
+            expect(unitApp.name).toBe('Unit App & Core');
+            expect(unitApp.strategy).toBeUndefined();
+            expect(unitApp.steps.find(({name}) => name === 'Setup CI environment')?.with).toMatchObject({
+                'ubuntu-package-group': 'pdf',
             });
             expect(unitApp.steps.find(({name}) => name === 'Verify and restore browser WASM')?.run).toContain(
                 'node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar',
             );
+            expect(unitApp.steps.find(({name}) => name === 'Verify cached browser WASM')?.run).toContain(
+                'node scripts/ensure-wasm-artifacts.mjs --restore-only',
+            );
             const testStep = unitApp.steps.find(({name}) => name === 'Unit app, core, and policy tests')!;
-            expect(testStep.env).toEqual({
-                EVB_UNIT_APP_SHARD: '${{ matrix.shard }}',
-                UNIT_APP_PROJECTS: '${{ toJSON(matrix.projects) }}',
-            });
-            expect(testStep.run).toContain('project_args+=(--project "$project")');
-            expect(testStep.run).toContain('pnpm exec vitest run "${project_args[@]}"');
+            expect(testStep.run).toContain('pnpm exec vitest run --project unit-core --project unit-app --project unit-policy');
         });
 
-        it('shards Rust clippy and nextest compilation while preserving single-crate scoping', () => {
+        it('shards Rust clippy and nextest compilation with test-fast profile while preserving single-crate scoping', () => {
             const rustJob = jobs.rust!;
             expect(jobs.changed_areas?.outputs?.rust_shards).toBe('${{ steps.classify.outputs.rust_shards }}');
             expect(rustJob.strategy).toEqual({
@@ -1099,10 +1284,14 @@ describe('changed-area classifier', () => {
                 SHARD_CRATES: '${{ toJSON(matrix.crates) }}',
                 SHARD_EXCLUDE: '${{ toJSON(matrix.exclude) }}',
                 SHARD_TARGETS: '${{ matrix.targets }}',
+                SHARD_CACHE_KEY: '${{ matrix.cache_key }}',
             });
             expect(clippyStep.run).toContain('pkg_args+=(-p "$crate")');
             expect(testStep.run).toContain('pkg_args+=(-p "$crate")');
-            expect(testStep.run).toContain('suite) target_args=(--test suite) ;;');
+            expect(testStep.run).toContain('--cargo-profile test-fast');
+            expect(testStep.run).toContain('RAYON_NUM_THREADS=1');
+            expect(testStep.run).toContain('lib) target_args=(--lib) ;;');
+            expect(testStep.run).toContain('suite-bins) target_args=(--bins --examples --test suite) ;;');
             expect(testStep.run).not.toContain('rdeps(');
             expect(
                 readdirSync(resolve(process.cwd(), 'native/scan-cleanup/tests'))
@@ -1114,14 +1303,24 @@ describe('changed-area classifier', () => {
             const fullShards = expandRustShardMatrix(true, []);
             expect(fullShards.map(({shard}) => shard)).toEqual(['scan-cleanup-lib', 'scan-cleanup-suite', 'pdf-page-ops', 'other']);
             expect(fullShards.filter(({workspace_checks}) => workspace_checks).map(({shard}) => shard)).toEqual(['other']);
+            expect(fullShards.find(({shard}) => shard === 'scan-cleanup-lib')).toMatchObject({
+                targets: 'lib',
+                clippy: false,
+                save_cache: false,
+            });
+            expect(fullShards.find(({shard}) => shard === 'scan-cleanup-suite')).toMatchObject({
+                targets: 'suite-bins',
+                clippy: true,
+                save_cache: true,
+            });
             expect(expandRustShardMatrix(true, ['evb-pdf-search'])).toMatchObject([
                 {shard: 'other', crates: ['evb-pdf-search'], exclude: [], workspace_checks: true},
             ]);
             expect(
                 expandRustShardMatrix(true, ['evb-scan-cleanup']).map(({shard, workspace_checks}) => ({shard, workspace_checks})),
             ).toEqual([
-                {shard: 'scan-cleanup-lib', workspace_checks: true},
-                {shard: 'scan-cleanup-suite', workspace_checks: false},
+                {shard: 'scan-cleanup-lib', workspace_checks: false},
+                {shard: 'scan-cleanup-suite', workspace_checks: true},
             ]);
             expect(expandRustShardMatrix(true, ['evb-pdf-page-ops'])).toMatchObject([
                 {shard: 'pdf-page-ops', crates: ['evb-pdf-page-ops'], workspace_checks: true},
@@ -1130,11 +1329,13 @@ describe('changed-area classifier', () => {
 
         it('runs the packaged smoke after restoring build and OCR inputs, keyed to the classifier output', () => {
             const steps = jobs.native_pdf_integration!.steps;
+            const setupStep = steps.find(({name}) => name === 'Setup CI environment');
+            expect(setupStep?.with).toMatchObject({'stage-tessdata': 'true'});
             const smokeIndex = steps.findIndex(({name}) => name === 'Smoke test unpacked Linux app');
             expect(steps[smokeIndex]?.if).toBe("${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}");
             expect(jobs.changed_areas?.outputs?.packaged_smoke).toBe('${{ steps.classify.outputs.packaged_smoke }}');
             expect(steps.slice(0, smokeIndex).map(({name}) => name)).toEqual(
-                expect.arrayContaining(['Unpack build', 'Stage OCR language data']),
+                expect.arrayContaining(['Setup CI environment', 'Unpack build']),
             );
         });
 
@@ -1156,23 +1357,38 @@ describe('changed-area classifier', () => {
             expect(jobs.rust!.steps.some(({run}) => /scan-cleanup-(?:oracles|harness)/u.test(run ?? ''))).toBe(false);
         });
 
-        it('wires pruned browser shards, direct exec signal delivery, stroke-weight eval upload, and the dedicated Landing entry test', () => {
+        it('wires split esbuild + prebuilt-Nitro browser shards, direct exec signal delivery, stroke-weight eval upload, and the dedicated Landing entry test', () => {
+            const browserEsbuild = jobs.browser_integration_esbuild!;
             const browser = jobs.browser_integration!;
-            expect(jobs.changed_areas?.outputs?.browser_shards).toBe('${{ steps.classify.outputs.browser_shards }}');
-            expect(browser.strategy?.matrix.shard).toBe('${{ fromJSON(needs.changed_areas.outputs.browser_shards) }}');
-            const browserStep = browser.steps.find(({name}) => name === 'Browser integration tests')!;
-            expect(browserStep.env).toMatchObject({
+            expect(jobs.changed_areas?.outputs?.browser_esbuild_shards).toBe('${{ steps.classify.outputs.browser_esbuild_shards }}');
+            expect(jobs.changed_areas?.outputs?.browser_nuxt_shards).toBe('${{ steps.classify.outputs.browser_nuxt_shards }}');
+            expect(browserEsbuild.strategy?.matrix.include).toBe('${{ fromJSON(needs.changed_areas.outputs.browser_esbuild_shards) }}');
+            expect(browser.strategy?.matrix.include).toBe('${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards) }}');
+
+            const esbuildStep = browserEsbuild.steps.find(({name}) => name === 'Browser integration esbuild tests')!;
+            expect(esbuildStep.env).toMatchObject({
                 EVB_REQUIRE_PASS_PER_FILE: '1',
+                EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1',
                 EVB_BROWSER_INTEGRATION_SPECS: '${{ needs.changed_areas.outputs.browser_specs }}',
                 EVB_BROWSER_INTEGRATION_SHARD: '${{ matrix.shard }}',
             });
-            expect(browserStep.run).toContain('exec node scripts/run-browser-integration.mjs');
-            const electronStep = jobs.electron_e2e!.steps.find(({name}) => name === 'Electron E2E ${{ matrix.lane }}')!;
+            expect(esbuildStep.run).toContain('exec node scripts/run-browser-integration.mjs --mode=esbuild');
+
+            const browserStep = browser.steps.find(({name}) => name === 'Browser integration tests')!;
+            expect(browserStep.env).toMatchObject({
+                EVB_REQUIRE_PASS_PER_FILE: '1',
+                EVB_BROWSER_INTEGRATION_USE_PREBUILT: "${{ needs.strict_build.result == 'success' && '1' || '0' }}",
+                EVB_BROWSER_INTEGRATION_SPECS: '${{ needs.changed_areas.outputs.browser_specs }}',
+                EVB_BROWSER_INTEGRATION_SHARD: '${{ matrix.shard }}',
+            });
+            expect(browserStep.run).toContain('exec node scripts/run-browser-integration.mjs --mode=nuxt');
+
+            const electronStep = jobs.electron_e2e!.steps.find(({name}) => name === 'Electron E2E ${{ matrix.label }}')!;
             expect(electronStep.env).toMatchObject({EVB_REQUIRE_PASS_PER_FILE: '1'});
             expect(electronStep.run).toContain('exec bash scripts/test-electron-e2e-headless.sh');
             expect(jobs.unit!.steps.find(({name}) => name === 'Unit electron and script tests')).toMatchObject({
                 env: {EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'},
-                run: 'pnpm exec vitest run --project unit-electron --project unit-scripts',
+                run: 'pnpm exec vitest run --project integration-wasm --project unit-electron --project unit-scripts',
             });
             const strokeUpload = jobs.scan_cleanup_oracles!.steps.find(({name}) => name === 'Upload stroke-weight eval report')!;
             expect(strokeUpload.if).toBeUndefined();
@@ -1183,7 +1399,11 @@ describe('changed-area classifier', () => {
                 'if-no-files-found': 'ignore',
             });
             expect(jobs.landing?.steps.find(({name}) => name === 'Landing browser entry test')).toMatchObject({
-                env: {EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1', EVB_REQUIRE_PASS_PER_FILE: '1'},
+                env: {
+                    EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1',
+                    EVB_LANDING_REUSE_BUILD: '1',
+                    EVB_REQUIRE_PASS_PER_FILE: '1',
+                },
                 run: expect.stringContaining(`--reporter=./vitest.shared.config.ts ${LANDING_SPEC}`),
             });
         });
@@ -1284,40 +1504,53 @@ describe('changed-area classifier', () => {
             });
         });
 
-        it('wires baseline reuse, cross-run WASM transfer, and exact-head receipt upload into ci.yml and requireWorkflowGates', () => {
+        it('wires baseline reuse, WASM cache-hit bypass, cross-run WASM transfer, and exact-head receipt upload into ci.yml and requireWorkflowGates', () => {
             expect(jobs.changed_areas?.outputs?.reused_baseline_run_id).toBe('${{ steps.classify.outputs.reused_baseline_run_id }}');
             expect(jobs.changed_areas?.outputs?.reused_baseline_attempt).toBe('${{ steps.classify.outputs.reused_baseline_attempt }}');
             expect(jobs.changed_areas?.outputs?.reused_baseline_wasm_attempt).toBe(
                 '${{ steps.classify.outputs.reused_baseline_wasm_attempt }}',
             );
             expect(jobs.changed_areas?.outputs?.reused_baseline_commit).toBe('${{ steps.classify.outputs.reused_baseline_commit }}');
+            expect(jobs.changed_areas?.outputs?.wasm_cache_hit).toBe('${{ steps.classify.outputs.wasm_cache_hit }}');
 
-            for (const jobName of ['unit_app', 'unit', 'strict_build', 'windows_atomic_pdf_replacement', 'browser_integration'] as const) {
+            for (const jobName of ['unit_app', 'unit', 'strict_build', 'browser_integration_esbuild', 'browser_integration'] as const) {
                 const condition = jobs[jobName]?.if ?? '';
                 expect(condition, jobName).toContain("needs.build_wasm.result == 'skipped'");
-                expect(condition, jobName).toContain("needs.changed_areas.outputs.reused_baseline_run_id != ''");
+                expect(condition, jobName).toContain("needs.changed_areas.outputs.wasm_cache_hit == 'true'");
             }
+            expect(jobs.windows_atomic_pdf_replacement?.if ?? '').toContain("needs.build_wasm.result == 'skipped'");
+            expect(jobs.windows_atomic_pdf_replacement?.if ?? '').toContain(
+                "needs.changed_areas.outputs.reused_baseline_wasm_attempt != ''",
+            );
             for (const jobName of ['native_pdf_integration', 'scan_cleanup_oracles', 'electron_e2e'] as const) {
                 const condition = jobs[jobName]?.if ?? '';
                 expect(condition, jobName).toContain('!cancelled()');
                 expect(condition, jobName).toContain("needs.changed_areas.result == 'success'");
                 expect(condition, jobName).toContain("needs.strict_build.result == 'success'");
             }
-            for (const jobName of ['strict_build', 'windows_atomic_pdf_replacement', 'browser_integration'] as const) {
+            for (const jobName of [
+                'strict_build',
+                'windows_atomic_pdf_replacement',
+                'browser_integration_esbuild',
+                'browser_integration',
+            ] as const) {
                 const downloadStep = jobs[jobName]!.steps.find(({name}) => name === 'Download browser WASM builds')!;
                 expect(downloadStep.with).toMatchObject({
                     name: 'browser-wasm',
-                    'run-id': '${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}',
+                    'run-id':
+                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
                     'github-token': '${{ github.token }}',
                 });
                 const restoreStep = jobs[jobName]!.steps.find(({name}) => name === 'Verify and restore browser WASM')!;
                 expect(restoreStep.env).toMatchObject({
-                    EVB_WASM_PRODUCER_RUN_ID: '${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}',
+                    EVB_WASM_PRODUCER_RUN_ID:
+                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}",
                     EVB_WASM_PRODUCER_ATTEMPT:
                         '${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}',
-                    EVB_WASM_PRODUCER_COMMIT: "${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}",
+                    EVB_WASM_PRODUCER_COMMIT:
+                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}",
                     EVB_WASM_ARCHIVE_SHA256:
-                        "${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}",
+                        "${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}",
                 });
             }
 
@@ -1352,17 +1585,24 @@ describe('changed-area classifier', () => {
             expect(selection.selected).toEqual(['publication_policy', 'strict_build', 'browser_integration', 'electron_e2e']);
             expect(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))).toEqual([]);
 
+            const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
             const reusedNeeds: IWorkflowNeeds = {
                 ...Object.fromEntries(ALL_JOBS.map((job) => [job, {result: selection.selected.includes(job) ? 'success' : 'skipped'}])),
+                browser_integration: {result: splitBrowser.nuxt.length > 0 ? 'success' : 'skipped'},
+                browser_integration_esbuild: {result: splitBrowser.esbuild.length > 0 ? 'success' : 'skipped'},
                 changed_areas: {
                     result: 'success',
                     outputs: {
                         selected: JSON.stringify(selection.selected),
                         docs_only: JSON.stringify(selection.docsOnly),
                         verified_tree: JSON.stringify(selection.verifiedTree),
+                        wasm_cache_hit: 'false',
                         lanes: JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes)),
+                        selected_lanes: JSON.stringify(selection.lanes),
                         browser_specs: JSON.stringify(selection.browser_specs),
                         browser_shards: JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs)),
+                        browser_esbuild_shards: JSON.stringify(splitBrowser.esbuild),
+                        browser_nuxt_shards: JSON.stringify(splitBrowser.nuxt),
                         rust_crates: JSON.stringify(selection.rust_crates),
                         rust_shards: JSON.stringify(selection.rust_shards),
                         rust_proved_shards: JSON.stringify(selection.rust_proved_shards),
@@ -1376,6 +1616,12 @@ describe('changed-area classifier', () => {
                 },
             };
             expect(() => requireWorkflowGates(reusedNeeds, 'pull_request')).not.toThrow();
+
+            // PR WASM cache hit bypasses build_wasm cleanly when windows_atomic_pdf_replacement is not selected.
+            const wasmCacheHitNeeds = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, false, null, true);
+            expect(JSON.parse(wasmCacheHitNeeds.changed_areas.outputs.selected!)).not.toContain('build_wasm');
+            expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'pull_request')).not.toThrow();
+            expect(() => requireWorkflowGates(wasmCacheHitNeeds, 'push')).toThrow('Incomplete changed-area job selection');
 
             // Fail closed on push event, missing commit, wasmAttempt > attempt, or missing strict_build dependency.
             expect(() => requireWorkflowGates(reusedNeeds, 'push')).toThrow('Incomplete changed-area job selection');
@@ -1425,10 +1671,12 @@ describe('changed-area classifier', () => {
             {key: 'browser_specs', value: undefined},
             {key: 'browser_specs', value: '[]'},
             {key: 'browser_specs', value: '["tests/integration/browser/missing.test.ts"]'},
-            {key: 'browser_shards', value: undefined},
             {key: 'browser_shards', value: '[]'},
             {key: 'browser_shards', value: '[1,2,3,4]'},
-            {key: 'unit_app_shards', value: undefined},
+            {key: 'browser_esbuild_shards', value: undefined},
+            {key: 'browser_nuxt_shards', value: undefined},
+            {key: 'browser_nuxt_shards', value: '[]'},
+            {key: 'wasm_cache_hit', value: 'maybe'},
             {key: 'unit_app_shards', value: '[]'},
             {key: 'unit_app_shards', value: '[{"shard":1,"projects":["unit-core","unit-app","unit-policy"]}]'},
             {key: 'unit_app_shards', value: '[{"shard":2,"projects":["unit-app"]}]'},
@@ -1439,7 +1687,14 @@ describe('changed-area classifier', () => {
             },
         ])('rejects invalid workflow output $key=$value', ({key, value}) => {
             for (const fastGateOnly of [false, true]) {
-                if (fastGateOnly && (key === 'lanes' || key === 'browser_specs' || key === 'browser_shards')) {
+                if (
+                    fastGateOnly &&
+                    (key === 'lanes' ||
+                        key === 'browser_specs' ||
+                        key === 'browser_shards' ||
+                        key === 'browser_esbuild_shards' ||
+                        key === 'browser_nuxt_shards')
+                ) {
                     continue;
                 }
                 const needs = makeNeeds([OPTIMIZE_PREVIEW], 'pull_request', false, fastGateOnly);
@@ -1604,13 +1859,18 @@ describe('changed-area classifier', () => {
             const classification = await runClassifierForRangeAsync(root, base, head, {event: 'pull_request', outputFile});
 
             expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
+            const expectedSplitBrowser = expandSplitBrowserIntegrationShards(ALL_BROWSER_SPECS);
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
                 `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
                 'docs_only=false',
                 'verified_tree=false',
-                'lanes=[{"lane":"e2e-smoke","shard":0}]',
+                'wasm_cache_hit=false',
+                `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(['e2e-smoke']))}`,
+                'selected_lanes=["e2e-smoke"]',
                 `browser_specs=${JSON.stringify(ALL_BROWSER_SPECS)}`,
                 'browser_shards=[1,2,3,4]',
+                `browser_esbuild_shards=${JSON.stringify(expectedSplitBrowser.esbuild)}`,
+                `browser_nuxt_shards=${JSON.stringify(expectedSplitBrowser.nuxt)}`,
                 'packaged_smoke=false',
                 'rust_crates=[]',
                 'rust_shards=[]',
@@ -2386,17 +2646,17 @@ exit 1
             });
         });
 
-        it.each(['electron/features/documents/main/pdfOptimization.ts', 'electron/features/djvu/main/djvuConversion.ts'])(
-            'scopes desktop-only electron changes out of browser_integration for %s',
-            (file) => {
-                expect(selectLocalPrelandChecks([file])).toMatchObject({
-                    browser_specs: [],
-                    electron_lanes: ALL_LANES,
-                    needs_desktop_build: true,
-                    recommend_linux_host: true,
-                });
-            },
-        );
+        it.each([
+            {file: 'electron/features/documents/main/pdfOptimization.ts', expectedLanes: ALL_LANES},
+            {file: 'electron/features/djvu/main/djvuConversion.ts', expectedLanes: ['e2e-documents', 'e2e-smoke']},
+        ])('scopes desktop-only electron changes out of browser_integration for $file', ({file, expectedLanes}) => {
+            expect(selectLocalPrelandChecks([file])).toMatchObject({
+                browser_specs: [],
+                electron_lanes: expectedLanes,
+                needs_desktop_build: true,
+                recommend_linux_host: true,
+            });
+        });
 
         it('maps every tracked tests/unit test file to its owning Vitest project or command from vitest.shared.config.ts', () => {
             const unitProjectConfigs = vitestProjects

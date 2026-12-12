@@ -106,9 +106,10 @@ const {values: options} = parseArgs({
 // read the API answered with an error is not. This is a reporting client, not
 // a check, so a bounded re-read hides no defect.
 const NETWORK_FAILURE =
-    /TLS handshake timeout|connection reset|i\/o timeout|EOF|timeout awaiting|temporary failure|could not resolve host|HTTP 50[234]/iu;
+    /TLS handshake timeout|connection reset|i\/o timeout|EOF|timeout awaiting|temporary failure|could not resolve host|HTTP 50[234]|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_|socket hang up/iu;
 const SERVER_FAILURE = /HTTP 50[234]/u;
 const NETWORK_ATTEMPTS = 4;
+const LANDING_API_CONCURRENCY = 16;
 const GH_MAX_BUFFER = 256 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
 
@@ -1464,6 +1465,14 @@ export function evaluateLandingTargets(metrics) {
     };
 }
 
+const JQ_LANDING_PRS =
+    'map({number, created_at, closed_at, updated_at, merged_at, merge_commit_sha, base: .base.ref, head: .head.sha, headBranch: .head.ref, repositoryId: .head.repo.id})';
+const JQ_JOB_FIELDS = '{id, name, conclusion, created_at, started_at, completed_at, steps: [.steps[] | {name, conclusion}]}';
+const JQ_ATTEMPT_JOBS = `.jobs[] | ${JQ_JOB_FIELDS}`;
+const JQ_NON_LANDING_RUNS = '.workflow_runs[] | {id, run_attempt, status, conclusion, created_at, run_started_at, updated_at}';
+const JQ_LANDING_RUNS =
+    '.workflow_runs[] | {id, run_number, run_attempt, run_started_at, head_sha, head_branch, event, status, conclusion, created_at, html_url, repositoryId: .head_repository.id, pullNumbers: [.pull_requests[].number]}';
+
 /** @param {IGhRunner} runGh @param {string} endpoint @param {string} jq */
 async function landingApi(runGh, endpoint, jq) {
     const output = await runGh(['api', '--paginate', '-H', 'Accept: application/vnd.github+json', endpoint, '--jq', jq]);
@@ -1484,7 +1493,7 @@ async function listLandingPrs(runGh, from) {
             'Accept: application/vnd.github+json',
             `repos/{owner}/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}`,
             '--jq',
-            'map({number, created_at, closed_at, updated_at, merged_at, merge_commit_sha, base: .base.ref, head: .head.sha, headBranch: .head.ref, repositoryId: .head.repo.id})',
+            JQ_LANDING_PRS,
         ]);
         const rows = /** @type {ILandingPr[]} */ (JSON.parse(batch));
         prs.push(...rows.filter((pr) => Date.parse(pr.updated_at) >= from));
@@ -1499,7 +1508,7 @@ async function readLandingBatch(entries, read) {
     const results = [];
     let next = 0;
     await Promise.all(
-        Array.from({length: Math.min(entries.length, 6)}, async () => {
+        Array.from({length: Math.min(entries.length, LANDING_API_CONCURRENCY)}, async () => {
             while (next < entries.length) {
                 const index = next++;
                 try {
@@ -1517,9 +1526,8 @@ async function readLandingBatch(entries, read) {
 /** @param {IGhRunner} runGh @param {number} runId @param {number} attempt @returns {Promise<IJob[]>} */
 async function listAttemptJobs(runGh, runId, attempt) {
     const root = `repos/{owner}/{repo}/actions/runs/${runId}`;
-    const fields = '{id, name, conclusion, created_at, started_at, completed_at, steps: [.steps[] | {name, conclusion}]}';
     try {
-        return await landingApi(runGh, `${root}/attempts/${attempt}/jobs?per_page=100`, `.jobs[] | ${fields}`);
+        return await landingApi(runGh, `${root}/attempts/${attempt}/jobs?per_page=100`, JQ_ATTEMPT_JOBS);
     } catch (error) {
         // GitHub can return a persistent 502 on the attempt endpoint while
         // the unfiltered job history still contains that exact attempt.
@@ -1529,7 +1537,7 @@ async function listAttemptJobs(runGh, runId, attempt) {
         const jobs = await landingApi(
             runGh,
             `${root}/jobs?filter=all&per_page=100`,
-            `.jobs[] | select(.run_attempt == ${attempt}) | ${fields}`,
+            `.jobs[] | select(.run_attempt == ${attempt}) | ${JQ_JOB_FIELDS}`,
         );
         if (jobs.length === 0) {
             throw error;
@@ -1552,7 +1560,7 @@ export async function collectNonLandingWorkflows(runGh, scope) {
                     'Accept: application/vnd.github+json',
                     `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=100&created=${range}`,
                     '--jq',
-                    '.workflow_runs[] | {id, run_attempt, status, conclusion, created_at, run_started_at, updated_at}',
+                    JQ_NON_LANDING_RUNS,
                 ]);
                 const runs = output
                     .split('\n')
@@ -1608,7 +1616,7 @@ export async function collectLanding(runGh, scope) {
                     await landingApi(
                         runGh,
                         `repos/{owner}/{repo}/actions/workflows/${encodeURIComponent(scope.workflow)}/runs?event=${event}&per_page=100&created=${range}`,
-                        '.workflow_runs[] | {id, run_number, run_attempt, run_started_at, head_sha, head_branch, event, status, conclusion, created_at, html_url, repositoryId: .head_repository.id, pullNumbers: [.pull_requests[].number]}',
+                        JQ_LANDING_RUNS,
                     )
                 );
                 // Filtered workflow queries return at most 1,000 runs. Never
@@ -1781,6 +1789,307 @@ export async function syncLandingIssue(runGh, report, {dryRun = false} = {}) {
     return {action, issueNumber: issue?.number ?? null, body};
 }
 
+/** @param {string | null} linkHeader @returns {string | null} */
+function parseNextLink(linkHeader) {
+    if (!linkHeader) {
+        return null;
+    }
+    for (const part of linkHeader.split(',')) {
+        const match = /<([^>]+)>\s*;\s*rel="next"/u.exec(part);
+        if (match) {
+            return match[1];
+        }
+    }
+    return null;
+}
+
+/** @param {Record<string, any>} job */
+function projectLandingJob(job) {
+    return {
+        id: job.id,
+        name: job.name,
+        conclusion: job.conclusion ?? null,
+        created_at: job.created_at ?? null,
+        started_at: job.started_at ?? null,
+        completed_at: job.completed_at ?? null,
+        steps: Array.isArray(job.steps) ? job.steps.map((step) => ({name: step.name, conclusion: step.conclusion ?? null})) : [],
+    };
+}
+
+/**
+ * Projects GitHub REST payloads in-process for the exact `--jq` shapes used by
+ * landing telemetry so `ci-health --landing` never spawns 750+ `gh api`
+ * subprocesses.
+ *
+ * @param {string} jq
+ * @param {unknown[]} pages
+ * @returns {string | null}
+ */
+function projectGithubApiPayload(jq, pages) {
+    if (jq === JQ_LANDING_PRS) {
+        const rows = pages.flatMap((page) => (Array.isArray(page) ? page : []));
+        return JSON.stringify(
+            rows.map((pr) => ({
+                number: pr.number,
+                created_at: pr.created_at,
+                closed_at: pr.closed_at ?? null,
+                updated_at: pr.updated_at,
+                merged_at: pr.merged_at ?? null,
+                merge_commit_sha: pr.merge_commit_sha ?? null,
+                base: pr.base?.ref ?? null,
+                head: pr.head?.sha ?? null,
+                headBranch: pr.head?.ref ?? null,
+                repositoryId: pr.head?.repo?.id ?? null,
+            })),
+        );
+    }
+    if (jq === JQ_ATTEMPT_JOBS) {
+        return pages
+            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.jobs) ? page.jobs : []))
+            .map((job) => JSON.stringify(projectLandingJob(job)))
+            .join('\n');
+    }
+    const selectAttemptMatch = /^\.jobs\[\] \| select\(\.run_attempt == (\d+)\) \| (.+)$/u.exec(jq);
+    if (selectAttemptMatch && selectAttemptMatch[2] === JQ_JOB_FIELDS) {
+        const expectedAttempt = Number(selectAttemptMatch[1]);
+        return pages
+            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.jobs) ? page.jobs : []))
+            .filter((job) => job.run_attempt === expectedAttempt)
+            .map((job) => JSON.stringify(projectLandingJob(job)))
+            .join('\n');
+    }
+    if (jq === JQ_NON_LANDING_RUNS) {
+        return pages
+            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.workflow_runs) ? page.workflow_runs : []))
+            .map((run) =>
+                JSON.stringify({
+                    id: run.id,
+                    run_attempt: run.run_attempt,
+                    status: run.status,
+                    conclusion: run.conclusion ?? null,
+                    created_at: run.created_at,
+                    run_started_at: run.run_started_at,
+                    updated_at: run.updated_at,
+                }),
+            )
+            .join('\n');
+    }
+    if (jq === JQ_LANDING_RUNS) {
+        return pages
+            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.workflow_runs) ? page.workflow_runs : []))
+            .map((run) =>
+                JSON.stringify({
+                    id: run.id,
+                    run_number: run.run_number,
+                    run_attempt: run.run_attempt,
+                    run_started_at: run.run_started_at,
+                    head_sha: run.head_sha,
+                    head_branch: run.head_branch,
+                    event: run.event,
+                    status: run.status,
+                    conclusion: run.conclusion ?? null,
+                    created_at: run.created_at,
+                    html_url: run.html_url,
+                    repositoryId: run.head_repository?.id ?? null,
+                    pullNumbers: Array.isArray(run.pull_requests) ? run.pull_requests.map((pr) => pr.number) : [],
+                }),
+            )
+            .join('\n');
+    }
+    return null;
+}
+
+/** @param {string[]} args */
+function parseGhApiArgs(args) {
+    let paginate = false;
+    /** @type {string | null} */
+    let jq = null;
+    /** @type {string | null} */
+    let endpoint = null;
+    /** @type {Record<string, string>} */
+    const headers = {};
+    for (let index = 1; index < args.length; index += 1) {
+        const arg = args[index];
+        if (arg === '--paginate') {
+            paginate = true;
+        } else if (arg === '--jq' && index + 1 < args.length) {
+            jq = args[++index];
+        } else if ((arg === '-H' || arg === '--header') && index + 1 < args.length) {
+            const raw = args[++index];
+            const colon = raw.indexOf(':');
+            if (colon > 0) {
+                headers[raw.slice(0, colon).trim()] = raw.slice(colon + 1).trim();
+            }
+        } else if (arg.startsWith('-')) {
+            return null;
+        } else if (endpoint === null) {
+            endpoint = arg;
+        } else {
+            return null;
+        }
+    }
+    if (!endpoint) {
+        return null;
+    }
+    return {paginate, jq, endpoint, headers};
+}
+
+/**
+ * Builds an `IGhRunner` that serves GitHub REST `api` calls via native Node
+ * `fetch()` with HTTP keep-alive and falls back to `fallbackGh` for non-API
+ * commands (`issue`, `label`) or unrecognized flags/`--jq` filters.
+ *
+ * @param {{token: string, repo: string, apiBaseUrl?: string, fetchImpl?: typeof globalThis.fetch, retryDelayMs?: number, fallbackGh?: IGhRunner | null}} config
+ * @returns {IGhRunner}
+ */
+export function createNativeGithubApiRunner({
+    token,
+    repo,
+    apiBaseUrl = 'https://api.github.com',
+    fetchImpl = globalThis.fetch,
+    retryDelayMs = 1_500,
+    fallbackGh = null,
+}) {
+    const normalizedBaseUrl = apiBaseUrl.replace(/\/+$/u, '');
+    const apiOrigin = new URL(normalizedBaseUrl).origin;
+    const [owner, repoName] = repo.split('/');
+    if (!owner || !repoName) {
+        throw new Error(`Invalid repository slug "${repo}" (expected owner/repo).`);
+    }
+
+    /** @param {string} url @param {Record<string, string>} headers @param {string} request */
+    async function fetchPageWithRetries(url, headers, request) {
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                let currentUrl = url;
+                /** @type {Response | null} */
+                let response = null;
+                for (let redirectHop = 0; redirectHop < 5; redirectHop += 1) {
+                    const currentOrigin = new URL(currentUrl).origin;
+                    const requestHeaders =
+                        currentOrigin === apiOrigin
+                            ? {
+                                  Accept: 'application/vnd.github+json',
+                                  Authorization: `Bearer ${token}`,
+                                  'X-GitHub-Api-Version': '2022-11-28',
+                                  'User-Agent': 'evb-viewer-ci-health',
+                                  ...headers,
+                              }
+                            : {'User-Agent': 'evb-viewer-ci-health'};
+                    response = await fetchImpl(currentUrl, {
+                        headers: requestHeaders,
+                        redirect: 'follow',
+                    });
+                    if (response.status >= 300 && response.status < 400) {
+                        const location = response.headers.get('location');
+                        if (!location) {
+                            break;
+                        }
+                        currentUrl = new URL(location, currentUrl).toString();
+                        continue;
+                    }
+                    break;
+                }
+                if (!response || !response.ok) {
+                    const status = response?.status ?? 0;
+                    const detail = response ? (await response.text()).trim().split('\n')[0] : 'no response';
+                    throw new Error(`HTTP ${status}${detail ? ` (${detail})` : ''}`);
+                }
+                return {
+                    body: await response.text(),
+                    nextUrl: parseNextLink(response.headers.get('link')),
+                };
+            } catch (error) {
+                const message = describeGhFailure(error);
+                const hasAttemptFallback = request.includes('/attempts/') && SERVER_FAILURE.test(message);
+                if (hasAttemptFallback || attempt >= NETWORK_ATTEMPTS || !NETWORK_FAILURE.test(message)) {
+                    throw new Error(`${request}: ${message}`, {cause: error});
+                }
+                if (retryDelayMs > 0) {
+                    await delay(retryDelayMs * attempt);
+                }
+            }
+        }
+    }
+
+    return async (args) => {
+        if (args[0] !== 'api') {
+            if (fallbackGh) {
+                return fallbackGh(args);
+            }
+            throw new Error(`Native GitHub API runner cannot execute non-API command: gh ${args.join(' ')}`);
+        }
+        const parsed = parseGhApiArgs(args);
+        if (!parsed) {
+            if (fallbackGh) {
+                return fallbackGh(args);
+            }
+            throw new Error(`Unsupported gh api arguments: ${args.join(' ')}`);
+        }
+        if (parsed.jq !== null && projectGithubApiPayload(parsed.jq, []) === null) {
+            if (fallbackGh) {
+                return fallbackGh(args);
+            }
+            throw new Error(`Unsupported --jq projection: ${parsed.jq}`);
+        }
+        const request = parsed.endpoint;
+        const resolvedEndpoint = parsed.endpoint
+            .replaceAll('{owner}', encodeURIComponent(owner))
+            .replaceAll('{repo}', encodeURIComponent(repoName))
+            .replace(/^\/+/u, '');
+        /** @type {string | null} */
+        let nextUrl = `${normalizedBaseUrl}/${resolvedEndpoint}`;
+        /** @type {string[]} */
+        const rawPages = [];
+        while (nextUrl) {
+            const page = await fetchPageWithRetries(nextUrl, parsed.headers, request);
+            rawPages.push(page.body);
+            if (!parsed.paginate || !page.nextUrl) {
+                break;
+            }
+            if (new URL(page.nextUrl).origin !== apiOrigin) {
+                throw new Error(`${request}: refused cross-origin pagination URL ${page.nextUrl}`);
+            }
+            nextUrl = page.nextUrl;
+        }
+        if (parsed.jq === null) {
+            return rawPages.join('');
+        }
+        const jsonPages = rawPages.map((raw) => JSON.parse(raw));
+        const projected = projectGithubApiPayload(parsed.jq, jsonPages);
+        if (projected === null) {
+            throw new Error(`Unsupported --jq projection: ${parsed.jq}`);
+        }
+        return projected;
+    };
+}
+
+/** @returns {Promise<{token: string, repo: string} | null>} */
+async function resolveGithubApiCredentials() {
+    let token = (process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '').trim();
+    if (!token) {
+        try {
+            token = (await execFileAsync('gh', ['auth', 'token'], {encoding: 'utf8'})).stdout.trim();
+        } catch {
+            return null;
+        }
+    }
+    let repo = (process.env.GH_REPO || process.env.GITHUB_REPOSITORY || '').trim();
+    if (!repo) {
+        try {
+            repo = (
+                await execFileAsync('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], {encoding: 'utf8'})
+            ).stdout.trim();
+        } catch {
+            return null;
+        }
+    }
+    if (!token || !repo.includes('/')) {
+        return null;
+    }
+    return {token, repo};
+}
+
 async function reportLanding() {
     const days = Number(options.days);
     const to = Date.now();
@@ -1788,7 +2097,7 @@ async function reportLanding() {
         throw new Error('--days must be a positive integer within the supported date range.');
     }
     /** @type {IGhRunner} */
-    const runGh = async (args) => {
+    const runGhSubprocess = async (args) => {
         const readOnly = args[0] === 'api' || args[1] === 'list';
         const request = args.find((arg) => arg.startsWith('repos/')) ?? args.slice(0, 2).join(' ');
         for (let attempt = 1; ; attempt += 1) {
@@ -1806,6 +2115,14 @@ async function reportLanding() {
             }
         }
     };
+    const credentials = await resolveGithubApiCredentials();
+    const runGh = credentials
+        ? createNativeGithubApiRunner({
+              token: credentials.token,
+              repo: credentials.repo,
+              fallbackGh: runGhSubprocess,
+          })
+        : runGhSubprocess;
     const report = await collectLanding(runGh, {
         from: to - days * 24 * HOUR_MS,
         to,

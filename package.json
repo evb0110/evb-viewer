@@ -61,7 +61,7 @@
     "lint:rust": "cargo fmt --manifest-path native/Cargo.toml --all --check && cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings && node --input-type=module -e \"import {spawnSync} from 'node:child_process'; const q = String.fromCharCode(34); const r = spawnSync('cargo', ['clippy', '--manifest-path', 'native/Cargo.toml', '--locked', '--target', 'wasm32-unknown-unknown', '--workspace', '--exclude', 'evb-windows-job-launcher', '--lib', '--features', 'evb-pdf-image-combine/wasm-host-io,evb-raster-io/wasm,scan-primitives/wasm-simd-oracle,evb-ml/wasm-simd-oracle', '--', '-D', 'warnings'], {stdio: 'inherit', env: {...process.env, RUSTFLAGS: '--cfg getrandom_backend=' + q + 'custom' + q + ' -C target-feature=+simd128'}}); process.exit(r.status ?? 1);\"",
     "test:rust": "cargo test --manifest-path native/Cargo.toml --workspace --locked",
     "test:scan-cleanup:affected-oracles": "scripts/ci/scan-cleanup-oracles.sh affected",
-    "test:scan-cleanup:canonical-identity": "cargo test --release --locked --manifest-path native/Cargo.toml -p evb-scan-cleanup --bin scan-cleanup-harness tests::tracked_corpus_routes_reconciliation_and_leaf_resolution_are_dpi_identical -- --ignored --exact",
+    "test:scan-cleanup:canonical-identity": "cargo test --profile oracle --locked --manifest-path native/Cargo.toml -p evb-scan-cleanup --bin scan-cleanup-harness tests::tracked_corpus_routes_reconciliation_and_leaf_resolution_are_dpi_identical -- --ignored --exact",
     "test:e2e": "pnpm run build:desktop && bash scripts/test-electron-e2e-headless.sh --no-build",
     "test:e2e:visible-window": "pnpm run build:desktop && vitest run --project e2e-visible-window --reporter verbose",
     "test:packaged-core-pdf-smoke": "pnpm exec tsx scripts/release/verifyPackagedCorePdfSmoke.ts",
@@ -96,7 +96,7 @@
     "check:static:assets": "node scripts/check-web-deploy-source.mjs",
     "check:locales": "pnpm exec tsx scripts/checkLocales.ts --target=all",
     "check:build-artifacts:hygiene": "node scripts/check-build-artifacts-hygiene.mjs",
-    "check:architecture": "pnpm exec depcruise --config .dependency-cruiser.cjs app electron landing packages scripts server",
+    "check:architecture": "pnpm exec depcruise --cache .devkit/cache/depcruise --cache-strategy content --config .dependency-cruiser.cjs app electron landing packages scripts server",
     "preversion": "pnpm run fetch:runtime-binaries",
     "prepare": "pnpm run fetch:runtime-binaries --if-published && pnpm run generate:build-artifacts && husky"
   },

@@ -2,7 +2,12 @@ import {execFile} from 'node:child_process';
 import {basename, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {beforeAll, describe, expect, it} from 'vitest';
-import {resolveElectronE2EShardArguments} from '@scripts/electron-e2e-lanes.mjs';
+import {
+    expandElectronE2ELaneMatrix,
+    listRequiredElectronE2ELanes,
+    planElectronE2EShards,
+    resolveElectronE2EShardArguments,
+} from '@scripts/electron-e2e-lanes.mjs';
 
 interface ICollectedCase {
     file: string;
@@ -176,5 +181,54 @@ describe('Electron E2E lane shards', () => {
         ['e2e-smoke', '1'],
     ])('rejects an unsupported shard %s:%s', (lane, shard) => {
         expect(() => resolveElectronE2EShardArguments(lane, shard)).toThrow('Invalid Electron E2E lane shard');
+    });
+
+    it('packs all required Electron E2E lanes into 6 duration-balanced cross-lane shards with 100% case coverage and isolated packages', async () => {
+        const requiredLanes = listRequiredElectronE2ELanes().map(({name}) => name);
+        const plan = planElectronE2EShards(requiredLanes);
+        expect(plan).toHaveLength(6);
+
+        const matrix = expandElectronE2ELaneMatrix(requiredLanes);
+        expect(matrix).toHaveLength(6);
+
+        // Verify aptGroup and tessdata isolation across the 6 shards.
+        expect(plan.filter((shard) => shard.aptGroup === 'pdf-imagemagick')).toHaveLength(1);
+        expect(plan.filter((shard) => shard.aptGroup === 'pdf-xdotool')).toHaveLength(1);
+        expect(plan.filter((shard) => shard.needsTessdata).length).toBeLessThanOrEqual(2);
+
+        // Verify heavy scan-cleanup files are spread across 4 distinct shards.
+        const heavyScanCleanupFiles = [
+            'scanCleanupBornDigitalSpreads',
+            'scanCleanupInkPlacement',
+            'scanCleanupToolbarContract',
+            'scanCleanupLowDpiLargePage',
+        ];
+        const heavyShardIds = new Set(
+            heavyScanCleanupFiles.map(
+                (stem) => plan.find((shard) => shard.files.some((file) => basename(file, '.e2e.test.ts') === stem))?.id,
+            ),
+        );
+        expect(heavyShardIds.has(undefined)).toBe(false);
+        expect(heavyShardIds.size).toBe(heavyScanCleanupFiles.length);
+
+        // Verify estimated total seconds across shards are balanced within 30s.
+        const totals = plan.map((shard) => shard.estimatedSeconds);
+        expect(Math.max(...totals) - Math.min(...totals)).toBeLessThanOrEqual(30);
+
+        // Verify 100% exact case coverage across all 6 shards via Vitest static collection.
+        const [fullCases, ...shardCaseLists] = await runWithConcurrency(
+            [
+                () => listCasesForProjects(requiredLanes, []),
+                ...matrix.map(
+                    (entry) => () =>
+                        listCasesForProjects([entry.primaryLane], resolveElectronE2EShardArguments(entry.primaryLane, entry.shardSpec)),
+                ),
+            ],
+            4,
+        );
+        const caseId = ({file, name}: ICollectedCase) => `${file}:${name}`;
+        const combined = shardCaseLists.flat();
+        expect(combined.map(caseId).sort()).toEqual(fullCases!.map(caseId).sort());
+        expect(new Set(combined.map(caseId)).size).toBe(fullCases!.length);
     });
 });

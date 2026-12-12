@@ -85,6 +85,10 @@ function createFakeAptHarness(root: string) {
             'action=""',
             'download_only=0',
             'no_download=0',
+            'no_upgrade=0',
+            'unsafe_io=0',
+            'skip_pre_install=0',
+            'skip_post_invoke=0',
             'args=("$@")',
             'index=0',
             'while [ "$index" -lt "${#args[@]}" ]; do',
@@ -97,6 +101,9 @@ function createFakeAptHarness(root: string) {
             '        Dir::Cache::archives=*) archive_dir="${opt#Dir::Cache::archives=}" ;;',
             '        Dir::Etc::sourcelist=*) sourcelist="${opt#Dir::Etc::sourcelist=}" ;;',
             '        Dir::Etc::sourceparts=*) sourceparts="${opt#Dir::Etc::sourceparts=}" ;;',
+            '        Dpkg::Options::=--force-unsafe-io) unsafe_io=1 ;;',
+            '        DPkg::Pre-Install-Pkgs::=) skip_pre_install=1 ;;',
+            '        DPkg::Post-Invoke::=) skip_post_invoke=1 ;;',
             '      esac',
             '      ;;',
             '    update|autoclean|install)',
@@ -104,6 +111,7 @@ function createFakeAptHarness(root: string) {
             '      ;;',
             '    --download-only) download_only=1 ;;',
             '    --no-download) no_download=1 ;;',
+            '    --no-upgrade) no_upgrade=1 ;;',
             '  esac',
             '  index=$((index + 1))',
             'done',
@@ -111,7 +119,7 @@ function createFakeAptHarness(root: string) {
             'if [ -n "$sourceparts" ] && [ -f "$sourceparts/ubuntu.sources" ]; then',
             '  source_uri=$(sed -n "s/^URIs: //p" "$sourceparts/ubuntu.sources" | head -n 1)',
             'fi',
-            'printf "%s\\n" "ACTION=${action} DOWNLOAD_ONLY=${download_only} NO_DOWNLOAD=${no_download} SOURCELIST=${sourcelist} SOURCEPARTS=${sourceparts} SOURCE_URI=${source_uri} ARCHIVE=${archive_dir}" >> "$FAKE_APT_LOG"',
+            'printf "%s\\n" "ACTION=${action} DOWNLOAD_ONLY=${download_only} NO_DOWNLOAD=${no_download} NO_UPGRADE=${no_upgrade} UNSAFE_IO=${unsafe_io} SKIP_PRE=${skip_pre_install} SKIP_POST=${skip_post_invoke} NEEDRESTART_SUSPEND=${NEEDRESTART_SUSPEND:-} NEEDRESTART_MODE=${NEEDRESTART_MODE:-} SOURCELIST=${sourcelist} SOURCEPARTS=${sourceparts} SOURCE_URI=${source_uri} ARCHIVE=${archive_dir}" >> "$FAKE_APT_LOG"',
             'case "$action" in',
             '  update)',
             '    exit 0',
@@ -179,6 +187,15 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const groups = listed.stdout.trim().split('\n');
         expect(groups.length).toBeGreaterThan(0);
         expect(new Set(groups).size).toBe(groups.length);
+        expect(groups).toContain('pdf-xdotool');
+        expect(groups).toContain('chromium-pdf');
+        expect(groups).not.toContain('chromium-poppler');
+        expect(groups).not.toContain('chromium-pdf-ffmpeg');
+        expect(groups).not.toContain('pdf-ffmpeg-xdotool');
+
+        const xdotoolManifest = runAptInstall(['--print-group-manifest', 'pdf-xdotool']);
+        expect(xdotoolManifest.status, xdotoolManifest.stderr).toBe(0);
+        expect(xdotoolManifest.stdout.trim().split('\n')).toEqual(['poppler-utils', 'qpdf', 'xdotool']);
 
         const oracleManifest = runAptInstall(['--print-group-manifest', 'scan-cleanup-oracles']);
         expect(oracleManifest.status, oracleManifest.stderr).toBe(0);
@@ -254,16 +271,21 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             jobs: Record<
                 string,
                 {
-                    strategy?: {matrix?: {group?: string[]}};
+                    if?: string;
+                    needs?: string | string[];
+                    strategy?: {matrix?: {group?: string[] | string}};
                     steps?: IWorkflowStep[];
                 }
             >;
         };
+        const checkCachesJob = nightlyWorkflow.jobs.check_ubuntu_dependency_caches;
+        const checkCachesRun = checkCachesJob?.steps?.find(({id}) => id === 'check')?.run ?? '';
+        expect(checkCachesRun).toContain('scripts/ci/apt-install.sh --list-groups');
+        expect(checkCachesRun).toContain('[ "$group" = "pdf-poppler" ] && continue');
+
         const warmerJob = nightlyWorkflow.jobs.warm_ubuntu_dependency_caches;
-        const warmerGroups = warmerJob?.strategy?.matrix?.group ?? [];
-        // pdf-poppler is warmed by nightly_scan_cleanup_heavy on ubuntu-26.04, so
-        // the warmer matrix omits it to avoid provisioning a duplicate runner.
-        expect(warmerGroups).toEqual(groups.filter((group) => group !== 'pdf-poppler'));
+        expect(warmerJob?.needs).toBe('check_ubuntu_dependency_caches');
+        expect(warmerJob?.strategy?.matrix?.group).toBe('${{ fromJSON(needs.check_ubuntu_dependency_caches.outputs.missing_groups) }}');
         const scanHeavySetupStep = nightlyWorkflow.jobs.nightly_scan_cleanup_heavy?.steps?.find(
             ({uses}) => uses === './.github/actions/setup-ci-env',
         );
@@ -301,7 +323,9 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             expect(retryLog).toContain('AUTOCLEAN_REMOVED_STALE=1');
             expect(retryLog).toContain('RETAINED_A=1');
             expect(retryLog).toContain('PARTIAL_PRESENT=0');
-            expect(retryLog).toContain('ACTION=install DOWNLOAD_ONLY=0 NO_DOWNLOAD=1');
+            expect(retryLog).toContain(
+                'ACTION=install DOWNLOAD_ONLY=0 NO_DOWNLOAD=1 NO_UPGRADE=1 UNSAFE_IO=1 SKIP_PRE=1 SKIP_POST=1 NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l',
+            );
             expect(readdirSync(cacheDir).sort()).toEqual(['a_1.0_amd64.deb', 'b_1.0_amd64.deb', 'checksums.sha256', 'packages.txt']);
             expect(readFileSync(join(cacheDir, 'packages.txt'), 'utf8').trim().split('\n')).toEqual(['poppler-utils', 'qpdf']);
 
@@ -311,7 +335,9 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
             expect(hitRun.status, hitRun.stderr).toBe(0);
             const hitLog = readFileSync(harness.logFile, 'utf8');
             expect(hitLog).not.toContain('ACTION=update');
-            expect(hitLog).toContain('ACTION=install DOWNLOAD_ONLY=0 NO_DOWNLOAD=0 SOURCELIST=');
+            expect(hitLog).toContain(
+                'ACTION=install DOWNLOAD_ONLY=0 NO_DOWNLOAD=0 NO_UPGRADE=1 UNSAFE_IO=1 SKIP_PRE=1 SKIP_POST=1 NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l SOURCELIST=',
+            );
 
             // 3. Corrupting a cached .deb triggers verification failure and mirror refresh.
             writeFileSync(join(cacheDir, 'a_1.0_amd64.deb'), 'corrupted-bytes');
