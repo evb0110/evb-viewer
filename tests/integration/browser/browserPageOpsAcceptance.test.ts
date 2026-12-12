@@ -93,6 +93,41 @@ async function openHarness(page: Page) {
 }
 
 describe('browser page-ops capability acceptance in Chromium', () => {
+    it('reuses the viewer parse across clones but rereads an equal-length replacement with the same file name', async () => {
+        const browser = await connectOrLaunchChromium();
+        try {
+            const page = await browser.newPage();
+            await openHarness(page);
+            await page.evaluate(() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                document.body.append(input);
+            });
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([612, 792]);
+            const original = Buffer.from(await pdf.save({ useObjectStreams: false }));
+            sheet.setMediaBox(0, 0, 510, 792);
+            const replacement = Buffer.from(await pdf.save({ useObjectStreams: false }));
+            expect(replacement.length).toBe(original.length);
+            for (const [buffer, width] of [
+                [original, 612],
+                [replacement, 510],
+            ] as const) {
+                const input = page.locator('input[type=file]');
+                await input.setInputFiles({ name: 'same.pdf', mimeType: 'application/pdf', buffer });
+                const result = await input.evaluate((element: HTMLInputElement) =>
+                    Reflect.get(globalThis, '__evbReadViewerSession')(element.files![0]),
+                );
+                expect(result.first).toMatchObject({ kind: 'page', view: [0, 0, width, 792] });
+                expect(result.second).toEqual(result.first);
+                expect(result.reads[0]).toBeGreaterThan(0);
+                expect(result.reads[1]).toBe(0);
+            }
+        } finally {
+            await closeChromiumBrowser(browser);
+        }
+    });
+
     it('records real PageOps worker phases and I/O in the window ring', async () => {
         const browser = await connectOrLaunchChromium();
         try {
