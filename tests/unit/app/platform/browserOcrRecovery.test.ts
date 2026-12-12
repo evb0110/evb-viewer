@@ -1,9 +1,11 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
@@ -46,7 +48,10 @@ interface IFakePage {
  * that records each page's DPI, an engine that reads one word, and a store
  * that records the appended page numbers.
  */
-function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePage>) {
+function mockBrowserOcrJobPorts(
+    getPage: (pageNumber: number) => Promise<IFakePage>,
+    visibilityPages: readonly IPdfOcrPageTextVisibility[] = [],
+) {
     const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
     const appended: number[][] = [];
     const ensureModel = vi.fn(async (_code: string) => undefined);
@@ -73,7 +78,11 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
         };
     });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []})),
+        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
+            format: 'evb-pdf-ocr-text-visibility',
+            schemaVersion: 5,
+            pages: [...visibilityPages],
+        })),
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
         loadBrowserPdfDocument: vi.fn(async () => ({getPage, loadingTask: {destroy: vi.fn(async () => undefined)}})),
@@ -291,6 +300,79 @@ describe('browser OCR job recovery', () => {
             expect(outcome.omittedCount).toBe(5);
         },
     );
+
+    const hiddenPage: IPdfOcrPageTextVisibility = {
+        pageNumber: 1,
+        evbOcrLayer: false,
+        paintedText: false,
+        hiddenText: true,
+        uncertain: null,
+        unsupported: null,
+        evbOcrLines: null,
+        imageCoverage: 1,
+        bitonalImageCoverage: 0,
+        rotation: 0,
+    };
+
+    it('recovers unencoded hidden text while preserving mixed and uncertain pages', async () => {
+        const {UnsupportedPdfPageTextError} = await import('@pdf-core/pdfPageText');
+        const {appended} = mockBrowserOcrJobPorts(
+            async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async () => {
+                        throw new UnsupportedPdfPageTextError(pageNumber);
+                    },
+                }),
+            [hiddenPage, {...hiddenPage, pageNumber: 2, paintedText: true}, {...hiddenPage, pageNumber: 3, uncertain: 'Form XObject'}],
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const result = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-only.pdf'),
+            selection: jobPages(3),
+            options: {},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+        expect(result.kind).toBe('written');
+        expect(appended).toEqual([[1]]);
+        expect(result.errors).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
+        expect(result.diagnostics.map((item) => item.pageNumber)).toEqual([2, 3]);
+    });
+
+    it('propagates stale revision and abort during browser OCR probe even with foreign hidden text', async () => {
+        mockBrowserOcrJobPorts(
+            async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async () => {
+                        throw createStaleRevisionError({message: 'Browser revision changed during OCR probe'});
+                    },
+                }),
+            [hiddenPage],
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-stale.pdf'),
+                selection: jobPages(1),
+                options: {},
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+
+        const controller = new AbortController();
+        controller.abort(new DOMException('OCR canceled', 'AbortError'));
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-abort.pdf'),
+                selection: jobPages(1),
+                options: {},
+                signal: controller.signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+    });
 });
 
 describe('browser OCR Rust raster fast path and fallback', () => {
@@ -503,7 +585,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         });
     });
 
-    it('avoids PDF.js rasterization during recognition even when dpi-inspection opens renderPdf', async () => {
+    it('uses the Rust scan raster directly even when DPI inspection opens the render document', async () => {
         const harness = setupRustRasterJob({
             widthPt: 72,
             heightPt: 72,
@@ -541,7 +623,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
     });
 
-    it('falls back to PDF.js on annotated/unsupported, near compatibility, or 1-pixel viewport drift using the same pinned Blob', async () => {
+    it('uses the full page renderer on annotations, near compatibility or 1-pixel viewport drift with the same pinned Blob', async () => {
         const driftedPpm = encodePnm(150, 149, 3, new Uint8Array(150 * 149 * 3).fill(240));
         const nearPpm = encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(240));
         const scenarios = [

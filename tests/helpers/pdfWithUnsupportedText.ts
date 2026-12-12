@@ -1,14 +1,9 @@
 import {readFile} from 'node:fs/promises';
-import {PDFDocument, PDFName, StandardFonts} from 'pdf-lib';
+import {PDFDocument, PDFName, type PDFPage, StandardFonts} from 'pdf-lib';
 
-/** An embedded TrueType font without an encoding between two readable pages, then a genuinely blank page. */
-export async function buildPdfWithUnsupportedText() {
-    const pdf = await PDFDocument.create();
-    const regular = await pdf.embedFont(StandardFonts.Helvetica);
-    pdf.addPage().drawText('First readable page', {font: regular});
-    const page = pdf.addPage();
+export async function addUnsupportedText(page: PDFPage, hidden = false) {
     const bytes = await readFile('public/fonts/annotation/DejaVuSans.ttf');
-    const {context} = pdf;
+    const {context} = page.doc;
     const descriptor = context.register(
         context.obj({
             Type: 'FontDescriptor',
@@ -35,7 +30,18 @@ export async function buildPdfWithUnsupportedText() {
         }),
     );
     page.node.setFontDictionary(PDFName.of('F2'), font);
-    page.node.addContentStream(context.register(context.stream('BT /F2 12 Tf 72 720 Td (Unknown encoding) Tj ET')));
+    page.node.addContentStream(
+        context.register(context.stream(`BT ${hidden ? 3 : 0} Tr /F2 12 Tf 72 120 Td (Unknown encoding) Tj 0 Tr ET`)),
+    );
+}
+
+/** An embedded TrueType font without an encoding between two readable pages, then a genuinely blank page. */
+export async function buildPdfWithUnsupportedText() {
+    const pdf = await PDFDocument.create();
+    const regular = await pdf.embedFont(StandardFonts.Helvetica);
+    pdf.addPage().drawText('First readable page', {font: regular});
+    const page = pdf.addPage();
+    await addUnsupportedText(page);
     pdf.addPage().drawText('Third readable page', {font: regular});
     pdf.addPage();
     return pdf.save();
