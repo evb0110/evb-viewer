@@ -24,7 +24,7 @@ function request(tile: TPdfPageTileRequest): TDesktopPageOpsRequest<'decodePageI
 }
 
 describe('desktop single-page PDF rendering using the shipped WASM pair', () => {
-    async function widgetInkReader() {
+    async function widgetReader() {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
         const host = {tileWasmModule: await loadPdfTileWasmModule()};
         return (inputPath: string, pageNumber: number, intent: TPdfPageTileRequest['intent'], hiddenAnnotationIds: string[] = []) => {
@@ -46,11 +46,19 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 host,
             );
             expect(pixels).toHaveLength(300 * 120 * 4);
+            return pixels!;
+        };
+    }
+
+    async function widgetInkReader() {
+        const read = await widgetReader();
+        return (...args: Parameters<typeof read>) => {
+            const pixels = read(...args);
             let ink = 0;
             // Count only the widget interior. Page text and field borders are outside it.
             for (let y = 47; y < 73; y++) {
                 for (let x = 17; x < 108; x++) {
-                    if (pixels![(y * 300 + x) * 4]! < 128) {
+                    if (pixels[(y * 300 + x) * 4]! < 128) {
                         ink++;
                     }
                 }
@@ -101,6 +109,87 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 expect(ink(path, 1, 'none')).toBe(0);
                 expect(painted > 20).toBe(needAppearances);
             }
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+
+    it('paints a combo display label from its export value or selected index, retaining a valid stored appearance', async () => {
+        const read = await widgetReader();
+        const pdf = await PDFDocument.create();
+        const page = pdf.addPage([300, 120]);
+        const {context} = pdf;
+        const label = PDFString.of('Oak tree');
+        const code = PDFString.of('Q');
+        const option = context.register(context.obj([code, context.register(label)]));
+        const field = context.obj({FT: 'Ch', Ff: 1 << 17, Opt: [option, PDFString.of('Other')], V: code});
+        const parent = context.register(field);
+        const widget = context.obj({Type: 'Annot', Subtype: 'Widget', Parent: parent, F: 4, Rect: [15, 45, 110, 75]});
+        const ref = context.register(widget);
+        field.set(PDFName.of('Kids'), context.obj([ref]));
+        page.node.set(PDFName.of('Annots'), context.obj([ref]));
+        const form = context.obj({Fields: [parent], DA: PDFString.of('/Helv 12 Tf 0 g')});
+        pdf.catalog.set(PDFName.of('AcroForm'), form);
+        const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-combo-'));
+        try {
+            const save = async (name: string) => {
+                const path = join(scratch, name + '.pdf');
+                await writeFile(path, await pdf.save({updateFieldAppearances: false}));
+                return path;
+            };
+            const first = await save('export');
+            const blank = read(first, 1, 'none');
+            const painted = read(first, 1, 'display');
+            expect(Buffer.compare(painted, blank)).not.toBe(0);
+            expect(Buffer.compare(read(first, 1, 'print'), painted)).toBe(0);
+            // Both private export codes and stale /V must give way to the chosen label.
+            field.set(PDFName.of('V'), PDFString.of('Other'));
+            field.set(PDFName.of('I'), context.obj([context.register(context.obj(0))]));
+            const normal = context.register(context.flateStream('', {Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 95, 30]}));
+            widget.set(PDFName.of('AP'), context.obj({N: normal}));
+            expect(Buffer.compare(read(await save('stored'), 1, 'display'), blank)).toBe(0);
+            form.set(PDFName.of('NeedAppearances'), context.obj(true));
+            expect(Buffer.compare(read(await save('regenerated'), 1, 'display'), painted)).toBe(0);
+            field.delete(PDFName.of('I'));
+            field.delete(PDFName.of('Opt'));
+            field.delete(PDFName.of('V'));
+            field.set(PDFName.of('DV'), label);
+            expect(Buffer.compare(read(await save('literal'), 1, 'display'), painted)).toBe(0);
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
+
+    it('clips a scrolled list to the widget and paints each selected row with its text', async () => {
+        const read = await widgetReader();
+        const pdf = await PDFDocument.create();
+        const page = pdf.addPage([300, 120]);
+        const {context} = pdf;
+        const choices = ['Hidden', 'First', 'Middle', 'Last', 'Outside'].map((text) => PDFString.of(text));
+        const parent = context.obj({FT: 'Ch', Ff: 1 << 21, Opt: choices, V: [choices[1]!, choices[3]!], TI: 1});
+        const field = context.register(parent);
+        const ref = context.register(context.obj({Type: 'Annot', Subtype: 'Widget', Parent: field, Rect: [15, 40, 120, 90]}));
+        parent.set(PDFName.of('Kids'), context.obj([ref]));
+        page.node.set(PDFName.of('Annots'), context.obj([ref]));
+        pdf.catalog.set(PDFName.of('AcroForm'), context.obj({Fields: [field], DA: PDFString.of('/Helv 12 Tf 0 g')}));
+        const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-list-'));
+        try {
+            const path = join(scratch, 'list.pdf');
+            await writeFile(path, await pdf.save({updateFieldAppearances: false}));
+            const pixels = read(path, 1, 'display');
+            const selected = rgbaAt(pixels, 300, 100, 38);
+            expect(selected[0]).toBeCloseTo(153, -1);
+            expect(selected[1]).toBeCloseTo(193, -1);
+            expect(selected[2]).toBeCloseTo(218, -1);
+            expect(rgbaAt(pixels, 300, 100, 54)).toEqual([255, 255, 255, 255]);
+            expect(rgbaAt(pixels, 300, 100, 70)).toEqual(selected);
+            for (const top of [30, 46, 62]) {
+                const row = pixels.subarray(top * 300 * 4, (top + 16) * 300 * 4);
+                expect(row.some((value, index) => index % 4 === 0 && value < 100)).toBe(true);
+            }
+            expect(pixels.subarray(80 * 300 * 4).every((value) => value === 255)).toBe(true);
+            expect(read(path, 1, 'print').every((value) => value === 255)).toBe(true);
+            expect(read(path, 1, 'display', [String(ref.objectNumber) + 'R']).every((value) => value === 255)).toBe(true);
         } finally {
             await rm(scratch, {recursive: true, force: true});
         }

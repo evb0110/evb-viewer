@@ -185,16 +185,22 @@ impl SliceOptions {
                 appearance.set(key.to_vec(), value.clone());
             }
         }
-        let normal = if subtype == b"Widget" {
+        let widget = subtype == b"Widget";
+        let normal = if widget {
             widgets.select(target, dict, &mut appearance)?
         } else {
             selected_appearance(target, dict)?
         };
         if let Some(reference) = normal {
             appearance.set("AP", dictionary! { "N" => reference });
+        } else if widget {
+            // Never follow unrelated /Contents, /A, /AA, /Kids, or /Parent.
+            for key in [b"AS".as_slice(), b"MK", b"BS", b"Border", b"RD", b"C"] {
+                if let Ok(value) = dict.get(key) {
+                    appearance.set(key.to_vec(), value.clone());
+                }
+            }
         } else {
-            // Field inheritance is resolved above. Never copy /P, /Parent,
-            // /A, /AA, /FS or other document-level links into the page.
             for key in [
                 b"C".as_slice(),
                 b"IC",
@@ -266,7 +272,7 @@ impl SliceOptions {
         let prepared = prepared_guard.as_mut();
         let mut widgets = WidgetPaint {
             defaults: None,
-            remaining: 32_768,
+            work: annotations::WorkBudget::for_page(),
         };
         let mut selected = Vec::new();
         let mut seen = HashSet::new();
@@ -442,7 +448,7 @@ impl SliceOptions {
 /// actions, and XFA packets are never copied into a rendering slice.
 struct WidgetPaint {
     defaults: Option<Dictionary>,
-    remaining: usize,
+    work: annotations::WorkBudget,
 }
 
 impl WidgetPaint {
@@ -474,47 +480,53 @@ impl WidgetPaint {
             defaults.get_deref(b"NeedAppearances", &target.document),
             Ok(Object::Boolean(true))
         );
-        let normal = selected_appearance(target, widget)?;
-        if normal.is_some() && !regenerate {
-            return Ok(normal);
+        if !regenerate {
+            if let Some(normal) = selected_appearance(target, widget)? {
+                return Ok(Some(normal));
+            }
         }
-        let Some(chain) = collect_widget_chain(target, widget, &mut self.remaining)? else {
-            return Ok(normal);
+        // A stored appearance remains authoritative for button/signature
+        // widgets, and for fields whose data cannot safely be reconstructed.
+        let fallback = |target: &mut TargetedLoader<'_, '_, S>| {
+            if regenerate {
+                selected_appearance(target, widget)
+            } else {
+                Ok(None)
+            }
         };
-        let inherited = |key: &[u8]| chain.iter().find_map(|dict| dict.get(key).ok());
-        let Some(ft) = inherited(b"FT") else {
-            return Ok(normal);
+        let Some(chain) = collect_widget_chain(target, widget, &mut self.work.remaining)? else {
+            return fallback(target);
         };
-        let Object::Name(kind) = target.ensure_resolved_object(ft.clone())? else {
-            return Ok(normal);
+        let Some(Object::Name(kind)) = inherited_value(target, &chain, b"FT")? else {
+            return fallback(target);
         };
-        if !matches!(kind.as_slice(), b"Tx" | b"Ch" | b"Btn") || (normal.is_some() && kind != b"Tx")
-        {
-            return Ok(normal);
+        if !matches!(kind.as_slice(), b"Tx" | b"Ch" | b"Btn") {
+            return fallback(target);
+        }
+        if regenerate && kind == b"Btn" {
+            if let Some(normal) = selected_appearance(target, widget)? {
+                return Ok(Some(normal));
+            }
         }
         // Resolve scalars before object collection. In particular an indirect
         // password value must not survive as an orphan object after flattening.
-        for key in [b"Ff".as_slice(), b"V", b"DA", b"Q", b"MaxLen"] {
-            let raw = inherited(key).or_else(|| match key {
-                b"DA" | b"Q" => defaults.get(key).ok(),
-                _ => None,
-            });
-            if let Some(raw) = raw {
-                let value = target.ensure_resolved_object(raw.clone())?;
-                if matches!(
-                    value,
-                    Object::Integer(_) | Object::String(..) | Object::Name(_)
-                ) {
-                    appearance.set(key.to_vec(), value);
-                }
+        for key in [b"Ff".as_slice(), b"DA", b"Q", b"MaxLen"] {
+            let mut value = inherited_value(target, &chain, key)?;
+            if value.is_none() && matches!(key, b"DA" | b"Q") {
+                value = inherited_value(target, std::slice::from_ref(defaults), key)?;
+            }
+            if let Some(value @ (Object::Integer(_) | Object::String(..))) = value {
+                appearance.set(key.to_vec(), value);
             }
         }
         if kind == b"Ch" {
-            for key in [b"Opt".as_slice(), b"I", b"TI"] {
-                if let Some(raw) = inherited(key) {
-                    appearance.set(key.to_vec(), raw.clone());
-                }
+            if !annotations::project_choice(target, &chain, &mut self.work, appearance)? {
+                return fallback(target);
             }
+        } else if let Some(value @ (Object::Integer(_) | Object::String(..) | Object::Name(_))) =
+            inherited_value(target, &chain, b"V")?
+        {
+            appearance.set("V", value);
         }
         if kind != b"Btn" {
             let font = appearance

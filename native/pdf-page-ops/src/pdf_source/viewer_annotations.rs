@@ -127,13 +127,37 @@ impl AnnotationIntent {
     }
 }
 
-struct WorkBudget {
-    remaining: usize,
+pub(super) struct WorkBudget {
+    pub(super) remaining: usize,
+    choice_bytes: usize,
 }
 
 impl WorkBudget {
     fn new(limit: usize) -> Self {
-        Self { remaining: limit }
+        Self {
+            remaining: limit,
+            choice_bytes: MAX_RANGE_BYTES as usize,
+        }
+    }
+
+    pub(super) fn for_page() -> Self {
+        Self::new(MAX_WORK_STEPS)
+    }
+
+    fn choice_text(&mut self, obj: &Object) -> Option<String> {
+        // Charge every use of an indirect label, even if its object is cached.
+        let bytes = match obj {
+            Object::Name(bytes) | Object::String(bytes, _) => bytes,
+            _ => return None,
+        };
+        if bytes.len() > MAX_STRING_BYTES {
+            return None;
+        }
+        self.choice_bytes = self.choice_bytes.checked_sub(bytes.len())?;
+        match obj {
+            Object::Name(_) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+            _ => pdf_string_to_text(obj),
+        }
     }
 
     fn take(&mut self, cost: usize) -> bool {
@@ -414,7 +438,7 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
             return Ok(json!({"kind": "annotations", "annotations": []}));
         }
 
-        let mut work = WorkBudget::new(MAX_WORK_STEPS);
+        let mut work = WorkBudget::for_page();
         let mut uri_base_cache: Option<Option<String>> = None;
         let mut acroform_da_cache: Option<Option<DefaultAppearanceData>> = None;
         let mut seen_ids = HashSet::new();
@@ -870,19 +894,19 @@ fn extract_annotation<S: ByteSource + ?Sized>(
                 if (ff & FIELD_FLAG_MULTISELECT) != 0 {
                     multi_select = Some(true);
                 }
-                options = match read_inherited_choice_options(target, &chain, work)? {
-                    Step::Ok(v) => v,
-                    Step::Unsupported => return Ok(Step::Unsupported),
-                };
-                field_value = match read_inherited_field_value(target, &chain, b"V", work)? {
-                    Step::Ok(v) => v,
-                    Step::Unsupported => return Ok(Step::Unsupported),
-                };
-                default_field_value = match read_inherited_field_value(target, &chain, b"DV", work)?
-                {
-                    Step::Ok(v) => v,
-                    Step::Unsupported => return Ok(Step::Unsupported),
-                };
+                // Choice details are optional for annotation metadata. Discard
+                // an invalid array as a unit so indices cannot shift and the
+                // page's links and other widgets remain available. Painting
+                // instead falls back to the stored appearance for that field.
+                if let Step::Ok(value) = read_inherited_choice_options(target, &chain, work)? {
+                    options = value;
+                }
+                if let Step::Ok(value) = read_inherited_field_value(target, &chain, b"V", work)? {
+                    field_value = value;
+                }
+                if let Step::Ok(value) = read_inherited_field_value(target, &chain, b"DV", work)? {
+                    default_field_value = value;
+                }
             }
             Some("Sig") => {}
             _ => {}
@@ -1668,48 +1692,34 @@ fn read_inherited_field_value<S: ByteSource + ?Sized>(
     key: &[u8],
     work: &mut WorkBudget,
 ) -> Result<Step<Option<FieldValue>>> {
-    for dict in chain {
-        let Ok(raw) = dict.get(key).cloned() else {
-            continue;
-        };
-        if !work.take(1) {
-            return Ok(Step::Unsupported);
-        }
-        match target.ensure_resolved_object(raw)? {
-            Object::Null => return Ok(Step::Ok(None)),
-            obj @ Object::String(_, _) => {
-                if let Object::String(ref bytes, _) = obj {
-                    if bytes.len() > MAX_STRING_BYTES {
-                        return Ok(Step::Unsupported);
-                    }
-                }
-                return Ok(Step::Ok(pdf_string_to_text(&obj).map(FieldValue::Single)));
-            }
-            Object::Array(items) => {
-                if items.len() > MAX_CHOICE_OPTIONS {
-                    return Ok(Step::Unsupported);
-                }
-                let mut values = Vec::with_capacity(items.len());
-                for item in items {
-                    if !work.take(1) {
-                        return Ok(Step::Unsupported);
-                    }
-                    let resolved = target.ensure_resolved_object(item)?;
-                    if let Object::String(ref bytes, _) = resolved {
-                        if bytes.len() > MAX_STRING_BYTES {
-                            return Ok(Step::Unsupported);
-                        }
-                        if let Some(text) = pdf_string_to_text(&resolved) {
-                            values.push(text);
-                        }
-                    }
-                }
-                return Ok(Step::Ok(Some(FieldValue::Multiple(values))));
-            }
-            _ => return Ok(Step::Ok(None)),
-        }
+    let Some(obj) = inherited_value(target, chain, key)? else {
+        return Ok(Step::Ok(None));
+    };
+    if !work.take(1) {
+        return Ok(Step::Unsupported);
     }
-    Ok(Step::Ok(None))
+    let result = match obj {
+        Object::Array(items) => {
+            if items.len() > MAX_CHOICE_OPTIONS || !work.take(items.len()) {
+                return Ok(Step::Unsupported);
+            }
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(text) = work.choice_text(&target.ensure_resolved_object(item)?) else {
+                    return Ok(Step::Unsupported);
+                };
+                values.push(text);
+            }
+            FieldValue::Multiple(values)
+        }
+        _ => {
+            let Some(text) = work.choice_text(&obj) else {
+                return Ok(Step::Unsupported);
+            };
+            FieldValue::Single(text)
+        }
+    };
+    Ok(Step::Ok(Some(result)))
 }
 
 fn read_inherited_u32<S: ByteSource + ?Sized>(
@@ -1753,72 +1763,49 @@ fn read_inherited_choice_options<S: ByteSource + ?Sized>(
     chain: &[Dictionary],
     work: &mut WorkBudget,
 ) -> Result<Step<Option<Vec<ChoiceOption>>>> {
-    for dict in chain {
-        let Ok(raw) = dict.get(b"Opt").cloned() else {
-            continue;
-        };
-        if !work.take(1) {
-            return Ok(Step::Unsupported);
-        }
-        let Object::Array(items) = target.ensure_resolved_object(raw)? else {
-            return Ok(Step::Ok(None));
-        };
-        if items.len() > MAX_CHOICE_OPTIONS {
-            return Ok(Step::Unsupported);
-        }
-        let mut options = Vec::with_capacity(items.len());
-        for item in items {
-            if !work.take(1) {
+    let Some(raw) = inherited_value(target, chain, b"Opt")? else {
+        return Ok(Step::Ok(None));
+    };
+    let Object::Array(items) = raw else {
+        return Ok(Step::Unsupported);
+    };
+    if items.len() > MAX_CHOICE_OPTIONS || !work.take(1 + items.len()) {
+        return Ok(Step::Unsupported);
+    }
+    let mut options = Vec::with_capacity(items.len());
+    for item in items {
+        let resolved = target.ensure_resolved_object(item)?;
+        let (export_value, display_value) = if let Object::Array(pair) = resolved {
+            let Ok([export, display]) = <[Object; 2]>::try_from(pair) else {
+                return Ok(Step::Unsupported);
+            };
+            if !work.take(2) {
                 return Ok(Step::Unsupported);
             }
-            let resolved = target.ensure_resolved_object(item)?;
-            match resolved {
-                obj @ Object::String(_, _) => {
-                    if let Object::String(ref bytes, _) = obj {
-                        if bytes.len() > MAX_STRING_BYTES {
-                            return Ok(Step::Unsupported);
-                        }
-                    }
-                    if let Some(text) = pdf_string_to_text(&obj) {
-                        options.push(ChoiceOption {
-                            export_value: text.clone(),
-                            display_value: text,
-                        });
-                    }
-                }
-                Object::Array(pair) if pair.len() >= 2 => {
-                    if !work.take(2) {
-                        return Ok(Step::Unsupported);
-                    }
-                    let export_obj = target.ensure_resolved_object(pair[0].clone())?;
-                    let display_obj = target.ensure_resolved_object(pair[1].clone())?;
-                    if let Object::String(ref bytes, _) = export_obj {
-                        if bytes.len() > MAX_STRING_BYTES {
-                            return Ok(Step::Unsupported);
-                        }
-                    }
-                    if let Object::String(ref bytes, _) = display_obj {
-                        if bytes.len() > MAX_STRING_BYTES {
-                            return Ok(Step::Unsupported);
-                        }
-                    }
-                    if let (Some(export_value), Some(display_value)) = (
-                        pdf_string_to_text(&export_obj),
-                        pdf_string_to_text(&display_obj),
-                    ) {
-                        options.push(ChoiceOption {
-                            export_value,
-                            display_value,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        return Ok(Step::Ok(Some(options)));
+            let Some(export) = work.choice_text(&target.ensure_resolved_object(export)?) else {
+                return Ok(Step::Unsupported);
+            };
+            let Some(display) = work.choice_text(&target.ensure_resolved_object(display)?) else {
+                return Ok(Step::Unsupported);
+            };
+            (export, display)
+        } else {
+            let Some(text) = work.choice_text(&resolved) else {
+                return Ok(Step::Unsupported);
+            };
+            (text.clone(), text)
+        };
+        options.push(ChoiceOption {
+            export_value,
+            display_value,
+        });
     }
-    Ok(Step::Ok(None))
+    Ok(Step::Ok(Some(options)))
 }
+
+#[path = "viewer_choice.rs"]
+mod choice;
+pub(super) use choice::project_choice;
 
 fn read_inherited_da<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,

@@ -1815,3 +1815,81 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         Some(NativeErrorCode::TooLarge)
     );
 }
+
+#[test]
+fn choice_widgets_resolve_indices_locally_and_retain_the_stored_appearance_when_ambiguous() {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let export = doc.add_object(Object::string_literal("private-export"));
+    let repeated = doc.add_object(Object::string_literal(vec![b'x'; 64 * 1024]));
+    let label = crate::annotations::text_object("אב");
+    let field = doc.add_object(dictionary! {
+        "FT" => "Ch", "Ff" => 1 << 17, "V" => export,
+        "Opt" => vec![Object::Array(vec![export.into(),Object::string_literal("ignored")]),
+                       Object::Array(vec![export.into(),label])],
+    });
+    add_spacer_stream(&mut doc, 128 * 1024);
+    let normal = doc.add_object(Stream::new(
+        dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(),0.into(),20.into(),60.into()] },
+        [b"% stored\n".as_slice(), &vec![b' '; 256 * 1024]].concat(),
+    ));
+    add_spacer_stream(&mut doc, 128 * 1024);
+    let widget = doc.add_object(dictionary! {
+        "Subtype" => "Widget", "Parent" => field, "Opt" => Object::Null,
+        "Rect" => vec![10.into(),20.into(),30.into(),80.into()],
+        "MK" => dictionary! { "R" => 90 },
+        "AP" => dictionary! { "N" => normal },
+    });
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Annots" => vec![widget.into()],
+        "MediaBox" => vec![0.into(),0.into(),300.into(),120.into()],
+    });
+    doc.set_object(
+        pages,
+        dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+    );
+    let catalog = doc.add_object(dictionary! {
+        "Type" => "Catalog", "Pages" => pages,
+        "AcroForm" => dictionary! { "NeedAppearances" => true, "Fields" => vec![field.into()] },
+    });
+    doc.trailer.set("Root", catalog);
+    let render = |doc: &mut Document, stored| {
+        let bytes = save_pdf(doc);
+        let source = RecordingSource::new(&bytes);
+        let offset = find_subslice(&bytes, b"% stored").unwrap() as u64;
+        let slice =
+            read_viewer_slice(&source, bytes.len() as u64, 1, br#"{"intent":"display"}"#).unwrap();
+        assert_eq!(source.overlaps(offset + 16384, offset + 128 * 1024), stored);
+        assert_eq!(find_subslice(&slice, b"% stored").is_some(), stored);
+        assert!(find_subslice(&slice, b"private-export").is_none());
+        assert!(!slice_page_dict(&load_slice(&slice)).has(b"Annots"));
+        slice
+    };
+    // A duplicate export is ambiguous without /I. An invalid index must
+    // never silently select another row or replace the stored appearance.
+    render(&mut doc, true);
+    for indices in [vec![-1], vec![2], vec![0, 1]] {
+        doc.get_dictionary_mut(field).unwrap().set(
+            "I",
+            indices.into_iter().map(Object::from).collect::<Vec<_>>(),
+        );
+        render(&mut doc, true);
+    }
+    doc.get_dictionary_mut(field)
+        .unwrap()
+        .set("I", vec![1.into()]);
+    let rotated = render(&mut doc, false);
+    assert!(find_subslice(&rotated, b"0 1 -1 0 ").is_some());
+    assert!(find_subslice(&rotated, b"/ActualText <FEFF05D005D1>").is_some());
+
+    // Repeated references consume the byte budget on each use, even if the
+    // original object fits in a single read.
+    for options in [
+        vec![repeated.into(); 17],
+        vec![export.into(); 1025],
+        vec![Object::Array(vec![export.into()])],
+    ] {
+        doc.get_dictionary_mut(field).unwrap().set("Opt", options);
+        render(&mut doc, true);
+    }
+}

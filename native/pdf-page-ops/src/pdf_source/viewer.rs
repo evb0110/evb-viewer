@@ -136,6 +136,23 @@ fn collect_widget_chain<S: ByteSource + ?Sized>(
     Ok(next_parent.is_none().then_some(chain))
 }
 
+/// PDF null entries act like missing keys, including indirect nulls.
+fn inherited_value<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    chain: &[Dictionary],
+    key: &[u8],
+) -> Result<Option<Object>> {
+    for dict in chain {
+        if let Ok(raw) = dict.get(key) {
+            let value = target.ensure_resolved_object(raw.clone())?;
+            if !value.is_null() {
+                return Ok(Some(value));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
     page.get(b"Annots")
         .is_ok_and(|value| match doc.resolved(value) {

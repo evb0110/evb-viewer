@@ -1078,6 +1078,7 @@ fn build_print_layout_with_spellings(
             &mut report,
             &mut omitted_in_pass1,
             &mut no_rotate_anchor_rects,
+            WidgetMode::Source,
         )?;
         placed.push(embed_page_as_form(
             document,

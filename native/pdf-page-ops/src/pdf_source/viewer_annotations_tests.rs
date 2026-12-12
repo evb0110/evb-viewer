@@ -2020,3 +2020,24 @@ fn range_cache_coalesces_packed_annotations_while_preserving_budget_enforcement(
     assert!(capped.exceeded.get());
     assert_eq!(capped_res, json!({"kind": "unsupported"}));
 }
+
+#[test]
+fn malformed_choice_options_do_not_hide_neighboring_links() {
+    let widget = dictionary! {
+        "Subtype" => "Widget", "FT" => "Ch",
+        "Rect" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+        "Opt" => vec![Object::Array(vec![Object::string_literal("broken")])],
+        "V" => Object::string_literal("value"),
+    };
+    let link = dictionary! {
+        "Subtype" => "Link",
+        "Rect" => vec![0.into(), 50.into(), 100.into(), 70.into()],
+        "A" => dictionary! { "S" => "URI", "URI" => Object::string_literal("https://example.org/") },
+    };
+    let bytes = build_single_page_pdf(vec![widget.into(), link.into()], vec![], None);
+    let data = read_annotations(bytes.as_slice(), bytes.len() as u64, 1, "display", false).unwrap();
+    assert_eq!(data["kind"], "annotations");
+    assert_eq!(data["annotations"][0]["fieldValue"], "value");
+    assert!(data["annotations"][0]["options"].is_null());
+    assert_eq!(data["annotations"][1]["url"], "https://example.org/");
+}
