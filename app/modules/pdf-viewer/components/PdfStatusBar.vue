@@ -158,7 +158,7 @@ function onSave() {
 
 .status-bar-zoom {
     display: inline-grid;
-    justify-items: end;
+    justify-items: center;
     font-variant-numeric: tabular-nums;
 }
 

@@ -359,7 +359,8 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                 versionText: version?.textContent?.trim() ?? null,
                 checkButtonVisible: Boolean(checkButton?.checkVisibility()),
                 checkButtonLabel: checkButton?.getAttribute('aria-label') ?? null,
-                checkButtonText: checkButton?.textContent?.trim() ?? null,
+                checkButtonInset: window.innerWidth - (checkButton?.getBoundingClientRect().right ?? 0),
+                versionIsClickable: version?.closest('button') === checkButton,
                 slotWidth: status?.getBoundingClientRect().width ?? 0,
             };
         });
@@ -367,7 +368,9 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         expect(initialSnapshot.versionText).toBe(expectedVersionLabel);
         expect(initialSnapshot.checkButtonVisible).toBe(true);
         expect(initialSnapshot.checkButtonLabel).toBe('Check for Updates');
-        expect(initialSnapshot.checkButtonText).toBe('');
+        expect(initialSnapshot.versionIsClickable).toBe(true);
+        expect(initialSnapshot.checkButtonInset).toBeGreaterThan(0);
+        expect(initialSnapshot.checkButtonInset).toBeLessThanOrEqual(16);
         expect(initialSnapshot.slotWidth).toBeGreaterThan(0);
 
         await page.hover('.update-status-check-button');

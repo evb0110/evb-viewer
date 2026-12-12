@@ -73,7 +73,7 @@ describe('AppUpdateStatusItem', () => {
         expect(autoChecking.announcement()).toBe('');
     });
 
-    it('renders the app version and icon-only check-for-updates button when idle and swaps them out during active phases', async () => {
+    it('makes the version and refresh icon one check action and swaps it out during active phases', async () => {
         const check = vi.fn();
         const {host, current, label, version, checkButton, announcement} = mountStatusItem(
             {phase: 'idle', origin: 'auto', version: null},
@@ -87,16 +87,16 @@ describe('AppUpdateStatusItem', () => {
         expect(announcement()).toBe('');
         const versionEl = host.querySelector<HTMLElement>('.update-status-version');
         expect(versionEl?.getAttribute('tabindex')).toBeNull();
-        expect(versionEl?.closest('[data-tooltip]')?.getAttribute('data-tooltip')).toBe('about.version:{"version":"0.1.459"}');
 
         const idleCheckButton = checkButton();
         expect(idleCheckButton).not.toBeNull();
-        expect(idleCheckButton?.textContent?.trim()).toBe('');
+        expect(versionEl?.closest('button')).toBe(idleCheckButton);
+        expect(idleCheckButton?.getAttribute('aria-description')).toBe('about.version:{"version":"0.1.459"}');
         expect(idleCheckButton?.getAttribute('aria-label')).toBe('settings.checkForUpdates');
         expect(idleCheckButton?.querySelector('[data-icon="i-ph-arrows-clockwise"]')).not.toBeNull();
         expect(idleCheckButton?.closest('[data-tooltip]')?.getAttribute('data-tooltip')).toBe('settings.checkForUpdates');
         expect(idleCheckButton?.closest('[data-tooltip]')?.getAttribute('data-tooltip-usefulness')).toBe('always');
-        idleCheckButton?.click();
+        versionEl?.click();
         expect(check).toHaveBeenCalledOnce();
 
         current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
@@ -117,22 +117,20 @@ describe('AppUpdateStatusItem', () => {
 
         const blankVersion = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '   ');
         expect(blankVersion.version()).toBeNull();
-        expect(blankVersion.checkButton()).not.toBeNull();
+        expect(blankVersion.checkButton()?.hasAttribute('aria-description')).toBe(false);
 
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
-        expect(source).toMatch(/\.update-status \{[^}]*border-inline-start: 1px solid var\(--app-status-bar-divider\);/u);
-        expect(source).toMatch(/\.update-status-check-button:focus-visible \{[^}]*@include app\.focus-ring-inset;/u);
+        expect(source).toMatch(/\.update-status-control:focus-visible \{[^}]*@include app\.focus-ring-inset;/u);
         expect(source).toMatch(
             /@media \(width <= 640px\) \{[\s\S]*\.update-status-label,\s*\.update-status-version \{[^}]*display: none;/u,
         );
     });
 
-    it('reserves the status slot and a tabular percentage through the digit boundaries and ready phase', async () => {
+    it('keeps the status slot and a tabular percentage through the digit boundaries and ready phase', async () => {
         const {host, current, announcement} = mountStatusItem({phase: 'downloading', percent: 9});
         const slot = host.querySelector('.update-status');
         const percentLabel = host.querySelector('.update-status-percent');
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
-        expect(source).toMatch(/\.update-status \{[^}]*flex: 0 0 auto;[^}]*inline-size: 34ch;/u);
         expect(source).toMatch(/\.update-status-percent \{[^}]*inline-size: 4ch;[^}]*font-variant-numeric: tabular-nums;/u);
 
         for (const percent of [9, 10, 100]) {
