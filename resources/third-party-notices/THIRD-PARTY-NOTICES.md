@@ -57,7 +57,7 @@ texts are included in the `licenses/` directory alongside this file.
   `hayro-jpeg2000` 0.3.5 (Apache-2.0 OR MIT, with CC0-1.0 ICC profiles),
   `unicode-linebreak` 0.1.5 (Apache-2.0), and `yoke` / `zerofrom` (Unicode-3.0).
 
-## PDF page layer CSS (adapted from Mozilla PDF.js)
+## PDF page layer CSS and font tables (adapted from Mozilla PDF.js)
 
 - Upstream: https://github.com/mozilla/pdf.js
 - License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
@@ -66,6 +66,10 @@ texts are included in the `licenses/` directory alongside this file.
   Mozilla Foundation. EVB Viewer modified these layer styles for its
   independent Rust/DOM viewer and does not ship the PDF.js worker or runtime
   asset trees.
+- The Rust page engine in `evb-pdf-page-ops.wasm` also uses adapted standard
+  font metrics, encodings and glyph mappings (Copyright 2012 Mozilla
+  Foundation) and standard font aliases (Copyright 2015 Mozilla Foundation)
+  from Mozilla PDF.js under the same Apache License 2.0.
 
 ## Tesseract OCR
 

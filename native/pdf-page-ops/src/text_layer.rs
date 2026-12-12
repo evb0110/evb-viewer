@@ -10,8 +10,8 @@ use lopdf::{
 use sha2::{Digest, Sha256};
 use standard_type1_metrics::{parse_simple_font_widths, SimpleFontWidths};
 pub(crate) use standard_type1_metrics::{
-    COURIER_FONTS, DINGBATS_ENCODING, MAC_ROMAN_ENCODING, STANDARD_ENCODING, SYMBOL_ENCODING,
-    WIN_ANSI_ENCODING,
+    standard_font_advances, COURIER_FONTS, DINGBATS_ENCODING, MAC_ROMAN_ENCODING,
+    STANDARD_ENCODING, SYMBOL_ENCODING, WIN_ANSI_ENCODING,
 };
 use std::{
     collections::{BTreeSet, VecDeque},

@@ -5509,3 +5509,354 @@ fn simple_encoding_declines_ambiguous_custom_symbolic_control_and_unverified_fal
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 12. Deferred Missing-Unicode Metrics Under Complete /ActualText Spans
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+enum AtEnc {
+    Absent,
+    Empty,
+    Name(&'static [u8]),
+    CustomBase(bool),
+    BadBase,
+    Int(i64),
+}
+
+fn assert_declines_at(
+    bytes: &[u8],
+    page_id: ObjectId,
+    opts: &TextOptions,
+    want: Decline,
+    msg: &str,
+) {
+    let pdf = SourcePdf::open_plaintext(bytes, bytes.len() as u64).unwrap();
+    let res = extract_page_content(&pdf, page_id, opts, Limits::PRODUCTION);
+    assert_eq!(res, Err(want), "{msg}");
+    assert_eq!(
+        read_page_text(&pdf, page_id, opts).unwrap(),
+        b"null",
+        "{msg}"
+    );
+}
+
+fn build_embedded_simple_pdf(
+    sub: &str,
+    ff_key: &str,
+    enc: AtEnc,
+    widths: Option<&[i64]>,
+    stream: &[u8],
+) -> (Vec<u8>, ObjectId) {
+    let mut doc = Document::with_version("1.7");
+    let ff = doc.add_object(Stream::new(dictionary! {}, b"dummy-font".to_vec()));
+    let fd = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor", "FontName" => "ABCDEF+CustomSimple", "Flags" => 32, ff_key => ff,
+    });
+    let mut font = dictionary! {
+        "Type" => "Font", "Subtype" => sub, "BaseFont" => "ABCDEF+CustomSimple", "FontDescriptor" => fd,
+    };
+    if let Some(ws) = widths {
+        let w = ws.iter().map(|&n| Object::Integer(n)).collect::<Vec<_>>();
+        font.set("FirstChar", 1);
+        font.set("LastChar", ws.len() as i64);
+        font.set("Widths", w);
+    }
+    let enc_obj = match enc {
+        AtEnc::Absent => None,
+        AtEnc::Empty => Some(Object::Dictionary(dictionary! { "Type" => "Encoding" })),
+        AtEnc::Name(n) => Some(Object::Name(n.to_vec())),
+        AtEnc::CustomBase(valid) => {
+            let diffs = if valid {
+                vec![1.into(), Object::Name(b"A".to_vec())]
+            } else {
+                vec![Object::Name(b"A".to_vec())]
+            };
+            let d = dictionary! { "Type" => "Encoding", "BaseEncoding" => "CustomBase", "Differences" => diffs };
+            Some(Object::Dictionary(d))
+        }
+        AtEnc::BadBase => Some(Object::Dictionary(
+            dictionary! { "Type" => "Encoding", "BaseEncoding" => 99 },
+        )),
+        AtEnc::Int(n) => Some(Object::Integer(n)),
+    };
+    if let Some(obj) = enc_obj {
+        font.set("Encoding", obj);
+    }
+    let f1 = doc.add_object(font);
+    build_single_page_with_font(f1, stream, &mut doc)
+}
+
+fn add_identity_type0(doc: &mut Document, base: &str, csi: Object) -> ObjectId {
+    let cid = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "CIDFontType2", "BaseFont" => base,
+        "CIDSystemInfo" => csi, "DW" => 500,
+    });
+    doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type0", "BaseFont" => base,
+        "Encoding" => "Identity-H", "DescendantFonts" => vec![cid.into()],
+    })
+}
+
+fn assert_single_at_item(
+    bytes: &[u8],
+    page_id: ObjectId,
+    opts: &TextOptions,
+    want: (&str, &str, f64, f64, f64, f64),
+    label: &str,
+) {
+    let (s, dir, w, h, x, y) = want;
+    let json = open_and_read_json(bytes, page_id, opts);
+    let items = json["items"].as_array().unwrap();
+    let item = &items[0];
+    assert_eq!(items.len(), 1, "{label}");
+    assert_eq!(item["str"], s, "{label}");
+    assert_eq!(item["dir"], dir, "{label}");
+    assert_eq!(item["actualText"], true, "{label}");
+    assert_approx(item["width"].as_f64().unwrap(), w, label);
+    assert_approx(item["height"].as_f64().unwrap(), h, label);
+    assert_approx(item["transform"][4].as_f64().unwrap(), x, label);
+    assert_approx(item["transform"][5].as_f64().unwrap(), y, label);
+}
+
+#[test]
+fn actual_text_allows_missing_unicode_metrics_only_inside_complete_spans() {
+    use AtEnc::{Absent, CustomBase, Empty, Name};
+    let at_opts = TextOptions {
+        apply_actual_text: true,
+        ..TextOptions::default()
+    };
+    let enc_err = Decline::UnsupportedEncoding;
+    let ints = |xs: &[i64]| -> Object {
+        xs.iter()
+            .map(|&n| Object::Integer(n))
+            .collect::<Vec<_>>()
+            .into()
+    };
+
+    // 1. Type0 /Identity-H and /Identity-V + Adobe-Identity without /ToUnicode.
+    let mut spec_h = CjkType0TestSpec::new(
+        "ABCDEF+CustomCID",
+        b"Identity-H",
+        Some(("Adobe", "Identity", 0)),
+        b"BT /FCjk 12 Tf 72 720 Td /Span << /ActualText (Hello) >> BDC <00010002> Tj EMC ET",
+    );
+    spec_h.w = Some(vec![1.into(), ints(&[500, 700])]);
+    let mut spec_v = CjkType0TestSpec::new(
+        "ABCDEF+CustomVert",
+        b"Identity-V",
+        Some(("Adobe", "Identity", 0)),
+        b"BT /FCjk 20 Tf 200 700 Td /Span << /ActualText (Vert) >> BDC <00010002> Tj EMC ET",
+    );
+    spec_v.dw2 = Some(vec![880.into(), (-1000).into()]);
+    spec_v.w2 = Some(vec![1.into(), ints(&[-600, 500, 880, -800, 500, 880])]);
+    for (lbl, mut spec, want) in [
+        ("IdH", spec_h, ("Hello", "ltr", 14.4, 12.0, 72.0, 720.0)),
+        ("IdV", spec_v, ("Vert", "ttb", 20.0, 28.0, 200.0, 700.0)),
+    ] {
+        spec.cid_subtype = "CIDFontType2";
+        let (bytes, page_id) = build_cjk_type0_single_page_pdf(spec);
+        assert_declines(&bytes, page_id, enc_err, lbl);
+        assert_single_at_item(&bytes, page_id, &at_opts, want, lbl);
+    }
+
+    // 2. Embedded simple fonts without /ToUnicode.
+    let s_stream =
+        b"BT /F1 10 Tf 72 720 Td /Span << /ActualText (Ligature) >> BDC <0102> Tj EMC ET";
+    let simple_want = ("Ligature", "ltr", 10.0, 10.0, 72.0, 720.0);
+    for (sub, ff, enc) in [
+        ("TrueType", "FontFile2", Absent),
+        ("TrueType", "FontFile2", Empty),
+        ("Type1", "FontFile", Name(b"CustomEnc")),
+        ("Type1", "FontFile3", CustomBase(true)),
+    ] {
+        let lbl = format!("{sub} {enc:?}");
+        let (bytes, page_id) = build_embedded_simple_pdf(sub, ff, enc, Some(&[400, 600]), s_stream);
+        assert_declines(&bytes, page_id, enc_err, &lbl);
+        assert_single_at_item(&bytes, page_id, &at_opts, simple_want, &lbl);
+    }
+
+    // 3. Form XObject inheriting enclosing /ActualText, nested BMC, and empty /ActualText ().
+    {
+        let mut doc = Document::with_version("1.7");
+        let csi = Object::Dictionary(dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        });
+        let f1 = add_identity_type0(&mut doc, "ABCDEF+FormCID", csi);
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Form", "BBox" => ints(&[0, 0, 200, 100]),
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => f1 } },
+            },
+            b"BT /F1 12 Tf 72 720 Td /Sub BMC <00010002> Tj EMC ET".to_vec(),
+        ));
+        let ps = b"/Span << /ActualText (FromForm) >> BDC /Fm1 Do EMC \
+            BT /F1 12 Tf 72 700 Td /Span << /ActualText () >> BDC <0003> Tj EMC ET";
+        let content = doc.add_object(Stream::new(dictionary! {}, ps.to_vec()));
+        let (pages_id, page_id) = (doc.new_object_id(), doc.new_object_id());
+        let pages = dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 };
+        let res = dictionary! {
+            "Font" => dictionary! { "F1" => f1 }, "XObject" => dictionary! { "Fm1" => form },
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let page = dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "MediaBox" => ints(&[0, 0, 612, 792]),
+            "Resources" => res, "Contents" => content,
+        };
+        doc.objects.insert(page_id, Object::Dictionary(page));
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert_declines(&bytes, page_id, enc_err, "Form ActualText off");
+        let want = ("FromForm", "ltr", 12.0, 12.0, 72.0, 720.0);
+        assert_single_at_item(&bytes, page_id, &at_opts, want, "Form ActualText");
+    }
+
+    // 4. Public fixture short-hebrew.pdf via op54: stripping /ToUnicode matches original output
+    //    under applyActualText=true and returns unsupported when applyActualText=false.
+    let fix = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/semtext/short-hebrew.pdf");
+    let orig_bytes = std::fs::read(fix).unwrap();
+    let read_op54 = |bytes: &[u8], apply: bool| -> Value {
+        let req = format!(
+            r#"{{"kind":"text","pageNumber":1,"options":{{"textBox":"media","applyActualText":{apply},"includeAnnotationText":true,"disableNormalization":true}}}}"#
+        );
+        let raw = crate::pdf_source::read_viewer_data(bytes, bytes.len() as u64, req.as_bytes());
+        serde_json::from_slice(&raw.unwrap()).unwrap()
+    };
+    let orig_env = read_op54(&orig_bytes, true);
+    assert_eq!(orig_env["kind"], "text");
+
+    let mut stripped = Document::load_mem(&orig_bytes).unwrap();
+    for obj in stripped.objects.values_mut() {
+        if let Object::Dictionary(d) = obj {
+            if d.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Type0") {
+                d.remove(b"ToUnicode");
+            }
+        }
+    }
+    let mut stripped_bytes = Vec::new();
+    stripped.save_to(&mut stripped_bytes).unwrap();
+
+    assert_eq!(read_op54(&stripped_bytes, false)["kind"], "unsupported");
+    let stripped_env = read_op54(&stripped_bytes, true);
+    assert_eq!(stripped_env["kind"], "text");
+    assert_eq!(
+        stripped_env["content"]["items"],
+        orig_env["content"]["items"]
+    );
+    let item = &stripped_env["content"]["items"][0];
+    assert_eq!(item["actualText"], true);
+    assert_eq!(item["dir"], "rtl");
+    assert_eq!(item["str"], "הַקְּדֻשָּׁה וְהַטָּהֳרָה");
+    assert_approx(
+        item["width"].as_f64().unwrap(),
+        44.50887,
+        "short-hebrew width",
+    );
+}
+
+#[test]
+fn actual_text_deferred_unicode_stays_strict_outside_span_and_on_malformed_inputs() {
+    use AtEnc::{Absent, BadBase, CustomBase, Int};
+    use Decline::{InvalidNesting, MalformedOperator, UnsupportedEncoding, UnsupportedFontMetrics};
+    let at_opts = TextOptions {
+        apply_actual_text: true,
+        ..TextOptions::default()
+    };
+    let enc_err = UnsupportedEncoding;
+
+    // 1. Type0 scope transitions, outside-span glyphs, non-string /ActualText, and byte bounds.
+    for (body, want) in [
+        (
+            "/Span << /ActualText (Ok) >> BDC <0001> Tj EMC <0002> Tj",
+            enc_err,
+        ),
+        (
+            "<0001> Tj /Span << /ActualText (Ok) >> BDC <0002> Tj EMC",
+            enc_err,
+        ),
+        ("/Span << /ActualText 42 >> BDC <0001> Tj EMC", enc_err),
+        (
+            "/Span << /ActualText (Open) >> BDC <0001> Tj",
+            InvalidNesting,
+        ),
+        (
+            "/Span << /ActualText (BadBytes) >> BDC <00> Tj EMC",
+            MalformedOperator,
+        ),
+    ] {
+        let stream = format!("BT /FCjk 12 Tf 72 720 Td {body} ET");
+        let mut spec = CjkType0TestSpec::new(
+            "ABCDEF+CustomCID",
+            b"Identity-H",
+            Some(("Adobe", "Identity", 0)),
+            stream.as_bytes(),
+        );
+        spec.cid_subtype = "CIDFontType2";
+        let (bytes, page_id) = build_cjk_type0_single_page_pdf(spec);
+        assert_declines_at(&bytes, page_id, &at_opts, want, body);
+    }
+
+    // 2. Simple font edge cases: outside-span unknown BaseEncoding, malformed Encoding/BaseEncoding/
+    //    Differences, and missing Widths.
+    let at = b"BT /F1 12 Tf 72 720 Td /Span << /ActualText (Ok) >> BDC <01> Tj EMC ET".as_slice();
+    let plain = b"BT /F1 12 Tf 72 720 Td <01> Tj ET".as_slice();
+    for (enc, has_w, stream, want) in [
+        (CustomBase(true), true, plain, enc_err),
+        (Int(42), true, at, enc_err),
+        (CustomBase(false), true, at, enc_err),
+        (BadBase, true, at, enc_err),
+        (Absent, false, at, UnsupportedFontMetrics),
+    ] {
+        let lbl = format!("{enc:?} widths={has_w}");
+        let w = has_w.then_some([500_i64].as_slice());
+        let (bytes, page_id) = build_embedded_simple_pdf("TrueType", "FontFile2", enc, w, stream);
+        assert_declines_at(&bytes, page_id, &at_opts, want, &lbl);
+    }
+
+    // 3. Mismatched predefined CJK CMap and malformed /CIDSystemInfo inside /ActualText.
+    let cjk_stream = b"BT /FCjk 20 Tf 72 700 Td /Span << /ActualText (CJK) >> BDC <4E2D> Tj EMC ET";
+    let cjk_spec = CjkType0TestSpec::new(
+        "STSong-Light",
+        b"UniGB-UCS2-H",
+        Some(("Adobe", "Identity", 0)),
+        cjk_stream,
+    );
+    let (bytes, page_id) = build_cjk_type0_single_page_pdf(cjk_spec);
+    assert_declines_at(&bytes, page_id, &at_opts, enc_err, "mismatched CJK CMap");
+
+    let bad_reg =
+        dictionary! { "Registry" => 123, "Ordering" => Object::string_literal("Identity") };
+    let cid_at = b"BT /F1 12 Tf 72 720 Td /Span << /ActualText (Ok) >> BDC <0001> Tj EMC ET";
+    for (lbl, bad_csi) in [
+        ("non-dict CSI", Object::Integer(123)),
+        ("non-string CSI Registry", Object::Dictionary(bad_reg)),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let f1 = add_identity_type0(&mut doc, "ABCDEF+BadCSI", bad_csi);
+        let (bytes, page_id) = build_single_page_with_font(f1, cid_at, &mut doc);
+        assert_declines_at(&bytes, page_id, &at_opts, enc_err, lbl);
+    }
+
+    // 4. Public negative fixtures without /ActualText still decline under apply_actual_text=true.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/electron/interop/print-semitic");
+    for file in [
+        "hebrew-reference.pdf",
+        "hebrew-punctuation-reference.pdf",
+        "syriac-punctuation-reference.pdf",
+    ] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let (pdf, page_id) =
+            crate::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1).unwrap();
+        assert_eq!(
+            read_page_text(&pdf, page_id, &at_opts).unwrap(),
+            b"null",
+            "{file}"
+        );
+    }
+}

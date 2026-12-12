@@ -3,9 +3,9 @@
 //! An explicit `/Widths` array is authoritative. Without one, an unembedded
 //! Type 1 font naming one of the standard 14 fonts (ISO 32000-1 §9.6.2.2) is
 //! measured from its AFM advances through the font's encoding. The advance
-//! and encoding tables are ported from the pinned pdf.js 6.3.321
+//! and encoding tables are adapted from Mozilla PDF.js (Copyright 2012 Mozilla Foundation)
 //! (`vendor/pdfjs-dist`, `src/core/metrics.js` and `src/core/encodings.js`,
-//! Apache-2.0), so the filter measures what the viewer renders.
+//! Apache-2.0).
 
 use super::*;
 
@@ -147,6 +147,8 @@ fn standard_face(base_font: &[u8]) -> Option<StandardFace> {
     })
 }
 
+const MALFORMED: &str = "overlay-text standard font has a malformed Encoding";
+
 /// Measures a simple font without `/Widths` when it is an unembedded Type 1
 /// standard 14 font. `None` leaves any other font to the explicit-width path,
 /// which rejects it.
@@ -187,36 +189,11 @@ fn standard_font_widths(
         return Err("overlay-text symbolic Latin standard font has no explicit Encoding".into());
     }
     if courier {
-        // Every Courier glyph, .notdef included, advances 600 units.
-        return Ok(Some(SimpleFontWidths {
-            first_char: 0,
-            widths: vec![Some(600.0); 256],
-            missing_width: 0.0,
-        }));
+        return Ok(Some(courier_widths()));
     }
     let Some(face) = face else {
         return Ok(None);
     };
-    let widths = encoding_glyph_names(document, encoding, &face)?
-        .into_iter()
-        .map(|glyph| glyph.and_then(|glyph| face.width(glyph)))
-        .collect();
-    Ok(Some(SimpleFontWidths {
-        first_char: 0,
-        widths,
-        missing_width: 0.0,
-    }))
-}
-
-/// Resolves the glyph name of each byte code (ISO 32000-1 §9.6.6). Like
-/// pdf.js and PDFium, an unembedded Symbol or ZapfDingbats font ignores a
-/// named base encoding and keeps its built-in encoding.
-fn encoding_glyph_names<'a>(
-    document: &'a Document,
-    encoding: Result<Option<&'a Object>>,
-    face: &StandardFace,
-) -> Result<Vec<Option<&'a [u8]>>> {
-    const MALFORMED: &str = "overlay-text standard font has a malformed Encoding";
     let (base, differences) = match encoding.map_err(|_| MALFORMED)? {
         None => (None, None),
         Some(Object::Name(name)) => (Some(name.as_slice()), None),
@@ -229,11 +206,50 @@ fn encoding_glyph_names<'a>(
             encoding
                 .get(b"Differences")
                 .ok()
-                .map(|value| resolved_array(document, value).ok_or(MALFORMED))
+                .map(|value| {
+                    resolved_array(document, value)
+                        .map(Vec::as_slice)
+                        .ok_or(MALFORMED)
+                })
                 .transpose()?,
         ),
         Some(_) => return Err(MALFORMED.into()),
     };
+    encoded_widths(document, &face, base, differences).map(Some)
+}
+
+fn courier_widths() -> SimpleFontWidths {
+    // Every Courier glyph, .notdef included, advances 600 units.
+    SimpleFontWidths {
+        first_char: 0,
+        widths: vec![Some(600.0); 256],
+        missing_width: 0.0,
+    }
+}
+
+/// Measure an already resolved standard face without copying PDF objects.
+/// The caller decides which names may substitute for a standard font.
+pub(crate) fn standard_font_advances(
+    document: &Document,
+    name: &[u8],
+    base: Option<&[u8]>,
+    differences: Option<&[Object]>,
+) -> Result<SimpleFontWidths> {
+    if COURIER_FONTS.contains(&name) {
+        return Ok(courier_widths());
+    }
+    let face = standard_face(name).ok_or("unknown standard font")?;
+    encoded_widths(document, &face, base, differences)
+}
+
+/// Resolve each code's glyph (ISO 32000-1 §9.6.6). Like PDF.js and PDFium,
+/// Symbol and ZapfDingbats ignore named bases and use the built-in encoding.
+fn encoded_widths(
+    document: &Document,
+    face: &StandardFace,
+    base: Option<&[u8]>,
+    differences: Option<&[Object]>,
+) -> Result<SimpleFontWidths> {
     let table = match base {
         None => face.builtin_encoding,
         Some(b"StandardEncoding" | b"WinAnsiEncoding" | b"MacRomanEncoding") if face.symbolic => {
@@ -270,7 +286,14 @@ fn encoding_glyph_names<'a>(
             _ => return Err(MALFORMED.into()),
         }
     }
-    Ok(glyphs)
+    Ok(SimpleFontWidths {
+        first_char: 0,
+        widths: glyphs
+            .into_iter()
+            .map(|glyph| glyph.and_then(|glyph| face.width(glyph)))
+            .collect(),
+        missing_width: 0.0,
+    })
 }
 
 const fn token_count(text: &str) -> usize {

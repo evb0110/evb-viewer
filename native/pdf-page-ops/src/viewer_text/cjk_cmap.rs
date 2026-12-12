@@ -5,9 +5,9 @@
 use std::sync::OnceLock;
 
 use hayro_cmap::{BfString, CMap, CMapName, CidFamily, CodespaceRange, WritingMode};
-use lopdf::{Dictionary, Document};
+use lopdf::{Dictionary, Document, Object};
 
-use super::pdf_helpers::{resolve_dict, resolve_object};
+use super::pdf_helpers::resolve_object;
 use super::Decline;
 
 /// The four standard Adobe CJK CID character collections supported by ISO 32000-1
@@ -52,32 +52,37 @@ impl AdobeCjkCollection {
     }
 }
 
-/// Parses a descendant CIDFont's `/CIDSystemInfo` dictionary and returns its
-/// standard Adobe CJK collection, or `None` for `Adobe-Identity`, missing,
-/// custom, or malformed entries.
+/// A missing or custom collection provides no Unicode. A malformed
+/// dictionary is a structural error, even when /ActualText supplies the words.
 pub(super) fn parse_cid_system_info_collection(
     document: &Document,
     descendant: &Dictionary,
-) -> Option<AdobeCjkCollection> {
-    let raw_info = descendant.get(b"CIDSystemInfo").ok()?;
-    let (_, info_dict) = resolve_dict(document, raw_info)?;
-    let raw_registry = info_dict.get(b"Registry").ok()?;
-    let (_, registry_obj) = resolve_object(document, raw_registry)?;
-    let registry = crate::annotations::pdf_string_to_text(registry_obj)?;
-    let raw_ordering = info_dict.get(b"Ordering").ok()?;
-    let (_, ordering_obj) = resolve_object(document, raw_ordering)?;
-    let ordering = crate::annotations::pdf_string_to_text(ordering_obj)?;
-
-    if registry != "Adobe" {
-        return None;
+) -> Result<Option<AdobeCjkCollection>, Decline> {
+    let Ok(raw) = descendant.get(b"CIDSystemInfo") else {
+        return Ok(None);
+    };
+    let (_, info) = resolve_object(document, raw).ok_or(Decline::UnsupportedEncoding)?;
+    if matches!(info, Object::Null) {
+        return Ok(None);
     }
-    match ordering.as_str() {
-        "GB1" => Some(AdobeCjkCollection::Gb1),
-        "CNS1" => Some(AdobeCjkCollection::Cns1),
-        "Japan1" => Some(AdobeCjkCollection::Japan1),
-        "Korea1" => Some(AdobeCjkCollection::Korea1),
-        _ => None,
-    }
+    let dict = info.as_dict().map_err(|_| Decline::UnsupportedEncoding)?;
+    let read = |key: &[u8]| {
+        let (_, value) = dict
+            .get(key)
+            .ok()
+            .and_then(|v| resolve_object(document, v))
+            .ok_or(Decline::UnsupportedEncoding)?;
+        crate::annotations::pdf_string_to_text(value).ok_or(Decline::UnsupportedEncoding)
+    };
+    Ok(
+        match (read(b"Registry")?.as_str(), read(b"Ordering")?.as_str()) {
+            ("Adobe", "GB1") => Some(AdobeCjkCollection::Gb1),
+            ("Adobe", "CNS1") => Some(AdobeCjkCollection::Cns1),
+            ("Adobe", "Japan1") => Some(AdobeCjkCollection::Japan1),
+            ("Adobe", "Korea1") => Some(AdobeCjkCollection::Korea1),
+            _ => None,
+        },
+    )
 }
 
 /// Returns `true` if `base_font` (ignoring any 6-letter subset tag) matches a

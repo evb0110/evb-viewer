@@ -8,8 +8,9 @@ This project bundles third-party open-source components for PDF rendering
 resources, and CC0 ICC profiles; Vello/Linebender; Brotli; and ICU4X Unicode-3.0
 crates), PDF page operations (including PDFium/Foxit
 fallback fonts, Tesseract glyphless pdf.ttf, libjpeg-turbo, OpenJPEG, and
-wasi-libc/musl), adapted Mozilla PDF.js page layer CSS (Apache License 2.0),
-OCR, DjVu, qpdf, bundled UI/annotation fonts, and packaged desktop workflows.
+wasi-libc/musl), adapted Mozilla PDF.js page layer CSS and font tables
+(Apache License 2.0), OCR, DjVu, qpdf, bundled UI/annotation fonts, and
+packaged desktop workflows.
 
 This software is based in part on the work of the Independent JPEG Group.
 

@@ -312,6 +312,8 @@ impl SimpleCodeTable {
 }
 
 enum FontUnicode {
+    /// The glyphs have measurable advances but require a marked replacement.
+    ActualTextOnly,
     Simple {
         encoding: SimpleCodeTable,
         to_unicode: Option<ToUnicodeCMap>,
@@ -432,6 +434,7 @@ impl ResolvedFont {
         let mut out = Vec::with_capacity(measured.len());
         for (code, cid, advance) in measured {
             let text = match &self.unicode {
+                FontUnicode::ActualTextOnly => return Err(Decline::UnsupportedEncoding),
                 FontUnicode::Simple {
                     encoding,
                     to_unicode,
@@ -514,14 +517,16 @@ pub(super) struct FontCache {
     by_id: HashMap<ObjectId, Rc<ResolvedFont>>,
     inline_count: usize,
     remaining_cmap_bytes: usize,
+    apply_actual_text: bool,
 }
 
 impl FontCache {
-    pub(super) fn new(max_total_cmap_bytes: usize) -> Self {
+    pub(super) fn new(max_total_cmap_bytes: usize, apply_actual_text: bool) -> Self {
         Self {
             by_id: HashMap::new(),
             inline_count: 0,
             remaining_cmap_bytes: max_total_cmap_bytes,
+            apply_actual_text,
         }
     }
 
@@ -532,25 +537,28 @@ impl FontCache {
     ) -> Result<Rc<ResolvedFont>, Decline> {
         let (obj_id, _) =
             resolve_object(&pdf.document, font_obj).ok_or(Decline::UnsupportedFont)?;
-        if let Some(id) = obj_id {
-            if let Some(cached) = self.by_id.get(&id) {
-                return Ok(Rc::clone(cached));
-            }
-            if self.by_id.len() + self.inline_count >= MAX_FONTS {
-                return Err(Decline::BudgetExceeded);
-            }
-            let style_name = format!("f_{}_{}", id.0, id.1);
-            let resolved =
-                resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)?;
-            self.by_id.insert(id, Rc::clone(&resolved));
-            return Ok(resolved);
+        if let Some(cached) = obj_id.and_then(|id| self.by_id.get(&id)) {
+            return Ok(Rc::clone(cached));
         }
         if self.by_id.len() + self.inline_count >= MAX_FONTS {
             return Err(Decline::BudgetExceeded);
         }
-        self.inline_count += 1;
-        let style_name = format!("f_inline_{}", self.inline_count);
-        resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)
+        let style_name = match obj_id {
+            Some((number, generation)) => format!("f_{number}_{generation}"),
+            None => {
+                self.inline_count += 1;
+                format!("f_inline_{}", self.inline_count)
+            }
+        };
+        let resolved =
+            resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)?;
+        if !self.apply_actual_text && matches!(resolved.unicode, FontUnicode::ActualTextOnly) {
+            return Err(Decline::UnsupportedEncoding);
+        }
+        if let Some(id) = obj_id {
+            self.by_id.insert(id, Rc::clone(&resolved));
+        }
+        Ok(resolved)
     }
 }
 
@@ -691,27 +699,21 @@ fn resolve_font_uncached<S: ByteSource>(
             let unicode = if let Some(to_unicode) = to_unicode {
                 FontUnicode::Type0ToUnicode { to_unicode }
             } else {
-                // Without /ToUnicode, allow deterministic CID -> UCS2 mapping ONLY
-                // when the descendant CIDFont declares a standard Adobe CJK
-                // collection (GB1, CNS1, Japan1, Korea1). Identity-H/V with
-                // Adobe-Identity, missing, or custom CIDSystemInfo fails closed.
-                let descendant_collection = parse_cid_system_info_collection(document, descendant)
-                    .ok_or(Decline::UnsupportedEncoding)?;
-                if let ResolvedFontMetrics::Type0CMap(ref cmap_font) = metrics {
-                    if let Some(enc_collection) = cmap_font.predefined_collection() {
-                        if enc_collection != descendant_collection {
-                            return Err(Decline::UnsupportedEncoding);
-                        }
+                let collection = parse_cid_system_info_collection(document, descendant)?;
+                if let ResolvedFontMetrics::Type0CMap(font) = &metrics {
+                    if font
+                        .predefined_collection()
+                        .is_some_and(|expected| Some(expected) != collection)
+                    {
+                        return Err(Decline::UnsupportedEncoding);
                     }
                 }
-                if (is_identity_h || is_identity_v)
+                let latin_override = (is_identity_h || is_identity_v)
                     && cid_subtype == Some(b"CIDFontType2")
-                    && is_standard_latin_cid_override_name(base_font)
-                {
-                    return Err(Decline::UnsupportedEncoding);
-                }
-                FontUnicode::Type0CidUcs2 {
-                    collection: descendant_collection,
+                    && is_standard_latin_cid_override_name(base_font);
+                match collection {
+                    Some(collection) if !latin_override => FontUnicode::Type0CidUcs2 { collection },
+                    _ => FontUnicode::ActualTextOnly,
                 }
             };
             let descriptor = descendant
@@ -729,17 +731,9 @@ fn resolve_font_uncached<S: ByteSource>(
             }))
         }
         b"Type1" | b"TrueType" => {
-            if let Ok(raw_widths) = font_dict.get(b"Widths") {
-                let (_, resolved) =
-                    resolve_object(document, raw_widths).ok_or(Decline::UnsupportedFontMetrics)?;
-                match resolved {
-                    Object::Null => {}
-                    Object::Array(arr) if !arr.is_empty() && arr.len() <= 256 => {}
-                    _ => return Err(Decline::UnsupportedFontMetrics),
-                }
-            }
-            let metrics = crate::parse_font_metrics(document, font_obj)
-                .map_err(|_| Decline::UnsupportedFontMetrics)?;
+            let metrics = super::metric_aliases::resolve_simple_font_metrics(
+                document, font_obj, font_dict, subtype, base_font,
+            )?;
             let to_unicode = load_to_unicode(pdf, font_dict, 1, remaining_cmap_bytes)?
                 .filter(|cmap| !cmap.is_empty());
             let descriptor = font_dict
@@ -761,9 +755,13 @@ fn resolve_font_uncached<S: ByteSource>(
                 base_name,
                 style,
                 metrics: ResolvedFontMetrics::Standard(metrics),
-                unicode: FontUnicode::Simple {
-                    encoding,
-                    to_unicode,
+                unicode: if to_unicode.is_none() && matches!(encoding, SimpleCodeTable::None) {
+                    FontUnicode::ActualTextOnly
+                } else {
+                    FontUnicode::Simple {
+                        encoding,
+                        to_unicode,
+                    }
                 },
             }))
         }
@@ -1104,13 +1102,13 @@ fn parse_simple_encoding(
                 Ok(SimpleCodeTable::None)
             }
         } else if is_embedded {
-            Err(Decline::UnsupportedEncoding)
+            Ok(SimpleCodeTable::None)
         } else if let Some(base) =
             unambiguous_default_encoding(subtype, is_symbolic, is_nonsymbolic, is_symbol_font)
         {
             Ok(SimpleCodeTable::Base(base))
         } else {
-            Err(Decline::UnsupportedEncoding)
+            Ok(SimpleCodeTable::None)
         }
     };
 
@@ -1131,10 +1129,10 @@ fn parse_simple_encoding(
                 }
             } else if let Some(base) = BaseSimpleEncoding::from_name(name) {
                 Ok(SimpleCodeTable::Base(base))
-            } else if has_to_unicode {
-                Ok(SimpleCodeTable::None)
-            } else {
+            } else if type3 {
                 Err(Decline::UnsupportedEncoding)
+            } else {
+                Ok(SimpleCodeTable::None)
             }
         }
         Some(Object::Dictionary(enc_dict)) => {
@@ -1174,7 +1172,7 @@ fn parse_simple_encoding(
                         Object::Name(_) if is_symbol_font => ExplicitBase::Absent,
                         Object::Name(name) => match BaseSimpleEncoding::from_name(name) {
                             Some(b) => ExplicitBase::Known(b),
-                            None if has_to_unicode => ExplicitBase::Unknown,
+                            None if has_to_unicode || !type3 => ExplicitBase::Unknown,
                             None => return Err(Decline::UnsupportedEncoding),
                         },
                         _ => return Err(Decline::UnsupportedEncoding),
@@ -1266,7 +1264,9 @@ fn parse_simple_encoding(
                     }
                 }
             }
-            if type3 && has_to_unicode {
+            if (type3 && has_to_unicode)
+                || (!has_to_unicode && matches!(explicit_base, ExplicitBase::Unknown))
+            {
                 return Ok(SimpleCodeTable::None);
             }
             if type3 && base.is_none() && diff_items.is_none() {

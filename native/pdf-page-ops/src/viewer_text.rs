@@ -11,6 +11,9 @@ mod cmap;
 mod fonts;
 mod interpreter;
 mod intersector;
+#[cfg(test)]
+mod metric_alias_tests;
+mod metric_aliases;
 mod pdf_helpers;
 #[cfg(test)]
 mod tests;

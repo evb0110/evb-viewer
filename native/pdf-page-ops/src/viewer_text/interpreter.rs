@@ -225,7 +225,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             glyphs_left,
             visited_forms: 0,
             form_path: Vec::new(),
-            fonts: FontCache::new(max_total_cmap_bytes),
+            fonts: FontCache::new(max_total_cmap_bytes, context.options.apply_actual_text),
             items: Vec::new(),
             output_bytes: 0,
             styles: BTreeMap::new(),
