@@ -176,16 +176,6 @@ function isSourceWitnessChangedError(error: unknown): boolean {
     return /changed on disk while evb-pdf-page-ops was running/iu.test(message);
 }
 
-function isCorruptOrTruncatedError(error: unknown): error is {code: 'corrupt-xref' | 'io'} {
-    if (hasNativeErrorCode(error) && error.code === 'corrupt-xref') {
-        return true;
-    }
-    if (hasNativeErrorCode(error) && error.code === 'io' && !isSourceWitnessChangedError(error)) {
-        return true;
-    }
-    return false;
-}
-
 function classifyDecryptFailure(error: unknown, signal?: AbortSignal): TPdfEncryptedDeclinedOutcome {
     const message = getErrorMessage(error);
     if (signal?.aborted || isAbortError(error) || (error instanceof PdfDerivedViewError && error.code === 'CANCELED')) {
@@ -356,6 +346,32 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
         }
     };
 
+    function handleOperationFailure(error: unknown, signal: AbortSignal | undefined) {
+        if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+            throw error;
+        }
+        if (signal?.aborted || isAbortError(error)) {
+            currentOutcome = {kind: 'canceled', code: 'CANCELED', message: getErrorMessage(error)};
+            throw error;
+        }
+        if (isSourceWitnessChangedError(error)) {
+            const replaced = new PdfDerivedViewError('SOURCE_REPLACED', getErrorMessage(error), {cause: error});
+            currentOutcome = {kind: 'source-replaced', code: 'SOURCE_REPLACED', message: replaced.message};
+            throw replaced;
+        }
+        if (hasNativeErrorCode(error) && (error.code === 'corrupt-xref' || error.code === 'io')) {
+            const outcome: TPdfEncryptedDeclinedOutcome = {
+                kind: 'truncated',
+                code: error.code,
+                message: getErrorMessage(error),
+            };
+            currentOutcome = outcome;
+            declined = {outcome, error};
+            return {ok: false as const, outcome, error};
+        }
+        return null;
+    }
+
     const runOnDerivedView = async <T>(
         view: IPdfDerivedView,
         operation: (effectivePdfPath: string, trackProof: (proof: Promise<boolean>) => void) => Promise<T>,
@@ -375,27 +391,9 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             await assertDerivedViewCurrent(view);
             return {ok: true, value, outcome: currentOutcome};
         } catch (error) {
-            if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                throw error;
-            }
-            if (signal?.aborted || isAbortError(error)) {
-                currentOutcome = {kind: 'canceled', code: 'CANCELED', message: getErrorMessage(error)};
-                throw error;
-            }
-            if (isSourceWitnessChangedError(error)) {
-                const replaced = new PdfDerivedViewError('SOURCE_REPLACED', getErrorMessage(error), {cause: error});
-                currentOutcome = {kind: 'source-replaced', code: 'SOURCE_REPLACED', message: replaced.message};
-                throw replaced;
-            }
-            if (isCorruptOrTruncatedError(error)) {
-                const outcome: TPdfEncryptedDeclinedOutcome = {
-                    kind: 'truncated',
-                    code: error.code,
-                    message: getErrorMessage(error),
-                };
-                currentOutcome = outcome;
-                declined = {outcome, error};
-                return {ok: false, outcome, error};
+            const failure = handleOperationFailure(error, signal);
+            if (failure) {
+                return failure;
             }
             throw error;
         }
@@ -432,27 +430,9 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 currentOutcome = {kind: 'plain'};
                 return {ok: true, value, outcome: currentOutcome};
             } catch (error) {
-                if (getUnprovenNativeTerminationDetail(error) !== undefined) {
-                    throw error;
-                }
-                if (signal?.aborted || isAbortError(error)) {
-                    currentOutcome = {kind: 'canceled', code: 'CANCELED', message: getErrorMessage(error)};
-                    throw error;
-                }
-                if (isSourceWitnessChangedError(error)) {
-                    const replaced = new PdfDerivedViewError('SOURCE_REPLACED', getErrorMessage(error), {cause: error});
-                    currentOutcome = {kind: 'source-replaced', code: 'SOURCE_REPLACED', message: replaced.message};
-                    throw replaced;
-                }
-                if (isCorruptOrTruncatedError(error)) {
-                    const outcome: TPdfEncryptedDeclinedOutcome = {
-                        kind: 'truncated',
-                        code: error.code,
-                        message: getErrorMessage(error),
-                    };
-                    currentOutcome = outcome;
-                    declined = {outcome, error};
-                    return {ok: false, outcome, error};
+                const failure = handleOperationFailure(error, signal);
+                if (failure) {
+                    return failure;
                 }
                 if (hasNativeErrorCode(error) && error.code === 'encrypted') {
                     const decrypted = await ensureDecryptedView(signal, runOptions?.brokerRun);
@@ -493,35 +473,19 @@ function createBrokerBoundRunPageOps(
     runPageOps?: TScanCleanupRunPageOps,
     extraProofSink?: (proof: Promise<boolean>) => void,
 ): TScanCleanupRunPageOps {
-    if (runPageOps !== undefined) {
+    if (runPageOps !== undefined || brokerRun === undefined) {
+        const run = runPageOps ?? runDesktopPageOpsWasm;
         if (extraProofSink === undefined) {
-            return runPageOps;
+            return run;
         }
-        return (wasmPath, request, options) => {
-            const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
-            return runPageOps(wasmPath, request, {
-                ...restOptions,
+        return (wasmPath, request, options) =>
+            run(wasmPath, request, {
+                ...options,
                 onTerminationProof: (proof) => {
                     extraProofSink(proof);
-                    innerProof?.(proof);
+                    options?.onTerminationProof?.(proof);
                 },
             });
-        };
-    }
-    if (brokerRun === undefined) {
-        if (extraProofSink === undefined) {
-            return runDesktopPageOpsWasm;
-        }
-        return (wasmPath, request, options) => {
-            const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
-            return runDesktopPageOpsWasm(wasmPath, request, {
-                ...restOptions,
-                onTerminationProof: (proof) => {
-                    extraProofSink(proof);
-                    innerProof?.(proof);
-                },
-            });
-        };
     }
     const maxConcurrency = Math.floor(brokerRun.lease.resources.nativeProcesses);
     if (maxConcurrency < 1) {

@@ -1,7 +1,9 @@
 import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import type {IPdfSearchHighlightMatchRange} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
-import {getHighlightMatchBoundsInSpan} from '@app/modules/pdf-viewer/engine/search/getHighlightMatchBoundsInSpan';
-import {getRelevantHighlightMatches} from '@app/modules/pdf-viewer/engine/search/getRelevantHighlightMatches';
+import {
+    getHighlightMatchBoundsInSpan,
+    getRelevantHighlightMatches,
+    type IPdfSearchHighlightMatchRange,
+} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
 
 type TPdfHighlightMode = 'dom' | 'css';
 

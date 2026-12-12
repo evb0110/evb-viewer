@@ -56,7 +56,7 @@ interface IPageShortcutsDeps {
     handlePasteImageFile: (file: File) => void;
 }
 
-function isEditingText(target: EventTarget | null) {
+export function isEditingText(target: EventTarget | null) {
     if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
         return false;
     }

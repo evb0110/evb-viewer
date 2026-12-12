@@ -36,13 +36,12 @@ import {
 } from '@app/platform/browser/browserToolWasmPaths';
 import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
-    MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES,
     observeScanCleanupEngineReply,
     registerScanCleanupEnginePool,
+    resolveThreadedScanCleanupCategoryLimit,
     runWithScanCleanupEngineFailover,
     scanCleanupEngineAdmission,
     threadedScanCleanupEngineBudget,
-    usesThreadedScanCleanupEngine,
 } from '@app/platform/browser-api/scanCleanupEngineVariant';
 import type {BrowserWorkerBudget, IBrowserWorkerAdmission} from '@app/platform/browser-api/browserWorkerClient';
 import {
@@ -851,6 +850,52 @@ export function takeBrowserOcrCanonicalRaster(rasterId: string, signal: AbortSig
         .finally(() => signal.removeEventListener('abort', onAbort));
 }
 
+type TPreprocessPoolRequest =
+    | Omit<TBrowserOcrPreprocessRequest, 'id'>
+    | Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>
+    | Omit<TBrowserOcrAnalyzeTableGridRequest, 'id'>
+    | Omit<TBrowserOcrDetectOrientationRequest, 'id'>;
+
+function runPreprocessWorkerRequest<TRequest extends TPreprocessPoolRequest, TResult>(
+    type: TRequest['type'],
+    payload: TRequest['payload'],
+    schema: v.GenericSchema<unknown, TResult>,
+    timeoutMessage: string,
+    signal: AbortSignal,
+    concurrency?: number,
+    options?: {
+        categoryLimit?: TBrowserWorkerCategoryLimit;
+        copyImage?: boolean;
+        onImageTransferred?: () => void;
+    },
+): Promise<TResult> {
+    return runWithScanCleanupEngineFailover(payload, (attempt) =>
+        runWorkerRequest(
+            getPreprocessOwner(),
+            {type, payload: attempt} as TPreprocessPoolRequest,
+            signal,
+            (data) => {
+                const parsed = v.safeParse(schema, data, {abortEarly: true});
+                return parsed.success ? parsed.output : null;
+            },
+            {
+                ms: PASS_TIMEOUT_MS,
+                message: timeoutMessage,
+            },
+            scanCleanupEngineAdmission(concurrency),
+            options?.categoryLimit,
+            options?.copyImage !== undefined || options?.onImageTransferred !== undefined
+                ? {
+                      copyImage: options.copyImage === true && attempt === payload,
+                      ...(options.onImageTransferred !== undefined && attempt === payload
+                          ? {onImageTransferred: options.onImageTransferred}
+                          : {}),
+                  }
+                : undefined,
+        ),
+    );
+}
+
 /**
  * Cleans one rendered page for recognition in a preprocessing worker separate
  * from the Tesseract workers. Rejects when the engine stopped or ran past
@@ -864,37 +909,14 @@ export function preprocessBrowserOcrRaster(
     concurrency?: number,
 ): Promise<IBrowserOcrPreprocessResult> {
     const threadedKeepFree = (concurrency ?? 1) > 1 ? 1 : 0;
-    const categoryLimit: TBrowserWorkerCategoryLimit = () => {
-        if (!usesThreadedScanCleanupEngine()) {
-            return undefined;
-        }
-        const threadedLimit = MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES - threadedKeepFree;
-        const {activeByCategory} = browserHeavyWorkerAdmission.snapshot();
-        const threadedGranted = activeByCategory['scan-cleanup'] + activeByCategory['ocr-preprocess'];
-        if (!threadedScanCleanupEngineBudget.admits(threadedKeepFree) || threadedGranted >= threadedLimit) {
-            return 0;
-        }
-        return threadedLimit;
-    };
-    return runWithScanCleanupEngineFailover(payload, (attempt) =>
-        runWorkerRequest(
-            getPreprocessOwner(),
-            {
-                type: 'preprocess',
-                payload: attempt,
-            },
-            signal,
-            (data) => {
-                const parsed = v.safeParse(BROWSER_OCR_PREPROCESS_RESULT_SCHEMA, data, {abortEarly: true});
-                return parsed.success ? parsed.output : null;
-            },
-            {
-                ms: PASS_TIMEOUT_MS,
-                message: 'OCR preprocessing did not finish within its time limit',
-            },
-            scanCleanupEngineAdmission(concurrency),
-            categoryLimit,
-        ),
+    return runPreprocessWorkerRequest<Omit<TBrowserOcrPreprocessRequest, 'id'>, IBrowserOcrPreprocessResult>(
+        'preprocess',
+        payload,
+        BROWSER_OCR_PREPROCESS_RESULT_SCHEMA,
+        'OCR preprocessing did not finish within its time limit',
+        signal,
+        concurrency,
+        {categoryLimit: () => resolveThreadedScanCleanupCategoryLimit(threadedKeepFree)},
     );
 }
 
@@ -909,31 +931,14 @@ export function analyzeBrowserOcrLayout(
     concurrency?: number,
     options?: {copyImage?: boolean; onImageTransferred?: () => void},
 ): Promise<IBrowserOcrAnalyzeLayoutResult> {
-    return runWithScanCleanupEngineFailover(payload, (attempt) =>
-        runWorkerRequest(
-            getPreprocessOwner(),
-            {
-                type: 'analyze-layout',
-                payload: attempt,
-            },
-            signal,
-            (data) => {
-                const parsed = v.safeParse(BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA, data, {abortEarly: true});
-                return parsed.success ? parsed.output : null;
-            },
-            {
-                ms: PASS_TIMEOUT_MS,
-                message: 'OCR layout analysis did not finish within its time limit',
-            },
-            scanCleanupEngineAdmission(concurrency),
-            undefined,
-            {
-                copyImage: options?.copyImage === true && attempt === payload,
-                ...(options?.onImageTransferred !== undefined && attempt === payload
-                    ? {onImageTransferred: options.onImageTransferred}
-                    : {}),
-            },
-        ),
+    return runPreprocessWorkerRequest<Omit<TBrowserOcrAnalyzeLayoutRequest, 'id'>, IBrowserOcrAnalyzeLayoutResult>(
+        'analyze-layout',
+        payload,
+        BROWSER_OCR_ANALYZE_LAYOUT_RESULT_SCHEMA,
+        'OCR layout analysis did not finish within its time limit',
+        signal,
+        concurrency,
+        options,
     );
 }
 
@@ -947,26 +952,14 @@ export function analyzeBrowserOcrTableGridInWorker(
     concurrency?: number,
     options?: {copyImage?: boolean},
 ): Promise<IBrowserOcrAnalyzeTableGridResult> {
-    return runWithScanCleanupEngineFailover(payload, (attempt) =>
-        runWorkerRequest(
-            getPreprocessOwner(),
-            {
-                type: 'analyze-table-grid',
-                payload: attempt,
-            },
-            signal,
-            (data) => {
-                const parsed = v.safeParse(BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA, data, {abortEarly: true});
-                return parsed.success ? parsed.output : null;
-            },
-            {
-                ms: PASS_TIMEOUT_MS,
-                message: 'OCR table grid analysis did not finish within its time limit',
-            },
-            scanCleanupEngineAdmission(concurrency),
-            undefined,
-            {copyImage: options?.copyImage === true && attempt === payload},
-        ),
+    return runPreprocessWorkerRequest<Omit<TBrowserOcrAnalyzeTableGridRequest, 'id'>, IBrowserOcrAnalyzeTableGridResult>(
+        'analyze-table-grid',
+        payload,
+        BROWSER_OCR_ANALYZE_TABLE_GRID_RESULT_SCHEMA,
+        'OCR table grid analysis did not finish within its time limit',
+        signal,
+        concurrency,
+        options,
     );
 }
 
@@ -980,25 +973,13 @@ export function detectBrowserOcrOrientationInWorker(
     concurrency?: number,
     options?: {copyImage?: boolean},
 ): Promise<IBrowserOcrDetectOrientationResult> {
-    return runWithScanCleanupEngineFailover(payload, (attempt) =>
-        runWorkerRequest(
-            getPreprocessOwner(),
-            {
-                type: 'detect-orientation',
-                payload: attempt,
-            },
-            signal,
-            (data) => {
-                const parsed = v.safeParse(BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA, data, {abortEarly: true});
-                return parsed.success ? parsed.output : null;
-            },
-            {
-                ms: PASS_TIMEOUT_MS,
-                message: 'OCR orientation detection did not finish within its time limit',
-            },
-            scanCleanupEngineAdmission(concurrency),
-            undefined,
-            {copyImage: options?.copyImage === true && attempt === payload},
-        ),
+    return runPreprocessWorkerRequest<Omit<TBrowserOcrDetectOrientationRequest, 'id'>, IBrowserOcrDetectOrientationResult>(
+        'detect-orientation',
+        payload,
+        BROWSER_OCR_DETECT_ORIENTATION_RESULT_SCHEMA,
+        'OCR orientation detection did not finish within its time limit',
+        signal,
+        concurrency,
+        options,
     );
 }

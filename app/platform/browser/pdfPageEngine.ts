@@ -153,13 +153,6 @@ const pageOpsWasm = createNativeWasmToolLoader({
  * being this thread's, such as one a request held past its retirement, leaves its replacement alone.
  */
 export const discardPdfPageOpsWasm = pageOpsWasm.discard;
-
-/**
- * Called when a request on `tool` has ended: an engine whose memory grew past the high-water mark stops being
- * this thread's engine, so its memory goes once nothing holds it. A request still holding it, such as a
- * page-structure edit between its write and its verification, finishes on it; the next request loads a fresh one.
- */
-export const releasePdfPageOpsWasmAboveHighWater = pageOpsWasm.releaseIfAboveHighWater;
 export const loadPdfPageOpsWasm = (observeIdentity?: TObserveWasmIdentity) => pageOpsWasm.load(requestObserver, observeIdentity);
 export const callPdfPageOpsWasm = (tool: INativeWasmTool, request: Uint8Array, options?: ICallNativeWasmToolOptions) =>
     pageOpsWasm.callLoaded(tool, request, options, requestObserver);

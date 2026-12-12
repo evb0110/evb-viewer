@@ -5,7 +5,6 @@ import type {IPageMoveRangeSegment, TPageSelection, TPageMoveOperation} from '@p
 import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
 import {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     createPageMoveRange,
     createPageMoveRanges,
     isPageMoveRangesNoOp,
@@ -299,7 +298,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
 
         if (context.compactMove) {
             const move = createPageMoveRanges(context.total, context.compactMove.ranges, clamp(Math.floor(insertAt), 0, context.total));
-            return isPageMoveRangesNoOp(move) ? null : buildPageMoveRangesOrder(move);
+            return isPageMoveRangesNoOp(move) ? null : buildPageMoveOrder(move);
         }
 
         const restInsertIndex = resolveRestInsertIndex(insertAt, context);
@@ -444,7 +443,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         if (onMove) {
             onMove(operation);
         } else {
-            onReorder('ranges' in operation ? buildPageMoveRangesOrder(operation) : buildPageMoveOrder(operation));
+            onReorder(buildPageMoveOrder(operation));
         }
     }
 

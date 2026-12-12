@@ -1,8 +1,11 @@
 import type {IPoint2D} from '@contracts/geometry';
-import type {
-    IImagePlacementContainerRect,
-    IImagePlacementRectPx,
-} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import {
+    getRectCenter,
+    toRadians,
+    toRectFromCenter,
+    type IImagePlacementContainerRect,
+    type IImagePlacementRectPx,
+} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 interface IImagePlacementMoveOptions {
     originRectPx: IImagePlacementRectPx;
@@ -10,17 +13,6 @@ interface IImagePlacementMoveOptions {
     deltaX: number;
     deltaY: number;
     rotationDegrees?: number;
-}
-
-function toRadians(degrees: number) {
-    return (degrees * Math.PI) / 180;
-}
-
-function getRectCenter(rect: IImagePlacementRectPx): IPoint2D {
-    return {
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-    };
 }
 
 function getRotatedBoundingSize(width: number, height: number, rotationDegrees: number) {
@@ -46,15 +38,6 @@ function clampCenterToContainer(
     return {
         x: Math.min(Math.max(center.x, bounding.width / 2), containerRect.width - bounding.width / 2),
         y: Math.min(Math.max(center.y, bounding.height / 2), containerRect.height - bounding.height / 2),
-    };
-}
-
-function toRectFromCenter(center: IPoint2D, width: number, height: number): IImagePlacementRectPx {
-    return {
-        left: center.x - width / 2,
-        top: center.y - height / 2,
-        width,
-        height,
     };
 }
 

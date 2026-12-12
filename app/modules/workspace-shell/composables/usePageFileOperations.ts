@@ -4,7 +4,6 @@ import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
 import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
 import type {TPdfSource} from '@app/types/pdfUi';
-import type {IRecentFile} from '@contracts/shared';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {until} from '@vueuse/core';
 import type {IDocumentOperationOwnership, TRunWithDocumentOperationLease} from '@app/types/documentOperationKind';
@@ -23,21 +22,6 @@ import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace
 import {describeRefusedDocumentOpen} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 
 const RECENT_OPEN_LOG_SECTION = 'recent-open';
-
-type TPageFileOpenOutcome =
-    | TDocumentOpenOutcome
-    | {
-          status: 'blocked';
-          reason: 'persistence-gate';
-      }
-    | {
-          status: 'opened-in-new-tab';
-          result: TOpenFileResult;
-      };
-
-function didCompletePageFileOpen(outcome: TPageFileOpenOutcome) {
-    return outcome.status === 'opened' || outcome.status === 'opened-in-new-tab';
-}
 
 export interface IPageFileOperationsDeps {
     tabId?: string | undefined;
@@ -113,24 +97,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
     const {presentFailureToast} = useFailureToast();
     const requestDirtyTabCloseConfirmation =
         requestDirtyTabCloseConfirmationFromDeps ?? (getCurrentInstance() ? inject(dirtyTabCloseConfirmationKey, null) : null);
-    const lastOpenOutcome = ref<TPageFileOpenOutcome | null>(null);
-    const pendingDirectOpenRequests = new Map<TDocumentRef, Promise<TPageFileOpenOutcome>>();
-
-    function recordOpenOutcome(outcome: TPageFileOpenOutcome) {
-        lastOpenOutcome.value = outcome;
-        return outcome;
-    }
-
-    // The transaction starts in the command's own call so page commands that
-    // follow it queue behind the open instead of reaching an empty viewer.
-    async function trackOpen(request: IWorkspaceOpenRequest, open: () => Promise<TPageFileOpenOutcome>): Promise<TPageFileOpenOutcome> {
-        const result: {outcome: TPageFileOpenOutcome} = {outcome: {status: 'cancelled'}};
-        const presented = await runDocumentOpen(request, async () => {
-            result.outcome = await open();
-            return result.outcome.status === 'opened' ? result.outcome : {status: 'cancelled'};
-        });
-        return presented || result.outcome.status !== 'opened' ? result.outcome : recordOpenOutcome({status: 'cancelled'});
-    }
+    const pendingDirectOpenRequests = new Map<TDocumentRef, Promise<boolean>>();
 
     // Tells the user why a switch waits; the lease turn it waits for removes it.
     function notifySwitchWaits() {
@@ -307,16 +274,10 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         }
     }
 
-    async function runPickerWithPersistenceDetailed(
-        pick: () => Promise<TOpenFileResult | null>,
-        options: {openGeneratedInNewTab: boolean},
-    ) {
+    async function runPickerWithPersistence(pick: () => Promise<TOpenFileResult | null>): Promise<boolean> {
         const canProceed = await ensureCurrentDocumentPersistedBeforeSwitch();
         if (!canProceed) {
-            return recordOpenOutcome({
-                status: 'blocked',
-                reason: 'persistence-gate',
-            });
+            return false;
         }
 
         let result: TOpenFileResult | null;
@@ -349,10 +310,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                 title: t('errors.file.open'),
                 description: refusal.fileName ? `${refusal.fileName}: ${refusal.message}` : refusal.message,
             });
-            return recordOpenOutcome({
-                status: 'failed',
-                error: refusal.message,
-            });
+            return false;
         } finally {
             stopObservingSelection?.();
         }
@@ -360,49 +318,30 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             if (claimedTransactionId !== null) {
                 cancelPendingDocumentOpen?.(claimedTransactionId);
             }
-            return recordOpenOutcome({status: 'cancelled'});
+            return false;
         }
 
-        if (options.openGeneratedInNewTab && result.kind === 'pdf' && result.isGenerated && hasDocument.value) {
+        if (result.kind === 'pdf' && result.isGenerated && hasDocument.value) {
             if (claimedTransactionId !== null) {
                 cancelPendingDocumentOpen?.(claimedTransactionId);
             }
             emitOpenInNewTab(result);
             closeAllDropdowns();
-            return recordOpenOutcome({
-                status: 'opened-in-new-tab',
-                result,
-            });
+            return true;
         }
 
-        return trackOpen(describeOpenResult(result), () => runOpenOutcomeDetailed(() => openFile(result)));
+        return runDocumentOpen(describeOpenResult(result), () => runOpenOutcome(() => openFile(result)));
     }
 
-    async function runPickerWithPersistence(pick: () => Promise<TOpenFileResult | null>, options: {openGeneratedInNewTab: boolean}) {
-        return didCompletePageFileOpen(await runPickerWithPersistenceDetailed(pick, options));
+    function handleOpenFileFromUi() {
+        return runPickerWithPersistence(pickFileToOpen);
     }
 
-    async function handleOpenFileFromUiDetailed() {
-        return runPickerWithPersistenceDetailed(pickFileToOpen, {openGeneratedInNewTab: true});
+    function handleCombineImages() {
+        return runPickerWithPersistence(() => getDocumentPickerCapability().openCombineDialog());
     }
 
-    async function handleOpenFileFromUi() {
-        return didCompletePageFileOpen(await handleOpenFileFromUiDetailed());
-    }
-
-    async function pickCombineFiles() {
-        return getDocumentPickerCapability().openCombineDialog();
-    }
-
-    async function handleCombineImages() {
-        return runPickerWithPersistence(pickCombineFiles, {openGeneratedInNewTab: true});
-    }
-
-    async function handleCombineImagesDetailed() {
-        return runPickerWithPersistenceDetailed(pickCombineFiles, {openGeneratedInNewTab: true});
-    }
-
-    async function runOpenFileDirectWithPersistDetailed(path: TDocumentRef) {
+    async function runOpenFileDirectWithPersist(path: TDocumentRef): Promise<TDocumentOpenOutcome> {
         BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'handleOpenFileDirectWithPersist called', {
             path,
             hadDocumentBeforeOpen: Boolean(pdfSrc.value),
@@ -412,10 +351,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         const canProceed = await ensureCurrentDocumentPersistedBeforeSwitch();
         if (!canProceed) {
             BrowserLogger.warn(RECENT_OPEN_LOG_SECTION, 'Open path aborted by persistence gate', {path});
-            return recordOpenOutcome({
-                status: 'blocked',
-                reason: 'persistence-gate',
-            });
+            return {status: 'cancelled'};
         }
         const outcome = await openFileDirect(path);
         const opened = didOpenDocument(outcome);
@@ -431,47 +367,37 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                 status: outcome.status,
                 error: outcome.status === 'failed' ? outcome.error : undefined,
             });
-            return recordOpenOutcome(outcome);
+            return outcome;
         }
         closeAllDropdowns();
-        return recordOpenOutcome(outcome);
+        return outcome;
     }
 
-    async function handleOpenFileDirectWithPersist(path: TDocumentRef, pageShape?: IPdfPageShapeRead | null) {
-        return didCompletePageFileOpen(await handleOpenFileDirectWithPersistDetailed(path, pageShape));
-    }
-
-    function handleOpenFileDirectWithPersistDetailed(path: TDocumentRef, pageShape?: IPdfPageShapeRead | null) {
+    function handleOpenFileDirectWithPersist(path: TDocumentRef, pageShape?: IPdfPageShapeRead | null) {
         const pending = pendingDirectOpenRequests.get(path);
         if (pending) {
             return pending;
         }
 
-        const request = trackOpen(
+        const request = runDocumentOpen(
             {
                 kind: 'open',
                 target: describeDocumentTarget(path),
                 ...(pageShape === undefined ? {} : {pageShape}),
             },
-            () => runOpenFileDirectWithPersistDetailed(path),
+            () => runOpenFileDirectWithPersist(path),
         );
         pendingDirectOpenRequests.set(path, request);
-        void request.then(
-            () => {
-                if (pendingDirectOpenRequests.get(path) === request) {
-                    pendingDirectOpenRequests.delete(path);
-                }
-            },
-            () => {
-                if (pendingDirectOpenRequests.get(path) === request) {
-                    pendingDirectOpenRequests.delete(path);
-                }
-            },
-        );
+        const clearPending = () => {
+            if (pendingDirectOpenRequests.get(path) === request) {
+                pendingDirectOpenRequests.delete(path);
+            }
+        };
+        void request.then(clearPending, clearPending);
         return request;
     }
 
-    async function runOpenOutcomeDetailed(open: () => Promise<TDocumentOpenOutcome>) {
+    async function runOpenOutcome(open: () => Promise<TDocumentOpenOutcome>) {
         const outcome = await open();
         if (outcome.status === 'opened' && outcome.result.kind === 'pdf' && outcome.result.recoveryDirtyBaseline === true) {
             if (recoveryDirtyBaseline) {
@@ -479,51 +405,34 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             }
             isDirty.value = true;
         }
-        const opened = didOpenDocument(outcome);
-        if (opened) {
+        if (didOpenDocument(outcome)) {
             closeAllDropdowns();
         }
-        return recordOpenOutcome(outcome);
+        return outcome;
     }
 
-    function handleOpenFileWithResultDetailed(result: TOpenFileResult) {
-        return trackOpen(describeOpenResult(result), async () => {
-            const canProceed = await ensureCurrentDocumentPersistedBeforeSwitch();
-            if (!canProceed) {
-                return recordOpenOutcome({
-                    status: 'blocked',
-                    reason: 'persistence-gate',
-                });
+    function trackOpenWithPersistenceGate(request: IWorkspaceOpenRequest, open: () => Promise<TDocumentOpenOutcome>) {
+        // Claim the tab before awaiting persistence so later page commands queue behind the open.
+        return runDocumentOpen(request, async () => {
+            if (!(await ensureCurrentDocumentPersistedBeforeSwitch())) {
+                return {status: 'cancelled'};
             }
-            return runOpenOutcomeDetailed(() => openFile(result));
+            return runOpenOutcome(open);
         });
     }
 
-    async function handleOpenFileWithResult(result: TOpenFileResult) {
-        return didCompletePageFileOpen(await handleOpenFileWithResultDetailed(result));
+    function handleOpenFileWithResult(result: TOpenFileResult) {
+        return trackOpenWithPersistenceGate(describeOpenResult(result), () => openFile(result));
     }
 
-    function handleOpenFileDirectBatchWithPersistDetailed(paths: TDocumentRef[]) {
-        return trackOpen(
+    function handleOpenFileDirectBatchWithPersist(paths: TDocumentRef[]) {
+        return trackOpenWithPersistenceGate(
             {
                 kind: 'open',
                 target: null,
             },
-            async () => {
-                const canProceed = await ensureCurrentDocumentPersistedBeforeSwitch();
-                if (!canProceed) {
-                    return recordOpenOutcome({
-                        status: 'blocked',
-                        reason: 'persistence-gate',
-                    });
-                }
-                return runOpenOutcomeDetailed(() => openFileDirectBatch(paths));
-            },
+            () => openFileDirectBatch(paths),
         );
-    }
-
-    async function handleOpenFileDirectBatchWithPersist(paths: TDocumentRef[]) {
-        return didCompletePageFileOpen(await handleOpenFileDirectBatchWithPersistDetailed(paths));
     }
 
     // Closes in the caller's lease turn, or in a turn of its own.
@@ -564,30 +473,12 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         return true;
     }
 
-    async function openRecentFileDetailed(file: IRecentFile) {
-        BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'openRecentFile invoked', {path: file.originalPath});
-
-        return handleOpenFileDirectWithPersistDetailed(file.originalPath);
-    }
-
-    async function openRecentFile(file: IRecentFile) {
-        return didCompletePageFileOpen(await openRecentFileDetailed(file));
-    }
-
     return {
-        lastOpenOutcome,
-        handleOpenFileFromUiDetailed,
         handleOpenFileFromUi,
-        handleCombineImagesDetailed,
         handleCombineImages,
-        handleOpenFileDirectWithPersistDetailed,
         handleOpenFileDirectWithPersist,
-        handleOpenFileDirectBatchWithPersistDetailed,
         handleOpenFileDirectBatchWithPersist,
-        handleOpenFileWithResultDetailed,
         handleOpenFileWithResult,
         handleCloseFileFromUi,
-        openRecentFileDetailed,
-        openRecentFile,
     };
 };

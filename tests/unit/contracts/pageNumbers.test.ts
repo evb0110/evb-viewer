@@ -646,6 +646,7 @@ describe('page number contracts', () => {
                             const rest = Array.from({length: count}, (_, i) => i + 1).filter((p) => !pickedSet.has(p));
                             const restBeforeInsert = rest.filter((p) => p <= insertAt).length;
                             const order = [...rest.slice(0, restBeforeInsert), ...picked, ...rest.slice(restBeforeInsert)];
+                            expect(buildPageMoveOrder(move)).toEqual(order);
                             const nextIdentities = order.map((oldPage) => identities[oldPage - 1]!);
 
                             for (let oldPage = 1; oldPage <= count; oldPage += 1) {

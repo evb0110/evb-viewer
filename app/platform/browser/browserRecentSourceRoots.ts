@@ -22,10 +22,10 @@ import {
     hasLocalActiveDjvuGroupReader,
     listBrowserDjvuComponentGroupKeys,
     onBrowserDjvuLastReaderReleased,
-    tryBrowserDocumentRefId,
     tryDeleteBrowserDjvuComponentGroup,
     type IBrowserDjvuGroupReadLease,
 } from '@app/platform/browser/browserDjvuComponentStore';
+import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 
 export const BROWSER_RECENT_FILES_STORAGE_LOCK_KEY = '__evb_recent_files_storage_lock__';
 

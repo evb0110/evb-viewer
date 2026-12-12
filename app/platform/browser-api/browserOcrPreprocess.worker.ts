@@ -28,15 +28,17 @@ import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
 
 declare const self: DedicatedWorkerGlobalScope;
 
+type TPreprocessWorkerPayload =
+    | TBrowserOcrPreprocessRequest['payload']
+    | TBrowserOcrAnalyzeLayoutRequest['payload']
+    | TBrowserOcrAnalyzeTableGridRequest['payload']
+    | TBrowserOcrDetectOrientationRequest['payload'];
+
 /** The threaded engine did not start; the page gets the page back, as the raster this worker assembled. */
 class ThreadedEngineUnavailable extends Error {
     public constructor(
         cause: Error,
-        public readonly payload:
-            | (TBrowserOcrPreprocessRequest['payload'] & {image: Uint8Array})
-            | (TBrowserOcrAnalyzeLayoutRequest['payload'] & {image: Uint8Array})
-            | (TBrowserOcrAnalyzeTableGridRequest['payload'] & {image: Uint8Array})
-            | (TBrowserOcrDetectOrientationRequest['payload'] & {image: Uint8Array}),
+        public readonly payload: TPreprocessWorkerPayload & {image: Uint8Array},
     ) {
         super(cause.message, {cause});
     }
@@ -44,6 +46,24 @@ class ThreadedEngineUnavailable extends Error {
 
 function readRaster(image: TBrowserOcrPreprocessRequest['payload']['image']) {
     return image instanceof Uint8Array ? image : assembleBrowserPdfRasterPpm(image);
+}
+
+async function runWithThreadFailover<TResult>(
+    payload: TPreprocessWorkerPayload,
+    raster: Uint8Array,
+    run: () => Promise<TResult>,
+): Promise<TResult> {
+    try {
+        return await run();
+    } catch (error) {
+        if (error instanceof NativeWasmThreadStartError) {
+            throw new ThreadedEngineUnavailable(error, {
+                ...payload,
+                image: raster,
+            });
+        }
+        throw error;
+    }
 }
 
 /**
@@ -65,18 +85,9 @@ function encodePlane(plane: IScanCleanupWasmPlane) {
 async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Promise<IBrowserOcrPreprocessResult> {
     const raster = readRaster(payload.image);
     const size = payload.image instanceof Uint8Array ? readPnmSize(raster) : payload.image;
-    let outcome: Awaited<ReturnType<typeof preprocessBrowserOcrPage>>;
-    try {
-        outcome = await preprocessBrowserOcrPage(raster, payload.mode, payload.dpi, 'raw', payload.detectOrientation === true);
-    } catch (error) {
-        if (error instanceof NativeWasmThreadStartError) {
-            throw new ThreadedEngineUnavailable(error, {
-                ...payload,
-                image: raster,
-            });
-        }
-        throw error;
-    }
+    const outcome = await runWithThreadFailover(payload, raster, () =>
+        preprocessBrowserOcrPage(raster, payload.mode, payload.dpi, 'raw', payload.detectOrientation === true),
+    );
     if (outcome.status === 'failed') {
         return {
             image: raster,
@@ -108,18 +119,7 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
 
 async function analyzeLayout(payload: TBrowserOcrAnalyzeLayoutRequest['payload']): Promise<IBrowserOcrAnalyzeLayoutResult> {
     const raster = readRaster(payload.image);
-    let outcome: Awaited<ReturnType<typeof analyzeBrowserOcrPageLayout>>;
-    try {
-        outcome = await analyzeBrowserOcrPageLayout(raster, payload.sourcePageIndex);
-    } catch (error) {
-        if (error instanceof NativeWasmThreadStartError) {
-            throw new ThreadedEngineUnavailable(error, {
-                ...payload,
-                image: raster,
-            });
-        }
-        throw error;
-    }
+    const outcome = await runWithThreadFailover(payload, raster, () => analyzeBrowserOcrPageLayout(raster, payload.sourcePageIndex));
     return {
         analysis: outcome.status === 'succeeded' ? outcome.result : null,
     };
@@ -127,18 +127,9 @@ async function analyzeLayout(payload: TBrowserOcrAnalyzeLayoutRequest['payload']
 
 async function analyzeTableGrid(payload: TBrowserOcrAnalyzeTableGridRequest['payload']): Promise<IBrowserOcrAnalyzeTableGridResult> {
     const raster = readRaster(payload.image);
-    let outcome: Awaited<ReturnType<typeof analyzeBrowserOcrTableGrid>>;
-    try {
-        outcome = await analyzeBrowserOcrTableGrid(raster, payload.tableBbox, payload.words, payload.sourcePageIndex);
-    } catch (error) {
-        if (error instanceof NativeWasmThreadStartError) {
-            throw new ThreadedEngineUnavailable(error, {
-                ...payload,
-                image: raster,
-            });
-        }
-        throw error;
-    }
+    const outcome = await runWithThreadFailover(payload, raster, () =>
+        analyzeBrowserOcrTableGrid(raster, payload.tableBbox, payload.words, payload.sourcePageIndex),
+    );
     return {
         grid: outcome.status === 'succeeded' ? outcome.result : null,
     };
@@ -146,18 +137,7 @@ async function analyzeTableGrid(payload: TBrowserOcrAnalyzeTableGridRequest['pay
 
 async function detectOrientation(payload: TBrowserOcrDetectOrientationRequest['payload']): Promise<IBrowserOcrDetectOrientationResult> {
     const raster = readRaster(payload.image);
-    let outcome: Awaited<ReturnType<typeof detectBrowserOcrOrientation>>;
-    try {
-        outcome = await detectBrowserOcrOrientation(raster, payload.sourcePageIndex);
-    } catch (error) {
-        if (error instanceof NativeWasmThreadStartError) {
-            throw new ThreadedEngineUnavailable(error, {
-                ...payload,
-                image: raster,
-            });
-        }
-        throw error;
-    }
+    const outcome = await runWithThreadFailover(payload, raster, () => detectBrowserOcrOrientation(raster, payload.sourcePageIndex));
     return {
         prediction: outcome.status === 'succeeded' ? outcome.result : null,
     };
@@ -186,37 +166,29 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         return;
     }
     try {
-        if (request.type === 'analyze-layout') {
-            const data = await analyzeLayout(request.payload);
-            self.postMessage({
-                id: request.id,
-                ok: true,
-                type: request.type,
-                data,
-            });
-            return;
+        let data:
+            | IBrowserOcrPreprocessResult
+            | IBrowserOcrAnalyzeLayoutResult
+            | IBrowserOcrAnalyzeTableGridResult
+            | IBrowserOcrDetectOrientationResult;
+        const transfer: Transferable[] = [];
+        switch (request.type) {
+            case 'analyze-layout':
+                data = await analyzeLayout(request.payload);
+                break;
+            case 'analyze-table-grid':
+                data = await analyzeTableGrid(request.payload);
+                break;
+            case 'detect-orientation':
+                data = await detectOrientation(request.payload);
+                break;
+            case 'preprocess': {
+                const preprocessed = await preprocess(request.payload);
+                data = preprocessed;
+                transfer.push(preprocessed.image.buffer);
+                break;
+            }
         }
-        if (request.type === 'analyze-table-grid') {
-            const data = await analyzeTableGrid(request.payload);
-            self.postMessage({
-                id: request.id,
-                ok: true,
-                type: request.type,
-                data,
-            });
-            return;
-        }
-        if (request.type === 'detect-orientation') {
-            const data = await detectOrientation(request.payload);
-            self.postMessage({
-                id: request.id,
-                ok: true,
-                type: request.type,
-                data,
-            });
-            return;
-        }
-        const data = await preprocess(request.payload);
         self.postMessage(
             {
                 id: request.id,
@@ -224,7 +196,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                 type: request.type,
                 data,
             },
-            [data.image.buffer],
+            transfer,
         );
     } catch (error) {
         if (error instanceof ThreadedEngineUnavailable) {

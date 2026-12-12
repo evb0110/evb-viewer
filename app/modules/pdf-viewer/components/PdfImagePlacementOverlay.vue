@@ -87,14 +87,14 @@ import {useEventListener, useResizeObserver} from '@vueuse/core';
 import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
 import {getImagePlacementResizeCursorStyle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeCursorStyle';
-import {getImagePlacementResizeHandleViewportPosition} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeHandleViewportPosition';
-import {getImagePlacementRotateHandleViewportPosition} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementRotateHandleViewportPosition';
 import {moveImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/moveImagePlacementRect';
-import type {
-    IImagePlacementContainerRect,
-    IImagePlacementRectPx,
-    TImagePlacementResizeHandle,
-} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import {
+    getImagePlacementResizeHandleViewportPosition,
+    getImagePlacementRotateHandleViewportPosition,
+    type IImagePlacementContainerRect,
+    type IImagePlacementRectPx,
+    type TImagePlacementResizeHandle,
+} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 import {
     resolveImagePlacementControlsPosition,
     type IImagePlacementClientBox,

@@ -219,6 +219,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         return pageOpsPromise;
     }
 
+    function withFileCapability<TResult>(call: (capability: TLoadedDocumentsFileCapability) => Promise<TResult>): Promise<TResult> {
+        return loadedFileCapability ? call(loadedFileCapability) : loadFileCapability().then(call);
+    }
+
+    function withPageOpsCapability<TResult>(call: (capability: IPageOpsCapability) => Promise<TResult>): Promise<TResult> {
+        return loadedPageOpsCapability ? call(loadedPageOpsCapability) : loadPageOpsCapability().then(call);
+    }
+
     function registerPreLoadPageOp(workingCopyPath: string) {
         const canceled = Promise.withResolvers<null>();
         const pendingOp: IPendingPreLoadPageOperation = {
@@ -386,156 +394,79 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         },
         getPathForFile: (file) => browserDocumentStore.getRefForFile(file),
         getPathsForFiles: (files) => files.map((file) => browserDocumentStore.getRefForFile(file)),
-        registerFilesForOpen: (files) =>
-            loadedFileCapability
-                ? loadedFileCapability.registerFilesForOpen(files)
-                : loadFileCapability().then((capability) => capability.registerFilesForOpen(files)),
+        registerFilesForOpen: (files) => withFileCapability((capability) => capability.registerFilesForOpen(files)),
         createCombinedPdfWorkingCopyFromFiles: (files, fileName, combineOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions)
-                : loadFileCapability().then((capability) =>
-                      capability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions),
-                  ),
+            withFileCapability((capability) => capability.createCombinedPdfWorkingCopyFromFiles!(files, fileName, combineOptions)),
     } satisfies IDocumentsPickerCapability & TFeatureBrowserBindings<typeof DOCUMENT_PICKER_PLATFORM_FEATURE>;
 
     const documentOpen = {
-        openDocumentDirect: (path, request?) =>
-            loadedFileCapability
-                ? loadedFileCapability.openDocumentDirect(path, request)
-                : loadFileCapability().then((capability) => capability.openDocumentDirect(path, request)),
+        openDocumentDirect: (path, request?) => withFileCapability((capability) => capability.openDocumentDirect(path, request)),
         openDocumentDirectBatch: (paths, requestId) =>
-            loadedFileCapability
-                ? loadedFileCapability.openDocumentDirectBatch(paths, requestId)
-                : loadFileCapability().then((capability) => capability.openDocumentDirectBatch(paths, requestId)),
+            withFileCapability((capability) => capability.openDocumentDirectBatch(paths, requestId)),
         onOpenDocumentDirectBatchProgress: onBrowserOpenDocumentDirectBatchProgress,
     } satisfies IDocumentsOpenCapability & TFeatureBrowserBindings<typeof DOCUMENT_OPEN_PLATFORM_FEATURE>;
 
     const documentWorkingCopy = {
         createWorkingCopyFromData: (fileName, data, originalPath, password) =>
-            loadedFileCapability
-                ? loadedFileCapability.createWorkingCopyFromData(fileName, data, originalPath, password)
-                : loadFileCapability().then((capability) => capability.createWorkingCopyFromData(fileName, data, originalPath, password)),
+            withFileCapability((capability) => capability.createWorkingCopyFromData(fileName, data, originalPath, password)),
         createWorkingCopyFromPath: (sourcePath, originalPath, password) =>
-            loadedFileCapability
-                ? loadedFileCapability.createWorkingCopyFromPath(sourcePath, originalPath, password)
-                : loadFileCapability().then((capability) => capability.createWorkingCopyFromPath(sourcePath, originalPath, password)),
-        parsePdfAnnotations: (path, parseOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.parsePdfAnnotations(path, parseOptions)
-                : loadFileCapability().then((capability) => capability.parsePdfAnnotations(path, parseOptions)),
+            withFileCapability((capability) => capability.createWorkingCopyFromPath(sourcePath, originalPath, password)),
+        parsePdfAnnotations: (path, parseOptions) => withFileCapability((capability) => capability.parsePdfAnnotations(path, parseOptions)),
         restoreDocumentRevision: (path, revision, revisionOptions) =>
             browserDocumentStore.restoreRevision(path, revision, revisionOptions?.expectedDocumentRevisionToken),
         retainDocumentRevisions: (path, revisions) => browserDocumentStore.retainRevisions(path, revisions),
-        cleanupFile: (path) =>
-            loadedFileCapability
-                ? loadedFileCapability.cleanupFile(path)
-                : loadFileCapability().then((capability) => capability.cleanupFile(path)),
+        cleanupFile: (path) => withFileCapability((capability) => capability.cleanupFile(path)),
     } satisfies IDocumentsWorkingCopyCapability;
 
     const documentFiles = {
         readFile: (path) => browserDocumentStore.read(path),
-        readPdfPageLabelRanges: (path) =>
-            loadedFileCapability
-                ? loadedFileCapability.readPdfPageLabelRanges(path)
-                : loadFileCapability().then((capability) => capability.readPdfPageLabelRanges(path)),
-        statFile: (path) =>
-            loadedFileCapability
-                ? loadedFileCapability.statFile(path)
-                : loadFileCapability().then((capability) => capability.statFile(path)),
+        readPdfPageLabelRanges: (path) => withFileCapability((capability) => capability.readPdfPageLabelRanges(path)),
+        statFile: (path) => withFileCapability((capability) => capability.statFile(path)),
         readFileRange: (path, offset, length) => browserDocumentStore.readRange(path, offset, length),
         getDocumentRevision: (path) => browserDocumentStore.getDocumentRevision(path),
         onDocumentRevisionChanged: (callback) => browserDocumentStore.onDocumentRevisionChanged(callback),
         savePdfAs: (workingCopyPath, saveOptions, revisionOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.savePdfAs(workingCopyPath, saveOptions, revisionOptions)
-                : loadFileCapability().then((capability) => capability.savePdfAs(workingCopyPath, saveOptions, revisionOptions)),
+            withFileCapability((capability) => capability.savePdfAs(workingCopyPath, saveOptions, revisionOptions)),
         savePdfDialog: (suggestedName) => pickOutputTarget(suggestedName, 'pdf'),
         saveDocxAs: (workingCopyPath) => pickOutputTarget(getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, ''), 'docx'),
-        writeFile: (path, data, writeOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.writeFile(path, data, writeOptions)
-                : loadFileCapability().then((capability) => capability.writeFile(path, data, writeOptions)),
+        writeFile: (path, data, writeOptions) => withFileCapability((capability) => capability.writeFile(path, data, writeOptions)),
         replaceWorkingCopyFromPath: (workingCopyPath, sourcePath, replaceOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.replaceWorkingCopyFromPath(workingCopyPath, sourcePath, replaceOptions)
-                : loadFileCapability().then((capability) =>
-                      capability.replaceWorkingCopyFromPath(workingCopyPath, sourcePath, replaceOptions),
-                  ),
-        beginDocxFileStream: (path) =>
-            loadedFileCapability
-                ? loadedFileCapability.beginDocxFileStream(path)
-                : loadFileCapability().then((capability) => capability.beginDocxFileStream(path)),
+            withFileCapability((capability) => capability.replaceWorkingCopyFromPath(workingCopyPath, sourcePath, replaceOptions)),
+        beginDocxFileStream: (path) => withFileCapability((capability) => capability.beginDocxFileStream(path)),
         writeDocxFileStreamChunk: (sessionId, chunk) =>
-            loadedFileCapability
-                ? loadedFileCapability.writeDocxFileStreamChunk(sessionId, chunk)
-                : loadFileCapability().then((capability) => capability.writeDocxFileStreamChunk(sessionId, chunk)),
-        commitDocxFileStream: (sessionId) =>
-            loadedFileCapability
-                ? loadedFileCapability.commitDocxFileStream(sessionId)
-                : loadFileCapability().then((capability) => capability.commitDocxFileStream(sessionId)),
-        cancelDocxFileStream: (sessionId) =>
-            loadedFileCapability
-                ? loadedFileCapability.cancelDocxFileStream(sessionId)
-                : loadFileCapability().then((capability) => capability.cancelDocxFileStream(sessionId)),
+            withFileCapability((capability) => capability.writeDocxFileStreamChunk(sessionId, chunk)),
+        commitDocxFileStream: (sessionId) => withFileCapability((capability) => capability.commitDocxFileStream(sessionId)),
+        cancelDocxFileStream: (sessionId) => withFileCapability((capability) => capability.cancelDocxFileStream(sessionId)),
         saveFileStructured: (path, revisionOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.saveFileStructured(path, revisionOptions)
-                : loadFileCapability().then((capability) => capability.saveFileStructured(path, revisionOptions)),
+            withFileCapability((capability) => capability.saveFileStructured(path, revisionOptions)),
         savePdfData: (path, data, saveOptions, commitCallbacks) =>
-            loadedFileCapability
-                ? loadedFileCapability.savePdfData(path, data, saveOptions, commitCallbacks)
-                : loadFileCapability().then((capability) => capability.savePdfData(path, data, saveOptions, commitCallbacks)),
+            withFileCapability((capability) => capability.savePdfData(path, data, saveOptions, commitCallbacks)),
         getPdfNativePageSizes: (path, pageSizeOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.getPdfNativePageSizes!(path, pageSizeOptions)
-                : loadFileCapability().then((capability) => capability.getPdfNativePageSizes!(path, pageSizeOptions)),
-        releaseManagedTempFileHandle: (leaseId) =>
-            loadedFileCapability
-                ? loadedFileCapability.releaseManagedTempFileHandle!(leaseId)
-                : loadFileCapability().then((capability) => capability.releaseManagedTempFileHandle!(leaseId)),
+            withFileCapability((capability) => capability.getPdfNativePageSizes!(path, pageSizeOptions)),
+        releaseManagedTempFileHandle: (leaseId) => withFileCapability((capability) => capability.releaseManagedTempFileHandle!(leaseId)),
         cloneStagedPdfNativeMutationToWorkingCopy: (stagedOutput, originalPath) =>
-            loadedFileCapability
-                ? loadedFileCapability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath)
-                : loadFileCapability().then((capability) =>
-                      capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath),
-                  ),
+            withFileCapability((capability) => capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath)),
         // Pickers open synchronously in the caller's task before the optimizer loads.
         ...browserOptimizeMethods,
         applyPdfNativeMutationsToWorkingCopy: (path, mutations, modifiedAt, mutationOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.applyPdfNativeMutationsToWorkingCopy!(path, mutations, modifiedAt, mutationOptions)
-                : loadFileCapability().then((capability) =>
-                      capability.applyPdfNativeMutationsToWorkingCopy!(path, mutations, modifiedAt, mutationOptions),
-                  ),
+            withFileCapability((capability) =>
+                capability.applyPdfNativeMutationsToWorkingCopy!(path, mutations, modifiedAt, mutationOptions),
+            ),
         commitStagedPdfNativeMutations: (path, stagedOutput, commitOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.commitStagedPdfNativeMutations!(path, stagedOutput, commitOptions)
-                : loadFileCapability().then((capability) => capability.commitStagedPdfNativeMutations!(path, stagedOutput, commitOptions)),
+            withFileCapability((capability) => capability.commitStagedPdfNativeMutations!(path, stagedOutput, commitOptions)),
         replaceWorkingCopyFromStagedPdfNativeMutation: (path, stagedOutput, replaceOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.replaceWorkingCopyFromStagedPdfNativeMutation!(path, stagedOutput, replaceOptions)
-                : loadFileCapability().then((capability) =>
-                      capability.replaceWorkingCopyFromStagedPdfNativeMutation!(path, stagedOutput, replaceOptions),
-                  ),
+            withFileCapability((capability) =>
+                capability.replaceWorkingCopyFromStagedPdfNativeMutation!(path, stagedOutput, replaceOptions),
+            ),
     } satisfies IDocumentsFileIoCapability & IDocxExportFileCapability;
 
     const documentPdf = {
         analyzePdfConformance: (path, conformanceOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.analyzePdfConformance(path, conformanceOptions)
-                : loadFileCapability().then((capability) => capability.analyzePdfConformance(path, conformanceOptions)),
+            withFileCapability((capability) => capability.analyzePdfConformance(path, conformanceOptions)),
         validatePdfPath: (path, validationOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.validatePdfPath(path, validationOptions)
-                : loadFileCapability().then((capability) => capability.validatePdfPath(path, validationOptions)),
-        printPdfData: (...args) =>
-            loadedFileCapability
-                ? loadedFileCapability.printPdfData(...args)
-                : loadFileCapability().then((capability) => capability.printPdfData(...args)),
-        printPdfPath: (path, printOptions) =>
-            loadedFileCapability
-                ? loadedFileCapability.printPdfPath(path, printOptions)
-                : loadFileCapability().then((capability) => capability.printPdfPath(path, printOptions)),
+            withFileCapability((capability) => capability.validatePdfPath(path, validationOptions)),
+        printPdfData: (...args) => withFileCapability((capability) => capability.printPdfData(...args)),
+        printPdfPath: (path, printOptions) => withFileCapability((capability) => capability.printPdfPath(path, printOptions)),
     } satisfies IDocumentsPdfCapability;
 
     const recentFiles = {
@@ -591,10 +522,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             syncBrowserWindowTitle();
             return Promise.resolve(undefined);
         },
-        showItemInFolder: (path) =>
-            loadedFileCapability
-                ? loadedFileCapability.showItemInFolder(path)
-                : loadFileCapability().then((capability) => capability.showItemInFolder(path)),
+        showItemInFolder: (path) => withFileCapability((capability) => capability.showItemInFolder(path)),
     } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
 
     const documentMenu = {...browserDocumentsMenuCapability} satisfies IDocumentsMenuCapability &
@@ -602,9 +530,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     const pageOps: IPageOpsCapability = {
         renderTextBoxAppearance: (workingCopyPath, request, renderOptions) =>
-            loadedPageOpsCapability
-                ? loadedPageOpsCapability.renderTextBoxAppearance(workingCopyPath, request, renderOptions)
-                : loadPageOpsCapability().then((capability) => capability.renderTextBoxAppearance(workingCopyPath, request, renderOptions)),
+            withPageOpsCapability((capability) => capability.renderTextBoxAppearance(workingCopyPath, request, renderOptions)),
         delete: (workingCopyPath, pages, totalPages, mutationOptions) =>
             runCancellablePageOp(workingCopyPath, (capability) => capability.delete(workingCopyPath, pages, totalPages, mutationOptions)),
         deleteRanges: (workingCopyPath, ranges, totalPages, mutationOptions) =>
@@ -758,13 +684,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             };
         },
         getPageGeometry: (workingCopyPath, pageNumber) =>
-            loadedPageOpsCapability
-                ? loadedPageOpsCapability.getPageGeometry(workingCopyPath, pageNumber)
-                : loadPageOpsCapability().then((capability) => capability.getPageGeometry(workingCopyPath, pageNumber)),
-        readOutline: (workingCopyPath) =>
-            loadedPageOpsCapability
-                ? loadedPageOpsCapability.readOutline(workingCopyPath)
-                : loadPageOpsCapability().then((capability) => capability.readOutline(workingCopyPath)),
+            withPageOpsCapability((capability) => capability.getPageGeometry(workingCopyPath, pageNumber)),
+        readOutline: (workingCopyPath) => withPageOpsCapability((capability) => capability.readOutline(workingCopyPath)),
     };
 
     return {

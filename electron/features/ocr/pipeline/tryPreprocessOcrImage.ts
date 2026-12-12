@@ -145,7 +145,6 @@ export async function tryPreprocessOcrImage(
     log: TWorkerLog,
     signal: AbortSignal,
     onDiagnostic?: (diagnostic: IOcrDiagnostic) => void,
-    _metadataPath = `${outputPath}.json`,
     dpi = 300,
     mode: TOcrScanCleanupMode = 'clean',
     grantedCpuTokens?: number,
@@ -313,7 +312,6 @@ interface IPrepareOcrPageRasterInput {
 async function runPreprocessWithBrokerLease(input: {
     renderedPath: string;
     cleanedPath: string;
-    metadataPath: string;
     renderedSize: {width: number; height: number};
     dpi: number;
     cleanupMode: TOcrScanCleanupMode;
@@ -361,7 +359,6 @@ async function runPreprocessWithBrokerLease(input: {
                         input.log,
                         input.signal,
                         input.onDiagnostic,
-                        input.metadataPath,
                         input.dpi,
                         input.cleanupMode,
                         Math.max(1, brokerRun.lease.resources.cpuTokens),
@@ -405,7 +402,6 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
     }
     const renderedSize = await readOcrRasterDimensions(input.renderedPath);
     const cleanedPath = `${input.renderedPath}-clean.pnm`;
-    const metadataPath = `${cleanedPath}.json`;
     const pageNumber = requirePageNumber(input.pageNumber);
     let diagnostic: IOcrDiagnostic | undefined;
     let failure: unknown;
@@ -413,7 +409,6 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
         const cleaned = await runPreprocessWithBrokerLease({
             renderedPath: input.renderedPath,
             cleanedPath,
-            metadataPath,
             renderedSize,
             dpi: input.dpi,
             cleanupMode: input.cleanupMode,
@@ -459,7 +454,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
         throw error;
     } finally {
         if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-            await Promise.all([cleanedPath, metadataPath].map((path) => rm(path, {force: true}))).catch(() => undefined);
+            await rm(cleanedPath, {force: true}).catch(() => undefined);
         }
     }
 }
@@ -483,7 +478,6 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
         };
     }
     const cleanedPath = `${input.renderedPath}-clean.pnm`;
-    const metadataPath = `${cleanedPath}.json`;
     const pageNumber = requirePageNumber(input.pageNumber);
     let diagnostic: IOcrDiagnostic | undefined;
     let keepCleanedPath = false;
@@ -492,7 +486,6 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
         const cleaned = await runPreprocessWithBrokerLease({
             renderedPath: input.renderedPath,
             cleanedPath,
-            metadataPath,
             renderedSize,
             dpi: input.dpi,
             cleanupMode: input.cleanupMode,
@@ -550,36 +543,34 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
         failure = error;
         throw error;
     } finally {
-        if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-            const pathsToRemove = keepCleanedPath ? [metadataPath] : [cleanedPath, metadataPath];
-            await Promise.all(pathsToRemove.map((path) => rm(path, {force: true}))).catch(() => undefined);
+        if (!keepCleanedPath && getUnprovenNativeTerminationDetail(failure) === undefined) {
+            await rm(cleanedPath, {force: true}).catch(() => undefined);
         }
     }
 }
 
 const OCR_LAYOUT_TIMEOUT_MS = 15_000;
 
-/**
- * Runs `PageLayoutNet` semantic layout analysis on a file-backed OCR page raster
- * via the scan-cleanup WASM host (`analyze-ocr-layout`, engine op 6). Works
- * regardless of whether scan-cleanup preprocessing is enabled and degrades cleanly
- * to `null` on non-fatal failures so OCR never loses a page.
- */
-export async function tryAnalyzeOcrPageLayout(
-    inputPath: string,
-    pageNumber: number,
-    log: TWorkerLog,
-    signal: AbortSignal,
-    brokerOwnerId = 'ocr:layout',
-): Promise<IOcrPageLayoutAnalysis | null> {
+async function runOcrAnalysis<T>(options: {
+    inputPath: string;
+    pageNumber: number;
+    log: TWorkerLog;
+    signal: AbortSignal;
+    brokerOwnerId: string;
+    operation: 'analyze-ocr-layout' | 'analyze-table-grid' | 'detect-orientation';
+    table?: {tableBbox: readonly [number, number, number, number]; words: readonly IOcrTableWordBox[]};
+    decode: (value: unknown) => T | null;
+    unavailableMessage: string;
+}): Promise<T | null> {
+    const {inputPath, pageNumber, log, signal, brokerOwnerId} = options;
     const identity = await getScanCleanupEngineIdentity();
     if (identity === null) {
         return null;
     }
     const request: IScanCleanupEngineRequest = {
-        operation: 'analyze-ocr-layout',
+        operation: options.operation,
         planesMode: 'raw',
-        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1)}),
+        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1), ...options.table}),
         attachments: [{role: 'input', path: inputPath}],
     };
     try {
@@ -611,7 +602,7 @@ export async function tryAnalyzeOcrPageLayout(
                 }
             },
         );
-        return decodeOcrPageLayoutAnalysis(result.detailsJson);
+        return options.decode(result.detailsJson);
     } catch (error) {
         if (
             signal.aborted ||
@@ -621,12 +612,37 @@ export async function tryAnalyzeOcrPageLayout(
         ) {
             throw error;
         }
-        log('debug', 'OCR layout analysis unavailable; continuing with default Tesseract layout', {
+        log('debug', options.unavailableMessage, {
             pageNumber,
             error: getErrorMessage(error),
         });
         return null;
     }
+}
+
+/**
+ * Runs `PageLayoutNet` semantic layout analysis on a file-backed OCR page raster
+ * via the scan-cleanup WASM host (`analyze-ocr-layout`, engine op 6). Works
+ * regardless of whether scan-cleanup preprocessing is enabled and degrades cleanly
+ * to `null` on non-fatal failures so OCR never loses a page.
+ */
+export async function tryAnalyzeOcrPageLayout(
+    inputPath: string,
+    pageNumber: number,
+    log: TWorkerLog,
+    signal: AbortSignal,
+    brokerOwnerId = 'ocr:layout',
+): Promise<IOcrPageLayoutAnalysis | null> {
+    return runOcrAnalysis({
+        inputPath,
+        pageNumber,
+        log,
+        signal,
+        brokerOwnerId,
+        operation: 'analyze-ocr-layout',
+        decode: decodeOcrPageLayoutAnalysis,
+        unavailableMessage: 'OCR layout analysis unavailable; continuing with default Tesseract layout',
+    });
 }
 
 /**
@@ -643,65 +659,17 @@ export async function tryAnalyzeOcrTableGrid(
     signal: AbortSignal,
     brokerOwnerId = 'ocr:table-grid',
 ): Promise<IOcrTableGridAnalysis | null> {
-    const identity = await getScanCleanupEngineIdentity();
-    if (identity === null) {
-        return null;
-    }
-    const request: IScanCleanupEngineRequest = {
+    return runOcrAnalysis({
+        inputPath,
+        pageNumber,
+        log,
+        signal,
+        brokerOwnerId,
         operation: 'analyze-table-grid',
-        planesMode: 'raw',
-        requestJson: JSON.stringify({
-            sourcePageIndex: Math.max(0, pageNumber - 1),
-            tableBbox,
-            words,
-        }),
-        attachments: [{role: 'input', path: inputPath}],
-    };
-    try {
-        const result = await mainJobBroker.run(
-            {
-                ownerId: brokerOwnerId,
-                kind: 'ocr-preprocess',
-                priority: 'user',
-                memoryAdmissionTimeoutMs: null,
-                resources: resolveOcrPreprocessResources({
-                    pixelCount: 0,
-                    mode: 'polarity-only',
-                    cleanupThreads: 1,
-                    capacity: mainJobBroker.getSnapshot().capacity,
-                }),
-                signal,
-            },
-            async (brokerRun) => {
-                try {
-                    return await runScanCleanupEngineCall(request, {
-                        brokerRun,
-                        cpuTokens: 1,
-                        exclusivePage: false,
-                        signal,
-                        timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
-                    });
-                } finally {
-                    await releaseScanCleanupEngineLeaseWorkers(brokerRun);
-                }
-            },
-        );
-        return decodeOcrTableGridAnalysis(result.detailsJson);
-    } catch (error) {
-        if (
-            signal.aborted ||
-            isAbortError(error) ||
-            isWasmIntegrityError(error) ||
-            getUnprovenNativeTerminationDetail(error) !== undefined
-        ) {
-            throw error;
-        }
-        log('debug', 'OCR table grid analysis unavailable; keeping plain table lines', {
-            pageNumber,
-            error: getErrorMessage(error),
-        });
-        return null;
-    }
+        table: {tableBbox, words},
+        decode: decodeOcrTableGridAnalysis,
+        unavailableMessage: 'OCR table grid analysis unavailable; keeping plain table lines',
+    });
 }
 
 /**
@@ -743,61 +711,16 @@ export async function tryDetectOcrPageOrientation(
     signal: AbortSignal,
     brokerOwnerId = 'ocr:orientation',
 ): Promise<IOcrOrientationPrediction | null> {
-    const identity = await getScanCleanupEngineIdentity();
-    if (identity === null) {
-        return null;
-    }
-    const request: IScanCleanupEngineRequest = {
+    return runOcrAnalysis({
+        inputPath,
+        pageNumber,
+        log,
+        signal,
+        brokerOwnerId,
         operation: 'detect-orientation',
-        planesMode: 'raw',
-        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1)}),
-        attachments: [{role: 'input', path: inputPath}],
-    };
-    try {
-        const result = await mainJobBroker.run(
-            {
-                ownerId: brokerOwnerId,
-                kind: 'ocr-preprocess',
-                priority: 'user',
-                memoryAdmissionTimeoutMs: null,
-                resources: resolveOcrPreprocessResources({
-                    pixelCount: 0,
-                    mode: 'polarity-only',
-                    cleanupThreads: 1,
-                    capacity: mainJobBroker.getSnapshot().capacity,
-                }),
-                signal,
-            },
-            async (brokerRun) => {
-                try {
-                    return await runScanCleanupEngineCall(request, {
-                        brokerRun,
-                        cpuTokens: 1,
-                        exclusivePage: false,
-                        signal,
-                        timeoutMs: OCR_LAYOUT_TIMEOUT_MS,
-                    });
-                } finally {
-                    await releaseScanCleanupEngineLeaseWorkers(brokerRun);
-                }
-            },
-        );
-        return decodeOcrOrientationPrediction(result.detailsJson);
-    } catch (error) {
-        if (
-            signal.aborted ||
-            isAbortError(error) ||
-            isWasmIntegrityError(error) ||
-            getUnprovenNativeTerminationDetail(error) !== undefined
-        ) {
-            throw error;
-        }
-        log('debug', 'OCR orientation detection unavailable; continuing with upright page raster', {
-            pageNumber,
-            error: getErrorMessage(error),
-        });
-        return null;
-    }
+        decode: decodeOcrOrientationPrediction,
+        unavailableMessage: 'OCR orientation detection unavailable; continuing with upright page raster',
+    });
 }
 
 /**

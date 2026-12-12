@@ -1,7 +1,7 @@
-use super::{decode_limits, write_atomic};
+use super::decode_limits;
 use evb_raster_io::{decode_png, encode_png_fast, PixelBuffer};
 use scan_primitives::GrayImage;
-use std::{io::Cursor, path::Path};
+use std::io::Cursor;
 
 pub use evb_raster_io::DecodedRaster;
 pub use scan_primitives::RgbImage;
@@ -17,14 +17,6 @@ pub fn decode_image(
 ) -> Result<DecodedRaster, String> {
     decode_png(Cursor::new(bytes), decode_limits(max_pixels, max_dimension))
         .map_err(|error| error.to_string())
-}
-
-pub fn write_gray_atomic(path: &Path, image: &GrayImage) -> Result<(), String> {
-    write_atomic(path, &encode_gray(image)?)
-}
-
-pub fn write_rgb_atomic(path: &Path, image: &RgbImage) -> Result<(), String> {
-    write_atomic(path, &encode_rgb(image)?)
 }
 
 pub fn encode_gray(image: &GrayImage) -> Result<Vec<u8>, String> {

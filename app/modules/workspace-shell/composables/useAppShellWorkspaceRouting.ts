@@ -1,5 +1,6 @@
 import type {Ref} from 'vue';
 import {uniq} from 'es-toolkit/array';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {markStartupMetricOnce} from '@app/utils/startupMetrics';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
@@ -119,27 +120,13 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
                   );
         let workspace = mounted;
         if (!workspace && view) {
-            if (!signal) {
-                workspace = await view.whenMounted();
-            } else {
-                let onAbort: (() => void) | null = null;
-                try {
-                    workspace = await Promise.race([
-                        view.whenMounted(),
-                        new Promise<null>((resolve) => {
-                            if (signal.aborted) {
-                                resolve(null);
-                                return;
-                            }
-                            onAbort = () => resolve(null);
-                            signal.addEventListener('abort', onAbort, {once: true});
-                        }),
-                    ]);
-                } finally {
-                    if (onAbort) {
-                        signal.removeEventListener('abort', onAbort);
-                    }
+            try {
+                workspace = await awaitWithAbort(view.whenMounted(), signal);
+            } catch (error) {
+                if (!signal?.aborted) {
+                    throw error;
                 }
+                workspace = null;
             }
         }
         const claimed = claim === null || session.snapshot.value.activeTransaction?.id === claim;

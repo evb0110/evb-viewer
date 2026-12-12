@@ -1,6 +1,8 @@
-import type {IPdfSearchHighlightMatchRange} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
-import {getHighlightMatchBoundsInSpan} from '@app/modules/pdf-viewer/engine/search/getHighlightMatchBoundsInSpan';
-import {getRelevantHighlightMatches} from '@app/modules/pdf-viewer/engine/search/getRelevantHighlightMatches';
+import {
+    getHighlightMatchBoundsInSpan,
+    getRelevantHighlightMatches,
+    type IPdfSearchHighlightMatchRange,
+} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
 import {assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange} from '@pdf-core';
 import {restorePdfjsRtlItemTexts} from '@pdf-core/pdfjsTextItems';
 import type {IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions} from '@contracts/search';

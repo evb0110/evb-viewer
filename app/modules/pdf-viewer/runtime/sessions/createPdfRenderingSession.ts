@@ -1,6 +1,6 @@
 import type {TPdfViewRotation, TPdfViewMode} from '@contracts/shared';
 import {getErrorMessage} from '@app/utils/error';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import {pageNumberToPageIndex, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type * as Vue from 'vue';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
@@ -34,7 +34,7 @@ import {
     type TPdfPageRasterState,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
 import type {TPdfRasterPublication} from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
-import {getMountedPdfRasterTarget} from '@app/modules/pdf-viewer/runtime/sessions/getMountedPdfRasterTarget';
+import {getPageContainer} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/getPageContainer';
 import type {
     IPdfPageRasterScheduler,
     IPdfRasterDemand,
@@ -230,7 +230,18 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     };
     const getRenderDocumentToken = () =>
         `${String(options.workingCopyPath.value ?? '')}\0${String(options.documentRevisionToken.value ?? '')}`;
-    const getMountedRasterTarget = (pageNumber: TPageNumber) => getMountedPdfRasterTarget(options.viewerContainer.value, pageNumber);
+    const getMountedRasterTarget = (pageNumber: TPageNumber) => {
+        const root = options.viewerContainer.value;
+        const container = root ? getPageContainer(root, pageNumberToPageIndex(pageNumber)) : null;
+        const canvasHost = container?.querySelector<HTMLDivElement>('.page_canvas__render-layer') ?? null;
+        return container && canvasHost
+            ? {
+                  container,
+                  canvasHost,
+                  detailHost: container.querySelector<HTMLDivElement>('.page_canvas__detail-layer'),
+              }
+            : null;
+    };
     const isTextLayerReady = (pageNumber: TPageNumber) => pageResources.get(pageNumber).text?.isConnected === true;
     const textLayerWaits = new Set<() => void>();
     // Resolves true once the page's text layer is ready, false on timeout or disposal.

@@ -1,16 +1,11 @@
-import type {
-    IPdfAnnotationParseChunk,
-    IPdfAnnotationParseEntry,
-    IPdfAnnotationParseOptions,
-    IPdfAnnotationParseResult,
-    IPdfAnnotationParseSession,
-} from '@contracts/pdfAnnotationParseTypes';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {createAbortError} from '@contracts/isAbortError';
-import {createSessionId} from '@contracts/shared';
+import {createReadStream} from 'node:fs';
+import {lstat, mkdtemp, readdir, rm, stat} from 'node:fs/promises';
+import {join} from 'node:path';
+import type {IPdfAnnotationParseOptions, IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
+import {requireDocumentRef} from '@contracts/documentRef';
 import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
+import {parseDocumentRevisionToken} from '@contracts/documentRevision';
 import {PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
 import * as v from 'valibot';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -18,25 +13,9 @@ import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/
 import {assertWorkingCopyRevisionCurrent, getWorkingCopyRevision, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {registerNativePdfSenderCleanup} from '@electron/features/documents/main/nativePdfMetadata';
+import {runNativePdfRead} from '@electron/features/documents/main/nativePdfMetadata';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
-import {abortErrorFromSignal} from '@electron/utils/abort';
-import {isRecord} from '@contracts/runtimeGuards';
-import {
-    cancelPdfSidecarSession,
-    cleanupPdfSidecarSession,
-    cleanupPdfSidecarSessionWhenOperationSettles,
-    createPdfSidecarMainOperation,
-    expireStalePdfSidecarSessions,
-    readPdfSidecarChunk,
-    runPdfSidecarOperation,
-    scanPdfSidecarIntoSession,
-    scanPdfSidecarLines,
-    assertSafePdfSidecarOffset,
-    sweepStalePdfSidecarArtifacts,
-    type IScannedPdfSidecar,
-} from '@electron/features/documents/main/pdfSidecarLineIndex';
 
 const PARSE_DIRECTORY_PREFIX = 'pdf-annotation-parse-';
 const PARSE_FILE_NAME = 'annotations.jsonl';
@@ -45,47 +24,6 @@ const PARSE_DEFAULT_TTL_MS = 10 * 60 * 1_000;
 const PARSE_SWEEP_MAX_ENTRIES = 200;
 const PARSE_MODIFIED_AT = 'D:19700101000000Z';
 const logger = createLogger('pdf-annotation-parse');
-
-interface IParseSessionState {
-    sessionId: string;
-    ownerId: number;
-    documentRef: string;
-    resolvedPath: string;
-    expectedRevisionToken: TDocumentRevisionToken;
-    sidecarDirectory: string;
-    sidecarPath: string;
-    index: IScannedPdfSidecar;
-    abortController: AbortController;
-    cancelGroup: string;
-    operationPromise: Promise<void>;
-    lastTouchedAt: number;
-    canceled: boolean;
-    released: boolean;
-    unregisterSenderCleanup?: () => void;
-    cleanupPromise?: Promise<void>;
-}
-
-function requireDocumentRef(value: unknown): TDocumentRef {
-    const documentRef = parseDocumentRef(value);
-    if (documentRef === null) {
-        throw new Error('Expected an absolute document ref');
-    }
-    return documentRef;
-}
-
-const sessions = new Map<string, IParseSessionState>();
-let parseTtlTimer: ReturnType<typeof setInterval> | null = null;
-
-function getOwnerId(context: IDocumentsSenderIdContext) {
-    return context.senderId ?? -1;
-}
-
-function rejectUnknownFields(value: Record<string, unknown>, label: string, allowed: readonly string[]) {
-    const unknown = Object.keys(value).find((key) => !allowed.includes(key));
-    if (unknown !== undefined) {
-        throw new Error(`${label} contains unsupported field ${unknown}`);
-    }
-}
 
 function decodeHeader(value: unknown, pageIndices: readonly number[] | undefined) {
     const header = v.safeParse(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, value, {abortEarly: true});
@@ -99,46 +37,87 @@ function decodeHeader(value: unknown, pageIndices: readonly number[] | undefined
     return header.output.pageCount;
 }
 
-function decodeDataLine(value: unknown): IPdfAnnotationParseEntry[] {
-    if (!isRecord(value) || !Array.isArray(value.entries)) {
-        throw new Error('PDF annotation parse sidecar line must contain entries');
+const activeDirectories = new Set<string>();
+const chunkSchema = v.strictObject({
+    chunkIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+    entries: v.array(PDF_ANNOTATION_PARSE_ENTRY_SCHEMA),
+});
+
+// Frame by bytes before decoding UTF-8. A line can span many stream reads.
+async function* readAnnotationLines(path: string, signal: AbortSignal) {
+    const {size} = await stat(path, {bigint: true});
+    if (size > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error('PDF annotation parse sidecar exceeds the safe offset range');
     }
-    rejectUnknownFields(value, 'PDF annotation parse sidecar chunk', ['chunkIndex', 'entries']);
-    if (typeof value.chunkIndex !== 'number' || !Number.isSafeInteger(value.chunkIndex) || value.chunkIndex < 0) {
-        throw new Error('PDF annotation parse sidecar line has an invalid chunk index');
+    const stream = createReadStream(path, {signal});
+    let parts: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of stream) {
+        signal.throwIfAborted();
+        const bytes = chunk as Buffer;
+        let start = 0;
+        while (start < bytes.length) {
+            const newline = bytes.indexOf(0x0a, start);
+            const end = newline === -1 ? bytes.length : newline + 1;
+            length += end - start;
+            if (length > PDF_ANNOTATION_PARSE_MAX_LINE_BYTES) {
+                throw new Error(`PDF annotation parse sidecar line exceeds ${PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} bytes`);
+            }
+            const part = bytes.subarray(start, end);
+            if (newline === -1) {
+                parts.push(part);
+                break;
+            }
+            yield parts.length === 0 ? part : Buffer.concat([...parts, part], length);
+            parts = [];
+            length = 0;
+            start = end;
+        }
     }
-    return value.entries.map((entry) => v.parse(PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, entry, {abortEarly: true}));
+    if (length > 0) {
+        yield Buffer.concat(parts, length);
+    }
+    if (BigInt(stream.bytesRead) !== size) {
+        throw new Error('PDF annotation parse sidecar changed while it was being read');
+    }
 }
 
-function parseChunkOptions(options: {chunkBytes?: number} | undefined) {
-    const chunkBytes = options?.chunkBytes ?? PDF_ANNOTATION_PARSE_MAX_LINE_BYTES;
-    if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1 || chunkBytes > PDF_ANNOTATION_PARSE_MAX_LINE_BYTES) {
-        throw new RangeError(`PDF annotation parse chunkBytes must be between 1 and ${PDF_ANNOTATION_PARSE_MAX_LINE_BYTES}`);
+async function readAnnotations(path: string, pageIndices: readonly number[] | undefined, signal: AbortSignal) {
+    const entities: IPdfAnnotationParseResult['entities'] = [];
+    const foreign: IPdfAnnotationParseResult['foreign'] = [];
+    let pageCount: number | undefined;
+    let expectedChunkIndex = 0;
+    for await (const line of readAnnotationLines(path, signal)) {
+        signal.throwIfAborted();
+        let value: unknown;
+        try {
+            value = JSON.parse(line.toString('utf8'));
+        } catch (error) {
+            throw new Error('PDF annotation parse sidecar contains invalid JSON', {cause: error});
+        }
+        if (pageCount === undefined) {
+            pageCount = decodeHeader(value, pageIndices);
+            continue;
+        }
+        const {chunkIndex, entries} = v.parse(chunkSchema, value, {abortEarly: true});
+        if (chunkIndex !== expectedChunkIndex++) {
+            throw new Error('PDF annotation parse sidecar chunks are out of order');
+        }
+        if (entities.length + foreign.length + entries.length > PDF_ANNOTATION_PARSE_MAX_ENTRIES) {
+            throw new RangeError(`PDF annotation parse contains more than ${PDF_ANNOTATION_PARSE_MAX_ENTRIES} entries`);
+        }
+        for (const entry of entries) {
+            if (entry.kind === 'foreign') {
+                foreign.push(entry);
+            } else {
+                entities.push(entry);
+            }
+        }
     }
-    return chunkBytes;
-}
-
-function assertSessionOwner(session: IParseSessionState, context: IDocumentsSenderIdContext) {
-    if (session.ownerId !== getOwnerId(context)) {
-        throw new Error('PDF annotation parse session belongs to another sender');
+    if (pageCount === undefined) {
+        throw new Error('PDF annotation parse sidecar is empty');
     }
-}
-
-function cleanupWhenOperationSettles(session: IParseSessionState) {
-    cleanupPdfSidecarSessionWhenOperationSettles(session, cleanupSession);
-}
-
-function cleanupSession(session: IParseSessionState) {
-    return cleanupPdfSidecarSession(sessions, session, (error: unknown) => {
-        logger.warn('Failed to remove PDF annotation parse sidecar', {error: String(error)});
-    }).finally(clearParseTtlTimerIfIdle);
-}
-
-function clearParseTtlTimerIfIdle() {
-    if (sessions.size === 0 && parseTtlTimer) {
-        clearInterval(parseTtlTimer);
-        parseTtlTimer = null;
-    }
+    return {pageCount, entities, foreign};
 }
 
 /** Streams the parsed annotations of `inputPath` (only `pages` when given) into the sidecar at `outputPath`. */
@@ -159,11 +138,11 @@ async function runParseNative(inputPath: string, outputPath: string, signal: Abo
     );
 }
 
-export async function beginPdfAnnotationParse(
+export async function parsePdfAnnotations(
     context: IDocumentsSenderIdContext,
     filePath: string,
     options: IPdfAnnotationParseOptions,
-): Promise<IPdfAnnotationParseSession> {
+): Promise<IPdfAnnotationParseResult> {
     const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
     if (expectedRevisionToken === null) {
         throw new Error('Document revision token is required to parse PDF annotations');
@@ -179,218 +158,78 @@ export async function beginPdfAnnotationParse(
     }
     await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
 
-    const sessionId = createSessionId('pdf-annotation-parse');
-    const {session, mainOperation} = await createPdfSidecarMainOperation({
-        sessionId,
-        ownerId: getOwnerId(context),
-        documentRef: filePath,
+    return runNativePdfRead(
+        context,
         resolvedPath,
-        expectedRevisionToken,
-        tempDir: getAppTempDir(),
-        directoryPrefix: PARSE_DIRECTORY_PREFIX,
-        fileName: PARSE_FILE_NAME,
-        cancelGroup: `pdf-annotation-parse:${sessionId}`,
-        sessions,
-        ownerWebContentsId: context.senderId,
-        workingCopyPath: resolvedPath,
-        cleanup: cleanupSession,
-        cancelGroupForOperation: (operationId) => `pdf-annotation-parse:${operationId}`,
-        registerSenderCleanup: (operationCancel) =>
-            registerNativePdfSenderCleanup(context.sender, operationCancel, 'Renderer navigation canceled PDF annotation parsing'),
-    });
-    ensureParseTtlTimer();
-    const {abortController} = session;
-    const {sidecarPath} = session;
-    // The page tool reads one-based page numbers.
-    const {pageIndices} = options;
-    const pages = pageIndices?.map((index) => index + 1);
-    const handleMainAbort = () =>
-        cancelPdfSidecarSession(
-            session,
-            'PDF annotation parsing canceled',
-            mainOperation.signal.reason instanceof Error
-                ? mainOperation.signal.reason
-                : createAbortError('PDF annotation parsing canceled'),
-        );
-    if (mainOperation.signal.aborted) {
-        handleMainAbort();
-    } else {
-        mainOperation.signal.addEventListener('abort', handleMainAbort, {once: true});
-    }
-
-    await runPdfSidecarOperation(session, mainOperation, handleMainAbort, cleanupSession, async () => {
-        await runWithWorkingCopyReadBacking(
-            resolvedPath,
-            (physicalPath) => runParseNative(physicalPath, sidecarPath, abortController.signal, session.cancelGroup, pages),
-            context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId},
-        );
-        if (abortController.signal.aborted) {
-            throw abortErrorFromSignal(abortController.signal);
-        }
-        await scanPdfSidecarIntoSession(
-            session,
-            sidecarPath,
-            abortController.signal,
-            'PDF annotation parse',
-            () => assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken),
-            (signal) => {
-                let expectedChunkIndex = 0;
-                return scanPdfSidecarLines(sidecarPath, {
-                    maxLineBytes: PDF_ANNOTATION_PARSE_MAX_LINE_BYTES,
-                    label: 'PDF annotation parse',
-                    signal,
-                    decodeHeader: (value) => decodeHeader(value, pageIndices),
-                    decodeDataLine: (value) => {
-                        const entries = decodeDataLine(value);
-                        const chunkIndex = (value as Record<string, unknown>).chunkIndex;
-                        if (chunkIndex !== expectedChunkIndex) {
-                            throw new Error('PDF annotation parse sidecar chunks are out of order');
-                        }
-                        expectedChunkIndex += 1;
-                        return entries;
-                    },
+        {
+            group: 'pdf-annotation-parse',
+            navigation: 'Renderer navigation canceled PDF annotation parsing',
+        },
+        async (signal, cancelGroup) => {
+            const directory = await mkdtemp(join(getAppTempDir(), PARSE_DIRECTORY_PREFIX));
+            activeDirectories.add(directory);
+            try {
+                signal.throwIfAborted();
+                const sidecarPath = join(directory, PARSE_FILE_NAME);
+                const {pageIndices} = options;
+                // The page tool reads one-based page numbers.
+                const pages = pageIndices?.map((index) => index + 1);
+                await runWithWorkingCopyReadBacking(
+                    resolvedPath,
+                    (physicalPath) => runParseNative(physicalPath, sidecarPath, signal, cancelGroup, pages),
+                    context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId},
+                );
+                signal.throwIfAborted();
+                await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
+                const parsed = await readAnnotations(sidecarPath, pageIndices, signal);
+                await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
+                signal.throwIfAborted();
+                return {
+                    documentRevisionToken: expectedRevisionToken,
+                    ...(pageIndices === undefined ? {} : {pageIndices: [...pageIndices]}),
+                    ...parsed,
+                };
+            } finally {
+                await rm(directory, {force: true, recursive: true}).catch((error: unknown) => {
+                    logger.warn('Failed to remove PDF annotation parse sidecar', {error: String(error)});
                 });
-            },
-        );
-    });
-    return {
-        sessionId,
-        documentRef: requireDocumentRef(filePath),
-        documentRevisionToken: expectedRevisionToken,
-        pageCount: session.index.pageCount,
-        ...(pageIndices === undefined ? {} : {pageIndices: [...pageIndices]}),
-        entryCount: session.index.entryCount,
-        totalBytes: session.index.dataBytes,
-    };
-}
-
-export async function readPdfAnnotationParseChunk(
-    context: IDocumentsSenderIdContext,
-    sessionId: string,
-    offset: number,
-    options?: {chunkBytes?: number},
-): Promise<IPdfAnnotationParseChunk> {
-    const session = sessions.get(sessionId);
-    if (!session) {
-        throw new Error('PDF annotation parse session is not available');
-    }
-    assertSessionOwner(session, context);
-    if (session.canceled || session.released) {
-        if (session.abortController.signal.aborted && session.abortController.signal.reason instanceof Error) {
-            throw session.abortController.signal.reason;
-        }
-        throw createAbortError('PDF annotation parse session is canceled');
-    }
-    const requestedOffset = assertSafePdfSidecarOffset(offset, 'offset');
-    const chunkBytes = parseChunkOptions(options);
-    const result = await readPdfSidecarChunk({
-        sidecarPath: session.sidecarPath,
-        index: session.index,
-        offset: requestedOffset,
-        chunkBytes,
-        label: 'PDF annotation parse',
-        decodeDataLine,
-        beforeRead: () => assertWorkingCopyRevisionCurrent(session.resolvedPath, session.expectedRevisionToken),
-        afterRead: () => assertWorkingCopyRevisionCurrent(session.resolvedPath, session.expectedRevisionToken),
-    });
-    session.lastTouchedAt = Date.now();
-    return result;
-}
-
-export async function releasePdfAnnotationParse(context: IDocumentsSenderIdContext, sessionId: string) {
-    const session = sessions.get(sessionId);
-    if (!session) {
-        return false;
-    }
-    assertSessionOwner(session, context);
-    session.released = true;
-    if (!session.abortController.signal.aborted) {
-        cancelPdfSidecarSession(session, 'PDF annotation parse released');
-    }
-    await session.operationPromise.catch(() => undefined);
-    await cleanupSession(session);
-    return true;
-}
-
-export async function parsePdfAnnotations(
-    context: IDocumentsSenderIdContext,
-    filePath: string,
-    options: IPdfAnnotationParseOptions,
-): Promise<IPdfAnnotationParseResult> {
-    const resolvedPath = await resolveExistingReadablePdfPath(filePath, context.senderId);
-    const session = await beginPdfAnnotationParse(context, filePath, options);
-    const entities: IPdfAnnotationParseResult['entities'] = [];
-    const foreign: IPdfAnnotationParseResult['foreign'] = [];
-    let offset = 0;
-    try {
-        if (session.entryCount > PDF_ANNOTATION_PARSE_MAX_ENTRIES) {
-            throw new RangeError(
-                `PDF annotation parse contains more than ${PDF_ANNOTATION_PARSE_MAX_ENTRIES} entries; use the chunked session API`,
-            );
-        }
-        for (;;) {
-            const chunk = await readPdfAnnotationParseChunk(context, session.sessionId, offset);
-            if (chunk.offset !== offset) {
-                throw new Error('PDF annotation parse returned a chunk for an unexpected offset');
+                activeDirectories.delete(directory);
             }
-            for (const entry of chunk.entries) {
-                if (entry.kind === 'foreign') {
-                    foreign.push(entry);
-                } else {
-                    entities.push(entry);
-                }
-            }
-            if (chunk.done) {
-                if (chunk.nextOffset !== null) {
-                    throw new Error('PDF annotation parse marked its final chunk with a next offset');
-                }
-                break;
-            }
-            if (chunk.nextOffset === null || chunk.nextOffset <= offset) {
-                throw new Error('PDF annotation parse returned a non-advancing chunk offset');
-            }
-            offset = chunk.nextOffset;
-        }
-        if (entities.length + foreign.length !== session.entryCount) {
-            throw new Error('PDF annotation parse entry count does not match its session');
-        }
-        await assertWorkingCopyRevisionCurrent(resolvedPath, session.documentRevisionToken);
-        return {
-            documentRevisionToken: session.documentRevisionToken,
-            pageCount: session.pageCount,
-            ...(session.pageIndices === undefined ? {} : {pageIndices: session.pageIndices}),
-            entities,
-            foreign,
-        };
-    } finally {
-        await releasePdfAnnotationParse(context, session.sessionId).catch(() => undefined);
-    }
+        },
+    );
 }
 
 export async function sweepStalePdfAnnotationParseArtifacts(maxAgeMs = PARSE_DEFAULT_TTL_MS, maxEntries = PARSE_SWEEP_MAX_ENTRIES) {
-    return sweepStalePdfSidecarArtifacts({
-        tempDir: getAppTempDir(),
-        directoryPrefix: PARSE_DIRECTORY_PREFIX,
-        activeDirectories: new Set([...sessions.values()].map((session) => session.sidecarDirectory)),
-        maxAgeMs,
-        maxEntries,
-        onError: (directoryPath, error) => {
+    const tempDir = getAppTempDir();
+    const now = Date.now();
+    let entries: string[];
+    try {
+        entries = await readdir(tempDir);
+    } catch {
+        return 0;
+    }
+    let deletedCount = 0;
+    for (const entry of entries.filter((name) => name.startsWith(PARSE_DIRECTORY_PREFIX)).slice(0, maxEntries)) {
+        const directoryPath = join(tempDir, entry);
+        if (activeDirectories.has(directoryPath)) {
+            continue;
+        }
+        try {
+            const directoryStat = await lstat(directoryPath);
+            if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) {
+                continue;
+            }
+            if (now - Math.floor(Math.max(directoryStat.mtimeMs, directoryStat.ctimeMs)) < maxAgeMs) {
+                continue;
+            }
+            await rm(directoryPath, {
+                force: true,
+                recursive: true,
+            });
+            deletedCount += 1;
+        } catch (error) {
             logger.warn('Failed to sweep stale PDF annotation parse artifact', {directoryPath, error: String(error)});
-        },
-    });
-}
-
-function ensureParseTtlTimer() {
-    parseTtlTimer ??= setInterval(() => {
-        const cutoff = Date.now() - PARSE_DEFAULT_TTL_MS;
-        expireStalePdfSidecarSessions(sessions.values(), cutoff, (session) => {
-            session.released = true;
-            cancelPdfSidecarSession(session, 'PDF annotation parse session expired', new Error('PDF annotation parse session expired'));
-            cleanupWhenOperationSettles(session);
-        });
-        void sweepStalePdfAnnotationParseArtifacts().catch((error: unknown) => {
-            logger.debug('PDF annotation parse TTL sweep failed', {error: String(error)});
-        });
-    }, 30_000);
-    parseTtlTimer.unref?.();
+        }
+    }
+    return deletedCount;
 }

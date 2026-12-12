@@ -380,11 +380,9 @@ dependencies = [
 name = "evb-scan-cleanup"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "evb-ml",
  "evb-native-support",
  "evb-raster-io",
- "getrandom",
  "jbig2-codec",
  "jpeg-encoder",
  "rayon",

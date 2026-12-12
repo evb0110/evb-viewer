@@ -16,6 +16,7 @@ import {getOrCaptureRendererBootstrapFailure} from '@app/utils/getOrCaptureRende
 import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {registerTabsMenuBindings} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import type {ITabsMenuBindingDeps} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
+import {isEditingText} from '@app/modules/workspace-shell/composables/usePageShortcuts';
 import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
 import {getSettingsCapability} from '@app/utils/getSettingsCapability';
 import {getUpdatesCapability} from '@app/utils/platformUpdates';
@@ -284,18 +285,6 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         return commandKey && options.canOpenNewPane('right') ? action : null;
     }
 
-    function isEditableShortcutTarget(target: EventTarget | null) {
-        if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) {
-            return false;
-        }
-
-        return Boolean(
-            target.isContentEditable === true ||
-            Boolean(target.closest('[contenteditable="true"], [contenteditable=""]')) ||
-            Boolean(target.closest('input, textarea, select')),
-        );
-    }
-
     function resolveRendererDocumentShortcutAction(event: KeyboardEvent): TRendererDocumentShortcutAction | null {
         if (!isBrowserPlatformActive()) {
             return null;
@@ -306,10 +295,10 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             if (key === 'o') {
                 return 'open-file';
             }
-            if (key === 'z' && !isEditableShortcutTarget(event.target)) {
+            if (key === 'z' && !isEditingText(event.target)) {
                 return 'undo';
             }
-            if (event.ctrlKey && !event.metaKey && key === 'y' && !isEditableShortcutTarget(event.target)) {
+            if (event.ctrlKey && !event.metaKey && key === 'y' && !isEditingText(event.target)) {
                 return 'redo';
             }
             return null;
@@ -322,7 +311,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             if (key === 'e') {
                 return 'export-docx';
             }
-            if (key === 'z' && !isEditableShortcutTarget(event.target)) {
+            if (key === 'z' && !isEditingText(event.target)) {
                 return 'redo';
             }
         }

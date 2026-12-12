@@ -80,7 +80,7 @@
                     v-show="showShellMenus"
                     ref="readerToolbarRef"
                     v-bind="readerToolbarState"
-                    :can-use-ocr="canUseOcr"
+                    :toolbar-surface="readerToolbarSurface"
                     :equalize-page-widths="appSettings.equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
@@ -249,7 +249,6 @@
     </div>
 </template>
 <script setup lang="ts">
-import {useCanUseScanCleanup} from '@app/composables/useCanUseScanCleanup';
 import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {useEventListener} from '@vueuse/core';
 import {guardAsync} from '@app/utils/asyncGuard';
@@ -267,8 +266,7 @@ import EditorPanesHost from '@app/modules/workspace-shell/components/EditorPanes
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 import ToolbarAppMenu from '@app/components/toolbar/ToolbarAppMenu.vue';
 import ToolbarOverflowMenu from '@app/components/toolbar/ToolbarOverflowMenu.vue';
-import {useCanUseOcr} from '@app/composables/useCanUseOcr';
-import {createReaderToolbarSurface} from '@app/utils/readerCommandSurface';
+import {useReaderToolbarSurface} from '@app/composables/useReaderToolbarSurface';
 import {useAppShellDirectionalTabs} from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
 import {useAppShellLifecycle} from '@app/modules/workspace-shell/composables/useAppShellLifecycle';
 import {useAppShellTabLifecycle} from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
@@ -342,7 +340,7 @@ const {
     getTabById,
     getPaneByTabId,
     activatePane,
-    activateTab: activateEditorTab,
+    activateTab,
     createTab,
     closeTab,
     moveTabWithinPane,
@@ -438,35 +436,39 @@ const assistantPanelEnabled = computed(() => isDesktopRuntime.value && appSettin
 const assistantTabStore = provideAssistantTabStore({
     isEnabled: assistantPanelEnabled,
 });
-const tabLifecycleById = computed(() =>
-    Object.fromEntries(
+const tabLifecycleById = computed(() => {
+    const documentTabIds = new Set<string>();
+    const dirtyTabIds = new Set<string>();
+    const openingTabIds = new Set<string>();
+    for (const [tabId, session] of Object.entries(documentSessionsByTabId.value)) {
+        const snapshot = session.snapshot.value;
+        if (snapshotOccupiesTab(snapshot)) {
+            documentTabIds.add(tabId);
+        }
+        if (snapshot.dirty) {
+            dirtyTabIds.add(tabId);
+        }
+        if (snapshot.activeTransaction !== null && snapshot.activeTransaction.kind !== 'close') {
+            openingTabIds.add(tabId);
+        }
+    }
+    return Object.fromEntries(
         resolveTabLifecycleStates({
             activationOrder: tabActivationOrder.value,
             panes: panes.value,
             stagedTabIds: stagedTabIds.value,
             policy: appSettings.value.tabMemoryPolicy,
             tabs: tabs.value,
-            documentTabIds: new Set(
-                Object.entries(documentSessionsByTabId.value).flatMap(([tabId, session]) =>
-                    snapshotOccupiesTab(session.snapshot.value) ? [tabId] : [],
-                ),
-            ),
-            dirtyTabIds: new Set(
-                Object.entries(documentSessionsByTabId.value).flatMap(([tabId, session]) => (session.snapshot.value.dirty ? [tabId] : [])),
-            ),
-            openingTabIds: new Set(
-                Object.entries(documentSessionsByTabId.value).flatMap(([tabId, session]) => {
-                    const tx = session.snapshot.value.activeTransaction;
-                    return tx !== null && tx.kind !== 'close' ? [tabId] : [];
-                }),
-            ),
+            documentTabIds,
+            dirtyTabIds,
+            openingTabIds,
             startBusyTabIds: startBusyTabIds.value,
             assistantBusyTabIds: assistantTabStore.assistantBusyTabIds.value,
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
         }).map((state) => [state.tabId, state]),
-    ),
-);
+    );
+});
 const workspaceRestoreTracker = useWorkspaceRestoreTracker();
 const {
     checkForUpdates,
@@ -541,9 +543,6 @@ const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
 const readerToolbarRef = useTemplateRef<{$el: HTMLElement}>('readerToolbarRef');
-function activateTab(paneId: string, tabId: string) {
-    activateEditorTab(paneId, tabId);
-}
 const activeTabDocument = computed(() => {
     const session = activeDocumentSession.value;
     return session ? describeTabDocument(session.snapshot.value) : null;
@@ -750,14 +749,7 @@ const {
     assistantToggleShown,
     isToolbarHidden: () => !isShellActive.value || isFullscreen.value,
 });
-const canUseOcr = useCanUseOcr();
-const canUseScanCleanup = useCanUseScanCleanup();
-const readerToolbarSurface = computed(() =>
-    createReaderToolbarSurface({
-        ocr: canUseOcr.value,
-        scanCleanup: canUseScanCleanup.value,
-    }),
-);
+const readerToolbarSurface = useReaderToolbarSurface(isDesktopRuntime);
 const shellScanCleanupTrigger = computed(() =>
     describeScanCleanupTrigger(shellToolbarOcrWorkingCopyPath.value, shellToolbarSnapshot.value.totalPages, t),
 );
@@ -985,12 +977,7 @@ useTabsShellBindings({
     activeTabId,
     activeWorkspace,
     createTab: () => createTab({activate: true}),
-    activateTab: (tabId) => {
-        const pane = getPaneByTabId(tabId);
-        if (pane) {
-            activateTab(pane.paneId, tabId);
-        }
-    },
+    activateTab: activateTabById,
     isTabShown: (tabId) => (!isFullscreen.value || activeTabId.value === tabId) && getPaneByTabId(tabId)?.activeTabId === tabId,
     handleCloseTab: async (tabId) => {
         const pane = getPaneByTabId(tabId);

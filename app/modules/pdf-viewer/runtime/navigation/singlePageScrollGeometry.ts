@@ -3,8 +3,7 @@ import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {clamp} from 'es-toolkit/math';
 import type {TPdfViewMode} from '@contracts/shared';
-import {getPageContainerByNumber} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getPageContainerByNumber';
-import {getPageScrollBounds as getPageScrollBoundsForContainer} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getPageScrollBounds';
+import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type {IPageScrollBounds} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/pdfScrollVisibilityTypes';
 import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
 
@@ -36,7 +35,7 @@ export function getPageRowGeometry(options: IPageRowGeometryOptions): IPageRowGe
     let foundAnyPage = false;
 
     for (let rowPage = Number(rowBounds.start); rowPage <= Number(rowBounds.end); rowPage += 1) {
-        const pageElement = getPageContainerByNumber(options.container, requirePageNumber(rowPage, options.totalPages));
+        const pageElement = findPdfPageContainer(options.container, requirePageNumber(rowPage, options.totalPages));
         if (!pageElement) {
             continue;
         }
@@ -76,9 +75,5 @@ export function getPageScrollBounds(options: IPageScrollBoundsOptions) {
         totalPages: options.totalPages,
         viewMode: options.viewMode,
     });
-    if (rowGeometry) {
-        return getPageScrollBoundsFromGeometry(options.container, rowGeometry, options.scaledMargin);
-    }
-
-    return getPageScrollBoundsForContainer(options.container, targetPage, options.scaledMargin);
+    return rowGeometry ? getPageScrollBoundsFromGeometry(options.container, rowGeometry, options.scaledMargin) : null;
 }

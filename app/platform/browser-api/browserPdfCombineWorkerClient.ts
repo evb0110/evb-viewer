@@ -17,6 +17,7 @@ import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint
 import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
+    attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
     BrowserWorkerRequestOwner,
     canUseBrowserWorker,
@@ -30,8 +31,6 @@ import {
     type TBrowserHeavyWorkerPriority,
 } from '@app/platform/browser-api/browserWorkerAdmission';
 import {getErrorMessage} from '@app/utils/error';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 
 const BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS = 15_000;
@@ -74,17 +73,6 @@ export class BrowserPdfCombineWorkerUnavailableError extends Error {
     }
 }
 
-interface IBrowserPdfCombineWorkerFailure extends Error {
-    failure?: FailureReceipt;
-}
-
-function getWorkerFailureReceipt(error: unknown) {
-    if (!(error instanceof Error)) {
-        return undefined;
-    }
-    return (error as IBrowserPdfCombineWorkerFailure).failure;
-}
-
 function isExpectedWorkerFailure(error: Error) {
     return (
         isAbortError(error) ||
@@ -95,27 +83,9 @@ function isExpectedWorkerFailure(error: Error) {
 }
 
 function reportWorkerFailure(error: Error) {
-    if (isExpectedWorkerFailure(error)) {
-        return error;
-    }
-    const existingReceipt = getWorkerFailureReceipt(error);
-    if (existingReceipt) {
-        return error;
-    }
-
-    const receipt = captureRendererFailure({
-        code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED',
-        local: {
-            source: 'browser-pdf-combine-worker-parent',
-            message: error.message,
-            cause: error,
-        },
-    });
-    Object.defineProperty(error, 'failure', {
-        configurable: true,
-        value: receipt,
-    });
-    return error;
+    return isExpectedWorkerFailure(error)
+        ? error
+        : attachBrowserWorkerFailureReceipt(error, 'RENDERER_PDF_COMBINE_OPERATION_FAILED', 'browser-pdf-combine-worker-parent');
 }
 
 function buildWorkerRequestWithTransfers(request: TBrowserPdfCombineWorkerRequest) {

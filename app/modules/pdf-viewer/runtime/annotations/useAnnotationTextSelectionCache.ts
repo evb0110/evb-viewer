@@ -1,13 +1,29 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
 import type {Ref} from 'vue';
 import {tryOnScopeDispose} from '@vueuse/core';
 import {SELECTION_CACHE_TTL_MS} from '@app/constants/timeouts';
-import {errorToLogText} from '@app/modules/pdf-viewer/engine/annotation-css-utils/errorToLogText';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {getErrorMessage} from '@app/utils/error';
+
+function errorToLogText(error: unknown) {
+    const message =
+        error instanceof Error
+            ? getErrorMessage(error)
+            : typeof error === 'string'
+              ? error
+              : (() => {
+                    try {
+                        return JSON.stringify(error);
+                    } catch {
+                        return String(error);
+                    }
+                })();
+    const stack = error instanceof Error ? (error.stack ?? '') : '';
+    return stack ? `${message}\n${stack}` : message;
+}
 
 interface IUseAnnotationTextSelectionCacheOptions {
     viewerContainer: Ref<HTMLElement | null>;
-    currentPage: Ref<number>;
+    currentPage?: Ref<number>;
     allowCrossPage?: boolean;
 }
 
@@ -16,11 +32,7 @@ export interface IAnnotationTextSelectionSnapshot {
     readonly revision: number;
 }
 
-export const useAnnotationTextSelectionCache = ({
-    viewerContainer,
-    currentPage,
-    allowCrossPage = false,
-}: IUseAnnotationTextSelectionCacheOptions) => {
+export const useAnnotationTextSelectionCache = ({viewerContainer, allowCrossPage = false}: IUseAnnotationTextSelectionCacheOptions) => {
     let cachedSelectionRange: Range | null = null;
     let cachedSelectionTimestamp = 0;
     let cachedSelectionRevision = 0;
@@ -247,33 +259,10 @@ export const useAnnotationTextSelectionCache = ({
         );
     }
 
-    /**
-     * Explains why `getSelectionRangeForCommentAction` came back empty. The
-     * cache rejects a cross-page range before pdf.js ever sees it, so a `null`
-     * range alone cannot tell "nothing selected" from "selection refused".
-     * Markup shortcuts fire on every pointer release, so only a genuine
-     * cross-page selection is worth telling the user about.
-     */
-    function classifyUnavailableSelection(): 'none' | 'cross-page' {
-        const selection = document.getSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-            return 'none';
-        }
-        return !allowCrossPage && doesRangeSpanTextLayers(selection.getRangeAt(0)) ? 'cross-page' : 'none';
-    }
-
-    function getPageNumberForTextLayer(textLayer: HTMLElement) {
-        const pageContainer = textLayer.closest<HTMLElement>('.page_container');
-        const pageNumber = pageContainer?.dataset.page ? Number(pageContainer.dataset.page) : currentPage.value;
-        return requirePageNumber(pageNumber);
-    }
-
     return {
         cacheCurrentTextSelection,
-        classifyUnavailableSelection,
         clearSelectionCache,
         doesRangeSpanTextLayers,
-        getPageNumberForTextLayer,
         getSelectionRangeForCommentAction,
         getSelectionSnapshotForCommentAction,
         getSelectionSnapshotForRange,

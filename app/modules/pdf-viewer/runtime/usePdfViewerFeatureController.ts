@@ -1,4 +1,4 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/public';
@@ -7,7 +7,6 @@ import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/
 import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
 import {isStandaloneSpreadPage} from '@app/utils/pdfViewMode';
 import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
-import {createPdfRenderPagePredicate} from '@app/modules/pdf-viewer/runtime/rendering/createPdfRenderPagePredicate';
 import {createPdfDocumentSession} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import {pdfDocumentSessionSlotKey} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 import {createPdfViewportSession, type TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
@@ -267,8 +266,13 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         viewState: props,
     });
 
-    const pagePredicate = (predicate: (pageNumber: TPageNumber) => boolean) =>
-        createPdfRenderPagePredicate(() => documentSession.numPages.value, predicate);
+    const pagePredicate = (predicate: (pageNumber: TPageNumber) => boolean) => (pageNumber: unknown) => {
+        if (typeof pageNumber !== 'number') {
+            return false;
+        }
+        const brandedPageNumber = parsePageNumber(pageNumber, documentSession.numPages.value);
+        return brandedPageNumber !== null && predicate(brandedPageNumber);
+    };
     const isPageBuffered = pagePredicate(viewportSession.viewModel.isPageBuffered);
     const isPageRenderedForClass = pagePredicate(renderingSession.isPageRenderedForClass);
     const isPagePainted = pagePredicate(renderingSession.isPagePainted);

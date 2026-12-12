@@ -17,7 +17,6 @@ default = ["wasm-exports"]
 wasm-exports = []
 
 [dependencies]
-crc32fast = "1.5.2"
 evb-ml = { version = "0.1.0", path = "../evb-ml" }
 evb-raster-io = { version = "0.1.0", path = "../evb-raster-io" }
 evb-native-support = { version = "0.1.0", path = "../evb-native-support" }
@@ -31,10 +30,6 @@ thiserror.workspace = true
 # native targets and `wasm32-wasip1-threads` use Rayon.
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
 rayon.workspace = true
-
-# Publication names draw OS randomness; the browser engine publishes no files.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-getrandom = "0.4.3"
 
 [dev-dependencies]
 evb-native-support = { version = "0.1.0", path = "../evb-native-support", features = ["ts"] }

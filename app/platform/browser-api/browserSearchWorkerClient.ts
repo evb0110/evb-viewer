@@ -15,11 +15,14 @@ import {
 import {isRecord} from '@contracts/runtimeGuards';
 import {SEARCH_REGEX_MAX_EXECUTION_MS} from '@contracts/search';
 import {SearchRegexLimitError} from '@pdf-core';
-import {BrowserWorkerClient, BrowserWorkerRequestOwner, canUseBrowserWorker} from '@app/platform/browser-api/browserWorkerClient';
+import {
+    attachBrowserWorkerFailureReceipt,
+    BrowserWorkerClient,
+    BrowserWorkerRequestOwner,
+    canUseBrowserWorker,
+} from '@app/platform/browser-api/browserWorkerClient';
 import {runWithBrowserWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
 import {getErrorMessage} from '@app/utils/error';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {TWasmJobTelemetryOutcome} from '@contracts/diagnostics/wasmJobTelemetry';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
@@ -71,17 +74,6 @@ export class BrowserSearchWorkerTimeoutError extends Error {
     }
 }
 
-interface IBrowserSearchWorkerFailure extends Error {
-    failure?: FailureReceipt;
-}
-
-function getWorkerFailureReceipt(error: unknown) {
-    if (!(error instanceof Error)) {
-        return undefined;
-    }
-    return (error as IBrowserSearchWorkerFailure).failure;
-}
-
 function isExpectedWorkerTermination(error: Error) {
     return (
         getErrorMessage(error) === 'ERR_BROWSER_SEARCH_CANCELED' ||
@@ -91,27 +83,9 @@ function isExpectedWorkerTermination(error: Error) {
 }
 
 function reportWorkerFailure(error: Error) {
-    if (isExpectedWorkerTermination(error)) {
-        return error;
-    }
-    const existingReceipt = getWorkerFailureReceipt(error);
-    if (existingReceipt) {
-        return error;
-    }
-
-    const receipt = captureRendererFailure({
-        code: 'RENDERER_SEARCH_WORKER_FAILED',
-        local: {
-            source: 'browser-search-worker-parent',
-            message: error.message,
-            cause: error,
-        },
-    });
-    Object.defineProperty(error, 'failure', {
-        configurable: true,
-        value: receipt,
-    });
-    return error;
+    return isExpectedWorkerTermination(error)
+        ? error
+        : attachBrowserWorkerFailureReceipt(error, 'RENDERER_SEARCH_WORKER_FAILED', 'browser-search-worker-parent');
 }
 
 function getSearchWorkerResponseId(response: unknown) {
