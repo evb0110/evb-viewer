@@ -4,6 +4,9 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {MaybeRefOrGetter} from 'vue';
 
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
 import type {IPdfSearchMatch} from '@app/types/pdfUi';
 import {describe, expect, it, vi} from 'vitest';
 import {cast} from '@tests/helpers/cast';
@@ -51,6 +54,13 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
 
 const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({errorId: 'text-layer-receipt'});
 
+vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
+    useOcrTextContent: () => ({
+        peekPageOcrData: () => true,
+        getOcrTextContent: () => createPage('OCR fallback').getTextContent(),
+    }),
+}));
+
 function createPage(text: string, withStructure = false, pageNumber = 1) {
     const getTextContent = vi.fn(async () => ({
         items: [{str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false}],
@@ -66,6 +76,7 @@ function createPage(text: string, withStructure = false, pageNumber = 1) {
 function createHarness(
     options: {
         scrollActivity?: IPdfViewportScrollActivity;
+        withOcr?: boolean;
         currentSearchMatch?: MaybeRefOrGetter<IPdfSearchMatch | null>;
         viewportContainer?: MaybeRefOrGetter<HTMLElement | null>;
         leasePage?: (pageNumber: number) => Promise<IPdfDocumentPageLease>;
@@ -86,8 +97,8 @@ function createHarness(
     const textLayerRenderer = usePdfTextLayerRenderer({
         searchPageMatches: new Map(),
         currentSearchMatch: options.currentSearchMatch ?? null,
-        workingCopyPath: null,
-        documentRevisionToken: null,
+        workingCopyPath: options.withOcr ? requireDocumentRef('/scan.pdf') : null,
+        documentRevisionToken: options.withOcr ? requireDocumentRevisionToken('scan-revision') : null,
         ...(options.viewportContainer !== undefined ? {viewportContainer: options.viewportContainer} : {}),
         ...(options.leasePage ? {leasePage: options.leasePage} : {}),
         ...(options.scrollActivity ? {scrollActivity: options.scrollActivity} : {}),
@@ -156,6 +167,43 @@ function createHarness(
 }
 
 describe('usePdfRendererTextLayerController', () => {
+    it.each([false, true])('keeps a readable page interactive when the reader declines text (OCR %s)', async (withOcr) => {
+        const harness = createHarness({withOcr});
+        const page = createPage('Native text');
+        try {
+            expect(await harness.render(page, 1)).toBe(true);
+            expect(harness.textLayerDiv.textContent).toBe('Native text');
+            const unmeasured = createPage('Unmeasured');
+            vi.mocked(unmeasured.getTextContent).mockRejectedValue(new UnsupportedPdfPageTextError(1));
+            expect(await harness.render(unmeasured, 1)).toBe(true);
+            expect(harness.textLayerDiv.textContent).toBe(withOcr ? 'OCR fallback' : '');
+        } finally {
+            harness.dispose();
+        }
+    });
+
+    it('keeps a drag on unchanged lines after saving but replaces changed lines', async () => {
+        const harness = createHarness();
+        const staged = document.createElement('div');
+        const {textLayerRenderer, textLayerDiv} = harness;
+        try {
+            const saved = createPage('Unchanged line');
+            await harness.render(createPage('Unchanged line'), 1);
+            harness.selectText();
+            const selected = document.getSelection()?.anchorNode;
+            await harness.render(saved, 1, undefined, staged);
+            expect(textLayerRenderer.retainSelectedTextLayer(textLayerDiv, staged)).toBe(true);
+            expect(document.getSelection()?.anchorNode).toBe(selected);
+            expect(document.getSelection()?.toString()).toBe('Unchanged line');
+            expect(textLayerRenderer.canReuseTextLayer(saved, textLayerDiv)).toBe(true);
+            await harness.render(createPage('Different line'), 1, undefined, staged);
+            expect(textLayerRenderer.retainSelectedTextLayer(textLayerDiv, staged)).toBe(false);
+        } finally {
+            textLayerRenderer.cleanupTextLayerDom(staged);
+            harness.dispose();
+        }
+    });
+
     it('publishes the canvas and reports a text failure, then renders the layer when asked again', async () => {
         const harness = createHarness();
         const page = createPage('Readable after Retry');

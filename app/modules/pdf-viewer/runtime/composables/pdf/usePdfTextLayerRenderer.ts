@@ -34,7 +34,7 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
+import {PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
 import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
 import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {guardAsync} from '@app/utils/asyncGuard';
@@ -676,6 +676,40 @@ export const usePdfTextLayerRenderer = (deps: {
         );
     }
 
+    // A save can finish publishing the same page while the user drags over
+    // it. Replacing even identical text nodes ends Chromium's native drag.
+    function retainSelectedTextLayer(mounted: HTMLElement, staged: HTMLElement) {
+        const current = renderedTextLayers.get(mounted);
+        const next = renderedTextLayers.get(staged);
+        if (
+            !current?.textLayer ||
+            !next?.textLayer ||
+            current.workingCopyPath !== next.workingCopyPath ||
+            current.pdfPage.pageNumber !== next.pdfPage.pageNumber ||
+            current.structTreeLayer ||
+            next.structTreeLayer ||
+            current.structTreeAbortController ||
+            next.structTreeAbortController ||
+            mounted.lang !== staged.lang
+        ) {
+            return false;
+        }
+        // The drag moves the selection sentinel between lines. Compare the
+        // actual page content, including line breaks, direction and geometry.
+        const content = (layer: HTMLElement) => Array.from(layer.children).filter((node) => !node.classList.contains('end-of-content'));
+        const before = content(mounted);
+        const after = content(staged);
+        if (before.length !== after.length || !before.every((node, index) => node.isEqualNode(after[index]!))) {
+            return false;
+        }
+        current.pdfPage = next.pdfPage;
+        current.documentRevisionToken = next.documentRevisionToken;
+        current.viewport = next.viewport;
+        current.textLayer.update({viewport: next.viewport});
+        cleanupTextLayerDom(staged);
+        return true;
+    }
+
     function isElementConnected(element: HTMLElement) {
         return element.isConnected !== false;
     }
@@ -973,6 +1007,11 @@ export const usePdfTextLayerRenderer = (deps: {
             if (renderedTextLayers.get(textLayerDiv) === record) {
                 cleanupTextLayerDom(textLayerDiv);
             }
+            // A readable page can lack reliable glyph metrics. Only an explicit
+            // text decline leaves it without spans. Other failures still offer Retry.
+            if (error instanceof UnsupportedPdfPageTextError) {
+                return;
+            }
             throw error;
         }
     }
@@ -1003,7 +1042,12 @@ export const usePdfTextLayerRenderer = (deps: {
             return getPdfTextContentSource(pdfPage);
         }
         // Native PDF text wins; OCR text stands in only for a page without any.
-        const pageTextContent = await pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
+        const pageTextContent = await pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS).catch((error: unknown) => {
+            if (error instanceof UnsupportedPdfPageTextError) {
+                return {items: [], styles: {}, lang: null};
+            }
+            throw error;
+        });
         throwIfAborted(signal);
         if (hasUsablePdfTextContent(pageTextContent)) {
             return pageTextContent;
@@ -1020,7 +1064,7 @@ export const usePdfTextLayerRenderer = (deps: {
             }
             BrowserLogger.warn('pdf-text-layer', 'OCR text content failed', ocrError);
         }
-        return getPdfTextContentSource(pdfPage);
+        return pageTextContent;
     }
 
     async function buildTextLayer(
@@ -1274,6 +1318,7 @@ export const usePdfTextLayerRenderer = (deps: {
 
     return {
         canReuseTextLayer,
+        retainSelectedTextLayer,
         renderTextLayer,
         syncStructTreeAnnotationLinks,
         wakeDeferredTextLayer,

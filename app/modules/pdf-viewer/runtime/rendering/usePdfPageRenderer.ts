@@ -439,10 +439,15 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                     outgoingAnnotations.replaceWith(incomingAnnotations);
                 }
                 if (textHost && outgoingText && incomingText && incomingText !== outgoingText) {
-                    // Rebuilt spans replace the mounted ones; a selection on those ends here.
-                    clearSelectionBeforePageLayerTeardown(pageNumber);
-                    outgoingText.replaceWith(incomingText);
-                    textLayerRenderer.cleanupTextLayerDom(outgoingText);
+                    const selecting =
+                        outgoingText.classList.contains('selecting') || outgoingText.contains(document.getSelection()?.anchorNode ?? null);
+                    if (selecting && textLayerRenderer.retainSelectedTextLayer(outgoingText, incomingText)) {
+                        incomingText = outgoingText;
+                    } else {
+                        clearSelectionBeforePageLayerTeardown(pageNumber);
+                        outgoingText.replaceWith(incomingText);
+                        textLayerRenderer.cleanupTextLayerDom(outgoingText);
+                    }
                     syncTextLayerSelectionHost(incomingText);
                     container
                         .querySelector('.page_canvas__render-layer, .page_canvas')
