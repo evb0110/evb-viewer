@@ -1,4 +1,5 @@
 import {getErrorMessage} from '@contracts/getErrorMessage';
+import {getDocumentMutationErrorPayload} from '@contracts/documentMutationErrors';
 import type {IPdfDocument, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
 import {clamp} from 'es-toolkit/math';
 import type {ComputedRef, Ref} from 'vue';
@@ -311,6 +312,23 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             if (version !== getRenderVersion() || pendingRangeReadFailure?.version === version) {
                 return;
             }
+            // Save publishes the working-copy revision before it can measure and
+            // adopt the new path. A final repaint of the old reader can land in
+            // that gap. Retire its queue so cancellation cannot retry the old tile.
+            const source = acceptedSource.value;
+            if (options.isAnySaving?.value && isPathPdfSource(source) && source.revision) {
+                const change = getDocumentMutationErrorPayload(error)?.details;
+                if (
+                    change?.documentRef === source.path &&
+                    change.expectedRevision === source.revision &&
+                    change.actualRevision &&
+                    change.actualRevision !== source.revision &&
+                    change.actualRevision === options.documentRevisionToken?.value
+                ) {
+                    activeRasterScheduler?.invalidate({documentFence: activeRasterScheduler.documentFence, reason: 'saved-revision'});
+                    return createStalePdfDocumentError('Save replaced the PDF revision');
+                }
+            }
             const receipt = BrowserLogger.error('pdf-document', 'Failed to read PDF range chunk', error, {
                 code: 'RENDERER_PDF_RANGE_READ_FAILED',
             });
@@ -323,7 +341,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 // it here would make the loader treat it as a superseded open.
                 return;
             }
-            invalidateDocumentAfterRangeReadFailure(error);
+            return invalidateDocumentAfterRangeReadFailure(error);
         },
     });
 

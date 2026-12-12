@@ -1094,6 +1094,80 @@ describe('PdfDocumentSession document loading', () => {
         await documentState.dispose();
     });
 
+    it.each(['queued', 'in flight'] as const)('cancels an old tile (%s) while Save adopts the new path revision', async (timing) => {
+        const path = requireDocumentRef('/tmp/saved-path.pdf');
+        const revision = requireDocumentRevisionToken('before-save');
+        const saved = requireDocumentRevisionToken('after-save');
+        const documentRevisionToken = ref(revision);
+        const isAnySaving = ref(false);
+        const session = createPdfDocumentSession({workingCopyPath: ref(path), documentRevisionToken, isAnySaving});
+        const source = {kind: 'path' as const, path, revision, size: 17 * 1024 * 1024};
+        const started = Promise.withResolvers<void>();
+        const result = Promise.withResolvers<never>();
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount: 1,
+            onPageImage: () => {
+                started.resolve();
+                return result.promise;
+            },
+        });
+        const write = vi.fn();
+        const paint = async () => {
+            const page = await session.getPage(requirePageNumber(1, 1));
+            return page.render({
+                canvas: null,
+                viewport: page.getViewport({scale: 1}),
+                rasterTarget: {width: 2, height: 2, write},
+            }).promise;
+        };
+        try {
+            const opened = await session.loadPdf(source);
+            isAnySaving.value = true;
+            const pending = timing === 'in flight' ? paint() : null;
+            if (pending) {
+                await started.promise;
+            }
+            // The store announces the committed bytes before Save publishes the replacement reader.
+            rustDocuments.setDocument(path, {revision: saved, pageCount: 1});
+            documentRevisionToken.value = saved;
+            if (pending) {
+                result.reject(createStaleRevisionError({documentRef: path, expectedRevision: revision, actualRevision: saved}));
+            }
+            await expect(pending ?? paint()).rejects.toMatchObject({name: 'RenderingCancelledException'});
+            expect(write).not.toHaveBeenCalled();
+            expect(session.pdfDocument.value).toBe(opened!.document);
+            expect(session.rasterScheduler?.snapshot().accepting).toBe(false);
+            expect(session.loadError.value).toBeNull();
+            expect(loggerError).not.toHaveBeenCalled();
+
+            await session.loadPdf({...source, revision: saved});
+            isAnySaving.value = false;
+            await paint();
+            expect(write).toHaveBeenCalledOnce();
+        } finally {
+            await session.dispose();
+        }
+    });
+
+    it('still fails a path read during Save if the store reports an unexpected revision', async () => {
+        const path = requireDocumentRef('/tmp/save-conflict.pdf');
+        const revision = rustDocuments.setDocument(path, {pageCount: 1});
+        const isAnySaving = ref(false);
+        const session = createPdfDocumentSession({workingCopyPath: ref(path), documentRevisionToken: ref(revision), isAnySaving});
+        try {
+            await session.loadPdf({kind: 'path', path, revision, size: 17 * 1024 * 1024});
+            const page = await session.getPage(requirePageNumber(1, 1));
+            isAnySaving.value = true;
+            rustDocuments.advanceRevision(path, requireDocumentRevisionToken('unacknowledged'));
+            await expect(page.getTextContent()).rejects.toSatisfy(isStaleRevisionError);
+            expect(session.pdfDocument.value).toBeNull();
+            expect(isStaleRevisionError(session.loadError.value)).toBe(true);
+        } finally {
+            await session.dispose();
+        }
+    });
+
     it.each(['viewer-data', 'page-image', 'blob-reader'] as const)(
         'invalidates an accepted document when a later read hits a stale revision (%s)',
         async (channel) => {

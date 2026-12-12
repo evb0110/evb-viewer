@@ -442,7 +442,8 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
 
 interface ICreatePdfDocumentSourceLoaderOptions {
     getRenderVersion: () => number;
-    onRangeReadFailure: (error: unknown, version: number) => void;
+    /** A session replacing this revision can retire the read as a cancellation. */
+    onRangeReadFailure: (error: unknown, version: number) => Error | void;
 }
 
 /** Owns pending opens only. The accepted document owns all subsequent worker reads. */
@@ -482,8 +483,9 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
                     return await awaitWithAbort(result, active);
                 } catch (error) {
                     if (!active.aborted && isStaleRevisionError(error)) {
-                        options.onRangeReadFailure(error, version);
-                        controller.abort(error);
+                        const reason = options.onRangeReadFailure(error, version) ?? error;
+                        controller.abort(reason);
+                        throw reason;
                     }
                     throw error;
                 }
