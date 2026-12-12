@@ -6,16 +6,16 @@ import type {
     TScanCleanupDetectionJobState,
     TScanCleanupDetectionStartResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
-import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {narrowScanCleanupPreviewRequestToPage} from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
-import {createJobId} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createMemoryScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
-import {createScanCleanupPlacementAnchorCalibrations} from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { projectScanCleanupDetectionStateForRenderer } from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { createScanCleanupDetectionSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import { narrowScanCleanupPreviewRequestToPage } from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
+import { createJobId } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createMemoryScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
+import { createScanCleanupPlacementAnchorCalibrations } from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
 import {
     completeScanCleanupDetectionJobState,
     queuedScanCleanupDetectionJobState,
@@ -23,13 +23,13 @@ import {
     selectUndeliveredScanCleanupDetectionResults,
     type IScanCleanupDetectionJobResult,
 } from '@evb/scan-cleanup/core/scanCleanupDetectionJobState';
-import {getErrorMessage} from '@app/utils/error';
-import {createBrowserScanCleanupJobRegistry} from '@app/platform/browser-api/createBrowserScanCleanupJobRegistry';
-import {classifyBrowserScanCleanupError} from '@app/platform/browser-api/classifyBrowserScanCleanupError';
-import {createIndexedDbScanCleanupDetectionResultStore} from '@app/platform/browser-api/createIndexedDbScanCleanupDetectionResultStore';
-import {runBrowserScanCleanupDetection} from '@app/platform/browser-api/runBrowserScanCleanupDetection';
-import {borrowBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupSources';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import { getErrorMessage } from '@app/utils/error';
+import { createBrowserScanCleanupJobRegistry } from '@app/platform/browser-api/createBrowserScanCleanupJobRegistry';
+import { classifyBrowserScanCleanupError } from '@app/platform/browser-api/classifyBrowserScanCleanupError';
+import { createIndexedDbScanCleanupDetectionResultStore } from '@app/platform/browser-api/createIndexedDbScanCleanupDetectionResultStore';
+import { runBrowserScanCleanupDetection } from '@app/platform/browser-api/runBrowserScanCleanupDetection';
+import { borrowBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupSources';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 
 type TDetectionListener = Parameters<IScanCleanupCapability['onDetectionJobState']>[0];
 
@@ -229,7 +229,7 @@ export function createBrowserScanCleanupDetectionOwner() {
                 unkeptStoreByJob.delete(jobId);
                 return {
                     ...outcome,
-                    ...(totalPages > SCAN_CLEANUP_STREAMING_BATCH_PAGES ? {resultStoreId: storeId} : {}),
+                    ...(totalPages > SCAN_CLEANUP_STREAMING_BATCH_PAGES ? { resultStoreId: storeId } : {}),
                 };
             } finally {
                 liveStoreByJob.delete(jobId);
@@ -266,7 +266,7 @@ export function createBrowserScanCleanupDetectionOwner() {
                 signature,
             });
             retireOwnerStore(request.ownerId);
-            const {settled} = jobs.start({
+            const { settled } = jobs.start({
                 jobId,
                 owner: request,
                 initial: queuedScanCleanupDetectionJobState(jobId),
@@ -349,7 +349,7 @@ export function createBrowserScanCleanupDetectionOwner() {
                 return request;
             }
             try {
-                const {page: result, layoutByPage} = await lease.store.readPreviewSnapshot(
+                const { page: result, layoutByPage } = await lease.store.readPreviewSnapshot(
                     request.pageNumber,
                     request.options.matchPageSize,
                 );
@@ -382,14 +382,14 @@ export function createBrowserScanCleanupDetectionOwner() {
                         ...layoutByPage,
                         [String(request.pageNumber)]: result.classification,
                     },
-                    ...(result?.pagePlanEvidence === undefined ? {} : {pagePlanEvidence: result.pagePlanEvidence}),
-                    ...(result?.sourcePageMetadata === undefined ? {} : {sourcePageMetadata: result.sourcePageMetadata}),
-                    ...(result?.documentPrior == null ? {} : {documentPrior: result.documentPrior}),
+                    ...(result?.pagePlanEvidence === undefined ? {} : { pagePlanEvidence: result.pagePlanEvidence }),
+                    ...(result?.sourcePageMetadata === undefined ? {} : { sourcePageMetadata: result.sourcePageMetadata }),
+                    ...(result?.documentPrior == null ? {} : { documentPrior: result.documentPrior }),
                     ...(autoOutput && result.recommendedOutputMode !== undefined
-                        ? {outputModeRecommendation: result.recommendedOutputMode}
+                        ? { outputModeRecommendation: result.recommendedOutputMode }
                         : {}),
                     ...(autoOutput && result.recommendedOutputMode === 'mixed' && result.softAlphaForegroundRecommendation !== undefined
-                        ? {softAlphaForegroundRecommendation: result.softAlphaForegroundRecommendation}
+                        ? { softAlphaForegroundRecommendation: result.softAlphaForegroundRecommendation }
                         : {}),
                 };
             } finally {

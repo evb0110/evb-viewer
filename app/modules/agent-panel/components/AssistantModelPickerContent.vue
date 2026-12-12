@@ -7,7 +7,7 @@
             v-if="showRail"
             ref="rail"
             class="picker-rail"
-            :class="{'is-searching': isSearching}"
+            :class="{ 'is-searching': isSearching }"
             role="toolbar"
             aria-orientation="vertical"
             :aria-label="t('assistant.providers')"
@@ -16,7 +16,7 @@
             <span
                 v-if="indicatorTop !== null && !isSearching"
                 class="rail-indicator"
-                :style="{top: `${indicatorTop}px`}"
+                :style="{ top: `${indicatorTop}px` }"
                 aria-hidden="true"
             />
             <AppTooltip
@@ -69,7 +69,7 @@
         </div>
         <div
             class="picker-list-column"
-            :class="{'has-rail': showRail}"
+            :class="{ 'has-rail': showRail }"
         >
             <div class="picker-search">
                 <UIcon
@@ -140,7 +140,7 @@
                             <button
                                 type="button"
                                 class="row-star"
-                                :class="{'is-favorite': row.item.isFavorite, 'on-hover': row.hideStarUntilHover}"
+                                :class="{ 'is-favorite': row.item.isFavorite, 'on-hover': row.hideStarUntilHover }"
                                 :aria-label="row.favoriteLabel"
                                 :aria-pressed="row.item.isFavorite"
                                 @keydown.stop
@@ -182,11 +182,11 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener} from '@vueuse/core';
-import {partition} from 'es-toolkit/array';
-import type {IAssistantInstanceStatus, IAssistantSelection} from '@contracts/assistant';
+import { useEventListener } from '@vueuse/core';
+import { partition } from 'es-toolkit/array';
+import type { IAssistantInstanceStatus, IAssistantSelection } from '@contracts/assistant';
 import AssistantProviderIcon from '@app/modules/agent-panel/components/AssistantProviderIcon.vue';
-import {useAssistantModelFavorites} from '@app/modules/agent-panel/composables/useAssistantModelFavorites';
+import { useAssistantModelFavorites } from '@app/modules/agent-panel/composables/useAssistantModelFavorites';
 import {
     instanceBadge,
     modelJumpIndex,
@@ -196,10 +196,10 @@ import {
     visibleInstanceModels,
     type IModelPickerItem,
 } from '@app/modules/agent-panel/utils/assistantModelPicker';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
-type TRow = {kind: 'model'; key: string; item: IModelPickerItem} | {kind: 'more'; key: string; expanded: boolean};
-const {instances, selection} = defineProps<{
+type TRow = { kind: 'model'; key: string; item: IModelPickerItem } | { kind: 'more'; key: string; expanded: boolean };
+const { instances, selection } = defineProps<{
     instances: IAssistantInstanceStatus[];
     selection: IAssistantSelection | null;
 }>();
@@ -208,13 +208,13 @@ const emit = defineEmits<{
     focusEffort: [];
     close: [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const listId = useId();
 const search = ref<HTMLInputElement | null>(null);
 const list = ref<HTMLElement | null>(null);
 const rail = ref<HTMLElement | null>(null);
 const query = ref('');
-const {favoriteKeys, toggleFavorite} = useAssistantModelFavorites();
+const { favoriteKeys, toggleFavorite } = useAssistantModelFavorites();
 // Beside the rail, like T3 Code, so the list stays readable under the pointer.
 const railTooltip = {
     side: 'left',
@@ -240,7 +240,7 @@ const providers = computed(() =>
 );
 const activeKey = computed(() => (selection ? modelPickerKey(selection.instanceId, selection.model) : null));
 const items = computed(() =>
-    providers.value.flatMap(({instance, models, badge}) =>
+    providers.value.flatMap(({ instance, models, badge }) =>
         models.map((model): IModelPickerItem => {
             const key = modelPickerKey(instance.id, model.id);
             return {
@@ -271,7 +271,7 @@ function isLegacyExpanded(instanceId: string) {
 const isSearching = computed(() => query.value.trim().length > 0);
 
 function modelRow(item: IModelPickerItem): TRow {
-    return {kind: 'model', key: item.key, item};
+    return { kind: 'model', key: item.key, item };
 }
 
 const rows = computed((): TRow[] => {
@@ -290,14 +290,14 @@ const rows = computed((): TRow[] => {
         if (expanded) {
             result.push(...legacy.map(modelRow));
         }
-        result.push({kind: 'more', key: `more:${tab.value}`, expanded});
+        result.push({ kind: 'more', key: `more:${tab.value}`, expanded });
     }
     return result;
 });
 // Search ranks every provider's models: the rail keeps its place, with no tab pressed.
 const showRail = computed(() => providers.value.length > 0);
 const railItems = computed(() =>
-    providers.value.map(({instance, models, badge}) => {
+    providers.value.map(({ instance, models, badge }) => {
         const isCurrentTab = tab.value === instance.id;
         return {
             id: instance.id,
@@ -317,7 +317,7 @@ const renderedRows = computed(() => {
     const hideStarUntilHover = tab.value === 'favorites' && !isSearching.value;
     return rows.value.map((row, index) => {
         if (row.kind === 'model') {
-            const {item} = row;
+            const { item } = row;
             const isFavorite = item.isFavorite;
             return {
                 ...row,
@@ -350,7 +350,7 @@ watch(
         }
         highlighted.value = value.find((row) => row.key === activeKey.value)?.key ?? value[0]?.key ?? null;
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 const indicatorTop = ref<number | null>(null);
@@ -363,7 +363,7 @@ watch(
         );
         indicatorTop.value = button ? button.offsetTop + button.offsetHeight / 2 - 10 : null;
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function optionId(key: string) {
@@ -373,7 +373,7 @@ function optionId(key: string) {
 }
 
 function focusSearch() {
-    search.value?.focus({preventScroll: true});
+    search.value?.focus({ preventScroll: true });
 }
 
 function selectTab(next: string) {
@@ -398,7 +398,7 @@ function pick(item: IModelPickerItem) {
 }
 
 function scrollHighlightedIntoView() {
-    nextTick(() => list.value?.querySelector('[data-highlighted]')?.scrollIntoView({block: 'nearest'}));
+    nextTick(() => list.value?.querySelector('[data-highlighted]')?.scrollIntoView({ block: 'nearest' }));
 }
 
 function moveHighlight(step: 1 | -1) {
@@ -497,10 +497,10 @@ useEventListener(
             pick(row.item);
         }
     },
-    {capture: true},
+    { capture: true },
 );
 
-defineExpose({focusSearch});
+defineExpose({ focusSearch });
 </script>
 
 <style lang="scss" scoped>

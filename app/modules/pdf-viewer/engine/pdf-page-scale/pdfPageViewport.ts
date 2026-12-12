@@ -1,4 +1,4 @@
-import type {IPdfViewport} from '@app/types/pdfDocument';
+import type { IPdfViewport } from '@app/types/pdfDocument';
 
 export interface IPdfPageViewportRawDims {
     readonly pageWidth: number;
@@ -77,7 +77,7 @@ export function createPdfPageViewport(options: IPdfPageViewportOptions): IPdfPag
     const viewBox: [number, number, number, number] = [x0, y0, x1, y1];
 
     const userUnit = options.userUnit ?? 1;
-    const {scale, rotation} = options;
+    const { scale, rotation } = options;
     const offsetX = options.offsetX ?? 0;
     const offsetY = options.offsetY ?? 0;
     const dontFlip = options.dontFlip ?? false;

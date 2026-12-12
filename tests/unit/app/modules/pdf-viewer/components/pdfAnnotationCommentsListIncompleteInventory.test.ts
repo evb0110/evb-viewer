@@ -2,16 +2,16 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, reactive} from 'vue';
-import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, reactive } from 'vue';
+import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
 import PdfAnnotationCommentsList from '@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -19,7 +19,7 @@ function stubElement(tag: string, marker: string) {
     return defineComponent({
         inheritAttrs: false,
         setup:
-            (_props, {attrs, slots}) =>
+            (_props, { attrs, slots }) =>
             () =>
                 h(
                     tag,
@@ -97,7 +97,7 @@ function createCompleteness(overrides: Partial<IAnnotationInventoryCompleteness>
 
 describe('PdfAnnotationCommentsList incomplete inventory', () => {
     it('explains a cap-truncated scan without blaming unreadable pages', () => {
-        const {readNotice} = mountCommentsList({
+        const { readNotice } = mountCommentsList({
             inventory: createCompleteness({
                 omissions: ['page-cap'],
                 failedPageCount: 0,
@@ -109,7 +109,7 @@ describe('PdfAnnotationCommentsList incomplete inventory', () => {
     });
 
     it('lists both causes when a scan both failed a page and hit a cap', () => {
-        const {readNotice} = mountCommentsList({inventory: createCompleteness({omissions: ['record-cap', 'page-parse-failure']})});
+        const { readNotice } = mountCommentsList({ inventory: createCompleteness({ omissions: ['record-cap', 'page-parse-failure'] }) });
 
         const text = readNotice()?.textContent ?? '';
         expect(text).toContain('annotations.inventoryIncompleteUnreadablePages');

@@ -1,13 +1,13 @@
-import {appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {homedir, tmpdir} from 'node:os';
-import path, {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {execFileSync} from 'node:child_process';
-import {getNativeExternalBuildInputs} from '../../../scripts/native-build-id.mjs';
-import {computeWasmBuildIdentity} from '../../../scripts/ensure-wasm-artifacts.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from '../../../scripts/wasm-artifacts.mjs';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
+import path, { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { getNativeExternalBuildInputs } from '../../../scripts/native-build-id.mjs';
+import { computeWasmBuildIdentity } from '../../../scripts/ensure-wasm-artifacts.mjs';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from '../../../scripts/wasm-artifacts.mjs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 interface IPreparedPrivateDeploySource {
     cleanup: () => void;
@@ -23,7 +23,7 @@ interface IPrivateDeployModule {
     }) => IPreparedPrivateDeploySource;
 }
 
-const {preparePrivateDeploySource} = (await import(
+const { preparePrivateDeploySource } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/deployVercelPrivate.mjs')).href
 )) as IPrivateDeployModule;
 
@@ -44,14 +44,14 @@ let savedRustupHome: string | undefined;
 let lockHome: string | undefined;
 
 function writeProjectFixture(projectRoot: string) {
-    mkdirSync(path.join(projectRoot, '.vercel'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'app'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'landing', '.vercel'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'landing', 'app'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'native'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'packages', 'contracts'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'scripts', 'lib'), {recursive: true});
-    mkdirSync(path.join(projectRoot, 'scripts', 'release'), {recursive: true});
+    mkdirSync(path.join(projectRoot, '.vercel'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'app'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'landing', '.vercel'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'landing', 'app'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'native'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'packages', 'contracts'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'scripts', 'lib'), { recursive: true });
+    mkdirSync(path.join(projectRoot, 'scripts', 'release'), { recursive: true });
     writeFileSync(
         path.join(projectRoot, '.gitignore'),
         '.vercel/\n.tmp/\n.env.local\n.devkit/\nMEMORIES.md\n/public/wasm/\n/resources/wasm/\n',
@@ -68,9 +68,9 @@ function writeProjectFixture(projectRoot: string) {
     writeFileSync(path.join(projectRoot, 'landing', 'app', 'index.ts'), 'export const landing = true;\n');
     writeFileSync(path.join(projectRoot, 'landing', 'package.json'), '{"name":"landing"}\n');
     writeFileSync(path.join(projectRoot, 'native', 'binary'), 'local-only\n');
-    mkdirSync(path.join(projectRoot, 'public', 'wasm'), {recursive: true});
+    mkdirSync(path.join(projectRoot, 'public', 'wasm'), { recursive: true });
     for (const artifact of WASM_ARTIFACTS) {
-        mkdirSync(path.dirname(path.join(projectRoot, artifact.publicRelativePath)), {recursive: true});
+        mkdirSync(path.dirname(path.join(projectRoot, artifact.publicRelativePath)), { recursive: true });
         writeFileSync(path.join(projectRoot, artifact.publicRelativePath), 'wasm\n');
     }
     // The OCR, qpdf, and DjVuLibre engines are checked by their pinned digests, so the fixture
@@ -104,18 +104,18 @@ function writeProjectFixture(projectRoot: string) {
     );
     writeFileSync(path.join(projectRoot, '.vercelignore'), 'native/\napp/keep.txt\n# comment\n');
 
-    execFileSync('git', ['init', '--quiet'], {cwd: projectRoot});
+    execFileSync('git', ['init', '--quiet'], { cwd: projectRoot });
     appendFileSync(path.join(projectRoot, '.git', 'config'), '\n[user]\n\temail = deploy-test@example.test\n\tname = Deploy Test\n');
-    execFileSync('git', ['add', '--all'], {cwd: projectRoot});
-    execFileSync('git', ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture'], {cwd: projectRoot});
-    execFileSync('git', ['tag', 'v1.2.3'], {cwd: projectRoot});
+    execFileSync('git', ['add', '--all'], { cwd: projectRoot });
+    execFileSync('git', ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture'], { cwd: projectRoot });
+    execFileSync('git', ['tag', 'v1.2.3'], { cwd: projectRoot });
     // The version resolver reads release tags from origin; the fixture is its own.
-    execFileSync('git', ['remote', 'add', 'origin', '.'], {cwd: projectRoot});
+    execFileSync('git', ['remote', 'add', 'origin', '.'], { cwd: projectRoot });
 }
 
 function createProjectFixture() {
     const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-private-deploy-fixture-'));
-    cpSync(projectFixtureTemplate, projectRoot, {recursive: true});
+    cpSync(projectFixtureTemplate, projectRoot, { recursive: true });
     return projectRoot;
 }
 
@@ -127,18 +127,18 @@ function writeNativeSources(projectRoot: string) {
     writeFileSync(path.join(nativeRoot, 'Cargo.lock'), 'version = 4\n');
     writeFileSync(path.join(nativeRoot, 'rust-toolchain.toml'), '[toolchain]\nchannel = "stable"\n');
     for (const crateName of crateNames) {
-        mkdirSync(path.join(nativeRoot, crateName, 'src'), {recursive: true});
+        mkdirSync(path.join(nativeRoot, crateName, 'src'), { recursive: true });
         writeFileSync(path.join(nativeRoot, crateName, 'Cargo.toml'), `[package]\nname = "${crateName}"\n`);
         writeFileSync(path.join(nativeRoot, crateName, 'src', 'lib.rs'), 'pub fn version() -> u32 { 1 }\n');
     }
     for (const input of getNativeExternalBuildInputs('pdf-page-ops')) {
-        mkdirSync(path.dirname(path.join(projectRoot, input)), {recursive: true});
+        mkdirSync(path.dirname(path.join(projectRoot, input)), { recursive: true });
         writeFileSync(path.join(projectRoot, input), 'font\n');
     }
 }
 
 function stampWasmFixture(projectRoot: string) {
-    mkdirSync(path.join(projectRoot, '.tmp'), {recursive: true});
+    mkdirSync(path.join(projectRoot, '.tmp'), { recursive: true });
     writeFileSync(
         path.join(projectRoot, '.tmp', 'wasm-build-ids.json'),
         `${JSON.stringify(
@@ -162,8 +162,8 @@ function stampWasmFixture(projectRoot: string) {
 const wasmFixture = (name: 'current' | 'changed-source') => path.join(wasmFixtureRoot, name);
 
 function commitFixtureChanges(projectRoot: string) {
-    execFileSync('git', ['add', '--all'], {cwd: projectRoot});
-    execFileSync('git', ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture update'], {cwd: projectRoot});
+    execFileSync('git', ['add', '--all'], { cwd: projectRoot });
+    execFileSync('git', ['-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture update'], { cwd: projectRoot });
 }
 
 // The deploy lock helper runs python3 with fcntl, which Windows lacks; deploys run from macOS and Linux.
@@ -186,13 +186,13 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
 
         wasmFixtureRoot = mkdtempSync(path.join(tmpdir(), 'evb-deploy-wasm-fixtures-'));
         const current = wasmFixture('current');
-        cpSync(projectFixtureTemplate, current, {recursive: true});
+        cpSync(projectFixtureTemplate, current, { recursive: true });
         writeNativeSources(current);
         commitFixtureChanges(current);
         stampWasmFixture(current);
         // The stamp includes the checkout's path. Record it before changing the tracked input.
         const variant = wasmFixture('changed-source');
-        cpSync(current, variant, {recursive: true});
+        cpSync(current, variant, { recursive: true });
         stampWasmFixture(variant);
         writeFileSync(path.join(variant, 'native', 'pdf-page-ops', 'src', 'lib.rs'), 'pub fn version() -> u32 { 2 }\n');
         commitFixtureChanges(variant);
@@ -205,7 +205,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         restoreEnv('RUSTUP_HOME', savedRustupHome);
         for (const directory of [projectFixtureTemplate, wasmFixtureRoot, lockHome]) {
             if (directory) {
-                rmSync(directory, {recursive: true, force: true});
+                rmSync(directory, { recursive: true, force: true });
             }
         }
     });
@@ -215,7 +215,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         let prepared: IPreparedPrivateDeploySource | undefined;
 
         try {
-            prepared = preparePrivateDeploySource({projectRoot});
+            prepared = preparePrivateDeploySource({ projectRoot });
 
             expect(existsSync(path.join(prepared.sourceRoot, '.git'))).toBe(false);
             expect(existsSync(path.join(prepared.sourceRoot, '.env.local'))).toBe(false);
@@ -257,7 +257,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
         let prepared: IPreparedPrivateDeploySource | undefined;
 
         try {
-            mkdirSync(path.join(projectRoot, '.devkit', 'plans'), {recursive: true});
+            mkdirSync(path.join(projectRoot, '.devkit', 'plans'), { recursive: true });
             writeFileSync(path.join(projectRoot, '.devkit', 'plans', 'ledger.md'), '# local\n');
             writeFileSync(path.join(projectRoot, 'AGENTS.MD'), '# instructions\n');
             writeFileSync(path.join(projectRoot, 'Claude.Md'), '# instructions\n');
@@ -267,7 +267,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
             writeFileSync(path.join(projectRoot, 'app', 'memories-overview.md'), '# ordinary document\n');
             commitFixtureChanges(projectRoot);
 
-            prepared = preparePrivateDeploySource({projectRoot});
+            prepared = preparePrivateDeploySource({ projectRoot });
 
             for (const relativePath of [
                 '.devkit',
@@ -293,7 +293,7 @@ describe.skipIf(process.platform === 'win32')('private Vercel deployment source'
     });
 
     it('refuses to upload browser WASM built from older native sources', () => {
-        expect(() => preparePrivateDeploySource({projectRoot: wasmFixture('changed-source')})).toThrow(
+        expect(() => preparePrivateDeploySource({ projectRoot: wasmFixture('changed-source') })).toThrow(
             /evb-pdf-page-ops\.wasm.*ensure-wasm-artifacts\.mjs/su,
         );
     });

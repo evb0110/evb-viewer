@@ -1,5 +1,5 @@
-import type {ComputedRef, Ref} from 'vue';
-import type {ITab} from '@app/types/tabs';
+import type { ComputedRef, Ref } from 'vue';
+import type { ITab } from '@app/types/tabs';
 import {
     snapshotOccupiesTab,
     type IWorkspaceDocumentController,

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {createApp, h} from 'vue';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp, h } from 'vue';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
-import {SIDEBAR} from '@app/constants/pdfLayout';
-import type {TResizablePanelEdge} from '@app/composables/useResizablePanelWidth';
+import { SIDEBAR } from '@app/constants/pdfLayout';
+import type { TResizablePanelEdge } from '@app/composables/useResizablePanelWidth';
 
 let unmountHost: (() => void) | null = null;
 
@@ -32,11 +32,11 @@ function mountSash(edge: TResizablePanelEdge) {
     };
     const sash = host.querySelector<HTMLElement>('[role="separator"]')!;
     const press = (key: string, init: KeyboardEventInit = {}) => {
-        const event = new KeyboardEvent('keydown', {key, cancelable: true, ...init});
+        const event = new KeyboardEvent('keydown', { key, cancelable: true, ...init });
         sash.dispatchEvent(event);
         return event.defaultPrevented;
     };
-    return {steps, press};
+    return { steps, press };
 }
 
 afterEach(() => {
@@ -45,7 +45,7 @@ afterEach(() => {
 
 describe('AppResizeSash', () => {
     it('widens a panel docked at the end with the left arrow, which moves its sash outward', () => {
-        const {press, steps} = mountSash('start');
+        const { press, steps } = mountSash('start');
 
         expect(press('ArrowLeft')).toBe(true);
         expect(press('ArrowRight')).toBe(true);

@@ -29,7 +29,7 @@
                 v-if="!isEditing"
                 ref="pageDisplayRef"
                 class="page-controls-display"
-                :class="{'is-loading': !hasPages}"
+                :class="{ 'is-loading': !hasPages }"
                 :style="pageDisplay.style"
                 :disabled="disabled || totalPages === 0"
                 :aria-busy="!hasPages ? 'true' : undefined"
@@ -112,10 +112,10 @@
 </template>
 
 <script setup lang="ts">
-import {onClickOutside} from '@vueuse/core';
-import type {TPdfViewMode} from '@contracts/shared';
+import { onClickOutside } from '@vueuse/core';
+import type { TPdfViewMode } from '@contracts/shared';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
-import {findPageByPageLabelInput, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import { findPageByPageLabelInput, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import {
     getPdfPageDropdownDisplayState,
     getPdfPageDropdownInputLabel,
@@ -123,7 +123,7 @@ import {
     stepPdfPageDropdownCommand,
 } from '@app/modules/pdf-viewer/engine/pdfPageDropdownModel';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 interface IProps {
     modelValue: number;
@@ -243,7 +243,7 @@ onClickOutside(
             activeElement.blur();
         }
     },
-    {capture: true},
+    { capture: true },
 );
 </script>
 

@@ -1,17 +1,17 @@
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {isAbortError} from '@contracts/isAbortError';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPagePreviewSource} from '@app/modules/document-viewer/pagePreviewSource';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { isAbortError } from '@contracts/isAbortError';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';
 import {
     assertDocumentPageNumber,
     type IDocumentPageSource,
     type IDocumentRenderLease,
     type TDocumentRenderPriority,
 } from '@app/modules/document-viewer/source/documentPageSource';
-import {resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps, type IDjvuPreviewCaps} from '@app/utils/djvuPreviewResolution';
+import { resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps, type IDjvuPreviewCaps } from '@app/utils/djvuPreviewResolution';
 
-import {resolveDjvuPageSizeInPoints} from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
+import { resolveDjvuPageSizeInPoints } from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
 
 let nextDjvuPageSourceId = 0;
 
@@ -25,7 +25,7 @@ const transientStateByBudget = new WeakMap<IDjvuSurfaceBudget, ITransientWaitSta
 function getTransientState(budget: IDjvuSurfaceBudget): ITransientWaitState {
     let state = transientStateByBudget.get(budget);
     if (!state) {
-        state = {activeCount: 0, waiters: new Set()};
+        state = { activeCount: 0, waiters: new Set() };
         transientStateByBudget.set(budget, state);
     }
     return state;
@@ -145,7 +145,7 @@ export async function createDjvuPageSource(
     documentRef: TDocumentRef,
     previewSource: IPagePreviewSource,
     surfaceBudget: IDjvuSurfaceBudget,
-    options: {initialPageNumber?: number; previewCaps?: Pick<IDjvuPreviewCaps, 'maxOutputPixels' | 'maxDimension'>} = {},
+    options: { initialPageNumber?: number; previewCaps?: Pick<IDjvuPreviewCaps, 'maxOutputPixels' | 'maxDimension'> } = {},
 ): Promise<IDocumentPageSource> {
     const previewCaps = options.previewCaps ?? resolveDjvuPreviewCaps();
     const requestedInitialPage = Math.max(1, Math.trunc(options.initialPageNumber ?? 1));
@@ -233,7 +233,7 @@ export async function createDjvuPageSource(
             };
             transientState.waiters.add(wake);
             disposeWaiters.add(onDispose);
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
         });
 
     const reserveWithTransientRetry = async (
@@ -273,7 +273,7 @@ export async function createDjvuPageSource(
             requestedWidthPx,
             maxOutputPixels: previewCaps.maxOutputPixels,
             maxDimension: previewCaps.maxDimension,
-            ...(budgetMaxPixels === undefined ? {} : {budgetMaxPixels}),
+            ...(budgetMaxPixels === undefined ? {} : { budgetMaxPixels }),
         });
 
     const renderSurface = async (request: Parameters<IDocumentPageSource['renderPage']>[0]) => {
@@ -348,7 +348,7 @@ export async function createDjvuPageSource(
             const cancelPreview = () => {
                 previewSource.cancelPagePreview?.(request.pageNumber, previewRequestId);
             };
-            request.signal.addEventListener('abort', cancelPreview, {once: true});
+            request.signal.addEventListener('abort', cancelPreview, { once: true });
             try {
                 if (disposed) {
                     throw createDisposedError();
@@ -458,7 +458,7 @@ export async function createDjvuPageSource(
             heightPx,
             bytes,
             surface: rendered.objectUrl,
-            ...(downgraded ? {downgraded: true} : {}),
+            ...(downgraded ? { downgraded: true } : {}),
             onInvalidated(listener: () => void) {
                 leaseEntry.invalidationListeners.add(listener);
                 return () => leaseEntry.invalidationListeners.delete(listener);
@@ -530,8 +530,8 @@ export async function createDjvuPageSource(
                   },
               }
             : {}),
-        thumbnailProvider: {renderThumbnail: renderSurface},
-        rasterProvider: {renderRaster: renderSurface},
+        thumbnailProvider: { renderThumbnail: renderSurface },
+        rasterProvider: { renderRaster: renderSurface },
         resolveEffectiveRenderWidthPx(pageNumber, requestedWidthPx) {
             const cachedSize = pageSizes.get(pageNumber);
             if (!cachedSize) {
@@ -544,7 +544,7 @@ export async function createDjvuPageSource(
             signal?.throwIfAborted();
             const size = await getPageSize(pageNumber);
             signal?.throwIfAborted();
-            const {widthPoints, heightPoints} = resolveDjvuPageSizeInPoints(size);
+            const { widthPoints, heightPoints } = resolveDjvuPageSizeInPoints(size);
             return {
                 widthPoints,
                 heightPoints,

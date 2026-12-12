@@ -1,5 +1,5 @@
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {readBrowserPerformanceModeSnapshot} from '@app/utils/browserSettingsPersistence';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { readBrowserPerformanceModeSnapshot } from '@app/utils/browserSettingsPersistence';
 import {
     HOST_TIER_HIGH_CPU_MIN,
     HOST_TIER_LOW_CPU_MAX,
@@ -189,9 +189,9 @@ export function readNavigatorBrowserMemoryEnvironment(): IBrowserMemoryEnvironme
     const maxTouchPoints = hasMaxTouchPoints ? runtimeNavigator.maxTouchPoints : 0;
     const mobile = isMobileBrowserUserAgent(userAgent, maxTouchPoints);
     const environment: IBrowserMemoryEnvironment = {
-        ...(hasMaxTouchPoints || mobile ? {mobile} : {}),
-        ...(hasMaxTouchPoints ? {maxTouchPoints} : {}),
-        ...(userAgent === undefined ? {} : {userAgent}),
+        ...(hasMaxTouchPoints || mobile ? { mobile } : {}),
+        ...(hasMaxTouchPoints ? { maxTouchPoints } : {}),
+        ...(userAgent === undefined ? {} : { userAgent }),
     };
     if (typeof runtimeNavigator.deviceMemory === 'number') {
         environment.deviceMemory = runtimeNavigator.deviceMemory;
@@ -283,8 +283,8 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
         return {
             hardwareConcurrency: resourceProfile.logicalCpus,
             totalMemoryBytes: resourceProfile.totalRamBytes,
-            ...(resourceProfile.gpuStatus === undefined ? {} : {gpuStatus: resourceProfile.gpuStatus}),
-            ...(electronSoftwareGpu ? {softwareGpu: true} : {}),
+            ...(resourceProfile.gpuStatus === undefined ? {} : { gpuStatus: resourceProfile.gpuStatus }),
+            ...(electronSoftwareGpu ? { softwareGpu: true } : {}),
             tier: resourceProfile.tier,
             performanceMode: resourceProfile.performanceMode,
         };
@@ -293,7 +293,7 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     const performanceMode = readBrowserPerformanceModeSnapshot();
     // Node also defines navigator, so server rendering would read its own CPUs.
     if (typeof window === 'undefined' || typeof document === 'undefined' || typeof navigator === 'undefined') {
-        return {performanceMode};
+        return { performanceMode };
     }
 
     const runtimeNavigator = navigator as IPerformanceProfileNavigator;
@@ -301,7 +301,7 @@ function readNavigatorPerformanceEnvironment(): IPerformanceProfileEnvironment {
     const environment: IPerformanceProfileEnvironment = {
         performanceMode,
         mobile: isMobileBrowserUserAgent(userAgent, runtimeNavigator.maxTouchPoints),
-        ...(typeof userAgent === 'string' ? {userAgent} : {}),
+        ...(typeof userAgent === 'string' ? { userAgent } : {}),
     };
     if (typeof runtimeNavigator.deviceMemory === 'number') {
         environment.deviceMemory = runtimeNavigator.deviceMemory;

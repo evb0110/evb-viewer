@@ -1,5 +1,5 @@
-import type {TPageIndex} from '@contracts/pageNumbers';
-import type {TEpochMs} from '@contracts/timestamps';
+import type { TPageIndex } from '@contracts/pageNumbers';
+import type { TEpochMs } from '@contracts/timestamps';
 
 import type {
     IAnnotationMarkerRect,
@@ -11,12 +11,12 @@ import type {
     TLineEndStyle,
     TMarkupSubtype,
 } from '@app/types/annotations';
-import type {IPdfAnnotationNoteReply, IPdfAnnotationStampImageReference} from '@contracts/pdfAnnotationParseTypes';
+import type { IPdfAnnotationNoteReply, IPdfAnnotationStampImageReference } from '@contracts/pdfAnnotationParseTypes';
 
 declare const annotationIdBrand: unique symbol;
 
 // Domain language from the annotation blueprint intentionally omits the T prefix.
-export type AnnotationId = string & {readonly [annotationIdBrand]: 'AnnotationId'};
+export type AnnotationId = string & { readonly [annotationIdBrand]: 'AnnotationId' };
 
 export type TAnnotationRotation = 0 | 90 | 180 | 270;
 
@@ -183,11 +183,11 @@ export function toLegacyShapeAnnotation(entity: IShapeEntity): IShapeAnnotation 
               }
             : {}),
         color: entity.strokeColor,
-        ...(entity.fill === null ? {} : {fillColor: entity.fill}),
+        ...(entity.fill === null ? {} : { fillColor: entity.fill }),
         opacity: entity.opacity,
         strokeWidth: entity.strokeWidth,
-        points: entity.points?.map((point) => ({...point})),
-        strokes: entity.strokes?.map((stroke) => stroke.map((point) => ({...point}))),
+        points: entity.points?.map((point) => ({ ...point })),
+        strokes: entity.strokes?.map((stroke) => stroke.map((point) => ({ ...point }))),
         annotationId: entity.identity.pdfRef ?? null,
         pdfSubtype: entity.pdfSubtype ?? toLegacyShapeSubtype(entity.tool),
         lineStartStyle: entity.lineStartStyle ?? 'none',
@@ -1155,7 +1155,7 @@ function connectedHighlightEntities(created: ITextMarkupEntity, candidates: read
     };
 
     const queryAndDeleteYTree = (tree: IYMaxBottomTree, qTop: number, qBottom: number, onHit: (candidateIndex: number) => void) => {
-        const {rectIndices, maxBottom} = tree;
+        const { rectIndices, maxBottom } = tree;
         const count = rectIndices.length;
         if (count === 0 || maxBottom[1]! <= qTop) {
             return;
@@ -1299,7 +1299,7 @@ function connectedHighlightEntities(created: ITextMarkupEntity, candidates: read
     return connected;
 }
 
-function buildHighlightSelectionPlan(input: {created: ITextMarkupEntity; entities: readonly AnnotationEntity[]}) {
+function buildHighlightSelectionPlan(input: { created: ITextMarkupEntity; entities: readonly AnnotationEntity[] }) {
     const matching = input.entities.filter(
         (entity): entity is ITextMarkupEntity =>
             !entity.deleted &&
@@ -1358,7 +1358,7 @@ function buildHighlightSelectionPlan(input: {created: ITextMarkupEntity; entitie
         };
     });
     const changedReplacements = replacements.filter(
-        ({before, after}) =>
+        ({ before, after }) =>
             semanticEntityFingerprint(before) !== semanticEntityFingerprint(after) || before.selectedText !== after.selectedText,
     );
     const changedCanonical = changedReplacements.find((replacement) => replacement.after.identity.id === canonical.identity.id);
@@ -1367,7 +1367,7 @@ function buildHighlightSelectionPlan(input: {created: ITextMarkupEntity; entitie
         replacements: changedReplacements,
         projection: {
             created: structuredClone(afterCanonical),
-            replacements: changedReplacements.map(({after}) => ({
+            replacements: changedReplacements.map(({ after }) => ({
                 annotationId: after.identity.id,
                 quadPoints: structuredClone(after.quadPoints),
                 deleted: after.deleted,
@@ -1426,7 +1426,7 @@ export function buildTextMarkupSelectionPlan(input: {
         replacements,
         projection: {
             created: structuredClone(input.created),
-            replacements: replacements.map(({after}) => ({
+            replacements: replacements.map(({ after }) => ({
                 annotationId: after.identity.id,
                 quadPoints: structuredClone(after.quadPoints),
                 deleted: after.deleted,

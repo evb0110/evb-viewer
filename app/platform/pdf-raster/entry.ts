@@ -1,4 +1,4 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     PDF_RASTER_READY_MESSAGE_TYPE,
     parsePdfRasterMainToRendererMessage,
@@ -13,10 +13,10 @@ import {
     type TPdfRasterRendererToSinkMessage,
     type TPdfRasterSinkToRendererMessage,
 } from '@contracts/pdfRasterJob';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {createBrowserPdfBoxRaster, openRangePdfDocument, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/public';
-import {AnnotationMode, type IPdfDocument, type IPdfPage} from '@app/types/pdfDocument';
-import {normalizePdfPageRotation} from '@pdf-core/popplerPageGeometry';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { createBrowserPdfBoxRaster, openRangePdfDocument, streamBrowserPdfRasterTiles } from '@app/platform/browser-api/public';
+import { AnnotationMode, type IPdfDocument, type IPdfPage } from '@app/types/pdfDocument';
+import { normalizePdfPageRotation } from '@pdf-core/popplerPageGeometry';
 
 interface IRangeInterval {
     begin: number;
@@ -68,7 +68,7 @@ function addUniqueByteInterval(intervals: IRangeInterval[], begin: number, end: 
         }
         if (current.begin > mergedEnd) {
             if (!inserted) {
-                next.push({begin: mergedBegin, end: mergedEnd});
+                next.push({ begin: mergedBegin, end: mergedEnd });
                 inserted = true;
             }
             next.push(current);
@@ -83,7 +83,7 @@ function addUniqueByteInterval(intervals: IRangeInterval[], begin: number, end: 
         mergedEnd = Math.max(mergedEnd, current.end);
     }
     if (!inserted) {
-        next.push({begin: mergedBegin, end: mergedEnd});
+        next.push({ begin: mergedBegin, end: mergedEnd });
     }
     intervals.splice(0, intervals.length, ...next);
     return Math.max(0, added);
@@ -142,7 +142,7 @@ function startPdfRasterRenderer() {
             const onAbort = () => {
                 reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
             };
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             promise.then(
                 (value) => {
                     signal.removeEventListener('abort', onAbort);
@@ -174,7 +174,7 @@ function startPdfRasterRenderer() {
         postToMain({
             type: 'failed',
             job: boundJob,
-            ...(seq === undefined ? {} : {seq}),
+            ...(seq === undefined ? {} : { seq }),
             stage,
             code,
             reason,
@@ -200,7 +200,7 @@ function startPdfRasterRenderer() {
     }
 
     function sendTileToMainAndWaitAck(
-        message: Extract<TPdfRasterRendererToMainMessage, {type: 'tile'}>,
+        message: Extract<TPdfRasterRendererToMainMessage, { type: 'tile' }>,
         signal: AbortSignal,
     ): Promise<void> {
         if (pendingTileAck !== null) {
@@ -234,7 +234,7 @@ function startPdfRasterRenderer() {
                 onAbort();
                 return;
             }
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             pendingTileAck = {
                 seq: message.seq,
                 tileIndex: message.tileIndex,
@@ -249,7 +249,7 @@ function startPdfRasterRenderer() {
         if (sinkWorker !== null) {
             return sinkWorker;
         }
-        const worker = new Worker(new URL('./sink.worker.js', window.location.href), {type: 'module'});
+        const worker = new Worker(new URL('./sink.worker.js', window.location.href), { type: 'module' });
         worker.addEventListener('message', (event: MessageEvent) => {
             const parsed = parsePdfRasterSinkToRendererMessage(event.data);
             if (!parsed) {
@@ -281,7 +281,7 @@ function startPdfRasterRenderer() {
         expectedType: TType,
         signal?: AbortSignal,
         transfer: Transferable[] = [],
-    ): Promise<Extract<TPdfRasterSinkToRendererMessage, {type: TType}>> {
+    ): Promise<Extract<TPdfRasterSinkToRendererMessage, { type: TType }>> {
         if (pendingSinkReply !== null) {
             return Promise.reject(new PdfRasterRendererError('sink', 'INVALID_STATE', 'Concurrent sink worker operation is forbidden'));
         }
@@ -304,7 +304,7 @@ function startPdfRasterRenderer() {
             };
             const wrappedResolve = (reply: TPdfRasterSinkToRendererMessage) => {
                 cleanupAbort();
-                resolve(reply as Extract<TPdfRasterSinkToRendererMessage, {type: TType}>);
+                resolve(reply as Extract<TPdfRasterSinkToRendererMessage, { type: TType }>);
             };
             const wrappedReject = (error: Error) => {
                 cleanupAbort();
@@ -314,7 +314,7 @@ function startPdfRasterRenderer() {
                 onAbort();
                 return;
             }
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
             pendingSinkReply = {
                 match: (reply) => reply.type === expectedType && reply.job === message.job,
                 resolve: wrappedResolve,
@@ -360,7 +360,7 @@ function startPdfRasterRenderer() {
                     ),
                 );
             }
-            const provisionalIntervals = uniqueIntervals.map((interval) => ({...interval}));
+            const provisionalIntervals = uniqueIntervals.map((interval) => ({ ...interval }));
             const deltaUnique = addUniqueByteInterval(provisionalIntervals, offset, offset + length);
             if (uniqueReadBytes + deltaUnique > openedLimits.maxUniqueRangeBytes) {
                 return Promise.reject(
@@ -381,7 +381,7 @@ function startPdfRasterRenderer() {
             uniqueReadBytes += addUniqueByteInterval(uniqueIntervals, offset, offset + length);
             const requestId = nextRangeRequestId++;
             return new Promise<Uint8Array>((resolve, reject) => {
-                pendingRange = {requestId, offset, length, resolve, reject};
+                pendingRange = { requestId, offset, length, resolve, reject };
                 postToMain({
                     type: 'read',
                     job: boundJob!,
@@ -401,7 +401,7 @@ function startPdfRasterRenderer() {
         return nextPromise;
     }
 
-    async function handleOpen(message: Extract<TPdfRasterMainToRendererMessage, {type: 'open'}>) {
+    async function handleOpen(message: Extract<TPdfRasterMainToRendererMessage, { type: 'open' }>) {
         if (closedOrCanceled || openedRevision !== null) {
             sendFailed('open', 'INVALID_STATE', 'Document is already opened or job is closed');
             return;
@@ -425,7 +425,7 @@ function startPdfRasterRenderer() {
                 return;
             }
             pdfDocument = openedDoc;
-            postToMain({type: 'opened', job: message.job, numPages: openedDoc.numPages});
+            postToMain({ type: 'opened', job: message.job, numPages: openedDoc.numPages });
         } catch (error) {
             if (closedOrCanceled) {
                 return;
@@ -449,7 +449,7 @@ function startPdfRasterRenderer() {
         }
     }
 
-    async function handlePageOperation(message: Extract<TPdfRasterMainToRendererMessage, {type: 'render' | 'probePage'}>) {
+    async function handlePageOperation(message: Extract<TPdfRasterMainToRendererMessage, { type: 'render' | 'probePage' }>) {
         const probe = message.type === 'probePage';
         const stage = probe ? 'probe' : 'render';
         if (closedOrCanceled) {
@@ -525,7 +525,7 @@ function startPdfRasterRenderer() {
             }
             const bytes = await renderPage(message, pdfPage, openedLimits, pageController.signal);
             cleanupCurrentPage();
-            postToMain({type: 'pageComplete', job: message.job, seq: message.seq, bytes});
+            postToMain({ type: 'pageComplete', job: message.job, seq: message.seq, bytes });
         } catch (error) {
             cleanupCurrentPage();
             if (!closedOrCanceled && activePageFailedSeq !== message.seq) {
@@ -555,7 +555,7 @@ function startPdfRasterRenderer() {
         }
     }
 
-    function probePage(message: Extract<TPdfRasterMainToRendererMessage, {type: 'probePage'}>, pdfPage: IPdfPage) {
+    function probePage(message: Extract<TPdfRasterMainToRendererMessage, { type: 'probePage' }>, pdfPage: IPdfPage) {
         const rawView = pdfPage.view;
         if (
             !Array.isArray(rawView) ||
@@ -596,7 +596,7 @@ function startPdfRasterRenderer() {
     }
 
     async function renderPage(
-        message: Extract<TPdfRasterMainToRendererMessage, {type: 'render'}>,
+        message: Extract<TPdfRasterMainToRendererMessage, { type: 'render' }>,
         pdfPage: IPdfPage,
         limits: IPdfRasterOpenLimits,
         signal: AbortSignal,
@@ -680,7 +680,7 @@ function startPdfRasterRenderer() {
                             tileWidth: tile.tileWidth,
                             tileHeight: tile.tileHeight,
                             rgbaBuffer,
-                            ...(returnBuffer === null ? {} : {returnBuffer}),
+                            ...(returnBuffer === null ? {} : { returnBuffer }),
                         },
                         'packedTile',
                         signal,
@@ -729,7 +729,7 @@ function startPdfRasterRenderer() {
         } catch (error) {
             rejectPendingTileAck(new PdfRasterRendererError('sink', 'CANCELED', 'Page render aborted'));
             if (sinkBegun && !closedOrCanceled) {
-                await sendToSinkAndWait({type: 'release', job: message.job, seq: message.seq}, 'released').catch(() => undefined);
+                await sendToSinkAndWait({ type: 'release', job: message.job, seq: message.seq }, 'released').catch(() => undefined);
             }
             throw error;
         } finally {
@@ -757,7 +757,7 @@ function startPdfRasterRenderer() {
                 const abortController = new AbortController();
                 const abortTimer = setTimeout(() => abortController.abort(), 500);
                 try {
-                    await sendToSinkAndWait({type: 'abort', job: boundJob}, 'aborted', abortController.signal);
+                    await sendToSinkAndWait({ type: 'abort', job: boundJob }, 'aborted', abortController.signal);
                 } catch {
                     // Forced worker termination follows regardless.
                 } finally {
@@ -878,7 +878,7 @@ function startPdfRasterRenderer() {
         });
     });
 
-    window.postMessage({type: PDF_RASTER_READY_MESSAGE_TYPE}, window.location.origin);
+    window.postMessage({ type: PDF_RASTER_READY_MESSAGE_TYPE }, window.location.origin);
 }
 
 if (typeof window !== 'undefined') {

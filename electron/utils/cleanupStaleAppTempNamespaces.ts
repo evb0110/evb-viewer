@@ -1,9 +1,9 @@
-import {lstat, readFile, readdir, rm} from 'fs/promises';
-import {join} from 'path';
-import {tmpdir} from 'os';
-import {APP_TEMP_DIR_NAME, getAppStateDir, getAppTempNamespaceDirectoryName, getAppTempUserId} from '@node-runtime/appTempNamespace';
-import {DOCUMENTS_DIR} from '@document-store/documentDirectory';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { lstat, readFile, readdir, rm } from 'fs/promises';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { APP_TEMP_DIR_NAME, getAppStateDir, getAppTempNamespaceDirectoryName, getAppTempUserId } from '@node-runtime/appTempNamespace';
+import { DOCUMENTS_DIR } from '@document-store/documentDirectory';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     APP_TEMP_NAMESPACE_OWNER_FILE,
     SAFE_NAMESPACE_PATTERN,
@@ -11,9 +11,9 @@ import {
     getAppTempDirPath,
     getRetiredAppTempDirPath,
 } from '@electron/utils/appTempDir';
-import {getManagedProcessRegistryDirectory, reapOrphanedManagedProcesses} from '@electron/native-tools/managedProcessRegistry';
-import {OWN_PROFILE, isRecordedProcessRunning} from '@electron/utils/processIdentity';
-import {MANAGED_SCRATCH_RECORD_FILE, sweepStaleManagedScratchTempDirs} from '@electron/utils/managedScratchTemp';
+import { getManagedProcessRegistryDirectory, reapOrphanedManagedProcesses } from '@electron/native-tools/managedProcessRegistry';
+import { OWN_PROFILE, isRecordedProcessRunning } from '@electron/utils/processIdentity';
+import { MANAGED_SCRATCH_RECORD_FILE, sweepStaleManagedScratchTempDirs } from '@electron/utils/managedScratchTemp';
 import * as v from 'valibot';
 
 // The startup owner of the profile namespaces: this profile's own scratch, and
@@ -70,14 +70,14 @@ export interface ICleanupStaleAppTempNamespacesOptions {
 }
 
 export async function cleanupStaleAppTempNamespaces(options: ICleanupStaleAppTempNamespacesOptions = {}) {
-    const {maxAgeMs = APP_TEMP_NAMESPACE_STALE_MAX_AGE_MS, maxEntries = APP_TEMP_NAMESPACE_SCAN_LIMIT} = options;
+    const { maxAgeMs = APP_TEMP_NAMESPACE_STALE_MAX_AGE_MS, maxEntries = APP_TEMP_NAMESPACE_SCAN_LIMIT } = options;
     // This profile's own scratch: the records of a run that ended go back.
     await sweepStaleManagedScratchTempDirs(getAppTempDir(), undefined, undefined, OWN_PROFILE);
     const currentNamespacePath = getAppTempDirPath();
     const entries = (
         await Promise.all(
             [...new Set([getAppStateDir(), tmpdir()])].map(async (baseDir) =>
-                (await readdir(baseDir, {withFileTypes: true}).catch(() => [])).map((entry) => ({
+                (await readdir(baseDir, { withFileTypes: true }).catch(() => [])).map((entry) => ({
                     baseDir,
                     entry,
                 })),
@@ -91,7 +91,7 @@ export async function cleanupStaleAppTempNamespaces(options: ICleanupStaleAppTem
     const candidates = entries
         .filter((candidate) => candidate.entry.isDirectory() && candidate.entry.name.startsWith(namespacePrefix))
         .slice(0, maxEntries);
-    for (const {baseDir, entry} of candidates) {
+    for (const { baseDir, entry } of candidates) {
         const namespacePath = join(baseDir, entry.name);
         if (namespacePath === currentNamespacePath) {
             continue;

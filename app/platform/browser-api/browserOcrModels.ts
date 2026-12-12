@@ -1,8 +1,8 @@
-import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {canStoreBrowserOcrModels} from '@app/utils/browserOcrSupport';
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
-import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
+import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { canStoreBrowserOcrModels } from '@app/utils/browserOcrSupport';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
     getOcrModelDownloadUrl,
     OCR_LANGUAGE_MODEL_BYTES,
@@ -11,7 +11,7 @@ import {
     type TOcrModelCode,
 } from '@contracts/ocrLanguages';
 
-export {canStoreBrowserOcrModels};
+export { canStoreBrowserOcrModels };
 
 /**
  * The browser's OCR models: the pinned models from `evb-ocr-models` desktop
@@ -144,7 +144,7 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
     }
     const run =
         typeof navigator !== 'undefined' && navigator.locks
-            ? navigator.locks.request(`evb-ocr-model-repair:${code}`, signal ? {signal} : {}, repair)
+            ? navigator.locks.request(`evb-ocr-model-repair:${code}`, signal ? { signal } : {}, repair)
             : repair();
     repairs.set(code, run);
     try {
@@ -174,7 +174,7 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
             return null;
         }
         const bytes = new Uint8Array(await awaitWithAbort(response.arrayBuffer(), signal));
-        return {bytes, valid: await awaitWithAbort(isPinnedModel(code, bytes), signal)};
+        return { bytes, valid: await awaitWithAbort(isPinnedModel(code, bytes), signal) };
     };
     const cached = await read();
     if (cached?.valid) {
@@ -189,7 +189,7 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
             await cache.delete(url);
         }
         if (current || downloads.has(code)) {
-            await ensureBrowserOcrModel(code, signal === undefined ? {} : {signal});
+            await ensureBrowserOcrModel(code, signal === undefined ? {} : { signal });
         }
         const healed = await read();
         if (!healed) {
@@ -262,7 +262,7 @@ async function downloadAttempt(code: TOcrModelCode, attempt: number, signal: Abo
     }
     const attemptController = new AbortController();
     const abortAttempt = () => attemptController.abort(signal.reason);
-    signal.addEventListener('abort', abortAttempt, {once: true});
+    signal.addEventListener('abort', abortAttempt, { once: true });
     const headerTimer = setTimeout(
         () => attemptController.abort(new BrowserOcrModelError(`OCR model ${code} download stalled`, true)),
         DOWNLOAD_STALL_TIMEOUT_MS,
@@ -314,7 +314,7 @@ function waitBeforeRetry(signal: AbortSignal, attempt: number) {
             clearTimeout(timer);
             reject(abortError(signal));
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -337,7 +337,7 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
                 try {
                     await cache.put(
                         getOcrModelDownloadUrl(code),
-                        new Response(bytes, {headers: {'content-type': 'application/octet-stream'}}),
+                        new Response(bytes, { headers: { 'content-type': 'application/octet-stream' } }),
                     );
                 } catch (error) {
                     // A full store stays full however often the model downloads again.
@@ -362,7 +362,7 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
         }
     };
     if (typeof navigator !== 'undefined' && navigator.locks) {
-        await navigator.locks.request(`evb-ocr-model:${code}`, {signal}, run);
+        await navigator.locks.request(`evb-ocr-model:${code}`, { signal }, run);
     } else {
         await run();
     }

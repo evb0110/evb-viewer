@@ -1,21 +1,21 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {copyFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {describe, it, expect} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openPdfInApp, clickVisibleToolbarButton, openDocumentSidebarTab} from '@tests/e2e/electron/helpers/viewerCore';
-import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
-const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scanlinks6r8-${Date.now()}`});
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openPdfInApp, clickVisibleToolbarButton, openDocumentSidebarTab } from '@tests/e2e/electron/helpers/viewerCore';
+import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR } from '@contracts/scan-cleanup/toolbarSelectors';
+const fixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scanlinks6r8-${Date.now()}` });
 const evidence = resolve(process.env.SCANLINKS6_PROOF_DIR ?? `.devkit/tmp/cleanup-final-graph-${Date.now()}`, 'final-annotation-graph');
-mkdirSync(evidence, {recursive: true});
+mkdirSync(evidence, { recursive: true });
 describe('public catalog cleanup proof', () => {
     it('preserves searchable hidden OCR with text state outside BT/ET', async () => {
-        const {page, name} = fixture.getSession();
+        const { page, name } = fixture.getSession();
         const directory = resolve(evidence, 'outside-text-state');
-        mkdirSync(directory, {recursive: true});
+        mkdirSync(directory, { recursive: true });
         const source = resolve(directory, 'source.pdf');
         writeFileSync(
             source,
@@ -54,7 +54,7 @@ describe('public catalog cleanup proof', () => {
             (count) =>
                 document.querySelectorAll('.scan-thumbnail-exclude-toggle').length === count &&
                 document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed',
-            {timeout: 60000},
+            { timeout: 60000 },
             sourceText.length,
         );
 
@@ -67,7 +67,7 @@ describe('public catalog cleanup proof', () => {
                     (el) => el.checkVisibility() && el.textContent?.trim() === 'Force single pages',
                 ),
             undefined,
-            {description: 'Force single pages'},
+            { description: 'Force single pages' },
         );
         for (const label of ['Crop each output page to its content', 'Match page size with other pages', 'Skip blank pages']) {
             const id = await page.$$eval(
@@ -91,7 +91,7 @@ describe('public catalog cleanup proof', () => {
                 const button = document.querySelector<HTMLButtonElement>(selector);
                 return button && !button.disabled && button.textContent?.includes('Clean');
             },
-            {timeout: 30000},
+            { timeout: 30000 },
             SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
         );
         await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
@@ -102,7 +102,7 @@ describe('public catalog cleanup proof', () => {
                     typeof state?.originalPath === 'string' && state.originalPath !== source && state.originalPath.endsWith('— cleaned.pdf')
                 );
             },
-            {timeout: 120000},
+            { timeout: 120000 },
             source,
         );
         const state = await readWorkspaceStateValues(page, ['originalPath']);
@@ -124,13 +124,13 @@ describe('public catalog cleanup proof', () => {
                     (text.includes('Tagereise') || text.includes('No results'))
                 );
             },
-            {timeout: 60000},
+            { timeout: 60000 },
         );
         const searchText = await page.$eval('.workspace-host[data-workspace-active="true"] .document-search-results', (el) =>
             el.textContent?.replace(/\s+/gu, ' ').trim(),
         );
         const matches = await page.$$('.workspace-host[data-workspace-active="true"] .document-search-result-snippet');
-        await page.screenshot({path: resolve(directory, 'search.png')});
+        await page.screenshot({ path: resolve(directory, 'search.png') });
         writeFileSync(
             resolve(directory, 'result.json'),
             JSON.stringify(

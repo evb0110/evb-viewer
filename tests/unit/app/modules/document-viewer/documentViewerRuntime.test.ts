@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {createDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
-import {observeDocumentViewportWheelInteraction} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { createDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
+import { observeDocumentViewportWheelInteraction } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { requireDocumentRef } from '@contracts/documentRef';
 
 function createSource(kind: 'pdf' | 'djvu', pageCount: number): IDocumentPageSource {
     return {
@@ -446,8 +446,8 @@ describe('document viewer chassis authority', () => {
 
         const releasePdf = authority.bindViewportFeature({
             getClass: () => 'pdfViewer',
-            getStyle: () => ({zoom: 2}),
-            events: {scroll: () => received.push('pdf')},
+            getStyle: () => ({ zoom: 2 }),
+            events: { scroll: () => received.push('pdf') },
             wheel: (value) => received.push(`pdf-${value.intent}`),
         });
         authority.dispatchViewportEvent('scroll');
@@ -459,7 +459,7 @@ describe('document viewer chassis authority', () => {
         authority.bindViewportFeature({
             getClass: () => 'document-source-viewer',
             getStyle: () => ({}),
-            events: {scroll: () => received.push('djvu')},
+            events: { scroll: () => received.push('djvu') },
             wheel: (value) => received.push(`djvu-${value.intent}`),
         });
         authority.dispatchViewportEvent('scroll');
@@ -614,9 +614,9 @@ describe('document viewer chassis authority', () => {
             ownerId: 'chassis-1',
             pageNumber: 1,
             intentKey: 'fit-width:1',
-            style: {width: '600px', height: '800px'},
+            style: { width: '600px', height: '800px' },
         });
-        openSurface.commitGeometry(generation, {width: 600, height: 800, margin: 16});
+        openSurface.commitGeometry(generation, { width: 600, height: 800, margin: 16 });
         expect(openSurface.snapshot.value.presentation).toBe('page-shell');
         expect(authority.livePagePaintMode.value).toBe('shell-owned');
 

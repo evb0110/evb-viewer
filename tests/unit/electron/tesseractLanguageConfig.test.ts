@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {AVAILABLE_OCR_LANGUAGES, isRtlOcrLanguage} from '@contracts/ocrLanguages';
-import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguageConfig';
+import { describe, expect, it } from 'vitest';
+import { AVAILABLE_OCR_LANGUAGES, isRtlOcrLanguage } from '@contracts/ocrLanguages';
+import { resolveTesseractLanguageConfig } from '@ocr-core/resolveTesseractLanguageConfig';
 
 describe('resolveTesseractLanguageConfig', () => {
     it('preserves Primary-first selection order even when right-to-left languages follow left-to-right ones', () => {
@@ -38,7 +38,7 @@ describe('resolveTesseractLanguageConfig', () => {
     });
 
     it('keeps Latin spacing config while preserving dictionaries for accurate profiles', () => {
-        const config = resolveTesseractLanguageConfig(['eng'], {preserveDictionaries: true});
+        const config = resolveTesseractLanguageConfig(['eng'], { preserveDictionaries: true });
 
         expect(config.orderedLanguages).toEqual(['eng']);
         expect(config.initVariables).toContainEqual(['preserve_interword_spaces', '1']);

@@ -1,17 +1,17 @@
-import type {IPdfDocumentPageLease, IPdfPage} from '@app/types/pdfDocument';
+import type { IPdfDocumentPageLease, IPdfPage } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {MaybeRefOrGetter} from 'vue';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { MaybeRefOrGetter } from 'vue';
 
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
-import type {IPdfSearchMatch} from '@app/types/pdfUi';
-import {describe, expect, it, vi} from 'vitest';
-import {cast} from '@tests/helpers/cast';
-import {usePdfRendererTextLayerController} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
-import {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
+import type { IPdfSearchMatch } from '@app/types/pdfUi';
+import { describe, expect, it, vi } from 'vitest';
+import { cast } from '@tests/helpers/cast';
+import { usePdfRendererTextLayerController } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
+import { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import {
     createPdfViewportScrollActivityTracker,
     type IPdfViewportScrollActivity,
@@ -27,7 +27,7 @@ const pdfjsStructure = vi.hoisted(() => ({
 
 // Hold structure tree delivery until released while rendering the actual text layer.
 vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', () => ({
-    createPdfStructTreeLayer: (options: {page: {pageNumber: number}}) => {
+    createPdfStructTreeLayer: (options: { page: { pageNumber: number } }) => {
         let resolve!: () => void;
         const promise = new Promise<void>((done) => {
             resolve = done;
@@ -52,7 +52,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
     },
 }));
 
-const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({errorId: 'text-layer-receipt'});
+const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({ errorId: 'text-layer-receipt' });
 
 vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
     useOcrTextContent: () => ({
@@ -63,13 +63,13 @@ vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () 
 
 function createPage(text: string, withStructure = false, pageNumber = 1) {
     const getTextContent = vi.fn(async () => ({
-        items: [{str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false}],
+        items: [{ str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false }],
         styles: {},
     }));
     return cast<IPdfPage>({
         pageNumber,
         getTextContent,
-        ...(withStructure ? {getStructTree: vi.fn(async () => null)} : {}),
+        ...(withStructure ? { getStructTree: vi.fn(async () => null) } : {}),
     });
 }
 
@@ -99,9 +99,9 @@ function createHarness(
         currentSearchMatch: options.currentSearchMatch ?? null,
         workingCopyPath: options.withOcr ? requireDocumentRef('/scan.pdf') : null,
         documentRevisionToken: options.withOcr ? requireDocumentRevisionToken('scan-revision') : null,
-        ...(options.viewportContainer !== undefined ? {viewportContainer: options.viewportContainer} : {}),
-        ...(options.leasePage ? {leasePage: options.leasePage} : {}),
-        ...(options.scrollActivity ? {scrollActivity: options.scrollActivity} : {}),
+        ...(options.viewportContainer !== undefined ? { viewportContainer: options.viewportContainer } : {}),
+        ...(options.leasePage ? { leasePage: options.leasePage } : {}),
+        ...(options.scrollActivity ? { scrollActivity: options.scrollActivity } : {}),
     });
     const renderTextLayer = vi.spyOn(textLayerRenderer, 'renderTextLayer');
     const renderTextLayerForPage = usePdfRendererTextLayerController({
@@ -168,7 +168,7 @@ function createHarness(
 
 describe('usePdfRendererTextLayerController', () => {
     it.each([false, true])('keeps a readable page interactive when the reader declines text (OCR %s)', async (withOcr) => {
-        const harness = createHarness({withOcr});
+        const harness = createHarness({ withOcr });
         const page = createPage('Native text');
         try {
             expect(await harness.render(page, 1)).toBe(true);
@@ -185,7 +185,7 @@ describe('usePdfRendererTextLayerController', () => {
     it('keeps a drag on unchanged lines after saving but replaces changed lines', async () => {
         const harness = createHarness();
         const staged = document.createElement('div');
-        const {textLayerRenderer, textLayerDiv} = harness;
+        const { textLayerRenderer, textLayerDiv } = harness;
         try {
             const saved = createPage('Unchanged line');
             await harness.render(createPage('Unchanged line'), 1);
@@ -213,7 +213,7 @@ describe('usePdfRendererTextLayerController', () => {
 
             expect(await harness.render(page, 1, publish)).toMatchObject({
                 failure: STAGE_FAILURE_RECEIPT,
-                error: expect.objectContaining({message: 'text extraction failed'}),
+                error: expect.objectContaining({ message: 'text extraction failed' }),
             });
             expect(publish).toHaveBeenCalledOnce();
 
@@ -228,8 +228,8 @@ describe('usePdfRendererTextLayerController', () => {
         vi.useFakeTimers();
         pdfjsStructure.holds.length = 0;
         pdfjsStructure.renderStructElement = true;
-        const scrollActivity = createPdfViewportScrollActivityTracker({settleDelayMs: 120});
-        const harness = createHarness({scrollActivity});
+        const scrollActivity = createPdfViewportScrollActivityTracker({ settleDelayMs: 120 });
+        const harness = createHarness({ scrollActivity });
         const page = createPage('Settled scroll line', true);
         try {
             scrollActivity.markMotion(harness.viewport);
@@ -268,7 +268,7 @@ describe('usePdfRendererTextLayerController', () => {
         vi.useFakeTimers();
         pdfjsStructure.holds.length = 0;
         pdfjsStructure.renderStructElement = true;
-        const scrollActivity = createPdfViewportScrollActivityTracker({settleDelayMs: 120});
+        const scrollActivity = createPdfViewportScrollActivityTracker({ settleDelayMs: 120 });
         const harness = createHarness({
             scrollActivity,
             currentSearchMatch: {
@@ -306,8 +306,8 @@ describe('usePdfRendererTextLayerController', () => {
         vi.useFakeTimers();
         pdfjsStructure.holds.length = 0;
         pdfjsStructure.renderStructElement = true;
-        const scrollActivity = createPdfViewportScrollActivityTracker({settleDelayMs: 120});
-        const harness = createHarness({scrollActivity});
+        const scrollActivity = createPdfViewportScrollActivityTracker({ settleDelayMs: 120 });
+        const harness = createHarness({ scrollActivity });
         try {
             // Case 1: Detached commit (canvas mount) defers structTree, then container is reused for page 2.
             const stagedHost = document.createElement('div');
@@ -365,10 +365,10 @@ describe('usePdfRendererTextLayerController', () => {
         const harness = createHarness();
         try {
             const items = [
-                {str: 'ܕ', dir: 'rtl', transform: [-16, 0, 0, 12, 300, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
-                {str: '̈ܣ', dir: 'rtl', transform: [-16, 0, 0, 12, 292, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
-                {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 284, 600], width: 8, height: 0, fontName: 'f1', hasEOL: false},
-                {str: 'ܐ', dir: 'rtl', transform: [-16, 0, 0, 12, 276, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false},
+                { str: 'ܕ', dir: 'rtl', transform: [-16, 0, 0, 12, 300, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false },
+                { str: '̈ܣ', dir: 'rtl', transform: [-16, 0, 0, 12, 292, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false },
+                { str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 284, 600], width: 8, height: 0, fontName: 'f1', hasEOL: false },
+                { str: 'ܐ', dir: 'rtl', transform: [-16, 0, 0, 12, 276, 600], width: 8, height: 12, fontName: 'f1', hasEOL: false },
             ];
             const page = cast<IPdfPage>({
                 pageNumber: 1,
@@ -376,8 +376,8 @@ describe('usePdfRendererTextLayerController', () => {
                     () =>
                         new ReadableStream({
                             start(controller) {
-                                controller.enqueue({items: items.slice(0, 2), styles: {f1: {fontFamily: 'sans-serif'}}, lang: null});
-                                controller.enqueue({items: items.slice(2), styles: {f1: {fontFamily: 'sans-serif'}}, lang: null});
+                                controller.enqueue({ items: items.slice(0, 2), styles: { f1: { fontFamily: 'sans-serif' } }, lang: null });
+                                controller.enqueue({ items: items.slice(2), styles: { f1: { fontFamily: 'sans-serif' } }, lang: null });
                                 controller.close();
                             },
                         }),

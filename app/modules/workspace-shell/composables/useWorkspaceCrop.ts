@@ -1,13 +1,13 @@
-import type {Ref} from 'vue';
-import type {ICropMargins, IPageGeometry} from '@app/types/crop';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {screenRectToMargins} from '@app/utils/pdfCropCoordinates';
-import {resolvePdfPageViewportRotation} from '@app/utils/pdfViewRotation';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IWorkspacePdfViewerCropPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {getPageOpsCapability} from '@app/utils/platformDocuments';
-import {getErrorMessage} from '@app/utils/error';
+import type { Ref } from 'vue';
+import type { ICropMargins, IPageGeometry } from '@app/types/crop';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { screenRectToMargins } from '@app/utils/pdfCropCoordinates';
+import { resolvePdfPageViewportRotation } from '@app/utils/pdfViewRotation';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IWorkspacePdfViewerCropPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { getPageOpsCapability } from '@app/utils/platformDocuments';
+import { getErrorMessage } from '@app/utils/error';
 
 interface IUseWorkspaceCropOptions {
     pdfViewerRef: Ref<IWorkspacePdfViewerCropPort | null>;

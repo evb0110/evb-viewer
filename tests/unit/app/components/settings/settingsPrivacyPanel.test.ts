@@ -3,18 +3,18 @@
 import type * as TViMockOriginalPlatformModule from '@app/utils/platform';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, type Ref, defineComponent, h, nextTick, ref} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, type Ref, defineComponent, h, nextTick, ref } from 'vue';
 import AppRoot from '@app/app.vue';
-import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import {createSettingsPersistenceQueue, type TSettingsPersistenceStatus} from '@app/composables/settingsPersistenceQueue';
-import type {IFailureToastTarget} from '@app/composables/useFailureToast';
-import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
-import type {ISettingsData} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
+import { LOCALE_MESSAGES, type TLocale } from '@i18n-app';
+import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
+import { createSettingsPersistenceQueue, type TSettingsPersistenceStatus } from '@app/composables/settingsPersistenceQueue';
+import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
+import type { ISettingsData } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
 import SettingsContent from '@app/components/settings/SettingsContent.vue';
 import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.vue';
 
@@ -45,15 +45,15 @@ const FormFieldStub = defineComponent({
         },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             h('div', [h('span', props.help), slots.default?.()]),
 });
 const SwitchStub = defineComponent({
-    props: {modelValue: Boolean},
+    props: { modelValue: Boolean },
     emits: ['update:modelValue'],
     setup:
-        (props, {emit}) =>
+        (props, { emit }) =>
         () =>
             h('button', {
                 'aria-pressed': String(props.modelValue),
@@ -68,9 +68,9 @@ const LinkStub = defineComponent({
         },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('a', {href: props.to}, slots.default?.()),
+            h('a', { href: props.to }, slots.default?.()),
 });
 const activeUnmounts = new Set<() => void>();
 
@@ -153,7 +153,7 @@ vi.mock('@app/composables/useSettings', () => ({
         updateSetting: vi.fn(),
     }),
 }));
-vi.mock('@app/composables/useRuntimeEnvironment', () => ({useRuntimeEnvironment: () => ({isDesktopRuntime: ref(true)})}));
+vi.mock('@app/composables/useRuntimeEnvironment', () => ({ useRuntimeEnvironment: () => ({ isDesktopRuntime: ref(true) }) }));
 const clearRuntimeErrorReports = vi.fn();
 vi.mock('@app/composables/useRuntimeErrorReports', () => ({
     useRuntimeErrorReports: () => ({
@@ -186,7 +186,7 @@ vi.mock('@app/composables/useUiScale', () => ({
     applyUiScaleToDocument: vi.fn(),
     useUiScale: () => ({
         effectiveScale: ref(1),
-        hostSnapshot: ref({platform: 'linux'}),
+        hostSnapshot: ref({ platform: 'linux' }),
         attachHostEnvironmentListener: () => () => {},
         refreshHostSnapshot: vi.fn(),
         setPreferenceFromSettings: vi.fn(),
@@ -216,11 +216,13 @@ vi.mock('@app/utils/getAgentCapability', () => ({
         },
     }),
 }));
-vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({default: {render: () => h('div')}}));
-vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({default: {render: () => h('div')}}));
-vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({default: {render: () => h('div', {'data-panel': 'shortcuts'})}}));
-vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({default: {render: () => h('div', {'data-panel': 'updates'})}}));
-vi.mock('@app/components/settings/SettingsViewerDefaultsPanel.vue', () => ({default: {render: () => h('div')}}));
+vi.mock('@app/components/settings/SettingsGeneralPanel.vue', () => ({ default: { render: () => h('div') } }));
+vi.mock('@app/components/settings/SettingsPerformancePanel.vue', () => ({ default: { render: () => h('div') } }));
+vi.mock('@app/components/settings/SettingsShortcutsPanel.vue', () => ({
+    default: { render: () => h('div', { 'data-panel': 'shortcuts' }) },
+}));
+vi.mock('@app/components/settings/SettingsUpdatesPanel.vue', () => ({ default: { render: () => h('div', { 'data-panel': 'updates' }) } }));
+vi.mock('@app/components/settings/SettingsViewerDefaultsPanel.vue', () => ({ default: { render: () => h('div') } }));
 vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
     default: defineComponent({
         props: {
@@ -230,9 +232,9 @@ vi.mock('@app/components/settings/SettingsAgentPanel.vue', () => ({
             },
         },
         setup: (props) => () =>
-            h('div', {'data-panel': 'agent'}, [
-                h('span', {'data-mcp-enabled': ''}, String(props.status?.enabled)),
-                h('span', {'data-mcp-running': ''}, String(props.status?.serverRunning)),
+            h('div', { 'data-panel': 'agent' }, [
+                h('span', { 'data-mcp-enabled': '' }, String(props.status?.enabled)),
+                h('span', { 'data-mcp-running': '' }, String(props.status?.serverRunning)),
             ]),
     }),
 }));
@@ -281,7 +283,7 @@ function mountSettingsRoot(retained = false) {
         }),
     );
     vi.stubGlobal('useHead', vi.fn());
-    vi.stubGlobal('useRuntimeConfig', () => ({public: {appVersion: '1.2.3'}}));
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: '1.2.3' } }));
     synchronizedSettings.value = {
         ...DEFAULT_SETTINGS,
         locale: selectedLocale.value,
@@ -298,7 +300,7 @@ function mountSettingsRoot(retained = false) {
     const app = createApp(AppRoot);
     const passthrough = defineComponent({
         setup:
-            (_props, {slots}) =>
+            (_props, { slots }) =>
             () =>
                 slots.default?.(),
     });
@@ -306,7 +308,7 @@ function mountSettingsRoot(retained = false) {
         'UApp',
         defineComponent({
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     h('main', [
                         slots.default?.(),
@@ -320,19 +322,19 @@ function mountSettingsRoot(retained = false) {
                                 [
                                     h('h2', entry.title),
                                     typeof entry.description === 'function' ? entry.description() : entry.description,
-                                    ...(entry.actions ?? []).map((action) => h('button', {onClick: action.onClick}, action.label)),
+                                    ...(entry.actions ?? []).map((action) => h('button', { onClick: action.onClick }, action.label)),
                                 ],
                             ),
                         ),
                     ]),
         }),
     );
-    app.component('NuxtPage', defineComponent({setup: () => () => (visible.value ? h(SettingsContent) : h('div', 'Workspace'))}));
+    app.component('NuxtPage', defineComponent({ setup: () => () => (visible.value ? h(SettingsContent) : h('div', 'Workspace')) }));
     for (const name of ['DevOnly', 'ClientOnly']) {
         app.component(name, passthrough);
     }
     for (const name of ['UIcon', 'UButton', 'NuxtLink', 'UAlert']) {
-        app.component(name, {render: () => h('span')});
+        app.component(name, { render: () => h('span') });
     }
     app.component('UFormField', FormFieldStub);
     app.component('USwitch', SwitchStub);
@@ -352,7 +354,7 @@ function mountSettingsRoot(retained = false) {
 
 function installSettingsQueue() {
     let rejectWrite!: (error: unknown) => void;
-    let stored: ISettingsData = {...DEFAULT_SETTINGS};
+    let stored: ISettingsData = { ...DEFAULT_SETTINGS };
     let nextFailure: Error | DOMException | null = null;
     let first = true;
     const queue = createSettingsPersistenceQueue({

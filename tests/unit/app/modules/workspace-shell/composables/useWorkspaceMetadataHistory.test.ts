@@ -1,12 +1,12 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {useWorkspaceMetadataHistory} from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import type {IWorkspaceCommandRegistration} from '@app/types/workspaceCommand';
-import {usePageLabelState} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { useWorkspaceMetadataHistory } from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import type { IWorkspaceCommandRegistration } from '@app/types/workspaceCommand';
+import { usePageLabelState } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function createHistory() {
     const ledger = useWorkspaceCommandLedger();
@@ -22,9 +22,9 @@ function createHistory() {
     const bookmarkItems = ref<IPdfBookmarkEntry[]>([]);
     const bookmarksDirty = ref(false);
     const totalPages = ref(1);
-    const pageLabelState = usePageLabelState({pdfDocument: ref(null), totalPages, markDirty: vi.fn()});
-    const {pageLabels, pageLabelRanges, pageLabelModel, pageLabelsDirty, restorePageLabelRanges} = pageLabelState;
-    restorePageLabelRanges([{startPage: 1, style: 'D', prefix: '', startNumber: 1}]);
+    const pageLabelState = usePageLabelState({ pdfDocument: ref(null), totalPages, markDirty: vi.fn() });
+    const { pageLabels, pageLabelRanges, pageLabelModel, pageLabelsDirty, restorePageLabelRanges } = pageLabelState;
+    restorePageLabelRanges([{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }]);
 
     return {
         bookmarkItems,
@@ -54,7 +54,7 @@ function createHistory() {
 
 describe('useWorkspaceMetadataHistory', () => {
     it('keeps an unresolved bookmark read clean when page labels synchronize first', () => {
-        const {bookmarkItems, bookmarksDirty, pageLabelRanges, pageLabelsDirty, history} = createHistory();
+        const { bookmarkItems, bookmarksDirty, pageLabelRanges, pageLabelsDirty, history } = createHistory();
         bookmarkItems.value = [
             {
                 title: 'Imported',
@@ -83,7 +83,7 @@ describe('useWorkspaceMetadataHistory', () => {
     });
 
     it('releases discarded inverse payloads without letting an old command undo a new edit', async () => {
-        const {bookmarkItems, history, registrations} = createHistory();
+        const { bookmarkItems, history, registrations } = createHistory();
         history.resetToCurrentState();
         const bookmark = (title: string): IPdfBookmarkEntry => ({
             title,
@@ -109,7 +109,7 @@ describe('useWorkspaceMetadataHistory', () => {
     });
 
     it('tracks bookmark and page label snapshots with undo/redo', async () => {
-        const {bookmarkItems, pageLabels, pageLabelRanges, bookmarksDirty, pageLabelsDirty, history} = createHistory();
+        const { bookmarkItems, pageLabels, pageLabelRanges, bookmarksDirty, pageLabelsDirty, history } = createHistory();
 
         history.resetToCurrentState();
 
@@ -203,7 +203,7 @@ describe('useWorkspaceMetadataHistory', () => {
     });
 
     it('preserves undo history when the current metadata state is marked clean after save', async () => {
-        const {bookmarkItems, bookmarksDirty, history} = createHistory();
+        const { bookmarkItems, bookmarksDirty, history } = createHistory();
 
         history.resetToCurrentState();
 
@@ -246,7 +246,7 @@ describe('useWorkspaceMetadataHistory', () => {
     });
 
     it('records edits that return metadata to the clean snapshot as undoable', async () => {
-        const {bookmarkItems, bookmarksDirty, history} = createHistory();
+        const { bookmarkItems, bookmarksDirty, history } = createHistory();
 
         history.resetToCurrentState();
 

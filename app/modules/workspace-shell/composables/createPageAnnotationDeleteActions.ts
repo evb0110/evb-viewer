@@ -1,8 +1,8 @@
-import type {Ref} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
+import type { Ref } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
 import type * as WorkspaceOrchestration from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import * as pdfAnnotationRefs from '@app/utils/pdfAnnotationRefs';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 type TPageAnnotationDeleteViewer = Pick<
     WorkspaceOrchestration.IPdfViewerExpose,
@@ -182,5 +182,5 @@ export const createPageAnnotationDeleteActions = <TViewer extends TPageAnnotatio
         return result;
     }
 
-    return {handleDeleteAnnotationComment};
+    return { handleDeleteAnnotationComment };
 };

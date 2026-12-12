@@ -3,8 +3,8 @@ import {
     assertBrowserDjvuRasterDimensions,
     toBrowserDjvuDecodeError,
 } from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
-import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {getDjvuWorkerPageSizes} from '@app/platform/browser-api/browserDjvuSource';
+import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import { getDjvuWorkerPageSizes } from '@app/platform/browser-api/browserDjvuSource';
 import {
     createDjvuImageData,
     encodeDjvuCanvas as canvasToImageBytes,
@@ -12,7 +12,7 @@ import {
     putDjvuImageDataOnCanvas,
     releaseDjvuCanvas as releaseCanvas,
 } from '@app/platform/browser-api/browserDjvuCanvas';
-import {resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps} from '@app/utils/djvuPreviewResolution';
+import { resolveDjvuEffectivePreviewDimensions, resolveDjvuPreviewCaps } from '@app/utils/djvuPreviewResolution';
 
 export class DjvuCanceledError extends Error {
     constructor() {
@@ -138,7 +138,7 @@ export async function renderDjvuPage(
     }
     throwIfDjvuCanceled(signal);
     if (jpeg) {
-        return {...jpeg, dpi};
+        return { ...jpeg, dpi };
     }
     const imageData = await decodeDjvuPageImageData(worker, pageNumber, signal, {
         width: targetWidth,

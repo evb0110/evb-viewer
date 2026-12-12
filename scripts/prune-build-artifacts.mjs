@@ -1,6 +1,6 @@
-import {readdir, realpath, rm, stat} from 'node:fs/promises';
+import { readdir, realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const buildRoots = ['dist-electron', 'nuxt-output', '.vercel/output', '.output'];
@@ -16,7 +16,7 @@ const removableFilePatterns = [
 
 const removablePathSegmentPatterns = [/^tests?$/u, /^\.vitest$/u, /^\.playwright$/u];
 
-function shouldRemoveEntry(entryName, isDirectory, {preserveSourceMaps = false} = {}) {
+function shouldRemoveEntry(entryName, isDirectory, { preserveSourceMaps = false } = {}) {
     if (isDirectory) {
         return removableDirectoryNames.has(entryName) || removablePathSegmentPatterns.some((pattern) => pattern.test(entryName));
     }
@@ -28,7 +28,7 @@ function shouldRemoveEntry(entryName, isDirectory, {preserveSourceMaps = false} 
 }
 
 export async function pruneDirectory(dirPath, options = {}) {
-    const entries = await readdir(dirPath, {withFileTypes: true});
+    const entries = await readdir(dirPath, { withFileTypes: true });
     let removedCount = 0;
 
     for (const entry of entries) {
@@ -93,10 +93,10 @@ async function pruneBuildRoot(rootDirectory, relativeRoot) {
     }
 
     const preserveSourceMaps = relativeRoot === 'dist-electron' && process.env.EVB_ELECTRON_SOURCEMAP === '1';
-    return pruneDirectory(root, {preserveSourceMaps});
+    return pruneDirectory(root, { preserveSourceMaps });
 }
 
-export async function pruneBuildArtifacts({rootDirectory = projectRoot, roots = buildRoots} = {}) {
+export async function pruneBuildArtifacts({ rootDirectory = projectRoot, roots = buildRoots } = {}) {
     let totalRemoved = 0;
     for (const buildRoot of roots) {
         totalRemoved += await pruneBuildRoot(rootDirectory, buildRoot);

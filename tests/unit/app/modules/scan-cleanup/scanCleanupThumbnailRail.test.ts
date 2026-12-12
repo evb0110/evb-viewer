@@ -2,8 +2,8 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive, ref, Teleport} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive, ref, Teleport } from 'vue';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
@@ -12,13 +12,16 @@ import type {
     IScanCleanupTextAxis,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
-import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
-import {resolveScanCleanupSelection, type TScanCleanupSelectionIntent} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
-import {updateScanCleanupPageOverrideRotation} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import type { IScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type { IScanCleanupMatchedSizeReviewEntry } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
+import {
+    resolveScanCleanupSelection,
+    type TScanCleanupSelectionIntent,
+} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
+import { updateScanCleanupPageOverrideRotation } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
@@ -48,7 +51,7 @@ vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () =>
                 },
             },
             emits: ['go-to-page'],
-            setup(props, {attrs, emit, slots}) {
+            setup(props, { attrs, emit, slots }) {
                 return () =>
                     vue.h(
                         'div',
@@ -56,12 +59,12 @@ vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () =>
                             ...attrs,
                             'data-thumbnail-list-stub': '',
                         },
-                        Array.from({length: (props.source as IDocumentPageSource | null)?.pageCount ?? 0}, (_, index) => {
+                        Array.from({ length: (props.source as IDocumentPageSource | null)?.pageCount ?? 0 }, (_, index) => {
                             const position = index + 1;
                             return vue.h(
                                 'div',
                                 {
-                                    class: {'is-disabled': props.disabled},
+                                    class: { 'is-disabled': props.disabled },
                                     'data-position': position,
                                     'data-current': position === props.currentPage ? 'true' : 'false',
                                     'data-selected': (props.selectedPages as ReadonlySet<number>).has(position) ? 'true' : 'false',
@@ -69,7 +72,7 @@ vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () =>
                                     tabindex: props.disabled ? -1 : position === props.currentPage ? 0 : -1,
                                     onClick: (event: MouseEvent) => emit('go-to-page', position, event),
                                 },
-                                [slots.overlay?.({pageNumber: position}), slots.label?.({pageNumber: position})],
+                                [slots.overlay?.({ pageNumber: position }), slots.label?.({ pageNumber: position })],
                             );
                         }),
                     );
@@ -208,7 +211,7 @@ const ButtonStub = defineComponent({
         },
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -216,7 +219,7 @@ const ButtonStub = defineComponent({
                     ...attrs,
                     type: 'button',
                 },
-                [props.icon ? h('span', {'data-icon': props.icon}) : null, slots.default?.() ?? props.label],
+                [props.icon ? h('span', { 'data-icon': props.icon }) : null, slots.default?.() ?? props.label],
             ),
 });
 const SelectStub = defineComponent({
@@ -240,7 +243,7 @@ const SelectStub = defineComponent({
         },
     },
     emits: ['update:modelValue'],
-    setup(props, {attrs, emit}) {
+    setup(props, { attrs, emit }) {
         const open = ref(false);
         return () => {
             const items = props.items as Array<{
@@ -257,7 +260,7 @@ const SelectStub = defineComponent({
                     },
                     onChange: (event: Event) => emit('update:modelValue', (event.target as HTMLSelectElement).value),
                 },
-                items.map((item) => h('option', {value: item.value}, item.label)),
+                items.map((item) => h('option', { value: item.value }, item.label)),
             );
             if (!open.value || !props.portal) {
                 return trigger;
@@ -280,15 +283,15 @@ const SelectStub = defineComponent({
                     ),
                 ),
             );
-            return [trigger, h(Teleport, {to: typeof props.portal === 'string' ? props.portal : 'body'}, menu)];
+            return [trigger, h(Teleport, { to: typeof props.portal === 'string' ? props.portal : 'body' }, menu)];
         };
     },
 });
 const BadgeStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
-            h('span', {'data-ui-badge': ''}, slots.default?.()),
+            h('span', { 'data-ui-badge': '' }, slots.default?.()),
 });
 const IconStub = defineComponent({
     inheritAttrs: false,
@@ -299,7 +302,7 @@ const IconStub = defineComponent({
         },
     },
     setup:
-        (props, {attrs}) =>
+        (props, { attrs }) =>
         () =>
             h('span', {
                 ...attrs,
@@ -315,7 +318,7 @@ const TooltipStub = defineComponent({
             default: '',
         },
     },
-    setup(props, {attrs, slots}) {
+    setup(props, { attrs, slots }) {
         const open = ref(false);
         return () =>
             h(
@@ -341,7 +344,7 @@ const TooltipStub = defineComponent({
                     open.value && !props.disabled
                         ? h(
                               Teleport,
-                              {to: 'body'},
+                              { to: 'body' },
                               h(
                                   'div',
                                   {
@@ -376,7 +379,7 @@ function createSource(pageCount = 5): IDocumentPageSource {
             rotation: 0 as const,
         })),
         renderPage,
-        thumbnailProvider: {renderThumbnail: renderPage},
+        thumbnailProvider: { renderThumbnail: renderPage },
         dispose: vi.fn(),
     };
 }
@@ -424,7 +427,7 @@ function mountRail(
     const inspectedPages: number[] = [];
     const redetect = vi.fn();
     const exclusionUpdates: Array<[readonly number[], boolean]> = [];
-    const rail = ref<{showNeedsReview: () => void} | null>(null);
+    const rail = ref<{ showNeedsReview: () => void } | null>(null);
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
@@ -539,9 +542,9 @@ describe('ScanCleanupThumbnailRail', () => {
     });
 
     it('targets a selected group or only the unselected page', async () => {
-        const harness = mountRail({selected: new Set([2, 3])});
+        const harness = mountRail({ selected: new Set([2, 3]) });
         const selectedEye = pageRow(harness.host, 2).querySelector<HTMLButtonElement>('.scan-thumbnail-exclude-toggle')!;
-        selectedEye.parentElement!.dispatchEvent(new Event('pointerenter', {bubbles: true}));
+        selectedEye.parentElement!.dispatchEvent(new Event('pointerenter', { bubbles: true }));
         await nextTick();
         expect(document.body.textContent).toContain('Exclude 2 selected pages');
         selectedEye.click();
@@ -560,8 +563,8 @@ describe('ScanCleanupThumbnailRail', () => {
                 [4, 0.3],
             ]),
         );
-        const axes = reactive(new Map([[2, {sideways: true, confidence: 0.9}]]));
-        const harness = mountRail({leader: 2, confidences, textAxes: axes});
+        const axes = reactive(new Map([[2, { sideways: true, confidence: 0.9 }]]));
+        const harness = mountRail({ leader: 2, confidences, textAxes: axes });
         const toggle = harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!;
         expect(toggle.textContent).toContain('2');
         toggle.click();
@@ -569,7 +572,7 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(naturalOrder(harness.host)).toEqual([2, 4]);
         harness.host
             .querySelector('[data-thumbnail-list-stub]')!
-            .dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
         await nextTick();
         expect(harness.leader.value).toBe(4);
         harness.leader.value = 2;
@@ -631,20 +634,20 @@ describe('ScanCleanupThumbnailRail', () => {
         expect(pageRow(harness.host, 5).querySelector('.scan-thumbnail-attention')).not.toBeNull();
 
         // Excluding the page removes its effect on the size, so it leaves the count.
-        overrides['5'] = createScanCleanupPageOverride({excluded: true});
+        overrides['5'] = createScanCleanupPageOverride({ excluded: true });
         await nextTick();
         expect(toggle()?.getAttribute('aria-label')).toBe('Needs review · 1');
         sizeReviews.delete(2);
-        overrides['2'] = createScanCleanupPageOverride({layoutOverride: 'single'});
+        overrides['2'] = createScanCleanupPageOverride({ layoutOverride: 'single' });
         await nextTick();
         expect(toggle()).toBeNull();
     });
 
     it('narrows to the pages that need review on request and keeps the inspected page in view', async () => {
         const sizeReviews = new Map<number, IScanCleanupMatchedSizeReviewEntry>([
-            [4, {pageNumber: requirePageNumber(4), half: 'whole', axes: 'width', role: 'sets-size', widthPoints: 890, heightPoints: 686}],
+            [4, { pageNumber: requirePageNumber(4), half: 'whole', axes: 'width', role: 'sets-size', widthPoints: 890, heightPoints: 686 }],
         ]);
-        const harness = mountRail({leader: 1, confidences: new Map([[2, 0.2]]), sizeReviews});
+        const harness = mountRail({ leader: 1, confidences: new Map([[2, 0.2]]), sizeReviews });
         expect(naturalOrder(harness.host)).toEqual([1, 2, 3, 4, 5]);
         harness.leader.value = 4;
         harness.rail.value!.showNeedsReview();
@@ -665,18 +668,18 @@ describe('ScanCleanupThumbnailRail', () => {
     });
 
     it('counts retained review evidence for an evicted page and clears it when resolved', async () => {
-        const evidence = new Map([[1, {pageNumber: requirePageNumber(1), confidence: 0.2}]]);
+        const evidence = new Map([[1, { pageNumber: requirePageNumber(1), confidence: 0.2 }]]);
         const overrides = reactive<TScanCleanupPageOverrides>({});
-        const harness = mountRail({reviewEvidence: evidence, overrides});
+        const harness = mountRail({ reviewEvidence: evidence, overrides });
         expect(harness.host.querySelector('[data-needs-review-toggle]')?.getAttribute('aria-label')).toBe('Needs review · 1');
-        overrides['1'] = createScanCleanupPageOverride({layoutOverride: 'single'});
+        overrides['1'] = createScanCleanupPageOverride({ layoutOverride: 'single' });
         await nextTick();
         expect(harness.host.querySelector('[data-needs-review-toggle]')).toBeNull();
     });
 
     it('keeps the review filter enabled during redetection with no current findings', async () => {
         const confidences = reactive(new Map([[2, 0.2]]));
-        const harness = mountRail({leader: 2, confidences});
+        const harness = mountRail({ leader: 2, confidences });
         harness.host.querySelector<HTMLButtonElement>('[data-needs-review-toggle]')!.click();
         await nextTick();
         harness.detectionActive.value = true;
@@ -689,7 +692,7 @@ describe('ScanCleanupThumbnailRail', () => {
     });
 
     it('uses the visible leader as the range anchor when the old anchor is filtered out', () => {
-        const result = resolveScanCleanupSelection({anchor: 1, leader: 2, selectedPages: new Set([1, 2])}, 4, 'range', [2, 3, 4]);
+        const result = resolveScanCleanupSelection({ anchor: 1, leader: 2, selectedPages: new Set([1, 2]) }, 4, 'range', [2, 3, 4]);
         expect(result.anchor).toBe(2);
         expect([...result.selectedPages]).toEqual([2, 3, 4]);
     });
@@ -703,8 +706,8 @@ describe('ScanCleanupThumbnailRail', () => {
             settledPages,
             activePages: new Set([1, 2, 3]),
             overrides: {
-                '3': createScanCleanupPageOverride({excluded: true}),
-                '4': createScanCleanupPageOverride({outputModeOverride: 'color'}),
+                '3': createScanCleanupPageOverride({ excluded: true }),
+                '4': createScanCleanupPageOverride({ outputModeOverride: 'color' }),
             },
         });
 
@@ -867,30 +870,30 @@ describe('ScanCleanupThumbnailRail', () => {
 
     it('marks a page by its difference from the all-pages value it inherits', () => {
         const overrides: TScanCleanupPageOverrides = {};
-        const pageOverrideDefaults = createScanCleanupPageOverride({rotationDegrees: 90});
+        const pageOverrideDefaults = createScanCleanupPageOverride({ rotationDegrees: 90 });
         attachScanCleanupPageOverrideDefaults(overrides, pageOverrideDefaults);
-        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride({rotationDegrees: 0}));
+        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride({ rotationDegrees: 0 }));
 
-        const differs = mountRail({overrides, pageOverrideDefaults});
+        const differs = mountRail({ overrides, pageOverrideDefaults });
         expect(pageRow(differs.host, 2).querySelector('.scan-thumbnail-customized')).not.toBeNull();
         expect(pageRow(differs.host, 1).querySelector('.scan-thumbnail-customized')).toBeNull();
         differs.host.remove();
 
-        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride({rotationDegrees: 90}));
-        const matches = mountRail({overrides, pageOverrideDefaults});
+        setScanCleanupPageOverride(overrides, requirePageNumber(2), createScanCleanupPageOverride({ rotationDegrees: 90 }));
+        const matches = mountRail({ overrides, pageOverrideDefaults });
         expect(pageRow(matches.host, 2).querySelector('.scan-thumbnail-customized')).toBeNull();
     });
 
     it('clears customization after rotating a page back to its inherited value', () => {
         const overrides: TScanCleanupPageOverrides = {};
         // The rotation reset leaves empty collections behind; they resolve like omitted fields.
-        const rotatedBack = updateScanCleanupPageOverrideRotation(createScanCleanupPageOverride({rotationDegrees: 90}), 0);
+        const rotatedBack = updateScanCleanupPageOverrideRotation(createScanCleanupPageOverride({ rotationDegrees: 90 }), 0);
         expect(rotatedBack.manualZones).toEqual({
             picture: [],
             fill: [],
         });
         setScanCleanupPageOverride(overrides, requirePageNumber(2), rotatedBack);
-        const harness = mountRail({overrides});
+        const harness = mountRail({ overrides });
         expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-customized')).toBeNull();
         expect(overrides).toEqual({});
     });

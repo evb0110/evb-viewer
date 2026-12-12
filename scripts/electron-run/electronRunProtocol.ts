@@ -1,4 +1,4 @@
-import {isJsonRecord} from '@scripts/electron-run/isJsonRecord';
+import { isJsonRecord } from '@scripts/electron-run/isJsonRecord';
 
 const ELECTRON_RUN_COMMANDS = [
     'ping',

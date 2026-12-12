@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
     BROWSER_QPDF_ENGINE_ERROR_CODES,
@@ -16,11 +16,11 @@ import {
     type TBrowserQpdfCommand,
     type TBrowserQpdfEngineRequest,
 } from '@contracts/browserQpdfEngine';
-import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {mountQpdfFileOutput, type IQpdfFileSystem} from '@app/platform/browser-api/browserQpdfFileSystem';
+import { getBrowserPageOpsWorkerRequestId } from '@contracts/browserPageOpsWorker';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { mountQpdfFileOutput, type IQpdfFileSystem } from '@app/platform/browser-api/browserQpdfFileSystem';
 import {
     getQpdfCheckArgs,
     getQpdfConformanceRepairArgs,
@@ -30,10 +30,10 @@ import {
     getQpdfRewriteArgs,
     isQpdfSuccessExitCode,
 } from '@pdf-core/qpdfCommands';
-import {mountQpdfPositionalFileSystem, type IWasmRangeSource} from '@pdf-core/qpdfPositionalFileSystem';
-import {getErrorMessage} from '@app/utils/error';
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { mountQpdfPositionalFileSystem, type IWasmRangeSource } from '@pdf-core/qpdfPositionalFileSystem';
+import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -79,7 +79,7 @@ const BLOB_SCAN_CHUNK_BYTES = 256 * 1024;
 type TQpdfRunPayload = TBrowserQpdfEngineRequest['payload'];
 
 /** Each command line, built here from the request's command and its named options. */
-const COMMAND_ARGS: {[K in TBrowserQpdfCommand]: (payload: Extract<TQpdfRunPayload, {command: K}>) => string[]} = {
+const COMMAND_ARGS: { [K in TBrowserQpdfCommand]: (payload: Extract<TQpdfRunPayload, { command: K }>) => string[] } = {
     check: () => getQpdfCheckArgs(INPUT_PATH),
     'page-count': () => getQpdfPageCountArgs(INPUT_PATH),
     rewrite: () => getQpdfRewriteArgs(INPUT_PATH, OUTPUT_PATH),
@@ -369,7 +369,7 @@ async function runQpdf(
         if (input instanceof Blob) {
             blobs.set(name, input);
         } else {
-            fs.writeFile(`${WORK_DIR}/${name}`, input, {canOwn: true});
+            fs.writeFile(`${WORK_DIR}/${name}`, input, { canOwn: true });
         }
     }
     let blobMount: ReturnType<typeof mountQpdfPositionalFileSystem> | null = null;

@@ -1,13 +1,13 @@
-import type {Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
-import type {TAnnotationTool} from '@app/types/annotations';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TPdfViewMode, TFitMode} from '@contracts/shared';
-import {getSpreadStartForPage, stepBySpread} from '@app/utils/pdfViewMode';
-import {isBrowserPlatformActive} from '@app/utils/platform';
-import {hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
-import {readPageAnnotationImageFileFromPasteData} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
+import type { Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { TAnnotationTool } from '@app/types/annotations';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TPdfViewMode, TFitMode } from '@contracts/shared';
+import { getSpreadStartForPage, stepBySpread } from '@app/utils/pdfViewMode';
+import { isBrowserPlatformActive } from '@app/utils/platform';
+import { hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
+import { readPageAnnotationImageFileFromPasteData } from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
 interface IPdfViewerForShortcuts {
     deleteSelectedShape: () => void;
@@ -72,7 +72,7 @@ function isZoomInKey(event: KeyboardEvent) {
         return event.key === '=' || event.key === '+' || event.code === 'NumpadAdd';
     }
     // US/ANSI layouts require Shift on the '=' key to produce '+'.
-    return hasCommandShortcutModifiers(event, {shift: true}) && event.key === '+' && event.code !== 'NumpadAdd';
+    return hasCommandShortcutModifiers(event, { shift: true }) && event.key === '+' && event.code !== 'NumpadAdd';
 }
 
 function isZoomOutKey(event: KeyboardEvent) {
@@ -198,7 +198,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
 
     // Web-only: the desktop Edit menu owns these accelerators.
     function handleImageShortcut(event: KeyboardEvent, key: string, shouldHandleRendererAccelerators: boolean) {
-        if (!hasCommandShortcutModifiers(event, {shift: true}) || !shouldHandleRendererAccelerators || (key !== 'i' && key !== 'v')) {
+        if (!hasCommandShortcutModifiers(event, { shift: true }) || !shouldHandleRendererAccelerators || (key !== 'i' && key !== 'v')) {
             return false;
         }
         event.preventDefault();
@@ -275,7 +275,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
         event.preventDefault();
         const targetPage = resolvePagingTargetPage(event, totalPages);
         if (targetPage !== null) {
-            deps.handleGoToPage(targetPage, {navigationSource: 'toolbar'});
+            deps.handleGoToPage(targetPage, { navigationSource: 'toolbar' });
         }
         return true;
     }
@@ -355,7 +355,7 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
             return;
         }
 
-        const hasCommandMod = hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, {shift: true});
+        const hasCommandMod = hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, { shift: true });
         const key = readShortcutKey(event);
         const shouldHandleRendererAccelerators = isBrowserPlatformActive();
         if (hasCommandMod) {
@@ -433,8 +433,8 @@ export const usePageShortcuts = <TDeps extends IPageShortcutsDeps>(deps: TDeps) 
     }
 
     const windowTarget = typeof window !== 'undefined' && typeof window.addEventListener === 'function' ? window : null;
-    useEventListener(windowTarget, 'keydown', handleKeyboardShortcut, {passive: false});
+    useEventListener(windowTarget, 'keydown', handleKeyboardShortcut, { passive: false });
     useEventListener(windowTarget, 'pointerdown', handleGlobalPointerDown);
-    useEventListener(windowTarget, 'keydown', handleCapturedWebMenuAccelerator, {capture: true});
+    useEventListener(windowTarget, 'keydown', handleCapturedWebMenuAccelerator, { capture: true });
     useEventListener(windowTarget, 'paste', handleImagePaste);
 };

@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import {effectScope} from 'vue';
-import {useDocumentPasswordPrompt} from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
+import { afterEach, describe, expect, it } from 'vitest';
+import { effectScope } from 'vue';
+import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
 describe('useDocumentPasswordPrompt', () => {
     afterEach(() => {

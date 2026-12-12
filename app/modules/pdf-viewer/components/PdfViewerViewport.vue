@@ -20,7 +20,7 @@
             <div
                 v-else-if="item.kind === 'row'"
                 class="pdf-viewer-page-row"
-                :class="{'pdf-viewer-page-row--buffered': item.buffered}"
+                :class="{ 'pdf-viewer-page-row--buffered': item.buffered }"
             >
                 <PdfViewerPage
                     v-for="pageItem in item.pages"
@@ -44,8 +44,8 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance, StyleValue} from 'vue';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import type { ComponentPublicInstance, StyleValue } from 'vue';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
 import PdfViewerPage from '@app/modules/pdf-viewer/components/PdfViewerPage.vue';
 import {
     flattenPdfVirtualPageSegments,
@@ -58,9 +58,9 @@ import {
     type IDocumentWheelInteraction,
     type TDocumentLivePagePaintMode,
 } from '@app/modules/document-viewer/public';
-import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
-import type {IPdfVirtualPageSegment} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
-import type {IPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
+import type { IPdfVirtualPageSegment } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
+import type { IPdfPageScale } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 
 interface IProps {
     setViewerContainer: (element: HTMLElement | null) => void;

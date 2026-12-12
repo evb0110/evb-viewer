@@ -1,6 +1,6 @@
-import {requireRequestId, type TRequestId} from '@contracts/shared';
-import type {IScanCleanupMarginsMm} from '@contracts/scan-cleanup/geometry';
-import {SCAN_CLEANUP_MARGIN_MAX_MM} from '@contracts/scan-cleanup/geometry';
+import { requireRequestId, type TRequestId } from '@contracts/shared';
+import type { IScanCleanupMarginsMm } from '@contracts/scan-cleanup/geometry';
+import { SCAN_CLEANUP_MARGIN_MAX_MM } from '@contracts/scan-cleanup/geometry';
 import type {
     IScanCleanupOptions,
     IScanCleanupPageOverride,
@@ -19,7 +19,7 @@ import {
     SCAN_CLEANUP_OUTPUT_MODE_SETTINGS,
     SCAN_CLEANUP_READING_ORDERS,
 } from '@contracts/scan-cleanup/domain';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 import {
     createScanCleanupInputBudget,
     decodeBoundedScanCleanupString,
@@ -32,8 +32,8 @@ import {
     decodeScanCleanupPageOverrideEdits,
     decodeScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import {stringifyJson} from '@contracts/stringifyJson';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { stringifyJson } from '@contracts/stringifyJson';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 
 export const SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION = 2 as const;
 // Schema 1 predates the `ink` alignment: a stored `top-center` was the
@@ -187,7 +187,7 @@ function decodeLegacyStorageExport(value: unknown): IScanCleanupLegacyStorageExp
     const decoded = {
         settingsRaw: stored.settingsRaw,
         documentOverridesRaw: stored.documentOverridesRaw,
-        ...(stored.exportedAtMs === undefined ? {} : {exportedAtMs: stored.exportedAtMs}),
+        ...(stored.exportedAtMs === undefined ? {} : { exportedAtMs: stored.exportedAtMs }),
     };
     assertScanCleanupLegacyStorageByteLimit(decoded);
     return decoded;
@@ -212,9 +212,9 @@ export function decodeScanCleanupSettingsReadRequest(value: unknown): IScanClean
     const legacyDocumentKey =
         stored.legacyDocumentKey === undefined ? undefined : decodeNullablePath(stored.legacyDocumentKey, 'legacy document key');
     return {
-        ...(stored.legacyStorage === undefined ? {} : {legacyStorage: decodeLegacyStorageExport(stored.legacyStorage)}),
-        ...(sourceSha256 === undefined ? {} : {sourceSha256}),
-        ...(legacyDocumentKey === undefined ? {} : {legacyDocumentKey}),
+        ...(stored.legacyStorage === undefined ? {} : { legacyStorage: decodeLegacyStorageExport(stored.legacyStorage) }),
+        ...(sourceSha256 === undefined ? {} : { sourceSha256 }),
+        ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
     };
 }
 
@@ -236,12 +236,12 @@ function decodeDocumentPatch(value: unknown): IScanCleanupDocumentPreferencePatc
     const pageOverrideDefaults =
         stored.pageOverrideDefaults === undefined ? undefined : decodeScanCleanupPageOverride(stored.pageOverrideDefaults);
     return {
-        ...(overrides === undefined ? {} : {overrides}),
-        ...(overrideEdits === undefined ? {} : {overrideEdits}),
-        ...(pageOverrideDefaults === undefined ? {} : {pageOverrideDefaults}),
-        ...(marginsMm === undefined ? {} : {marginsMm}),
-        ...(outputMode === undefined ? {} : {outputMode}),
-        ...(stored.resetOverrides === undefined ? {} : {resetOverrides: stored.resetOverrides}),
+        ...(overrides === undefined ? {} : { overrides }),
+        ...(overrideEdits === undefined ? {} : { overrideEdits }),
+        ...(pageOverrideDefaults === undefined ? {} : { pageOverrideDefaults }),
+        ...(marginsMm === undefined ? {} : { marginsMm }),
+        ...(outputMode === undefined ? {} : { outputMode }),
+        ...(stored.resetOverrides === undefined ? {} : { resetOverrides: stored.resetOverrides }),
     };
 }
 
@@ -277,7 +277,7 @@ export function mergeScanCleanupDocumentPreferencePatches(
     return {
         ...previous,
         ...next,
-        ...(overrideEdits === undefined ? {} : {overrideEdits}),
+        ...(overrideEdits === undefined ? {} : { overrideEdits }),
     };
 }
 
@@ -301,7 +301,7 @@ export function applyScanCleanupDocumentPreferencePatch(
         wrote = true;
     }
     if (patch.overrideEdits !== undefined) {
-        const overrides = {...entry.overrides};
+        const overrides = { ...entry.overrides };
         for (const [page, override] of Object.entries(patch.overrideEdits)) {
             if (override === null) {
                 Reflect.deleteProperty(overrides, page);
@@ -340,9 +340,9 @@ export function decodeScanCleanupSettingsUpdateRequest(value: unknown): IScanCle
     const requestId = stored.requestId === undefined ? undefined : requireRequestId(stored.requestId);
     if (stored.document === undefined) {
         return {
-            ...(requestId === undefined ? {} : {requestId}),
-            ...(settings === undefined ? {} : {settings}),
-            ...(settingsPatch === undefined ? {} : {settingsPatch}),
+            ...(requestId === undefined ? {} : { requestId }),
+            ...(settings === undefined ? {} : { settings }),
+            ...(settingsPatch === undefined ? {} : { settingsPatch }),
         };
     }
     const documentValue = scanCleanupPreferenceRecord(stored.document);
@@ -358,12 +358,12 @@ export function decodeScanCleanupSettingsUpdateRequest(value: unknown): IScanCle
             ? undefined
             : decodeNullablePath(documentValue.legacyDocumentKey, 'legacy document key');
     return {
-        ...(requestId === undefined ? {} : {requestId}),
-        ...(settings === undefined ? {} : {settings}),
-        ...(settingsPatch === undefined ? {} : {settingsPatch}),
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(settings === undefined ? {} : { settings }),
+        ...(settingsPatch === undefined ? {} : { settingsPatch }),
         document: {
             sourceSha256: sourceSha256.toLowerCase(),
-            ...(legacyDocumentKey === undefined ? {} : {legacyDocumentKey}),
+            ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
             patch: decodeDocumentPatch(documentValue.patch),
         },
     };
@@ -423,7 +423,7 @@ export interface IScanCleanupPreferenceDecodeOptions {
 
 export function decodeScanCleanupGlobalPreferences(
     value: unknown,
-    {preInkAlignment = false}: IScanCleanupPreferenceDecodeOptions = {},
+    { preInkAlignment = false }: IScanCleanupPreferenceDecodeOptions = {},
 ): IScanCleanupGlobalPreferences {
     const stored = scanCleanupPreferenceRecord(value);
     const defaults = DEFAULT_SCAN_CLEANUP_PREFERENCES;
@@ -502,7 +502,7 @@ export function decodeScanCleanupGlobalPreferencesPatch(value: unknown): IScanCl
         if (stored[key] === undefined || !areScanCleanupPreferenceValuesEqual(stored[key], decoded[key])) {
             throw new Error(`Invalid scan-cleanup global settings patch value: ${key}`);
         }
-        Object.assign(patch, {[key]: decoded[key]});
+        Object.assign(patch, { [key]: decoded[key] });
     }
     return patch;
 }
@@ -668,7 +668,7 @@ function decodeDocumentOverrideEntryWithRepair(value: unknown): {
     const stored = scanCleanupPreferenceRecord(value);
     const lastUsedAtMs = stored?.lastUsedAtMs;
     if (!stored || typeof lastUsedAtMs !== 'number' || !Number.isFinite(lastUsedAtMs) || lastUsedAtMs < 0) {
-        return {entry: null, repaired: true};
+        return { entry: null, repaired: true };
     }
     const repaired =
         Object.keys(stored).some((key) => !SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS.has(key)) ||
@@ -682,7 +682,7 @@ function decodeDocumentOverrideEntryWithRepair(value: unknown): {
     try {
         if (stored.overrides !== undefined) {
             if (scanCleanupPreferenceRecord(stored.overrides) === null) {
-                return {entry: null, repaired: true};
+                return { entry: null, repaired: true };
             }
             overrides = decodeScanCleanupPageOverrides(stored.overrides, budget);
         }
@@ -690,14 +690,14 @@ function decodeDocumentOverrideEntryWithRepair(value: unknown): {
             pageOverrideDefaults = decodeScanCleanupPageOverride(stored.pageOverrideDefaults, budget);
         }
     } catch {
-        return {entry: null, repaired: true};
+        return { entry: null, repaired: true };
     }
     return {
         entry: {
-            ...(overrides === undefined ? {} : {overrides}),
-            ...(pageOverrideDefaults === undefined ? {} : {pageOverrideDefaults}),
-            ...(marginsMm === undefined ? {} : {marginsMm}),
-            ...(outputMode === undefined ? {} : {outputMode}),
+            ...(overrides === undefined ? {} : { overrides }),
+            ...(pageOverrideDefaults === undefined ? {} : { pageOverrideDefaults }),
+            ...(marginsMm === undefined ? {} : { marginsMm }),
+            ...(outputMode === undefined ? {} : { outputMode }),
             lastUsedAtMs,
         },
         repaired,

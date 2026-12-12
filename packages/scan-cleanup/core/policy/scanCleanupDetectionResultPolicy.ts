@@ -9,15 +9,15 @@ import type {
     INativeScanCleanupPageMetadataV3,
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import * as v from 'valibot';
 import {
     SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
     SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
     scanCleanupLeafBoundariesEncloseSplit,
 } from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 
 /**
  * The progress contract accepts a page list only when it is exactly the
@@ -33,7 +33,7 @@ export function completedPageProgress(
 ): Pick<TScanCleanupProgress, 'completedPageNumbers' | 'completedPageNumbersTruncated'> {
     const completedPageNumbers = [...reportedPageNumbers].slice(0, SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES);
     return completedPageNumbers.length === completedUnits
-        ? {completedPageNumbers}
+        ? { completedPageNumbers }
         : {
               completedPageNumbers,
               completedPageNumbersTruncated: true,
@@ -121,9 +121,9 @@ function createDetectionPagePlanEvidence(
             continue;
         }
         outputs[output.half] = {
-            ...(contentBox === undefined ? {} : {contentBox}),
-            ...(output.textToneDiagnostics === undefined ? {} : {textToneDiagnostics: output.textToneDiagnostics}),
-            ...(printLandmarks === undefined ? {} : {printLandmarks}),
+            ...(contentBox === undefined ? {} : { contentBox }),
+            ...(output.textToneDiagnostics === undefined ? {} : { textToneDiagnostics: output.textToneDiagnostics }),
+            ...(printLandmarks === undefined ? {} : { printLandmarks }),
         };
     }
     const sourceCleanupGeometry = projectSourceCleanupGeometry(metadata.sourceCleanupGeometry, rotationDegrees, automaticSplit);
@@ -131,8 +131,8 @@ function createDetectionPagePlanEvidence(
         pageNumber: result.pageNumber,
         rotationDegrees,
         layoutClassification: result.classification,
-        ...(automaticSplit === undefined ? {} : {automaticSplit}),
-        ...(sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry}),
+        ...(automaticSplit === undefined ? {} : { automaticSplit }),
+        ...(sourceCleanupGeometry === undefined ? {} : { sourceCleanupGeometry }),
         outputs,
     };
 }
@@ -201,7 +201,7 @@ export function deriveScanCleanupAnalysisVerdict(metadata: INativeScanCleanupPag
     return {
         classification: metadata.layoutClassification,
         confidence: metadata.layoutConfidence,
-        ...(metadata.layoutClassification === 'two-page-spread' && metadata.cutterXPx != null ? {cutterXPx: metadata.cutterXPx} : {}),
+        ...(metadata.layoutClassification === 'two-page-spread' && metadata.cutterXPx != null ? { cutterXPx: metadata.cutterXPx } : {}),
         tier1Verdict: metadata.tier1Verdict,
         reconciled: metadata.reconciled,
         clusterAgreement: metadata.clusterAgreement,
@@ -215,40 +215,42 @@ export function deriveScanCleanupAnalysisVerdict(metadata: INativeScanCleanupPag
                       agreementStrength: metadata.documentPrior.agreementStrength,
                       ...(metadata.documentPrior.strokeWidthMedianPx == null
                           ? {}
-                          : {strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx}),
-                      ...(metadata.documentPrior.xHeightMedianPx == null ? {} : {xHeightMedianPx: metadata.documentPrior.xHeightMedianPx}),
-                      ...(metadata.documentPrior.cutterCorridor == null ? {} : {cutterCorridor: metadata.documentPrior.cutterCorridor}),
+                          : { strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx }),
+                      ...(metadata.documentPrior.xHeightMedianPx == null
+                          ? {}
+                          : { xHeightMedianPx: metadata.documentPrior.xHeightMedianPx }),
+                      ...(metadata.documentPrior.cutterCorridor == null ? {} : { cutterCorridor: metadata.documentPrior.cutterCorridor }),
                   },
               }),
-        ...(metadata.textAxis == null ? {} : {textAxis: metadata.textAxis}),
+        ...(metadata.textAxis == null ? {} : { textAxis: metadata.textAxis }),
         // The engine recommends a concrete mode; `auto` is only a request.
         ...(metadata.recommendedOutputMode == null || metadata.recommendedOutputMode === 'auto'
             ? {}
-            : {recommendedOutputMode: metadata.recommendedOutputMode}),
+            : { recommendedOutputMode: metadata.recommendedOutputMode }),
         ...(metadata.recommendedOutputModeConfidence == null
             ? {}
-            : {recommendedOutputModeConfidence: metadata.recommendedOutputModeConfidence}),
-        ...(metadata.recommendedOutputModeReason == null ? {} : {recommendedOutputModeReason: metadata.recommendedOutputModeReason}),
+            : { recommendedOutputModeConfidence: metadata.recommendedOutputModeConfidence }),
+        ...(metadata.recommendedOutputModeReason == null ? {} : { recommendedOutputModeReason: metadata.recommendedOutputModeReason }),
         ...(metadata.softAlphaForegroundRecommendation == null
             ? {}
-            : {softAlphaForegroundRecommendation: metadata.softAlphaForegroundRecommendation}),
-        ...(metadata.outputModeDiagnostics == null ? {} : {outputModeDiagnostics: metadata.outputModeDiagnostics}),
+            : { softAlphaForegroundRecommendation: metadata.softAlphaForegroundRecommendation }),
+        ...(metadata.outputModeDiagnostics == null ? {} : { outputModeDiagnostics: metadata.outputModeDiagnostics }),
     };
 }
 
 /** The recommendation fields a verdict carries, each only when present. */
 function recommendationFields(verdict: TScanCleanupAnalysisVerdict) {
     return {
-        ...(verdict.textAxis === undefined ? {} : {textAxis: verdict.textAxis}),
-        ...(verdict.recommendedOutputMode === undefined ? {} : {recommendedOutputMode: verdict.recommendedOutputMode}),
+        ...(verdict.textAxis === undefined ? {} : { textAxis: verdict.textAxis }),
+        ...(verdict.recommendedOutputMode === undefined ? {} : { recommendedOutputMode: verdict.recommendedOutputMode }),
         ...(verdict.recommendedOutputModeConfidence === undefined
             ? {}
-            : {recommendedOutputModeConfidence: verdict.recommendedOutputModeConfidence}),
-        ...(verdict.recommendedOutputModeReason === undefined ? {} : {recommendedOutputModeReason: verdict.recommendedOutputModeReason}),
+            : { recommendedOutputModeConfidence: verdict.recommendedOutputModeConfidence }),
+        ...(verdict.recommendedOutputModeReason === undefined ? {} : { recommendedOutputModeReason: verdict.recommendedOutputModeReason }),
         ...(verdict.softAlphaForegroundRecommendation === undefined
             ? {}
-            : {softAlphaForegroundRecommendation: verdict.softAlphaForegroundRecommendation}),
-        ...(verdict.outputModeDiagnostics === undefined ? {} : {outputModeDiagnostics: verdict.outputModeDiagnostics}),
+            : { softAlphaForegroundRecommendation: verdict.softAlphaForegroundRecommendation }),
+        ...(verdict.outputModeDiagnostics === undefined ? {} : { outputModeDiagnostics: verdict.outputModeDiagnostics }),
     };
 }
 

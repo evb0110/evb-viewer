@@ -1,5 +1,5 @@
-import {readFileSync, statSync} from 'node:fs';
-import type {TestProjectConfiguration} from 'vitest/config';
+import { readFileSync, statSync } from 'node:fs';
+import type { TestProjectConfiguration } from 'vitest/config';
 import {
     ThreadsPoolWorker,
     type PoolOptions,
@@ -14,9 +14,9 @@ import {
 } from 'vitest/node';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
-import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
-import {listNightlyElectronE2ELanes, listRequiredElectronE2ELanes} from './scripts/electron-e2e-lanes.mjs';
-import {selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN} from './scripts/lib/unit-app-shards.mjs';
+import { vitestResolveAlias } from './scripts/vitestResolveAlias.ts';
+import { listNightlyElectronE2ELanes, listRequiredElectronE2ELanes } from './scripts/electron-e2e-lanes.mjs';
+import { selectUnitAppShardFiles, UNIT_APP_TEST_PATTERN } from './scripts/lib/unit-app-shards.mjs';
 
 export interface IProgressReporterOptions {
     label?: string;
@@ -43,7 +43,7 @@ interface IActiveHookEntry {
     startedAt: number;
 }
 
-function getHookOwner(hook: ReportedHookContext): {moduleId: string; ownerKey: string} {
+function getHookOwner(hook: ReportedHookContext): { moduleId: string; ownerKey: string } {
     if (hook.entity.type === 'module') {
         return {
             moduleId: hook.entity.relativeModuleId,
@@ -60,7 +60,7 @@ function formatHookKey(hook: ReportedHookContext): string {
     return `${getHookOwner(hook).ownerKey} [${hook.name}]`;
 }
 
-function hasTimeoutError(errors: readonly {message?: unknown}[] | undefined): boolean {
+function hasTimeoutError(errors: readonly { message?: unknown }[] | undefined): boolean {
     return Boolean(errors?.some((error) => typeof error?.message === 'string' && /timed out/iu.test(error.message)));
 }
 
@@ -74,7 +74,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
     private readonly write: (chunk: string) => void;
     private readonly maxActiveEntries: number;
     private readonly explicitLabel: string | undefined;
-    private signalListeners: Array<{signal: NodeJS.Signals; listener: () => void}> = [];
+    private signalListeners: Array<{ signal: NodeJS.Signals; listener: () => void }> = [];
 
     constructor(options: IProgressReporterOptions = {}) {
         this.explicitLabel = options.label;
@@ -98,7 +98,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
                 this.reportActiveSnapshot(signal);
             };
             process.on(signal, listener);
-            this.signalListeners.push({signal, listener});
+            this.signalListeners.push({ signal, listener });
         }
     }
 
@@ -126,7 +126,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
     }
 
     onHookStart(hook: ReportedHookContext): void {
-        const {moduleId, ownerKey} = getHookOwner(hook);
+        const { moduleId, ownerKey } = getHookOwner(hook);
         this.activeHooks.set(formatHookKey(hook), {
             hookName: hook.name,
             moduleId,
@@ -208,7 +208,7 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
         }
         this.activeModules.delete(testModule.relativeModuleId);
         this.clearHooksForModule(testModule.relativeModuleId);
-        const {duration} = testModule.diagnostic();
+        const { duration } = testModule.diagnostic();
         this.emit(`[file finished] ${testModule.relativeModuleId} (${(duration / 1000).toFixed(3)}s)`);
     }
 
@@ -242,14 +242,14 @@ export default class BrowserIntegrationProgressReporter implements Reporter {
     }
 
     private detachSignalListeners(): void {
-        for (const {signal, listener} of this.signalListeners) {
+        for (const { signal, listener } of this.signalListeners) {
             process.off(signal, listener);
         }
         this.signalListeners = [];
     }
 }
 
-const vitestResolveConfig = {alias: vitestResolveAlias};
+const vitestResolveConfig = { alias: vitestResolveAlias };
 
 const desktopWasmPinsSetup = 'tests/setupDesktopWasmPins.ts';
 const unitTestSetupFiles = ['tests/setup.ts', desktopWasmPinsSetup];
@@ -277,7 +277,7 @@ const unitAppTestFiles =
 
 function createUnitAutoImportPlugin() {
     return AutoImport({
-        imports: ['vue', {'vue-i18n': ['useI18n']}],
+        imports: ['vue', { 'vue-i18n': ['useI18n'] }],
         dirs: ['app/composables/**'],
     });
 }
@@ -310,7 +310,7 @@ function fileRequiresIsolation(filepath: string | undefined): boolean {
     return isolated;
 }
 
-function taskRequiresIsolation(files: readonly {filepath?: string}[] | undefined): boolean {
+function taskRequiresIsolation(files: readonly { filepath?: string }[] | undefined): boolean {
     return !files || files.length === 0 || files.some((file) => fileRequiresIsolation(file.filepath));
 }
 
@@ -325,7 +325,7 @@ class SelectiveIsolationThreadsPoolWorker extends ThreadsPoolWorker {
     }
 
     override send(message: unknown): void {
-        const files = (message as {context?: {files?: readonly {filepath?: string}[]}} | null)?.context?.files;
+        const files = (message as { context?: { files?: readonly { filepath?: string }[] } } | null)?.context?.files;
         if (files && taskRequiresIsolation(files)) {
             this.dirty = true;
         }
@@ -406,11 +406,11 @@ function createUnitTestProject(
             exclude: resolvedExclude,
             globals: false,
             isolate: effectiveIsolate,
-            ...(effectivePool === undefined ? {} : {pool: effectivePool}),
-            ...(fileParallelism === undefined ? {} : {fileParallelism}),
-            ...(maxWorkers === undefined ? {} : {maxWorkers}),
-            ...(groupOrder === undefined ? {} : {sequence: {groupOrder}}),
-            ...(env === undefined ? {} : {env}),
+            ...(effectivePool === undefined ? {} : { pool: effectivePool }),
+            ...(fileParallelism === undefined ? {} : { fileParallelism }),
+            ...(maxWorkers === undefined ? {} : { maxWorkers }),
+            ...(groupOrder === undefined ? {} : { sequence: { groupOrder } }),
+            ...(env === undefined ? {} : { env }),
             // Timeouts catch hangs; they are not speed budgets. Each limit sits
             // several times above the slowest passing test of its layer on a
             // loaded CI runner, so runner noise cannot fail a correct test.
@@ -425,11 +425,11 @@ function createUnitTestProject(
                   }),
             ...(name === vitestProjectNames.browserIntegration
                 ? {
-                      expect: {poll: {timeout: 15_000}},
+                      expect: { poll: { timeout: 15_000 } },
                       globalSetup: ['scripts/run-browser-integration.mjs'],
                   }
                 : {}),
-            ...(sourceRunImageCombine ? {globalSetup: ['tests/helpers/stageImageCombineWorkers.ts']} : {}),
+            ...(sourceRunImageCombine ? { globalSetup: ['tests/helpers/stageImageCombineWorkers.ts'] } : {}),
             setupFiles: [
                 ...(setupFiles ?? unitTestSetupFiles),
                 ...(sourceRunImageCombine ? ['tests/helpers/useStagedImageCombineWorkers.ts'] : []),
@@ -450,7 +450,7 @@ function createBundleIntegrityTestProject() {
     } satisfies TestProjectConfiguration;
 }
 
-function createElectronE2ETestProject({name, directory}: {name: string; directory: string}) {
+function createElectronE2ETestProject({ name, directory }: { name: string; directory: string }) {
     // A required lane runs two files at once on Linux CI, where every worker
     // owns a private X server (workerXvfbSetup.ts); on macOS concurrent apps
     // would share one clipboard and focus. Nightly lanes hold wall-clock
@@ -479,8 +479,8 @@ function createElectronE2ETestProject({name, directory}: {name: string; director
                 : 0,
             testTimeout: 300_000,
             hookTimeout: 300_000,
-            expect: {poll: {timeout: 30_000}},
-            sequence: {concurrent: false},
+            expect: { poll: { timeout: 30_000 } },
+            sequence: { concurrent: false },
         },
     } satisfies TestProjectConfiguration;
 }
@@ -500,7 +500,7 @@ export const vitestProjects = [
         ],
         // These files change no process state (cwd, HOME, globals), so they
         // share one module graph: about twice as fast as a fresh one per file.
-        {autoImport: true, isolate: false},
+        { autoImport: true, isolate: false },
     ),
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
         // Default worker parallelism is safe alongside unit-electron and unit-scripts.
@@ -511,7 +511,7 @@ export const vitestProjects = [
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
         setupFiles:
             process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
-        ...(process.platform === 'linux' ? {env: {EVB_E2E_PER_WORKER_XVFB: '1', EVB_E2E_SKIP_PAGE_OPS_TEST_LANE: '1'}} : {}),
+        ...(process.platform === 'linux' ? { env: { EVB_E2E_PER_WORKER_XVFB: '1', EVB_E2E_SKIP_PAGE_OPS_TEST_LANE: '1' } } : {}),
         pool: 'forks',
         fileParallelism: true,
         maxWorkers: 3,
@@ -527,7 +527,7 @@ export const vitestProjects = [
         setupFiles: appUnitTestSetupFiles,
     }),
     createUnitTestProject(vitestProjectNames.unitElectron, ['tests/unit/e2e/**/*.test.ts', 'tests/unit/electron/**/*.test.ts']),
-    createUnitTestProject(vitestProjectNames.unitScripts, ['tests/unit/scripts/**/*.test.ts'], {exclude: [...unitPolicyTestFiles]}),
+    createUnitTestProject(vitestProjectNames.unitScripts, ['tests/unit/scripts/**/*.test.ts'], { exclude: [...unitPolicyTestFiles] }),
     createUnitTestProject(vitestProjectNames.unitPolicy, unitPolicyTestFiles),
     createBundleIntegrityTestProject(),
     ...[...listRequiredElectronE2ELanes(), ...listNightlyElectronE2ELanes()].map(createElectronE2ETestProject),

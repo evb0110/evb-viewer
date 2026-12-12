@@ -1,10 +1,10 @@
-import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, statSync} from 'node:fs';
-import {stat} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import type {IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hashFileSha256 } from '@electron/utils/hashFileSha256';
+import type { IScanCleanupEngineIdentity } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 
@@ -20,7 +20,7 @@ export const SCAN_CLEANUP_THREADS_WASM_FILENAME = 'evb-scan-cleanup-threads.wasm
 interface IElectronProcessFields {
     readonly defaultApp?: boolean;
     readonly resourcesPath?: string;
-    readonly versions: NodeJS.ProcessVersions & {readonly electron?: string};
+    readonly versions: NodeJS.ProcessVersions & { readonly electron?: string };
 }
 
 interface ICachedModuleDigest {

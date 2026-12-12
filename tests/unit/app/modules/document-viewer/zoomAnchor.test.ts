@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {captureDocumentZoomAnchor, resolveDocumentZoomAnchorScroll} from '@app/modules/document-viewer/zoomAnchor';
+import { describe, expect, it } from 'vitest';
+import { captureDocumentZoomAnchor, resolveDocumentZoomAnchorScroll } from '@app/modules/document-viewer/zoomAnchor';
 
 describe('document zoom anchor', () => {
     it('preserves the page-relative viewport center across reflow', () => {

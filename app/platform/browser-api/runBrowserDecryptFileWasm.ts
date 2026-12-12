@@ -12,7 +12,7 @@ import {
     type IBrowserPageOpsWorkerRequestMap,
     type IBrowserPageOpsWorkerResultMap,
 } from '@contracts/browserPageOpsWorker';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import {
     blobSource,
     callPdfPageOpsWasm,
@@ -123,7 +123,7 @@ export async function runBrowserDecryptFileWasm(
                       data: toTransferableUint8Array(sink.slice(0, sinkLength)),
                   }
                 : raw;
-        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decrypt, candidate, {abortEarly: true});
+        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decrypt, candidate, { abortEarly: true });
         return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output)
             ? parsed.output
             : createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');

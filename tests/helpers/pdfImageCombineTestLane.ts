@@ -1,23 +1,23 @@
-import {EventEmitter} from 'node:events';
-import {dirname} from 'node:path';
-import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {pdfImageCombineHostAdapter} from '@electron/native-tools/pdfImageCombineHostAdapter';
+import { EventEmitter } from 'node:events';
+import { dirname } from 'node:path';
+import { WORKER_BUNDLES_BY_ID, type TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { pdfImageCombineHostAdapter } from '@electron/native-tools/pdfImageCombineHostAdapter';
 import {
     setPdfImageCombineOpenLaneForTests,
     type TPdfImageCombineEngineFamily,
     type TPdfImageCombineOpenLane,
 } from '@electron/native-tools/pdfImageCombineHostClient';
-import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
+import type { IDesktopEngineLane, IDesktopEngineLaneReadyInfo } from '@electron/utils/desktopEngineHostClient';
 import {
     normalizeDesktopEngineLaneStartDescriptor,
     type IDesktopEngineGroupLaneInstance,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {resolveImageCombineWorkerPath} from '@node-runtime/resolveImageCombineWorkerPath';
+import { resolveImageCombineWorkerPath } from '@node-runtime/resolveImageCombineWorkerPath';
 
 type TQueuedLaneAction =
-    | {type: 'run'; message: unknown; requestId?: number | undefined}
-    | {type: 'cancel'; options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown} | undefined};
+    | { type: 'run'; message: unknown; requestId?: number | undefined }
+    | { type: 'cancel'; options?: { requestId?: number | undefined; reason?: string | undefined; message?: unknown } | undefined };
 
 let nextTestLaneId = 1;
 
@@ -64,7 +64,7 @@ function createPdfImageCombineTestLane(): TPdfImageCombineOpenLane {
         const dispatchAction = (active: IDesktopEngineGroupLaneInstance, action: TQueuedLaneAction) => {
             try {
                 if (action.type === 'run') {
-                    active.run(action.message, action.requestId !== undefined ? {requestId: action.requestId} : undefined);
+                    active.run(action.message, action.requestId !== undefined ? { requestId: action.requestId } : undefined);
                     return;
                 }
                 active.cancel?.(action.options);
@@ -113,7 +113,7 @@ function createPdfImageCombineTestLane(): TPdfImageCombineOpenLane {
                     controller = instance;
                     if (!readySettled) {
                         readySettled = true;
-                        readyDeferred.resolve(readyDetails === undefined ? {} : {details: readyDetails});
+                        readyDeferred.resolve(readyDetails === undefined ? {} : { details: readyDetails });
                     }
                     for (const action of pendingActions.splice(0)) {
                         if (terminated || exited) {
@@ -150,7 +150,7 @@ function createPdfImageCombineTestLane(): TPdfImageCombineOpenLane {
                 const action: TQueuedLaneAction = {
                     type: 'run',
                     message,
-                    ...(options?.requestId !== undefined ? {requestId: options.requestId} : {}),
+                    ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
                 };
                 if (controller !== null) {
                     dispatchAction(controller, action);
@@ -162,7 +162,7 @@ function createPdfImageCombineTestLane(): TPdfImageCombineOpenLane {
                 if (terminated || exited) {
                     return;
                 }
-                const action: TQueuedLaneAction = {type: 'cancel', ...(options === undefined ? {} : {options})};
+                const action: TQueuedLaneAction = { type: 'cancel', ...(options === undefined ? {} : { options }) };
                 if (controller !== null) {
                     dispatchAction(controller, action);
                     return;

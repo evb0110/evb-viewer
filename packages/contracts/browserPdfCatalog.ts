@@ -4,8 +4,8 @@ import {
     type TPdfBookmarkActionValue,
     type TPdfBookmarkOriginalDestination,
 } from '@contracts/pdfBookmarkEntry';
-import {isRecord} from '@contracts/runtimeGuards';
-import {MAX_CATALOG_ENTRIES} from '@contracts/browserPageOpsWasm.generated';
+import { isRecord } from '@contracts/runtimeGuards';
+import { MAX_CATALOG_ENTRIES } from '@contracts/browserPageOpsWasm.generated';
 
 export interface IBrowserPdfCatalogBookmark {
     title: string;
@@ -65,7 +65,7 @@ function isNonNegativeInteger(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function decodeBookmark(value: unknown, depth: number, state: {count: number}): IBrowserPdfCatalogBookmark | null {
+function decodeBookmark(value: unknown, depth: number, state: { count: number }): IBrowserPdfCatalogBookmark | null {
     if (
         !isRecord(value) ||
         depth >= BROWSER_PDF_CATALOG_MAX_BOOKMARK_DEPTH ||
@@ -101,7 +101,7 @@ function decodeBookmark(value: unknown, depth: number, state: {count: number}): 
     return {
         title: value.title,
         pageIndex: value.pageIndex,
-        ...(value.pageYRatio === undefined ? {} : {pageYRatio: value.pageYRatio}),
+        ...(value.pageYRatio === undefined ? {} : { pageYRatio: value.pageYRatio }),
         ...sourceIntent,
         namedDest: value.namedDest,
         bold: value.bold,
@@ -119,7 +119,7 @@ export function decodeBrowserPdfCatalog(value: unknown): IBrowserPdfCatalog | nu
     ) {
         return null;
     }
-    const state = {count: 0};
+    const state = { count: 0 };
     const bookmarks: IBrowserPdfCatalogBookmark[] = [];
     for (const bookmark of Array.isArray(value.bookmarks) ? value.bookmarks : []) {
         const decoded = decodeBookmark(bookmark, 0, state);
@@ -141,13 +141,13 @@ export function decodeBrowserPdfCatalog(value: unknown): IBrowserPdfCatalog | nu
         }
         pageLabels.push({
             pageIndex: range.pageIndex,
-            ...(range.style === undefined ? {} : {style: range.style}),
-            ...(range.prefix === undefined ? {} : {prefix: range.prefix}),
-            ...(range.start === undefined ? {} : {start: range.start}),
+            ...(range.style === undefined ? {} : { style: range.style }),
+            ...(range.prefix === undefined ? {} : { prefix: range.prefix }),
+            ...(range.start === undefined ? {} : { start: range.start }),
         });
     }
     return {
-        ...(typeof value.bookmarksError === 'string' ? {bookmarksError: value.bookmarksError} : {bookmarks}),
-        ...(typeof value.pageLabelsError === 'string' ? {pageLabelsError: value.pageLabelsError} : {pageLabels}),
+        ...(typeof value.bookmarksError === 'string' ? { bookmarksError: value.bookmarksError } : { bookmarks }),
+        ...(typeof value.pageLabelsError === 'string' ? { pageLabelsError: value.pageLabelsError } : { pageLabels }),
     };
 }

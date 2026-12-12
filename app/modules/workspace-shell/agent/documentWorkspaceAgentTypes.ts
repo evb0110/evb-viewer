@@ -1,27 +1,27 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {TPageSelection} from '@contracts/pageNumbers';
-import type {ICropMargins} from '@app/types/crop';
-import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { TPageSelection } from '@contracts/pageNumbers';
+import type { ICropMargins } from '@app/types/crop';
+import type { IPdfBookmarkChangePayload } from '@app/types/pdfUi';
 import type {
     IAnnotationCommentSummary,
     IAnnotationInventoryCompleteness,
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
-import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import type {IWorkspaceViewerCapabilities, TDocumentCommitReceipt} from '@app/types/workspaceExpose';
-import type {IDocumentNavigationTicket, IDocumentPageLabelModel} from '@app/modules/document-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
+import type { IWorkspacePdfViewerAgentPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import type { IWorkspaceViewerCapabilities, TDocumentCommitReceipt } from '@app/types/workspaceExpose';
+import type { IDocumentNavigationTicket, IDocumentPageLabelModel } from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 
-export type {IAgentOcrRunOptions} from '@contracts/agentOcr';
-export type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
+export type { IAgentOcrRunOptions } from '@contracts/agentOcr';
+export type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
 
 export type TWorkspaceAgentSidebarTab = 'annotations' | 'bookmarks' | 'thumbnails' | 'search';
 export type TWorkspaceAgentFitMode = 'width' | 'height';

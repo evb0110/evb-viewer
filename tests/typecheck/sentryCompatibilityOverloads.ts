@@ -1,7 +1,7 @@
-import {useFatalRuntimeError} from '@app/composables/useFatalRuntimeError';
-import {useRuntimeErrorReports} from '@app/composables/useRuntimeErrorReports';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createLogger} from '@electron/utils/createLogger';
+import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
+import { useRuntimeErrorReports } from '@app/composables/useRuntimeErrorReports';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createLogger } from '@electron/utils/createLogger';
 
 // These expected errors make the removal conditions executable. If a receipt-free
 // compatibility signature returns, TypeScript reports an unused directive.

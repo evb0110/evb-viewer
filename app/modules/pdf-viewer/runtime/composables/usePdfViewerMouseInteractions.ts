@@ -1,6 +1,6 @@
-import type {ComputedRef} from 'vue';
-import {pdfViewportScrollActivity} from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
-import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
+import type { ComputedRef } from 'vue';
+import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
+import { ensureTouchContextMenuTracking, isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
 
 interface IUsePdfViewerMouseInteractionsOptions {
     isSnipActive: () => boolean;

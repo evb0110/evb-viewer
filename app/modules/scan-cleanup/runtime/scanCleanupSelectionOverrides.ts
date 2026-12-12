@@ -8,7 +8,7 @@ import {
     getScanCleanupPageOverride,
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 export type TScanCleanupPageOverrideUpdate = (value: IScanCleanupPageOverride, page: number) => IScanCleanupPageOverride;
 

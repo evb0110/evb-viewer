@@ -49,11 +49,11 @@
 </template>
 
 <script setup lang="ts">
-import {clamp} from 'es-toolkit/math';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
+import { clamp } from 'es-toolkit/math';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
-const {isCheckInProgress, status} = defineProps<{
+const { isCheckInProgress, status } = defineProps<{
     isCheckInProgress: boolean;
     status: IAppUpdateStatus;
 }>();
@@ -65,7 +65,7 @@ const emit = defineEmits<{
     skip: [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const versionLabel = computed(() => status.version ?? t('updates.unknownVersion'));
 // No percentage yet while the download is being prepared: the bar is indeterminate.
@@ -83,15 +83,15 @@ const statusText = computed(() => {
         case 'downloading':
             return downloadPercent.value === null
                 ? t('updates.preparingStatus')
-                : t('updates.downloadingDescription', {version: versionLabel.value, percent: downloadPercent.value});
+                : t('updates.downloadingDescription', { version: versionLabel.value, percent: downloadPercent.value });
         case 'installing':
             return t('updates.restartingStatus');
         case 'downloaded':
-            return t('updates.readyDescription', {version: versionLabel.value});
+            return t('updates.readyDescription', { version: versionLabel.value });
         case 'no-update':
-            return t('updates.upToDateDescription', {version: versionLabel.value});
+            return t('updates.upToDateDescription', { version: versionLabel.value });
         default:
-            return isDownloadable.value ? t('updates.offerDescription', {version: versionLabel.value}) : '';
+            return isDownloadable.value ? t('updates.offerDescription', { version: versionLabel.value }) : '';
     }
 });
 </script>

@@ -1,14 +1,14 @@
-import {clamp} from 'es-toolkit/math';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {IDocumentOpenSurfacePageGeometry} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
+import { clamp } from 'es-toolkit/math';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { IDocumentOpenSurfacePageGeometry } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { readScrollbarGutterThickness } from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 import {
     resolveFitAvailableHeight,
     resolveFitAvailableWidth,
     resolveFitScaleForRow,
 } from '@app/modules/document-viewer/layout/resolveFitLayout';
-import {resolveDocumentPageLeft, resolveDocumentZoomAnchorScroll} from '@app/modules/document-viewer/zoomAnchor';
+import { resolveDocumentPageLeft, resolveDocumentZoomAnchorScroll } from '@app/modules/document-viewer/zoomAnchor';
 
 export interface IDocumentPageSourceOpeningFrameInput {
     /** The open's restore point; the frame places the page where that restore puts it. */
@@ -82,7 +82,7 @@ export function readArrivedViewportClientSize(viewport: HTMLElement, isHorizonta
 }
 
 export function resolveDocumentPageSourceOpeningFrame(input: IDocumentPageSourceOpeningFrameInput): IDocumentPageSourceOpeningFrame | null {
-    const {viewport} = input;
+    const { viewport } = input;
     if (
         !Number.isFinite(viewport.width) ||
         !Number.isFinite(viewport.height) ||

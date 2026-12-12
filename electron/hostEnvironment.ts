@@ -1,5 +1,5 @@
-import {BrowserWindow, screen} from 'electron';
-import type {Event, Input, Rectangle} from 'electron';
+import { BrowserWindow, screen } from 'electron';
+import type { Event, Input, Rectangle } from 'electron';
 import {
     HOST_ENVIRONMENT_ARGUMENT_PREFIX,
     HOST_PLATFORM_FEATURE,
@@ -16,18 +16,18 @@ import {
     type THostMemoryPressureLevel,
     type THostResourceTier,
 } from '@contracts/hostResourceProfile';
-import {writeHostBugReportBundle} from '@electron/writeHostBugReportBundle';
-import type {TFeatureEventMap, TFeatureMainBindings} from '@contracts/platformFeature';
-import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { writeHostBugReportBundle } from '@electron/writeHostBugReportBundle';
+import type { TFeatureEventMap, TFeatureMainBindings } from '@contracts/platformFeature';
+import { tryGetHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import {
     getHostMemoryPressureLevel,
     onHostMemoryPressureChange,
     startHostMemoryPressureMonitor,
 } from '@electron/resources/hostMemoryPressureMonitor';
-import {getAllRegisteredAppWindows, onAppWindowRegistryChange} from '@electron/window/registry';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { getAllRegisteredAppWindows, onAppWindowRegistryChange } from '@electron/window/registry';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('host-env');
 
@@ -86,7 +86,7 @@ function resolveCurrentHostRasterBudgetSnapshot(): IHostRasterBudgetSnapshot | n
     });
 }
 
-function sendHostRasterBudgetToWindow(window: BrowserWindow, snapshot: IHostRasterBudgetSnapshot, options: {force?: boolean} = {}) {
+function sendHostRasterBudgetToWindow(window: BrowserWindow, snapshot: IHostRasterBudgetSnapshot, options: { force?: boolean } = {}) {
     if (window.isDestroyed()) {
         return;
     }
@@ -102,7 +102,7 @@ function sendHostRasterBudgetToWindow(window: BrowserWindow, snapshot: IHostRast
         sendHostEvent(webContents, HOST_PLATFORM_FEATURE.eventChannels.onRasterBudgetChange, snapshot);
         lastSentRasterBudgetByWindow.set(window, snapshot);
     } catch (error) {
-        logger.warn('Failed to send host raster budget update', {error: getErrorMessage(error)});
+        logger.warn('Failed to send host raster budget update', { error: getErrorMessage(error) });
     }
 }
 
@@ -124,7 +124,7 @@ function snapshotHostRasterBudgetForWindow(window: BrowserWindow | null): IHostR
     return snapshot;
 }
 
-function sendHostMemoryPressureToWindow(window: BrowserWindow, level: THostMemoryPressureLevel, options: {force?: boolean} = {}) {
+function sendHostMemoryPressureToWindow(window: BrowserWindow, level: THostMemoryPressureLevel, options: { force?: boolean } = {}) {
     if (window.isDestroyed()) {
         return;
     }
@@ -140,7 +140,7 @@ function sendHostMemoryPressureToWindow(window: BrowserWindow, level: THostMemor
         sendHostEvent(webContents, HOST_PLATFORM_FEATURE.eventChannels.onMemoryPressureChange, level);
         lastSentMemoryPressureByWindow.set(window, level);
     } catch (error) {
-        logger.warn('Failed to send host memory pressure update', {error: getErrorMessage(error)});
+        logger.warn('Failed to send host memory pressure update', { error: getErrorMessage(error) });
     }
 }
 
@@ -183,13 +183,13 @@ function readScaleFactorForWindow(window: BrowserWindow | null) {
             return display.scaleFactor;
         }
     } catch (error) {
-        logger.warn('Failed to read window display scale factor', {error: getErrorMessage(error)});
+        logger.warn('Failed to read window display scale factor', { error: getErrorMessage(error) });
     }
 
     try {
         return screen.getPrimaryDisplay().scaleFactor;
     } catch (error) {
-        logger.warn('Failed to read primary display scale factor', {error: getErrorMessage(error)});
+        logger.warn('Failed to read primary display scale factor', { error: getErrorMessage(error) });
         return 1;
     }
 }
@@ -233,7 +233,7 @@ function focusZenWindowContents(window: BrowserWindow) {
         window.focus();
         window.webContents.focus();
     } catch (error) {
-        logger.warn('Failed to focus zen window contents', {error: getErrorMessage(error)});
+        logger.warn('Failed to focus zen window contents', { error: getErrorMessage(error) });
     }
 }
 
@@ -248,7 +248,7 @@ function captureZenWindowPlacement(window: BrowserWindow) {
             wasMaximized: window.isMaximized(),
         });
     } catch (error) {
-        logger.warn('Failed to capture pre-zen window placement', {error: getErrorMessage(error)});
+        logger.warn('Failed to capture pre-zen window placement', { error: getErrorMessage(error) });
     }
 }
 
@@ -260,12 +260,12 @@ function resolveZenRestoreBounds(placement: IZenWindowPlacement) {
     try {
         return screen.getDisplayMatching(placement.bounds).workArea;
     } catch (error) {
-        logger.warn('Failed to resolve maximized restore bounds', {error: getErrorMessage(error)});
+        logger.warn('Failed to resolve maximized restore bounds', { error: getErrorMessage(error) });
         return placement.bounds;
     }
 }
 
-function restoreZenWindowPlacement(window: BrowserWindow, options: {preservePlacement?: boolean} = {}) {
+function restoreZenWindowPlacement(window: BrowserWindow, options: { preservePlacement?: boolean } = {}) {
     if (window.isDestroyed() || isWindowInHostZenMode(window)) {
         return;
     }
@@ -279,7 +279,7 @@ function restoreZenWindowPlacement(window: BrowserWindow, options: {preservePlac
         window.setBounds(resolveZenRestoreBounds(placement), false);
         focusZenWindowContents(window);
     } catch (error) {
-        logger.warn('Failed to restore pre-zen window placement', {error: getErrorMessage(error)});
+        logger.warn('Failed to restore pre-zen window placement', { error: getErrorMessage(error) });
     }
 
     if (options.preservePlacement !== true) {
@@ -375,9 +375,9 @@ export async function setHostZenModeForWindow(window: BrowserWindow | null, acti
                 window.setFullScreen(false);
             }
 
-            restoreZenWindowPlacement(window, {preservePlacement: true});
+            restoreZenWindowPlacement(window, { preservePlacement: true });
             await waitForHostZenModeState(window, false);
-            restoreZenWindowPlacement(window, {preservePlacement: true});
+            restoreZenWindowPlacement(window, { preservePlacement: true });
             await delay(ZEN_EXIT_SETTLE_MS);
             restoreZenWindowPlacement(window);
         } finally {
@@ -483,7 +483,7 @@ function broadcastHostEnvironmentForWindow(window: BrowserWindow) {
         sendHostEvent(window.webContents, HOST_PLATFORM_FEATURE.eventChannels.onEnvironmentChange, snapshot);
         state.lastSentSnapshot = snapshot;
     } catch (error) {
-        logger.warn('Failed to send host environment update', {error: getErrorMessage(error)});
+        logger.warn('Failed to send host environment update', { error: getErrorMessage(error) });
     }
 }
 
@@ -526,7 +526,7 @@ function broadcastHostZenModeForWindow(window: BrowserWindow, snapshot = snapsho
     try {
         sendHostEvent(window.webContents, HOST_PLATFORM_FEATURE.eventChannels.onZenModeChange, snapshot);
     } catch (error) {
-        logger.warn('Failed to send host zen mode update', {error: getErrorMessage(error)});
+        logger.warn('Failed to send host zen mode update', { error: getErrorMessage(error) });
     }
 }
 
@@ -590,16 +590,16 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
         }
         const snapshot = resolveCurrentHostRasterBudgetSnapshot();
         if (snapshot) {
-            sendHostRasterBudgetToWindow(window, snapshot, {force: true});
+            sendHostRasterBudgetToWindow(window, snapshot, { force: true });
         }
         const pressureLevel = getHostMemoryPressureLevel();
         if (pressureLevel !== null) {
-            sendHostMemoryPressureToWindow(window, pressureLevel, {force: true});
+            sendHostMemoryPressureToWindow(window, pressureLevel, { force: true });
         }
     };
     const handleZenModeChange = () => {
         const isManagedExit = zenExitInProgressByWindow.has(window);
-        restoreZenWindowPlacement(window, {preservePlacement: isManagedExit});
+        restoreZenWindowPlacement(window, { preservePlacement: isManagedExit });
         if (isWindowInHostZenMode(window)) {
             focusZenWindowContents(window);
         }
@@ -624,7 +624,7 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
 
         event.preventDefault();
         void setHostZenModeForWindow(window, false).catch((error: unknown) => {
-            logger.warn('Failed to exit zen mode from Escape key', {error: getErrorMessage(error)});
+            logger.warn('Failed to exit zen mode from Escape key', { error: getErrorMessage(error) });
         });
     };
 
@@ -632,7 +632,7 @@ export function attachHostEnvironmentToWindow(window: BrowserWindow) {
     window.on('moved', handleMove);
     window.on('enter-full-screen', handleZenModeChange);
     window.on('leave-full-screen', handleZenModeChange);
-    const handleInputEvent = (_event: Event, input: {type: string}) => {
+    const handleInputEvent = (_event: Event, input: { type: string }) => {
         const boundary = input.type === 'gestureScrollBegin' ? 'begin' : input.type === 'gestureScrollEnd' ? 'end' : null;
         if (boundary !== null && !webContents.isDestroyed()) {
             sendHostEvent(webContents, HOST_PLATFORM_FEATURE.eventChannels.onWheelScrollSequenceChange, boundary);

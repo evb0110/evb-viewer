@@ -39,7 +39,7 @@ export interface IWasmJobTelemetryRing {
 }
 
 export function createWasmJobTelemetryRing(capacity = WASM_JOB_TELEMETRY_RING_CAPACITY): IWasmJobTelemetryRing {
-    const slots: Array<IWasmJobTelemetry | null> = Array.from({length: capacity}, () => null);
+    const slots: Array<IWasmJobTelemetry | null> = Array.from({ length: capacity }, () => null);
     let cursor = 0;
     let size = 0;
     return {
@@ -131,7 +131,7 @@ export function parseWasmTrapLocation(error: unknown): IWasmJobTrap | null {
     if (!Number.isSafeInteger(functionIndex) || functionIndex > MAX_UINT32 || !Number.isSafeInteger(moduleOffset)) {
         return null;
     }
-    return {functionIndex, moduleOffset};
+    return { functionIndex, moduleOffset };
 }
 
 /**
@@ -152,8 +152,8 @@ export class WasmJobCollector {
     protected ioObserved = false;
     protected trapped = false;
     protected trapLocation: IWasmJobTrap | null = null;
-    protected readonly durations = {...EMPTY_PHASES};
-    private readonly starts = {...EMPTY_PHASES};
+    protected readonly durations = { ...EMPTY_PHASES };
+    private readonly starts = { ...EMPTY_PHASES };
     private previousReadSource = Number.NaN;
     private previousReadStart = 0;
     private previousReadEnd = 0;
@@ -274,10 +274,10 @@ export class WasmJobCollector {
     /** The structured-clone-safe summary a worker posts in its terminal reply. */
     summary(): IWasmJobWorkerSummary {
         return {
-            phases: {...this.durations},
+            phases: { ...this.durations },
             io: this.readIo(),
             trapped: this.trapped,
-            trap: this.trapLocation === null ? null : {...this.trapLocation},
+            trap: this.trapLocation === null ? null : { ...this.trapLocation },
         };
     }
 }

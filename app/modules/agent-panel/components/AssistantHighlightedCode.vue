@@ -10,9 +10,9 @@
 </template>
 
 <script setup lang="ts">
-import {highlightAssistantCode} from '@app/modules/agent-panel/utils/highlightAssistantCode';
+import { highlightAssistantCode } from '@app/modules/agent-panel/utils/highlightAssistantCode';
 
-const {code, language} = defineProps<{
+const { code, language } = defineProps<{
     code: string;
     language: string | null;
 }>();

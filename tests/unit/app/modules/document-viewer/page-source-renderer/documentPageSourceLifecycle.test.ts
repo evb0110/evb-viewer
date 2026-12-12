@@ -1,18 +1,18 @@
-import {describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import { describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     createDocumentPageSourceLifecycle,
     openDocumentPageSource,
     type IDocumentPageSourceTransition,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
-import type {IDocumentPageSource, IDocumentSourceCapabilities} from '@app/modules/document-viewer/source/documentPageSource';
-import {createDocumentPageSourceSearchBackend} from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
-import {cast} from '@tests/helpers/cast';
+import type { IDocumentPageSource, IDocumentSourceCapabilities } from '@app/modules/document-viewer/source/documentPageSource';
+import { createDocumentPageSourceSearchBackend } from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
+import { cast } from '@tests/helpers/cast';
 
 const createPreview = vi.hoisted(() => vi.fn());
-vi.mock('@app/platform/browser-api/public', () => ({createDjvuPagePreviewSourceFromPath: createPreview}));
+vi.mock('@app/platform/browser-api/public', () => ({ createDjvuPagePreviewSourceFromPath: createPreview }));
 
 const documentRef = '/documents/scan.djvu' as TDocumentRef;
 const revision = (value: string) => value as TDocumentRevisionToken;
@@ -54,7 +54,7 @@ describe('document page-source lifecycle', () => {
                 },
             ],
             getPageText: async () => 'Searchable text',
-            ...(indexed ? {searchText: vi.fn()} : {}),
+            ...(indexed ? { searchText: vi.fn() } : {}),
             terminate: vi.fn(),
         });
         let current = true;
@@ -83,7 +83,7 @@ describe('document page-source lifecycle', () => {
                         current = false;
                     }
                 },
-                surfaceBudget: {releaseScope: vi.fn()},
+                surfaceBudget: { releaseScope: vi.fn() },
                 loadController: new AbortController(),
             }),
         );

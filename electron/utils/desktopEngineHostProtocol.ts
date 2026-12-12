@@ -1,8 +1,8 @@
 import * as v from 'valibot';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
-import type {TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
-import type {TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import type { TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
 
 /**
  * Closed table mapping each generic desktop utility-process family to its
@@ -313,12 +313,12 @@ export type TDesktopEngineHostRequest = v.InferOutput<typeof hostRequestSchema>;
 export type TDesktopEngineHostEvent = v.InferOutput<typeof hostEventSchema>;
 
 export function decodeDesktopEngineHostRequest(value: unknown): TDesktopEngineHostRequest | null {
-    const parsed = v.safeParse(hostRequestSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(hostRequestSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
 export function decodeDesktopEngineHostEvent(value: unknown): TDesktopEngineHostEvent | null {
-    const parsed = v.safeParse(hostEventSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(hostEventSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
@@ -336,9 +336,9 @@ export function readAttributableDesktopEngineFrameIds(value: unknown): {
     requestId: number | undefined;
 } {
     if (typeof value !== 'object' || value === null) {
-        return {lane: undefined, requestId: undefined};
+        return { lane: undefined, requestId: undefined };
     }
-    const candidate = value as {lane?: unknown; requestId?: unknown; message?: {id?: unknown} | null};
+    const candidate = value as { lane?: unknown; requestId?: unknown; message?: { id?: unknown } | null };
     const lane = isValidDesktopEngineSafeId(candidate.lane) ? candidate.lane : undefined;
     const directRequestId = isValidDesktopEngineSafeId(candidate.requestId) ? candidate.requestId : undefined;
     const nestedRequestId =
@@ -357,33 +357,33 @@ export function readAttributableDesktopEngineFrameIds(value: unknown): {
  */
 export function normalizeDesktopEngineLaneStartDescriptor(
     start: IDesktopEngineLaneStartDescriptor,
-): Extract<TDesktopEngineHostRequest, {type: 'start'}>['start'] {
+): Extract<TDesktopEngineHostRequest, { type: 'start' }>['start'] {
     const wasm = start.wasm
         ? {
               role: start.wasm.role,
               filePath: start.wasm.filePath,
-              ...(start.wasm.expectedSha256 !== undefined ? {expectedSha256: start.wasm.expectedSha256} : {}),
-              ...(start.wasm.expectedFileIdentity !== undefined ? {expectedFileIdentity: start.wasm.expectedFileIdentity} : {}),
-              ...(start.wasm.cache !== undefined ? {cache: start.wasm.cache} : {}),
+              ...(start.wasm.expectedSha256 !== undefined ? { expectedSha256: start.wasm.expectedSha256 } : {}),
+              ...(start.wasm.expectedFileIdentity !== undefined ? { expectedFileIdentity: start.wasm.expectedFileIdentity } : {}),
+              ...(start.wasm.cache !== undefined ? { cache: start.wasm.cache } : {}),
           }
         : undefined;
     const resourceLimits = start.resourceLimits
         ? {
               ...(start.resourceLimits.maxYoungGenerationSizeMb !== undefined
-                  ? {maxYoungGenerationSizeMb: start.resourceLimits.maxYoungGenerationSizeMb}
+                  ? { maxYoungGenerationSizeMb: start.resourceLimits.maxYoungGenerationSizeMb }
                   : {}),
               ...(start.resourceLimits.maxOldGenerationSizeMb !== undefined
-                  ? {maxOldGenerationSizeMb: start.resourceLimits.maxOldGenerationSizeMb}
+                  ? { maxOldGenerationSizeMb: start.resourceLimits.maxOldGenerationSizeMb }
                   : {}),
-              ...(start.resourceLimits.codeRangeSizeMb !== undefined ? {codeRangeSizeMb: start.resourceLimits.codeRangeSizeMb} : {}),
-              ...(start.resourceLimits.stackSizeMb !== undefined ? {stackSizeMb: start.resourceLimits.stackSizeMb} : {}),
+              ...(start.resourceLimits.codeRangeSizeMb !== undefined ? { codeRangeSizeMb: start.resourceLimits.codeRangeSizeMb } : {}),
+              ...(start.resourceLimits.stackSizeMb !== undefined ? { stackSizeMb: start.resourceLimits.stackSizeMb } : {}),
           }
         : undefined;
     return {
         kind: start.kind,
-        ...(wasm !== undefined ? {wasm} : {}),
-        ...(resourceLimits !== undefined && Object.keys(resourceLimits).length > 0 ? {resourceLimits} : {}),
-        ...(start.workerData !== undefined ? {workerData: start.workerData} : {}),
+        ...(wasm !== undefined ? { wasm } : {}),
+        ...(resourceLimits !== undefined && Object.keys(resourceLimits).length > 0 ? { resourceLimits } : {}),
+        ...(start.workerData !== undefined ? { workerData: start.workerData } : {}),
     };
 }
 
@@ -521,12 +521,12 @@ export function serializeDesktopEngineError(error: unknown): ISerializedDesktopE
     return {
         name,
         message,
-        ...(code !== undefined ? {code} : {}),
-        ...(details !== undefined ? {details} : {}),
-        ...(retryable !== undefined ? {retryable} : {}),
-        ...(canceled !== undefined ? {canceled} : {}),
-        ...(terminationUnproven !== undefined ? {terminationUnproven} : {}),
-        ...(stack !== undefined ? {stack} : {}),
+        ...(code !== undefined ? { code } : {}),
+        ...(details !== undefined ? { details } : {}),
+        ...(retryable !== undefined ? { retryable } : {}),
+        ...(canceled !== undefined ? { canceled } : {}),
+        ...(terminationUnproven !== undefined ? { terminationUnproven } : {}),
+        ...(stack !== undefined ? { stack } : {}),
     };
 }
 
@@ -578,8 +578,8 @@ export function reconstructDesktopEngineError(serialized: ISerializedDesktopEngi
 /** Callbacks exposed by the utility host to a multi-thread group lane adapter. */
 export interface IDesktopEngineGroupLaneCallbacks {
     emitReady(details?: Record<string, unknown>): void;
-    emitReply(message: unknown, options?: {requestId?: number | undefined; progress?: boolean | undefined}): void;
-    emitError(error: unknown, options?: {requestId?: number | undefined}): void;
+    emitReply(message: unknown, options?: { requestId?: number | undefined; progress?: boolean | undefined }): void;
+    emitError(error: unknown, options?: { requestId?: number | undefined }): void;
     emitExited(code: number): void;
 }
 
@@ -587,7 +587,7 @@ export interface IDesktopEngineGroupLaneCallbacks {
 export interface IDesktopEngineGroupLaneContext {
     readonly family: TDesktopEngineFamily;
     readonly lane: number;
-    readonly start: Extract<TDesktopEngineHostRequest, {type: 'start'}>['start'];
+    readonly start: Extract<TDesktopEngineHostRequest, { type: 'start' }>['start'];
     readonly hostDir: string;
     resolveWorkerPath(bundleId: TWorkerBundleId): string;
     readonly callbacks: IDesktopEngineGroupLaneCallbacks;
@@ -595,8 +595,8 @@ export interface IDesktopEngineGroupLaneContext {
 
 /** Active group lane handle owned by the utility host until every constituent thread exits. */
 export interface IDesktopEngineGroupLaneInstance {
-    run(message: unknown, options?: {requestId?: number | undefined}): void;
-    cancel?(options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown}): void;
+    run(message: unknown, options?: { requestId?: number | undefined }): void;
+    cancel?(options?: { requestId?: number | undefined; reason?: string | undefined; message?: unknown }): void;
     terminate(): Promise<void>;
 }
 

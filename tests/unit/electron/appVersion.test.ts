@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 async function importAppVersion(buildGitSha: string | undefined) {
     vi.stubEnv('EVB_BUILD_GIT_SHA', buildGitSha);
@@ -13,7 +13,7 @@ describe('application version truth', () => {
     });
 
     it('uses signed bundle metadata in packaged builds', async () => {
-        const {resolveApplicationVersion} = await importAppVersion(undefined);
+        const { resolveApplicationVersion } = await importAppVersion(undefined);
 
         expect(
             resolveApplicationVersion({
@@ -25,7 +25,7 @@ describe('application version truth', () => {
 
     it('exposes the build commit in generic Electron development runs', async () => {
         const gitSha = 'a'.repeat(40);
-        const {canonicalBundledApplicationVersion, resolveApplicationVersion} = await importAppVersion(gitSha);
+        const { canonicalBundledApplicationVersion, resolveApplicationVersion } = await importAppVersion(gitSha);
         const expectedVersion = `${canonicalBundledApplicationVersion}+${gitSha}`;
 
         expect(
@@ -37,7 +37,7 @@ describe('application version truth', () => {
     });
 
     it.each(['g'.repeat(40)])('falls back to the bare version for malformed build commit %s', async (gitSha) => {
-        const {canonicalBundledApplicationVersion, resolveApplicationVersion} = await importAppVersion(gitSha);
+        const { canonicalBundledApplicationVersion, resolveApplicationVersion } = await importAppVersion(gitSha);
 
         expect(
             resolveApplicationVersion({

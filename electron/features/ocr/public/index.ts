@@ -1,4 +1,4 @@
-export {cancelOcrJobsForWorkingCopy} from '@electron/features/ocr/main/jobManager';
+export { cancelOcrJobsForWorkingCopy } from '@electron/features/ocr/main/jobManager';
 export {
     discardOcrResultsForDocument,
     findOcrResultForDocument,

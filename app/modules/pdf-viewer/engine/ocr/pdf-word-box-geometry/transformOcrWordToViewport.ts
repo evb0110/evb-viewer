@@ -1,5 +1,5 @@
-import type {IPdfViewport} from '@app/types/pdfDocument';
-import type {IOcrWord} from '@contracts/shared';
+import type { IPdfViewport } from '@app/types/pdfDocument';
+import type { IOcrWord } from '@contracts/shared';
 
 interface IOcrPageRenderGeometry {
     render?: {

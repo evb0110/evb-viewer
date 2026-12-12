@@ -1,9 +1,9 @@
-import {stat} from 'fs/promises';
-import {resolve} from 'path';
-import type {IDjvuPageSize, IDjvuPageSourceInfo} from '@contracts/electronApiDjvu';
-import {parseEpochMs, type TEpochMs} from '@contracts/timestamps';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { stat } from 'fs/promises';
+import { resolve } from 'path';
+import type { IDjvuPageSize, IDjvuPageSourceInfo } from '@contracts/electronApiDjvu';
+import { parseEpochMs, type TEpochMs } from '@contracts/timestamps';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 export type TDjvuSourceRevisionKey = `${number}:${number}`;
 

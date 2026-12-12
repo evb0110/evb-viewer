@@ -1,7 +1,7 @@
-import {closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {vi} from 'vitest';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { vi } from 'vitest';
 
 export const BROWSER_WASM_ORIGIN = 'https://wasm-parity.test';
 
@@ -20,7 +20,7 @@ export class SyncBlob extends Blob {
     }
 }
 
-type TWorkerListener = (event: {data: unknown; ports: MessagePort[]}) => void;
+type TWorkerListener = (event: { data: unknown; ports: MessagePort[] }) => void;
 
 // Only the browser platform primitives are supplied here. The PageOps and qpdf
 // adapters, mounts, worker request parsers and WASM loader are the production modules.
@@ -29,7 +29,7 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
     let receive: ((reply: unknown) => void) | undefined;
     let nextId = 0;
     vi.stubGlobal('self', {
-        location: {href: BROWSER_WASM_ORIGIN},
+        location: { href: BROWSER_WASM_ORIGIN },
         addEventListener(type: string, callback: TWorkerListener) {
             if (type === 'message') {
                 listener = callback;
@@ -48,11 +48,11 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
         },
     });
     vi.stubGlobal('fetch', async (url: string) => {
-        const {pathname} = new URL(url);
+        const { pathname } = new URL(url);
         if (!allowedArtifacts.includes(pathname)) {
             throw new Error(`Unexpected WASM URL ${url}`);
         }
-        return new Response(await readFile(`public${pathname}`), {headers: {'content-type': 'application/wasm'}});
+        return new Response(await readFile(`public${pathname}`), { headers: { 'content-type': 'application/wasm' } });
     });
     vi.stubGlobal(
         'FileReaderSync',
@@ -75,8 +75,8 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
                                 openHandles.add(fd);
                                 return {
                                     getSize: () => fstatSync(fd).size,
-                                    read: (into: Uint8Array, {at}: {at: number}) => readSync(fd, into, 0, into.length, at),
-                                    write: (bytes: Uint8Array, {at}: {at: number}) => writeSync(fd, bytes, 0, bytes.length, at),
+                                    read: (into: Uint8Array, { at }: { at: number }) => readSync(fd, into, 0, into.length, at),
+                                    write: (bytes: Uint8Array, { at }: { at: number }) => writeSync(fd, bytes, 0, bytes.length, at),
                                     truncate: (length: number) => ftruncateSync(fd, length),
                                     flush: () => fsyncSync(fd),
                                     close() {
@@ -106,7 +106,7 @@ export function installBrowserWasmHostShim(root: () => string, allowedArtifacts:
                         receive = undefined;
                         resolve(reply as TReply);
                     };
-                    handle({data: {id: ++nextId, ...request}, ports: []});
+                    handle({ data: { id: ++nextId, ...request }, ports: [] });
                 });
         },
         openHandles,

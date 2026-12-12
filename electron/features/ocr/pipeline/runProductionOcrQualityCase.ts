@@ -1,15 +1,15 @@
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {decode as decodePng} from 'fast-png';
-import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { decode as decodePng } from 'fast-png';
+import type { IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { getOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import { ocrPageLayerText, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import type { IOcrEngineRequest, IOcrEngineResult } from '@ocr-core/tesseractEngine';
+import { prepareOcrPageRaster } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 
 export interface IOcrProductionQualityCase {
     dpi: number;
@@ -71,10 +71,10 @@ export async function runProductionOcrQualityCase(testCase: IOcrProductionQualit
         testCase.recognitionOptions.preprocessingMode === undefined
             ? undefined
             : getOcrScanCleanupMode(testCase.recognitionOptions.preprocessingMode);
-    await mkdir(testCase.outputDirectory, {recursive: true});
+    await mkdir(testCase.outputDirectory, { recursive: true });
     const renderedPath = await writeQualityCasePnm(testCase.inputPath, testCase.outputDirectory);
     let recognized: IOcrRecognizedPage | undefined;
-    let raster: {width: number; height: number} | undefined;
+    let raster: { width: number; height: number } | undefined;
     const result = await recognizeOcrPages({
         pages: [
             {
@@ -96,7 +96,7 @@ export async function runProductionOcrQualityCase(testCase: IOcrProductionQualit
                 log: (level, message) => logMessages.push(`${level}: ${message}`),
                 signal,
             });
-            raster = {width: prepared.width, height: prepared.height};
+            raster = { width: prepared.width, height: prepared.height };
             return prepared;
         },
         runEngine: testCase.runEngine,

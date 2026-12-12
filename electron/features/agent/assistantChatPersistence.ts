@@ -1,8 +1,8 @@
-import {createHash, randomBytes} from 'node:crypto';
-import {mkdirSync, type BigIntStats} from 'fs';
-import {appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'fs/promises';
-import {basename, dirname, join} from 'path';
-import {app} from 'electron';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, type BigIntStats } from 'fs';
+import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { basename, dirname, join } from 'path';
+import { app } from 'electron';
 import {
     ASSISTANT_PROVIDER_IDS,
     type IAgentAssistantChatScope,
@@ -13,20 +13,20 @@ import {
     type TAgentAssistantProviderId,
     type TAgentAssistantSpeedMode,
 } from '@contracts/agent';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {ASSISTANT_INSTANCE_ID_PATTERN} from '@contracts/assistant';
-import {isDocumentRevisionInfo} from '@contracts/documentRevision';
-import {inferDocumentRefBackend, parseDocumentRef} from '@contracts/documentRef';
-import {isEpochMs, parseIsoTimestamp, type TIsoTimestamp} from '@contracts/timestamps';
-import {parseTabId} from '@contracts/windowTabs';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import {fsyncParentDirectory} from '@electron/utils/atomicReplace';
-import {fsyncFile} from '@electron/utils/fsyncPath';
-import {AssistantChatSnapshotStorage} from '@electron/features/agent/assistantChatSnapshotStorage';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { ASSISTANT_INSTANCE_ID_PATTERN } from '@contracts/assistant';
+import { isDocumentRevisionInfo } from '@contracts/documentRevision';
+import { inferDocumentRefBackend, parseDocumentRef } from '@contracts/documentRef';
+import { isEpochMs, parseIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
+import { parseTabId } from '@contracts/windowTabs';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
+import { fsyncParentDirectory } from '@electron/utils/atomicReplace';
+import { fsyncFile } from '@electron/utils/fsyncPath';
+import { AssistantChatSnapshotStorage } from '@electron/features/agent/assistantChatSnapshotStorage';
 import pruneAssistantChatSnapshotBlobs from '@electron/features/agent/pruneAssistantChatSnapshotBlobs';
-import {pruneAssistantChatArchives} from '@electron/features/agent/pruneAssistantChatArchives';
+import { pruneAssistantChatArchives } from '@electron/features/agent/pruneAssistantChatArchives';
 
 const ASSISTANT_CHAT_PERSISTENCE_SCHEMA_VERSION = 1;
 
@@ -264,7 +264,7 @@ function randomSuffix() {
 }
 
 async function atomicWriteJsonFile(filePath: string, payload: unknown) {
-    await mkdir(dirname(filePath), {recursive: true});
+    await mkdir(dirname(filePath), { recursive: true });
     const tempPath = join(dirname(filePath), `.${basename(filePath)}.${randomSuffix()}.tmp`);
     await writeFile(tempPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
     await fsyncFile(tempPath);
@@ -275,22 +275,22 @@ async function atomicWriteJsonFile(filePath: string, payload: unknown) {
 function clonePersistedSession(session: IPersistedAssistantChatSession): IPersistedAssistantChatSession {
     return {
         provider: session.provider,
-        ...(session.instanceId === undefined ? {} : {instanceId: session.instanceId}),
-        scope: {...session.scope},
+        ...(session.instanceId === undefined ? {} : { instanceId: session.instanceId }),
+        scope: { ...session.scope },
         model: session.model,
         effort: session.effort,
         speedMode: session.speedMode,
         providerThreadId: session.providerThreadId,
-        turnOwner: {...session.turnOwner},
+        turnOwner: { ...session.turnOwner },
         messages: session.messages.map((message: IPersistedAssistantMessage): IPersistedAssistantMessage => {
             const attachments = message.attachments;
             return {
                 ...message,
-                ...(attachments === undefined ? {} : {attachments: attachments.map((attachment) => ({...attachment}))}),
+                ...(attachments === undefined ? {} : { attachments: attachments.map((attachment) => ({ ...attachment })) }),
             };
         }),
         lastAccessedAtMs: session.lastAccessedAtMs,
-        ...(session.lastError === undefined ? {} : {lastError: session.lastError}),
+        ...(session.lastError === undefined ? {} : { lastError: session.lastError }),
     };
 }
 
@@ -575,7 +575,7 @@ function interruptStreamingMessages(session: IPersistedAssistantChatSession) {
 function createSnapshotRecord(
     key: string,
     session: IPersistedAssistantChatSession,
-): Extract<TPersistedAssistantChatRecord, {type: 'session-snapshot'}> {
+): Extract<TPersistedAssistantChatRecord, { type: 'session-snapshot' }> {
     return {
         schemaVersion: ASSISTANT_CHAT_PERSISTENCE_SCHEMA_VERSION,
         type: 'session-snapshot',
@@ -588,7 +588,7 @@ function createSnapshotRecord(
 function createPersistedSnapshotRecord(
     key: string,
     session: IPersistedAssistantChatSession,
-): Extract<TPersistedAssistantChatRecord, {type: 'session-snapshot'}> {
+): Extract<TPersistedAssistantChatRecord, { type: 'session-snapshot' }> {
     return {
         schemaVersion: ASSISTANT_CHAT_PERSISTENCE_SCHEMA_VERSION,
         type: 'session-snapshot',
@@ -601,7 +601,7 @@ function createPersistedSnapshotRecord(
 // Compatibility for pre-004d174623 document-session scopes. Remove only when
 // importing schema-1 chats from those releases is no longer supported.
 function legacyDocumentScopeKey(entry: IRecoveredAssistantChatSessionFile) {
-    const {provider, scope} = entry.session;
+    const { provider, scope } = entry.session;
     if (!scope.key.startsWith('document-session:') || scope.key === 'document-session:' || entry.key !== `${provider}:${scope.key}`) {
         return null;
     }
@@ -633,7 +633,7 @@ export class AssistantChatPersistence {
     private readonly pendingSnapshots = new Map<string, IPendingAssistantChatSnapshot>();
     private readonly activeSnapshotCounts = new Map<string, number>();
     /** Index metadata of each recovered session file, with the identity it was read at. */
-    private readonly indexedSessionFiles = new Map<string, TAssistantChatSessionIndexEntry & {identity: string}>();
+    private readonly indexedSessionFiles = new Map<string, TAssistantChatSessionIndexEntry & { identity: string }>();
     /** The compatibility pass runs once per owner, and only after a complete read. */
     private legacyScopesMigrated = false;
     private writeQueue: Promise<void> = Promise.resolve();
@@ -653,10 +653,10 @@ export class AssistantChatPersistence {
         this.onError =
             options.onError ??
             ((message, error) => {
-                logger.warn('Assistant chat persistence event', {message, error: getErrorMessage(error)});
+                logger.warn('Assistant chat persistence event', { message, error: getErrorMessage(error) });
             });
-        mkdirSync(this.sessionsDir, {recursive: true});
-        mkdirSync(this.archiveDir, {recursive: true});
+        mkdirSync(this.sessionsDir, { recursive: true });
+        mkdirSync(this.archiveDir, { recursive: true });
         this.snapshotStorage = new AssistantChatSnapshotStorage<IPersistedAssistantChatSession, 1>({
             blobsDir: this.blobsDir,
             maxSessionBytes: this.maxSessionBytes,
@@ -712,7 +712,7 @@ export class AssistantChatPersistence {
                     if (!this.legacyScopesMigrated && /^(codex|claude):document:/u.test(key)) {
                         await this.adoptLegacyDocumentScopes(await this.readSessionEntries());
                     }
-                    const {entry} = await this.readSessionForRecovery(key);
+                    const { entry } = await this.readSessionForRecovery(key);
                     if (entry) {
                         recovered = {
                             ...entry,
@@ -822,7 +822,7 @@ export class AssistantChatPersistence {
                 time: number;
             }
         >();
-        for (const file of await readdir(this.archiveDir, {withFileTypes: true})) {
+        for (const file of await readdir(this.archiveDir, { withFileTypes: true })) {
             const match = /^(.*)\.(evicted|expired|reset|corrupt|scope-migrated)\.(\d+)\.[a-f0-9]+\.jsonl$/u.exec(file.name);
             if (!file.isFile() || !match) {
                 continue;
@@ -967,7 +967,7 @@ export class AssistantChatPersistence {
 
     private async readSessionArchives(key: string) {
         const prefixes = [`${basename(this.sessionPath(key), '.jsonl')}.`, `${Buffer.from(key).toString('base64url')}.`];
-        const entries = await readdir(this.archiveDir, {withFileTypes: true});
+        const entries = await readdir(this.archiveDir, { withFileTypes: true });
         const archives = [];
         for (const entry of entries) {
             const prefix = prefixes.find((value) => entry.name.startsWith(value));
@@ -1012,7 +1012,7 @@ export class AssistantChatPersistence {
             if (reason === 'reset') {
                 for (const archive of await this.readSessionArchives(key)) {
                     if (archive.reason !== 'reset') {
-                        await rm(archive.filePath, {force: true});
+                        await rm(archive.filePath, { force: true });
                     }
                 }
             }
@@ -1030,7 +1030,7 @@ export class AssistantChatPersistence {
     // fallow-ignore-next-line unused-class-member
     removeSession(key: string): void {
         this.enqueueAfterSnapshots(key, async () => {
-            await rm(this.sessionPath(key), {force: true});
+            await rm(this.sessionPath(key), { force: true });
             await pruneAssistantChatArchives(this.archiveDir, this.maxArchives, this.onError);
             await this.writeIndex();
             await this.pruneSnapshotBlobs();
@@ -1199,7 +1199,7 @@ export class AssistantChatPersistence {
     }
 
     private async appendRecord(key: string, record: TPersistedAssistantChatRecord) {
-        await mkdir(this.sessionsDir, {recursive: true});
+        await mkdir(this.sessionsDir, { recursive: true });
         const filePath = this.sessionPath(key);
         const storageRecord = await this.snapshotStorage.prepareRecordForStorage(record, key);
         await appendFile(filePath, `${JSON.stringify(storageRecord)}\n`, 'utf8');
@@ -1254,7 +1254,7 @@ export class AssistantChatPersistence {
             return;
         }
         if (!recovered) {
-            await rm(filePath, {force: true});
+            await rm(filePath, { force: true });
             return;
         }
         await this.snapshotStorage.writeBoundedSnapshot(
@@ -1357,7 +1357,7 @@ export class AssistantChatPersistence {
     }
 
     private async archiveSessionFile(filePath: string, reason: string) {
-        await mkdir(this.archiveDir, {recursive: true});
+        await mkdir(this.archiveDir, { recursive: true });
         const name = basename(filePath, '.jsonl').replace(/\.(?:evicted|expired|reset|corrupt|scope-migrated)\.\d+\.[a-f0-9]+$/u, '');
         const archivedPath = join(this.archiveDir, `${name}.${reason}.${this.now()}.${randomSuffix()}.jsonl`);
         if (reason === 'scope-backup') {
@@ -1386,7 +1386,7 @@ export class AssistantChatPersistence {
     }
 
     private async pruneSnapshotBlobs() {
-        const blobs = await readdir(this.blobsDir, {withFileTypes: true}).catch((error: unknown) => {
+        const blobs = await readdir(this.blobsDir, { withFileTypes: true }).catch((error: unknown) => {
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 return [];
             }
@@ -1401,7 +1401,7 @@ export class AssistantChatPersistence {
     private async listSessionFiles() {
         let sessionEntries;
         try {
-            sessionEntries = await readdir(this.sessionsDir, {withFileTypes: true});
+            sessionEntries = await readdir(this.sessionsDir, { withFileTypes: true });
         } catch (error) {
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 return [];
@@ -1423,7 +1423,7 @@ export class AssistantChatPersistence {
     }
 
     /** Recovers one session file, quarantining a corrupt one, and records its index metadata. */
-    private async readSessionEntry(file: {name: string; key: string | null; filePath: string}) {
+    private async readSessionEntry(file: { name: string; key: string | null; filePath: string }) {
         await new Promise<void>((resolve) => setImmediate(resolve));
         let recovered: IRecoveredAssistantChatSessionFile | null;
         try {
@@ -1439,7 +1439,7 @@ export class AssistantChatPersistence {
             this.onError(`Failed to recover assistant chat session "${file.key ?? file.name}"`, error);
             return null;
         }
-        const fileStat = await stat(file.filePath, {bigint: true}).catch(() => null);
+        const fileStat = await stat(file.filePath, { bigint: true }).catch(() => null);
         if (!recovered || !fileStat) {
             return null;
         }
@@ -1487,7 +1487,7 @@ export class AssistantChatPersistence {
         }
         const entries: TAssistantChatSessionIndexEntry[] = [];
         for (const file of files) {
-            const fileStat = await stat(file.filePath, {bigint: true}).catch(() => null);
+            const fileStat = await stat(file.filePath, { bigint: true }).catch(() => null);
             const indexed = this.indexedSessionFiles.get(file.filePath);
             const entry = fileStat && indexed?.identity === sessionFileIdentity(fileStat) ? indexed : await this.readSessionEntry(file);
             if (entry) {

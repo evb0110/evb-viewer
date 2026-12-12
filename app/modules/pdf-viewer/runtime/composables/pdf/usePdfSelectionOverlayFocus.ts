@@ -1,4 +1,4 @@
-import type {Ref} from 'vue';
+import type { Ref } from 'vue';
 
 interface ISelectionOverlayKeyboardController {
     handleKeyboardKey: (event: KeyboardEvent) => boolean;
@@ -21,14 +21,14 @@ export const usePdfSelectionOverlayFocus = (options: IPdfSelectionOverlayFocusOp
                 previouslyFocusedElement = activeElement;
             }
         }
-        void nextTick(() => options.overlayRef.value?.focus({preventScroll: true}));
+        void nextTick(() => options.overlayRef.value?.focus({ preventScroll: true }));
     }
 
     function restoreFocus() {
         const element = previouslyFocusedElement;
         previouslyFocusedElement = null;
         if (element?.isConnected) {
-            void nextTick(() => element.focus({preventScroll: true}));
+            void nextTick(() => element.focus({ preventScroll: true }));
         }
     }
 
@@ -55,7 +55,7 @@ export const usePdfSelectionOverlayFocus = (options: IPdfSelectionOverlayFocusOp
             const currentIndex = stops.indexOf(document.activeElement as HTMLElement);
             const delta = event.shiftKey ? -1 : 1;
             const nextIndex = currentIndex < 0 ? 0 : (currentIndex + delta + stops.length) % stops.length;
-            stops[nextIndex]?.focus({preventScroll: true});
+            stops[nextIndex]?.focus({ preventScroll: true });
             return;
         }
         if (event.target === options.overlayRef.value && options.keyboardController?.handleKeyboardKey(event)) {
@@ -84,5 +84,5 @@ export const usePdfSelectionOverlayFocus = (options: IPdfSelectionOverlayFocusOp
 
     onBeforeUnmount(restoreFocus);
 
-    return {handleKeyboardKey};
+    return { handleKeyboardKey };
 };

@@ -1,4 +1,4 @@
-import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { clamp01 } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 export type TSelectionTextAxis = 'horizontal' | 'vertical' | 'oblique';
 

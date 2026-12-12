@@ -1,12 +1,12 @@
-import {chmod, mkdir, mkdtemp, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {IScanCleanupRasterInstructions, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_RASTER_LIMIT_PRESETS, type TPdfRasterQuarterRotation} from '@contracts/pdfRasterJob';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {computePnmByteLength} from '@ocr-core/ppmRaster';
-import {isFinitePositivePdfBox, isPdfRasterWithinLimits, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
+import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { IScanCleanupRasterInstructions, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { hasNativeErrorCode, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_RASTER_LIMIT_PRESETS, type TPdfRasterQuarterRotation } from '@contracts/pdfRasterJob';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { computePnmByteLength } from '@ocr-core/ppmRaster';
+import { isFinitePositivePdfBox, isPdfRasterWithinLimits, resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 import type {
     IOcrHostRasterBatchResult,
     IRenderOcrPagesWithPdfRasterHostInput,
@@ -14,14 +14,14 @@ import type {
     IOcrHostRasterRenderedPage,
     IOcrHostRasterPageFailure,
 } from '@electron/features/ocr/pipeline/popplerStage';
-import {allocateScanCleanupSessionId} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
+import { allocateScanCleanupSessionId } from '@evb/scan-cleanup/core/sourceDpiDetection';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
 import {
     resolvePageOpsWasmResources,
     runDesktopPageOpsWasm,
     type IRunDesktopPageOpsWasmOptions,
 } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
+import { PdfDerivedViewError } from '@electron/pdf/pdfDerivedView';
 import {
     assertPdfRasterScratchSpaceAvailable,
     estimatePdfRasterScratchBytes,
@@ -35,11 +35,11 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {isAbortError} from '@electron/utils/abort';
-import {isDesktopEngineHostError} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { isAbortError } from '@electron/utils/abort';
+import { isDesktopEngineHostError } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const PPM_RGB_CHANNELS = 3;
 const OCR_RUST_RASTER_MAX_RESPONSE_BYTES = 64 * 1024;
@@ -94,9 +94,9 @@ function isQuarterRotation(rotation: number): rotation is TPdfRasterQuarterRotat
 
 function evaluateRustOcrTarget(target: TOcrHostRasterTarget): TEvaluatedTarget {
     if (target.kind !== 'render') {
-        return {kind: 'fallback', target};
+        return { kind: 'fallback', target };
     }
-    const {hostPlan, pageNumber} = target;
+    const { hostPlan, pageNumber } = target;
     if (
         !Number.isSafeInteger(pageNumber) ||
         pageNumber < 1 ||
@@ -107,7 +107,7 @@ function evaluateRustOcrTarget(target: TOcrHostRasterTarget): TEvaluatedTarget {
         hostPlan.userUnit <= 0 ||
         !isFinitePositivePdfBox(hostPlan.box.xPoints, hostPlan.box.yPoints, hostPlan.box.widthPoints, hostPlan.box.heightPoints)
     ) {
-        return {kind: 'fallback', target};
+        return { kind: 'fallback', target };
     }
     const dims = resolvePdfRasterDimensions(
         {
@@ -119,7 +119,7 @@ function evaluateRustOcrTarget(target: TOcrHostRasterTarget): TEvaluatedTarget {
         hostPlan.dpi,
     );
     if (dims.widthPx !== hostPlan.widthPx || dims.heightPx !== hostPlan.heightPx) {
-        return {kind: 'fallback', target};
+        return { kind: 'fallback', target };
     }
     if (!isPdfRasterWithinLimits(dims.widthPx, dims.heightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
         return {
@@ -131,7 +131,7 @@ function evaluateRustOcrTarget(target: TOcrHostRasterTarget): TEvaluatedTarget {
         };
     }
     if (hostPlan.userUnit !== 1) {
-        return {kind: 'fallback', target};
+        return { kind: 'fallback', target };
     }
     const layout = computePnmByteLength(dims.widthPx, dims.heightPx, PPM_RGB_CHANNELS);
     return {
@@ -171,7 +171,7 @@ function shouldDeclineRemainingBatch(error: unknown): boolean {
 }
 
 async function createPrivateRustStageDir(scratchRoot: string): Promise<string> {
-    await mkdir(scratchRoot, {recursive: true});
+    await mkdir(scratchRoot, { recursive: true });
     const dir = await mkdtemp(join(scratchRoot, 'ocr-rust-raster-'));
     if (process.platform !== 'win32') {
         await chmod(dir, 0o700);
@@ -230,7 +230,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                 await input.derivedView!.assertCurrent();
             } catch (error) {
                 if (error instanceof PdfDerivedViewError && error.code === 'SOURCE_REPLACED') {
-                    throw new PdfRasterHostError(stage, 'SOURCE_REPLACED', error.message, {cause: error});
+                    throw new PdfRasterHostError(stage, 'SOURCE_REPLACED', error.message, { cause: error });
                 }
                 throw error;
             }
@@ -319,7 +319,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                 inputPath: effectiveSourcePath,
                 outputPath,
                 instructions,
-                ...(sessionId === undefined ? {} : {sessionId}),
+                ...(sessionId === undefined ? {} : { sessionId }),
             };
             const pageOpsResources = resolvePageOpsWasmResources(request);
             const activeEnclosingLease = getActiveJobBrokerLease(input.brokerRun);
@@ -355,7 +355,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                     maxResponseBytes: OCR_RUST_RASTER_MAX_RESPONSE_BYTES,
                     commandLabel: `evb-pdf-page-ops(ocr-rust-raster,page=${String(entry.pageNumber)},dpi=${String(entry.dpi)})`,
                     signal: input.signal,
-                    ...(chainedBrokerRun !== undefined ? {brokerRun: chainedBrokerRun} : {onTerminationProof: trackProof}),
+                    ...(chainedBrokerRun !== undefined ? { brokerRun: chainedBrokerRun } : { onTerminationProof: trackProof }),
                 };
                 if (sessionId !== undefined) {
                     openedSession = true;
@@ -387,7 +387,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                 input.signal.throwIfAborted();
                 await assertSourceCurrent('range');
 
-                const {report} = op48Result;
+                const { report } = op48Result;
                 if (
                     !op48Result.written ||
                     report.format !== 'ppm' ||
@@ -433,7 +433,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                 if (getUnprovenNativeTerminationDetail(pageError) !== undefined) {
                     terminationUnproven = true;
                     pageUnproven = true;
-                    void pageProof?.then((proven) => (proven ? rm(outputPath, {force: true}).catch(() => undefined) : undefined));
+                    void pageProof?.then((proven) => (proven ? rm(outputPath, { force: true }).catch(() => undefined) : undefined));
                     throw pageError;
                 }
                 if (input.signal.aborted || isAbortError(pageError) || isSourceReplacedError(pageError)) {
@@ -468,7 +468,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
                 }
             } finally {
                 if (!keepOutput && !pageUnproven) {
-                    await rm(outputPath, {force: true}).catch(() => undefined);
+                    await rm(outputPath, { force: true }).catch(() => undefined);
                 }
             }
         }
@@ -493,15 +493,15 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
             try {
                 await runPageOps(
                     pageOpsWasmPath,
-                    {kind: 'closeScanCleanupSession', sessionId},
+                    { kind: 'closeScanCleanupSession', sessionId },
                     {
                         timeoutMs: OCR_RUST_RASTER_SESSION_CLOSE_TIMEOUT_MS,
                         commandLabel: 'evb-pdf-page-ops(ocr-rust-raster:close)',
                         ...(closeBrokerRun !== undefined
-                            ? {brokerRun: closeBrokerRun}
+                            ? { brokerRun: closeBrokerRun }
                             : trackCloseProof === undefined
                               ? {}
-                              : {onTerminationProof: trackCloseProof}),
+                              : { onTerminationProof: trackCloseProof }),
                     },
                 );
             } catch (closeError) {
@@ -516,7 +516,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
         }
 
         if (rustStagedDir !== undefined && !terminationUnproven && (hasPrimaryError || renderedPages.length === 0)) {
-            await rm(rustStagedDir, {recursive: true, force: true}).catch(() => undefined);
+            await rm(rustStagedDir, { recursive: true, force: true }).catch(() => undefined);
             rustStagedDir = undefined;
         }
     }
@@ -525,7 +525,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
         throw primaryError;
     }
 
-    const pinnedWitnessField = !usesDerivedView && pinnedSourceWitness !== null ? {pinnedSourceWitness} : {};
+    const pinnedWitnessField = !usesDerivedView && pinnedSourceWitness !== null ? { pinnedSourceWitness } : {};
 
     if (renderedPages.length === 0 || rustStagedDir === undefined) {
         return {
@@ -546,7 +546,7 @@ export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRaster
         ...pinnedWitnessField,
         stagedDir: dirToClean,
         cleanupStagedOutputs: async () => {
-            await rm(dirToClean, {recursive: true, force: true});
+            await rm(dirToClean, { recursive: true, force: true });
         },
     };
 }

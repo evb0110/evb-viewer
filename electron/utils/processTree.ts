@@ -1,6 +1,6 @@
-import {promisify} from 'node:util';
-import {clamp} from 'es-toolkit/math';
-import {delay} from 'es-toolkit/promise';
+import { promisify } from 'node:util';
+import { clamp } from 'es-toolkit/math';
+import { delay } from 'es-toolkit/promise';
 
 interface ITerminateProcessTreeOptions {
     graceMs?: number;
@@ -34,7 +34,7 @@ interface IProcessTreeRuntime {
 export const processTreeRuntime = {
     delay,
     execFile: async (file, args, options) => {
-        const {execFile} = await import('node:child_process');
+        const { execFile } = await import('node:child_process');
         return promisify(execFile)(file, args, options);
     },
     kill: process.kill.bind(process),

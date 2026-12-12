@@ -1,19 +1,19 @@
 // @vitest-environment happy-dom
 
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {afterAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref, render} from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, ref, render } from 'vue';
 import {
     createPdfPageResources,
     type IPdfPublicationReceipt,
     type IPdfRasterJob,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
-import {cast} from '@tests/helpers/cast';
-import type {TPdfViewRotation} from '@contracts/shared';
-import type {IPdfLayerRenderResult, IUsePdfPageRendererOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import {createPdfDocumentProxy} from '@tests/helpers/createPdfDocumentProxy';
+import { cast } from '@tests/helpers/cast';
+import type { TPdfViewRotation } from '@contracts/shared';
+import type { IPdfLayerRenderResult, IUsePdfPageRendererOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { createPdfDocumentProxy } from '@tests/helpers/createPdfDocumentProxy';
 
 const rendererFixture = vi.hoisted(() => ({
     canReuseTextLayer: vi.fn(() => false),
@@ -34,7 +34,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer
 }));
 vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer', () => ({
     getParsedPageAnnotations: vi.fn(async () => []),
-    isLinkAnnotation: (annotation: {annotationType: number}) => annotation.annotationType === 2,
+    isLinkAnnotation: (annotation: { annotationType: number }) => annotation.annotationType === 2,
     usePdfAnnotationLayerRenderer: () => ({
         renderAnnotationLayer: annotationLayerFixture.render,
     }),
@@ -47,11 +47,11 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchControlle
 }));
 
 const toastAdd = vi.fn();
-vi.stubGlobal('useToast', () => ({add: toastAdd}));
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+vi.stubGlobal('useToast', () => ({ add: toastAdd }));
+vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
 afterAll(() => vi.unstubAllGlobals());
 
-const {usePdfPageRenderer} = await import('@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer');
+const { usePdfPageRenderer } = await import('@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer');
 
 function createDeferred() {
     let resolve!: () => void;
@@ -107,7 +107,7 @@ function createDocumentFixture(page: TPdfLeasedPage, release: () => void): TPdfD
 
 function createViewportFixture(): TPdfViewportSession {
     const fixture = {
-        scale: {effectiveScale: ref(1)},
+        scale: { effectiveScale: ref(1) },
         currentPage: ref(1),
         handleLinkDestination: vi.fn(),
         singlePageScroll: {
@@ -157,7 +157,7 @@ function createHarness() {
     const renderer = usePdfPageRenderer(rendererOptions);
     const renderResult = {
         canvas,
-        viewport: page.getViewport({scale: 1}),
+        viewport: page.getViewport({ scale: 1 }),
         annotationCanvasMap: null,
         annotationOutput: Object.freeze({
             annotationMode: 1,
@@ -205,7 +205,7 @@ const page1 = requirePageNumber(1);
 function createJob(): IPdfRasterJob {
     return {
         requestId: 11,
-        demand: cast<IPdfRasterJob['demand']>({pageNumber: page1, renderKey: String(Math.random())}),
+        demand: cast<IPdfRasterJob['demand']>({ pageNumber: page1, renderKey: String(Math.random()) }),
         rasterIdentity: 'identity',
         rasterState: 'in-flight',
         renderOptions: {},
@@ -222,7 +222,7 @@ function publication(
 ): IPdfPublicationReceipt {
     return {
         render,
-        quality: {requestedPixels: 1, grantedPixels: 1, pixelScaleFactor: 1, wasClamped: false, intent: 'settled'},
+        quality: { requestedPixels: 1, grantedPixels: 1, pixelScaleFactor: 1, wasClamped: false, intent: 'settled' },
         container: harness.pageContainer,
         documentToken: 'document-a',
         version: 1,
@@ -252,7 +252,7 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
                     pageNumber: requirePageNumber(1),
                     container: harness.pageContainer,
                     renderResult: harness.renderResult,
-                    renderOptions: {prioritizeTextLayer: textFirst},
+                    renderOptions: { prioritizeTextLayer: textFirst },
                 });
                 expect(harness.canvas.isConnected).toBe(true);
                 expect(harness.pageResources.get(page1).layers).toBe('failed');
@@ -267,7 +267,7 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
                     ...harness.renderResult,
                     canvas: currentCanvas,
                 });
-                const retry = toastAdd.mock.calls[0]?.[0].actions.find((action: {label: string}) => action.label === 'common.retry');
+                const retry = toastAdd.mock.calls[0]?.[0].actions.find((action: { label: string }) => action.label === 'common.retry');
                 expect(retry).toBeDefined();
                 retry.onClick();
                 await vi.waitFor(() => expect(harness.pageResources.get(page1).layers).toBe('ready'));
@@ -287,7 +287,7 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
         const retry = vi.fn(async () => undefined);
         try {
             harness.renderer.presentPageRenderFailure(requirePageNumber(1), new Error('canvas render failed'), retry);
-            const cancelled = Object.assign(new Error('cancelled'), {name: 'RenderingCancelledException'});
+            const cancelled = Object.assign(new Error('cancelled'), { name: 'RenderingCancelledException' });
             harness.renderer.presentPageRenderFailure(requirePageNumber(1), cancelled, retry);
 
             expect(toastAdd).toHaveBeenCalledOnce();
@@ -296,7 +296,7 @@ describe('usePdfPageRenderer layer hydration ownership', () => {
             const description = document.createElement('div');
             render(toast.description(), description);
             expect(description.textContent).toContain('common.pageRenderFailed');
-            const retryAction = toast.actions.find((action: {label: string}) => action.label === 'common.retry');
+            const retryAction = toast.actions.find((action: { label: string }) => action.label === 'common.retry');
             retryAction.onClick();
             await vi.waitFor(() => expect(retry).toHaveBeenCalledOnce());
 
@@ -385,7 +385,7 @@ const resourcePage = requirePageNumber(4);
 function createResourceJob(targetScale = 1, targetViewRotation: TPdfViewRotation = 0): IPdfRasterJob {
     return {
         requestId: Math.random(),
-        demand: cast<IPdfRasterJob['demand']>({pageNumber: resourcePage, renderKey: String(Math.random())}),
+        demand: cast<IPdfRasterJob['demand']>({ pageNumber: resourcePage, renderKey: String(Math.random()) }),
         rasterIdentity: 'identity',
         rasterState: 'in-flight',
         renderOptions: {},
@@ -397,8 +397,8 @@ function createResourceJob(targetScale = 1, targetViewRotation: TPdfViewRotation
 
 function resourceReceipt(container: HTMLElement, overrides: Partial<IPdfPublicationReceipt> = {}): IPdfPublicationReceipt {
     return {
-        render: cast<IPdfLayerRenderResult>({canvas: document.createElement('canvas')}),
-        quality: {requestedPixels: 4, grantedPixels: 4, pixelScaleFactor: 1, wasClamped: false, intent: 'settled'},
+        render: cast<IPdfLayerRenderResult>({ canvas: document.createElement('canvas') }),
+        quality: { requestedPixels: 4, grantedPixels: 4, pixelScaleFactor: 1, wasClamped: false, intent: 'settled' },
         container,
         documentToken: 'document-a',
         version: 1,

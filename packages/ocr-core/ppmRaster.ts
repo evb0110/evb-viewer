@@ -122,7 +122,7 @@ export function parsePnmHeader(bytes: Uint8Array): IPnmHeaderInfo | null {
  * RGB PPM by default, or one-channel PGM.
  */
 export function createPpmRaster(width: number, height: number, channels: 1 | 3 = 3) {
-    const {header, headerBytes, totalBytes} = computePnmByteLength(width, height, channels);
+    const { header, headerBytes, totalBytes } = computePnmByteLength(width, height, channels);
     const image = new Uint8Array(totalBytes);
     image.set(header);
     return {
@@ -141,7 +141,7 @@ export function writePpmTile(
     tileWidth: number,
     tileHeight: number,
 ) {
-    const {channels} = target;
+    const { channels } = target;
     for (let row = 0; row < tileHeight; row += 1) {
         packRgbaRowToPnm(
             pixels,
@@ -209,7 +209,7 @@ export function isBilevelPnm(image: Uint8Array) {
 export function cropPnmBytes(
     bytes: Uint8Array,
     cropBox: readonly [number, number, number, number],
-): {bytes: Uint8Array<ArrayBuffer>; left: number; top: number; width: number; height: number} | null {
+): { bytes: Uint8Array<ArrayBuffer>; left: number; top: number; width: number; height: number } | null {
     const header = parsePnmHeader(bytes);
     if (header === null || bytes.byteLength < header.expectedTotalBytes) {
         return null;
@@ -231,7 +231,7 @@ export function cropPnmBytes(
         const srcStart = srcBase + row * srcRowStride;
         target.image.set(bytes.subarray(srcStart, srcStart + dstRowStride), target.offset + row * dstRowStride);
     }
-    return {bytes: target.image, left, top, width, height};
+    return { bytes: target.image, left, top, width, height };
 }
 
 /** Clockwise quarter-turn rotation angles. */
@@ -245,12 +245,12 @@ export type TQuarterTurnDegrees = 90 | 180 | 270;
 export function rotatePnmQuarterTurns(
     bytes: Uint8Array,
     clockwiseDegrees: TQuarterTurnDegrees,
-): {bytes: Uint8Array<ArrayBuffer>; width: number; height: number} | null {
+): { bytes: Uint8Array<ArrayBuffer>; width: number; height: number } | null {
     const header = parsePnmHeader(bytes);
     if (header === null || bytes.byteLength < header.expectedTotalBytes) {
         return null;
     }
-    const {width: srcW, height: srcH, channels, headerBytes: srcOffset} = header;
+    const { width: srcW, height: srcH, channels, headerBytes: srcOffset } = header;
     const dstW = clockwiseDegrees === 180 ? srcW : srcH;
     const dstH = clockwiseDegrees === 180 ? srcH : srcW;
     const target = createPpmRaster(dstW, dstH, channels);
@@ -323,7 +323,7 @@ export function rotatePnmQuarterTurns(
             }
         }
     }
-    return {bytes: dst, width: dstW, height: dstH};
+    return { bytes: dst, width: dstW, height: dstH };
 }
 
 /**
@@ -365,10 +365,10 @@ export function reducePnmForReread(source: Uint8Array) {
     if (!header || header.expectedTotalBytes !== source.byteLength) {
         throw new Error('Invalid OCR reread raster');
     }
-    const {width, height, channels, headerBytes} = header;
+    const { width, height, channels, headerBytes } = header;
     const w = Math.max(1, Math.round(width * 0.8));
     const h = Math.max(1, Math.round(height * 0.8));
-    const {image, offset} = createPpmRaster(w, h, channels);
+    const { image, offset } = createPpmRaster(w, h, channels);
     const stride = width * channels;
     let dest = offset;
     for (let y = 0; y < h; y += 1) {

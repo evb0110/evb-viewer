@@ -1,14 +1,14 @@
-import {contextBridge, ipcRenderer, webUtils} from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 // Exposes the IPC bridge the renderer Sentry SDK uses. It only forwards to
 // main, which drops everything unless diagnostics consent is granted.
 import '@sentry/electron/preload';
-import {createElectronApi} from '@electron/preload/createElectronApi';
-import {markPreloadInstalled} from '@electron/preload/markPreloadInstalled';
-import {installDebugLogListener} from '@electron/preload/installDebugLogListener';
-import {createPreloadMainLogger, exposeStartupTraceFlag, tracePreload} from '@electron/preload/preloadLog';
-import {installStartupOverlayLifecycle} from '@electron/preload/installStartupOverlayLifecycle';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {UPDATES_STATUS_EVENT_CHANNEL, decodePreloadAppUpdateStatus} from '@electron/preload/preloadDecoders';
+import { createElectronApi } from '@electron/preload/createElectronApi';
+import { markPreloadInstalled } from '@electron/preload/markPreloadInstalled';
+import { installDebugLogListener } from '@electron/preload/installDebugLogListener';
+import { createPreloadMainLogger, exposeStartupTraceFlag, tracePreload } from '@electron/preload/preloadLog';
+import { installStartupOverlayLifecycle } from '@electron/preload/installStartupOverlayLifecycle';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { UPDATES_STATUS_EVENT_CHANNEL, decodePreloadAppUpdateStatus } from '@electron/preload/preloadDecoders';
 import {
     readDiagnosticsPolicyArgument,
     readHostEnvironmentArgument,
@@ -16,7 +16,7 @@ import {
     readStartupThemeArgument,
     readUiScalePreferenceArgument,
 } from '@electron/preload/startupArguments';
-import {CORE_IPC_CHANNELS} from '@electron/platform-ipc/coreContract';
+import { CORE_IPC_CHANNELS } from '@electron/platform-ipc/coreContract';
 const preloadAlreadyInstalled = markPreloadInstalled();
 if (preloadAlreadyInstalled) {
     console.debug('[Preload] Re-exposing bridge for duplicate installation (fast reload detected)');

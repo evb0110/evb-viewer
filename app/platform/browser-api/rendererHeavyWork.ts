@@ -1,5 +1,5 @@
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {isAbortError} from '@contracts/isAbortError';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { isAbortError } from '@contracts/isAbortError';
 import type {
     IAcquireRendererHeavyWorkOptions,
     IAcquireRendererHeavyWorkRequest,
@@ -130,7 +130,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
             done = true;
             reject(createAbortError(signal, createError));
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         void promise.then(
             (value) => {
                 signal.removeEventListener('abort', onAbort);
@@ -160,7 +160,9 @@ function getDefaultDesktopRendererHeavyWorkBridge(): IDesktopRendererHeavyWorkBr
     return {
         acquireRendererHeavyWork: system.acquireRendererHeavyWork,
         releaseRendererHeavyWork: system.releaseRendererHeavyWork,
-        ...(typeof system.onRendererHeavyWorkReclaim === 'function' ? {onRendererHeavyWorkReclaim: system.onRendererHeavyWorkReclaim} : {}),
+        ...(typeof system.onRendererHeavyWorkReclaim === 'function'
+            ? { onRendererHeavyWorkReclaim: system.onRendererHeavyWorkReclaim }
+            : {}),
     };
 }
 
@@ -302,7 +304,7 @@ export class RendererHeavyWorkClient {
                 return;
             }
             void pending.bridge
-                .acquireRendererHeavyWork({cycleId: pending.cycleId, workload}, {signal: announcementController.signal})
+                .acquireRendererHeavyWork({ cycleId: pending.cycleId, workload }, { signal: announcementController.signal })
                 .catch(() => undefined);
         };
         if (pending.workloadSync.pendingCount > 0) {
@@ -322,7 +324,7 @@ export class RendererHeavyWorkClient {
         // work; report that classification when preview joins an existing cycle.
         if (workload === 'scan-cleanup-preview') {
             void this.enqueueWorkloadSync(sync, () =>
-                bridge.acquireRendererHeavyWork({cycleId, workload}).catch((error: unknown) => {
+                bridge.acquireRendererHeavyWork({ cycleId, workload }).catch((error: unknown) => {
                     if (isAbortError(error) && this.currentCycle?.cycleId === cycleId) {
                         this.currentCycle.fenced = true;
                     }
@@ -345,7 +347,7 @@ export class RendererHeavyWorkClient {
         return this.enqueueWorkloadSync(sync, () =>
             bridge.releaseRendererHeavyWork({
                 cycleId,
-                ...(leaseId === undefined ? {} : {leaseId}),
+                ...(leaseId === undefined ? {} : { leaseId }),
                 retainDjvuDecoder: this.retainedDjvuDecoders.size > 0,
                 workload,
             }),
@@ -394,7 +396,7 @@ export class RendererHeavyWorkClient {
         workload: TRendererHeavyWorkload,
         options: IRendererHeavyWorkAcquireOptions = {},
     ): Promise<IRendererHeavyWorkHold> {
-        const {signal, createAbortError: makeAbortError} = options;
+        const { signal, createAbortError: makeAbortError } = options;
         if (signal?.aborted) {
             throw createAbortError(signal, makeAbortError);
         }
@@ -452,7 +454,7 @@ export class RendererHeavyWorkClient {
         const cycleId = createCycleId();
         const controller = new AbortController();
         const announcedWorkloads = new Set<TRendererHeavyWorkload>([workload]);
-        const workloadSync: IWorkloadSyncState = {tail: Promise.resolve(), pendingCount: 0};
+        const workloadSync: IWorkloadSyncState = { tail: Promise.resolve(), pendingCount: 0 };
         const capturedResetGeneration = this.resetGeneration;
         const pending: IPendingAcquireState = {
             cycleId,
@@ -470,7 +472,7 @@ export class RendererHeavyWorkClient {
             cleanupPromise: null,
             abortCleanupStarted: false,
         };
-        const rawAcquirePromise = bridge.acquireRendererHeavyWork({cycleId, workload}, {signal: controller.signal});
+        const rawAcquirePromise = bridge.acquireRendererHeavyWork({ cycleId, workload }, { signal: controller.signal });
         // If a slow transport ignores `options.signal` and resolves after local abort cleanup
         // already ran, send a best-effort release with the exact granted leaseId so main cannot leak.
         void rawAcquirePromise.then(
@@ -654,7 +656,7 @@ export class RendererHeavyWorkClient {
                 this.handleWaiterAbandoned(pending, workload, abortError);
                 reject(abortError);
             };
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
             void pending.promise.then(
                 (granted) => {
                     signal?.removeEventListener('abort', onAbort);
@@ -903,7 +905,7 @@ export class RendererHeavyWorkClient {
             try {
                 await bridge.releaseRendererHeavyWork({
                     cycleId: parked.cycleId,
-                    ...(leaseId !== null ? {leaseId} : {}),
+                    ...(leaseId !== null ? { leaseId } : {}),
                     retainDjvuDecoder: false,
                 });
             } catch {
@@ -1061,7 +1063,7 @@ export class RendererHeavyWorkClient {
             activeLease: this.getActiveLease(),
             pendingAcquire: this.pendingAcquire !== null,
             pendingRelease: this.pendingRelease !== null || this.pendingParkAck !== null,
-            parkedLease: this.parkedCycle ? {...this.parkedCycle} : null,
+            parkedLease: this.parkedCycle ? { ...this.parkedCycle } : null,
             retainedDjvuDecoders: this.retainedDjvuDecoders.size,
         };
     }

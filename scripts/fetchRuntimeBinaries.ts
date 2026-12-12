@@ -1,9 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {mkdir, open, rename, rm} from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { fileURLToPath } from 'node:url';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     fetchVerifiedRuntimeArchive,
     fetchVerifiedRuntimeDataArchive,
@@ -16,9 +16,9 @@ import {
     type TNativeToolResourceFamilyId,
     type TNativeResourcePlatformArch,
 } from '@scripts/nativeResourceManifest';
-import {RUNTIME_BINARY_MANIFEST} from '@scripts/runtimeBinaryManifest';
-import {validateRuntimeBinaryArchivePaths} from '@scripts/validateRuntimeBinaryArchivePaths';
-import {pruneLocalCacheDirectory, resolveLocalArtifactCacheDir} from './lib/local-artifact-cache.mjs';
+import { RUNTIME_BINARY_MANIFEST } from '@scripts/runtimeBinaryManifest';
+import { validateRuntimeBinaryArchivePaths } from '@scripts/validateRuntimeBinaryArchivePaths';
+import { pruneLocalCacheDirectory, resolveLocalArtifactCacheDir } from './lib/local-artifact-cache.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_RUNTIME_BINARY_DOWNLOAD_REDIRECTS = 3;
@@ -125,7 +125,7 @@ export async function* fetchRuntimeBinaryArchiveResponseBody(url: string) {
         }
         reader = response.body.getReader();
         for (;;) {
-            const {done, value} = await reader.read();
+            const { done, value } = await reader.read();
             if (done) {
                 readerCompleted = true;
                 return;
@@ -158,14 +158,14 @@ async function stageArchive(projectRoot: string, archivePath: string, resourceRo
 
     const extractionRoot = path.join(projectRoot, '.devkit', `runtime-extract-${randomUUID()}`);
     const destination = path.join(projectRoot, 'resources', resourceRoot);
-    await mkdir(extractionRoot, {recursive: true});
+    await mkdir(extractionRoot, { recursive: true });
     try {
         // Relative paths keep Git Bash's GNU tar from reading a Windows drive letter as a remote host.
         execFileSync('tar', ['-xzf', path.relative(extractionRoot, archivePath), '--no-same-owner', '--no-same-permissions'], {
             cwd: extractionRoot,
             stdio: 'inherit',
         });
-        await mkdir(path.dirname(destination), {recursive: true});
+        await mkdir(path.dirname(destination), { recursive: true });
         await rm(destination, {
             force: true,
             recursive: true,
@@ -339,11 +339,11 @@ if (isDirectCliRun) {
         const options = parseArguments(process.argv.slice(2));
         if (options && !(options.ifPublished && process.env.EVB_RELEASE_BUNDLED_TESSDATA === '1')) {
             const result = await fetchRuntimeBinaries({
-                ...(options.cacheDirectory === undefined ? {} : {cacheDirectory: options.cacheDirectory}),
-                ...(options.familyIds === undefined ? {} : {familyIds: options.familyIds}),
+                ...(options.cacheDirectory === undefined ? {} : { cacheDirectory: options.cacheDirectory }),
+                ...(options.familyIds === undefined ? {} : { familyIds: options.familyIds }),
                 dataOnly: options.dataOnly,
                 skipUnpublished: options.ifPublished,
-                ...(options.targetTag === undefined ? {} : {targetTag: options.targetTag}),
+                ...(options.targetTag === undefined ? {} : { targetTag: options.targetTag }),
             });
             if (!result && !options.ifPublished) {
                 process.exitCode = 1;

@@ -63,7 +63,7 @@ function readU32(bytes, offset) {
         value += (byte & 0x7f) * 2 ** shift;
         shift += 7;
     } while (byte & 0x80);
-    return {value, offset};
+    return { value, offset };
 }
 
 /** Skips a signed or unsigned LEB128 value. @param {Uint8Array} bytes @param {number} offset */
@@ -329,7 +329,7 @@ function readSections(bytes) {
         if (end > bytes.length) {
             throw new Error('Truncated WebAssembly section');
         }
-        sections.push({id, start: offset, contentStart: size.offset, end});
+        sections.push({ id, start: offset, contentStart: size.offset, end });
         offset = end;
     }
     return sections;
@@ -346,7 +346,7 @@ function readBodies(bytes, section) {
     const bodies = [];
     for (let index = 0; index < count.value; index += 1) {
         const size = readU32(bytes, offset);
-        bodies.push({start: size.offset, end: size.offset + size.value});
+        bodies.push({ start: size.offset, end: size.offset + size.value });
         offset = size.offset + size.value;
     }
     return bodies;
@@ -420,7 +420,7 @@ function countImportedFunctions(bytes, section) {
  * @returns {{copy: number, fill: number}}
  */
 export function countWasmBulkMemory(bytes) {
-    const counts = {copy: 0, fill: 0};
+    const counts = { copy: 0, fill: 0 };
     const code = readSections(bytes).find((section) => section.id === SECTION_CODE);
     if (!code) {
         return counts;
@@ -897,7 +897,7 @@ export function lowerWasmBulkMemory(bytes) {
         fill: Uint8Array.of(0x10, ...encodeU32(fillFunction)),
     };
 
-    const lowered = {copy: 0, fill: 0};
+    const lowered = { copy: 0, fill: 0 };
     /** @type {Uint8Array[]} */
     const codeParts = [Uint8Array.from(encodeU32(definedFunctions.value + 2))];
     for (const body of readBodies(bytes, codeSection)) {
@@ -941,5 +941,5 @@ export function lowerWasmBulkMemory(bytes) {
         bytes.subarray(0, 8),
         ...sections.map((entry) => replaced.get(entry) ?? bytes.subarray(entry.start, entry.end)),
     ]);
-    return {bytes: output, lowered};
+    return { bytes: output, lowered };
 }

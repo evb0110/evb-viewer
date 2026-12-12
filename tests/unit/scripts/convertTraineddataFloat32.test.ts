@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {readTraineddataComponent, TRAINEDDATA_CONFIG} from '@ocr-core/readTraineddataWordList';
-import {convertTraineddataToFloat32} from '../../../scripts/convertTraineddataFloat32';
+import { describe, expect, it } from 'vitest';
+import { readTraineddataComponent, TRAINEDDATA_CONFIG } from '@ocr-core/readTraineddataWordList';
+import { convertTraineddataToFloat32 } from '../../../scripts/convertTraineddataFloat32';
 
 const TESSDATA_ENTRIES = 24;
 const TESSDATA_LSTM = 17;
@@ -103,7 +103,7 @@ function buildSyntheticTraineddata(options: ISyntheticOptions = {}) {
     const emptyValue = options.emptyValue ?? 0;
 
     // 5 matrices: 4 LSTM gates (2x5 = 10 weights each) + 1 Softmax FC (3x3 = 9 weights) = 49 weights total.
-    const defaultWeights = Array.from({length: 49}, (_, i) => (i - 24) * 0.123456789012345 + 1e-7 * (i + 1));
+    const defaultWeights = Array.from({ length: 49 }, (_, i) => (i - 24) * 0.123456789012345 + 1e-7 * (i + 1));
     const weights = options.weights ?? defaultWeights;
 
     const w = new ByteWriter();
@@ -231,27 +231,27 @@ describe('convertTraineddataToFloat32', () => {
     });
 
     it('refuses int8 WeightMatrices', () => {
-        const synthetic = buildSyntheticTraineddata({matrixMode: 129}); // kDoubleFlag | kInt8Flag
+        const synthetic = buildSyntheticTraineddata({ matrixMode: 129 }); // kDoubleFlag | kInt8Flag
         expect(() => convertTraineddataToFloat32(synthetic.bytes)).toThrow(/int8/u);
     });
 
     it('refuses training-enabled layers (training byte 1)', () => {
-        const synthetic = buildSyntheticTraineddata({trainingByte: 1});
+        const synthetic = buildSyntheticTraineddata({ trainingByte: 1 });
         expect(() => convertTraineddataToFloat32(synthetic.bytes)).toThrow(/training-enabled/u);
     });
 
     it('refuses trailing garbage bytes in the LSTM component', () => {
-        const synthetic = buildSyntheticTraineddata({trailingBytes: new Uint8Array([0xde, 0xad])});
+        const synthetic = buildSyntheticTraineddata({ trailingBytes: new Uint8Array([0xde, 0xad]) });
         expect(() => convertTraineddataToFloat32(synthetic.bytes)).toThrow(/unconsumed trailing bytes/u);
     });
 
     it('refuses nonzero WeightMatrix empty_ values and float32 overflows', () => {
-        const nonZeroEmpty = buildSyntheticTraineddata({emptyValue: 1.5});
+        const nonZeroEmpty = buildSyntheticTraineddata({ emptyValue: 1.5 });
         expect(() => convertTraineddataToFloat32(nonZeroEmpty.bytes)).toThrow(/nonzero empty_/u);
 
-        const overflowWeights = Array.from({length: 49}, () => 0.1);
+        const overflowWeights = Array.from({ length: 49 }, () => 0.1);
         overflowWeights[3] = 1e300;
-        const overflow = buildSyntheticTraineddata({weights: overflowWeights});
+        const overflow = buildSyntheticTraineddata({ weights: overflowWeights });
         expect(() => convertTraineddataToFloat32(overflow.bytes)).toThrow(/Float32 overflow/u);
     });
 });

@@ -1,7 +1,7 @@
 <template>
     <div
         class="document-panel-empty-state"
-        :class="{'has-action': Boolean(slots.action)}"
+        :class="{ 'has-action': Boolean(slots.action) }"
     >
         <UIcon
             :name="icon"

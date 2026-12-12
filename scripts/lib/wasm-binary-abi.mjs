@@ -9,7 +9,7 @@
 /** @typedef {{exports: Record<string, IFunction | {kind: 'memory'}>, imports: readonly IWasmImport[], memory: IMemorySpec}} IWasmAbiSpec */
 
 const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 /** @type {Record<number, TValType>} */
 const VALUE_TYPES = {
     0x7f: 'i32',
@@ -136,7 +136,7 @@ class BinaryReader {
             shared,
             memory64,
             initial: readPages(),
-            ...(hasMax ? {max: readPages()} : {}),
+            ...(hasMax ? { max: readPages() } : {}),
         };
     }
 }
@@ -147,7 +147,7 @@ function resolveFunctionType(types, index) {
     if (!type) {
         throw new Error(`WASM function references missing type index ${index}`);
     }
-    return {kind: 'func', ...type};
+    return { kind: 'func', ...type };
 }
 
 /** @param {BinaryReader} section @param {IFunctionSignature[]} types @returns {IWasmImport} */
@@ -157,9 +157,9 @@ function readImport(section, types) {
     const kind = section.externalKind();
     switch (kind) {
         case 'func':
-            return {module, name, ...resolveFunctionType(types, section.u32())};
+            return { module, name, ...resolveFunctionType(types, section.u32()) };
         case 'memory':
-            return {module, name, kind, limits: section.memoryLimits()};
+            return { module, name, kind, limits: section.memoryLimits() };
         case 'table': {
             section.valueType();
             const flags = section.u32();
@@ -181,7 +181,7 @@ function readImport(section, types) {
             section.u32(); // type index
             break;
     }
-    return {module, name, kind};
+    return { module, name, kind };
 }
 
 /**
@@ -219,7 +219,7 @@ export function inspectWasmBinaryAbi(wasmBytes) {
                     if (entry.kind === 'func') {
                         functions.push(entry);
                     } else if (entry.kind === 'memory') {
-                        memories.push({direction: 'imported', ...entry.limits});
+                        memories.push({ direction: 'imported', ...entry.limits });
                     }
                 }
                 break;
@@ -230,7 +230,7 @@ export function inspectWasmBinaryAbi(wasmBytes) {
                 break;
             case 5:
                 for (const limits of section.vector(() => section.memoryLimits())) {
-                    memories.push({direction: 'defined', ...limits});
+                    memories.push({ direction: 'defined', ...limits });
                 }
                 break;
             case 7:
@@ -244,9 +244,9 @@ export function inspectWasmBinaryAbi(wasmBytes) {
                             throw new Error(`WASM export "${name}" references missing function index ${index}`);
                         }
                         // An exported imported function carries the same signature.
-                        return {name, index, kind, params: signature.params, results: signature.results};
+                        return { name, index, kind, params: signature.params, results: signature.results };
                     }
-                    return {name, index, kind};
+                    return { name, index, kind };
                 });
                 break;
             default:
@@ -257,11 +257,11 @@ export function inspectWasmBinaryAbi(wasmBytes) {
         }
     }
     new WebAssembly.Module(wasmBytes);
-    return {exports, imports, memories};
+    return { exports, imports, memories };
 }
 
 /** @param {IFunctionSignature} signature */
-function formatSignature({params, results}) {
+function formatSignature({ params, results }) {
     const result = results.length === 1 ? results[0] : `(${results.join(', ')})`;
     return `(${params.join(', ')}) -> ${result}`;
 }
@@ -312,7 +312,7 @@ export function assertWasmBinaryAbi(wasmBytes, spec, label) {
     const unmatchedImports = [...actual.imports];
     for (const expected of spec.imports) {
         const subject = `import "${expected.module}.${expected.name}"`;
-        const matches = unmatchedImports.filter(({module, name}) => module === expected.module && name === expected.name);
+        const matches = unmatchedImports.filter(({ module, name }) => module === expected.module && name === expected.name);
         if (matches.length > 1) {
             mismatch(`${subject} count`, 1, matches.length);
         }
@@ -344,7 +344,7 @@ export function assertWasmBinaryAbi(wasmBytes, spec, label) {
         }
         exports.delete(name);
     }
-    for (const {name, kind} of exports.values()) {
+    for (const { name, kind } of exports.values()) {
         if (LINKER_GLOBALS.has(name)) {
             if (kind !== 'global') {
                 mismatch(`export "${name}" kind`, 'global', kind);

@@ -1,10 +1,10 @@
-import {readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {app} from 'electron';
-import {resolveApplicationVersion} from '@electron/appVersion';
-import {parseClientDiagnosticsPreference, type TClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import {beforeSendSentryEvent} from '@contracts/diagnostics/scrubSentryEvent';
-import {captureMainFailure, registerMainFailureCaptureSender, setMainFailureCaptureState} from '@electron/utils/captureMainFailure';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { app } from 'electron';
+import { resolveApplicationVersion } from '@electron/appVersion';
+import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import { beforeSendSentryEvent } from '@contracts/diagnostics/scrubSentryEvent';
+import { captureMainFailure, registerMainFailureCaptureSender, setMainFailureCaptureState } from '@electron/utils/captureMainFailure';
 
 declare const __EVB_SENTRY_DSN__: string | undefined;
 
@@ -24,7 +24,7 @@ const MAIN_INTEGRATIONS = new Set([
     'SentryMinidump',
 ]);
 
-type TSentryClientGetter = () => {getOptions: () => {enabled?: boolean}} | undefined;
+type TSentryClientGetter = () => { getOptions: () => { enabled?: boolean } } | undefined;
 
 let preference: TClientDiagnosticsPreference = 'unknown';
 let sdkLoad: Promise<void> | null = null;
@@ -123,7 +123,7 @@ export function consumeStartupCrashMarker() {
     let marker: unknown;
     try {
         const payload = readFileSync(path, 'utf8');
-        rmSync(path, {force: true});
+        rmSync(path, { force: true });
         marker = JSON.parse(payload);
     } catch {
         return;
@@ -131,7 +131,7 @@ export function consumeStartupCrashMarker() {
     if (!isReportingEnabled() || typeof marker !== 'object' || marker === null) {
         return;
     }
-    const {name, message, stack} = marker as Record<string, unknown>;
+    const { name, message, stack } = marker as Record<string, unknown>;
     const error = new Error(typeof message === 'string' ? message : 'Startup crash');
     error.name = typeof name === 'string' ? name : 'Error';
     if (typeof stack === 'string' && stack !== '') {

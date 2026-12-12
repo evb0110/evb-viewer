@@ -2,14 +2,14 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 import PdfRegionSnipOverlay from '@app/modules/pdf-viewer/components/PdfRegionSnipOverlay.vue';
-import {SNIP_BADGE_EDGE_MARGIN_PX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
+import { SNIP_BADGE_EDGE_MARGIN_PX } from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const OVERLAY_WIDTH_PX = 400;
@@ -48,7 +48,7 @@ describe('PdfRegionSnipOverlay Copied badge', () => {
                     }),
             }),
         );
-        app.component('UButton', defineComponent({setup: () => () => h('button')}));
+        app.component('UButton', defineComponent({ setup: () => () => h('button') }));
         app.mount(host);
         try {
             await nextTick();

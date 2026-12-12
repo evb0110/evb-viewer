@@ -1,15 +1,15 @@
-import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {getErrorMessage} from '@app/utils/error';
-import {createNativeWasmToolLoader, type TNativeWasmCallResult} from '@app/platform/browser/nativeWasmTool';
-import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
+import { BrowserWasmIdentityError, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { getErrorMessage } from '@app/utils/error';
+import { createNativeWasmToolLoader, type TNativeWasmCallResult } from '@app/platform/browser/nativeWasmTool';
+import { NativeWasmThreadStartError } from '@app/platform/browser/nativeWasmThreadedTool';
 import {
     readScanCleanupEngineWorkerThreads,
     SCAN_CLEANUP_ENGINE_MAXIMUM_MEMORY_PAGES,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {IOcrOrientationPrediction, IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox} from '@contracts/ocrPageLayout';
-import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
-import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
+import type { IOcrOrientationPrediction, IOcrPageLayoutAnalysis, IOcrTableGridAnalysis, IOcrTableWordBox } from '@contracts/ocrPageLayout';
+import type { TScanCleanupWasmOutcome } from '@contracts/scan-cleanup/browserScanCleanupWorker';
+import { BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
 import {
     decodeScanCleanupWasmAnalyzeOcrLayoutResult,
     decodeScanCleanupWasmAnalyzeResult,
@@ -252,7 +252,7 @@ export function reduceBrowserScanCleanupInkPrior(request: TScanCleanupWasmReduce
 /** Runs `PageLayoutNet` semantic layout analysis on one OCR page raster (engine op 6). */
 export function analyzeBrowserOcrPageLayout(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => prepareScanCleanupWasmAnalyzeOcrLayoutRequest({input, sourcePageIndex}),
+        () => prepareScanCleanupWasmAnalyzeOcrLayoutRequest({ input, sourcePageIndex }),
         decodeScanCleanupWasmAnalyzeOcrLayoutResult,
         undefined,
         observeIdentity,
@@ -268,7 +268,7 @@ export function analyzeBrowserOcrTableGrid(
     observeIdentity?: TObserveWasmIdentity,
 ) {
     return run(
-        () => prepareScanCleanupWasmAnalyzeTableGridRequest({input, tableBbox, words, sourcePageIndex}),
+        () => prepareScanCleanupWasmAnalyzeTableGridRequest({ input, tableBbox, words, sourcePageIndex }),
         decodeScanCleanupWasmAnalyzeTableGridResult,
         undefined,
         observeIdentity,
@@ -278,7 +278,7 @@ export function analyzeBrowserOcrTableGrid(
 /** Runs `OrientationNet` 4-way orientation detection on one OCR page raster (engine op 8). */
 export function detectBrowserOcrOrientation(input: TScanCleanupEncodedRaster, sourcePageIndex = 0, observeIdentity?: TObserveWasmIdentity) {
     return run(
-        () => prepareScanCleanupWasmDetectOrientationRequest({input, sourcePageIndex}),
+        () => prepareScanCleanupWasmDetectOrientationRequest({ input, sourcePageIndex }),
         decodeScanCleanupWasmDetectOrientationResult,
         undefined,
         observeIdentity,
@@ -310,7 +310,7 @@ export async function preprocessBrowserOcrPage(
             options: createOcrScanCleanupOptions(mode, dpi),
             sourcePageIndex: 0,
             canvasScope: 'page',
-            ...(detectOrientation ? {detectOrientation: true} : {}),
+            ...(detectOrientation ? { detectOrientation: true } : {}),
         },
         planeEncoding,
     });
@@ -327,7 +327,7 @@ export async function preprocessBrowserOcrPage(
             result: {
                 plane: output.plane,
                 ...readOcrScanCleanupGeometry(output.metadata),
-                ...(detectOrientation && rendered.result.orientation !== undefined ? {orientation: rendered.result.orientation} : {}),
+                ...(detectOrientation && rendered.result.orientation !== undefined ? { orientation: rendered.result.orientation } : {}),
             },
         };
     } catch (error) {

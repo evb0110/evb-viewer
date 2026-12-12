@@ -1,8 +1,8 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDjvuOpenResult} from '@contracts/electronApiDjvu';
-import {requireRequestId} from '@contracts/shared';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDjvuOpenResult } from '@contracts/electronApiDjvu';
+import { requireRequestId } from '@contracts/shared';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -21,8 +21,8 @@ vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     retainBrowserDjvuViewingWorker: mocks.retainViewingWorker,
 }));
 
-const {browserDjvuCapability} = await import('@app/platform/browser-api/browserDjvuCapability');
-const {assertBrowserDjvuRasterDimensions, toBrowserDjvuDecodeError} =
+const { browserDjvuCapability } = await import('@app/platform/browser-api/browserDjvuCapability');
+const { assertBrowserDjvuRasterDimensions, toBrowserDjvuDecodeError } =
     await import('@app/platform/browser-api/assertBrowserDjvuRasterDimensions');
 
 function openForViewing(djvuPath: string) {
@@ -46,7 +46,7 @@ describe('browserDjvuCapability routing', () => {
             },
         });
         Reflect.deleteProperty(electronApi.djvu, 'getInfo');
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
         mocks.createWorker.mockRejectedValue(new Error('browser DjVu worker must not be created'));
         mocks.getPageSizes.mockResolvedValue([
             {
@@ -81,7 +81,7 @@ describe('browserDjvuCapability routing', () => {
             [1.5, 100, 'invalid-djvu'],
         ] as const) {
             expect(() => assertBrowserDjvuRasterDimensions(width, height, 'DjVu page 1')).toThrow(
-                expect.objectContaining({errorEnvelope: expect.objectContaining({code})}),
+                expect.objectContaining({ errorEnvelope: expect.objectContaining({ code }) }),
             );
         }
     });
@@ -98,7 +98,7 @@ describe('browserDjvuCapability routing', () => {
                 return {
                     fillStyle: '',
                     fillRect() {},
-                    getImageData: () => ({data: new Uint8ClampedArray([0, 0, 0, drawable ? 255 : 0])}),
+                    getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, drawable ? 255 : 0]) }),
                 };
             }
         }
@@ -115,16 +115,16 @@ describe('browserDjvuCapability routing', () => {
     });
 
     it('reports the typed reason for a refused open of a browser document', async () => {
-        const worker = {terminate: vi.fn()};
+        const worker = { terminate: vi.fn() };
         mocks.createWorker.mockResolvedValue(worker);
         mocks.retainViewingWorker.mockResolvedValue(worker);
-        mocks.statFile.mockResolvedValue({size: 1});
+        mocks.statFile.mockResolvedValue({ size: 1 });
         mocks.getPageSizes.mockResolvedValue([]);
 
         await expect(openForViewing('browser://documents/empty.djvu')).resolves.toMatchObject({
             success: false,
             error: 'DjVu document has no pages',
-            errorEnvelope: {code: 'invalid-djvu'},
+            errorEnvelope: { code: 'invalid-djvu' },
         });
 
         const limitError = toBrowserDjvuDecodeError(
@@ -140,7 +140,7 @@ describe('browserDjvuCapability routing', () => {
         await expect(openForViewing('browser://documents/huge.djvu')).resolves.toMatchObject({
             success: false,
             error: expect.stringContaining('40000x40000'),
-            errorEnvelope: {code: 'djvu-raster-limit'},
+            errorEnvelope: { code: 'djvu-raster-limit' },
         });
 
         // An unexplained worker failure is not presented as damage.
@@ -154,15 +154,15 @@ describe('browserDjvuCapability routing', () => {
     });
 
     it('keeps a memory-only DjVu source readable when releasing a viewing worker', async () => {
-        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
-        const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
-        const {browserPublication} = await import('@app/platform/browser/browserPublication');
-        const memory = {port: createMemoryStorePort(), publication: browserPublication};
-        const storesSpy = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: null, memory});
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+        const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
+        const { browserPublication } = await import('@app/platform/browser/browserPublication');
+        const memory = { port: createMemoryStorePort(), publication: browserPublication };
+        const storesSpy = vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({ durable: null, memory });
         const removeRecentSpy = vi.spyOn(browserDocumentStore, 'removeRecentFile').mockResolvedValue(false);
         try {
             const bytes = Uint8Array.of(0x41, 0x54, 0x26, 0x54, 0x46, 0x4f, 0x52, 0x4d);
-            const djvuRef = await browserDocumentStore.registerFile(new File([bytes], 'book.djvu', {type: 'image/vnd.djvu'}), {
+            const djvuRef = await browserDocumentStore.registerFile(new File([bytes], 'book.djvu', { type: 'image/vnd.djvu' }), {
                 kind: 'source',
                 saveKind: 'generic',
             });

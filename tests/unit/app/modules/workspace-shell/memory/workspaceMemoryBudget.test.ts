@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {resolveWorkspaceMemoryBudget} from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
-import {resolvePerformanceProfile} from '@app/utils/performanceProfile';
+import { describe, expect, it } from 'vitest';
+import { resolveWorkspaceMemoryBudget } from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
+import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -12,7 +12,7 @@ describe('workspace memory budget', () => {
             performanceMode: 'high',
             hardwareConcurrency: 8,
         });
-        const budget = resolveWorkspaceMemoryBudget({performanceProfile});
+        const budget = resolveWorkspaceMemoryBudget({ performanceProfile });
 
         expect(performanceProfile.tier).toBe('high');
         expect(budget.maxRasterSurfaceBytes).toBe(384 * MIB);
@@ -25,14 +25,14 @@ describe('workspace memory budget', () => {
             level: 'critical' as const,
             targetWarmViewers: 0,
         },
-    ])('adapts the warm-viewer target to $level pressure', ({level, targetWarmViewers}) => {
+    ])('adapts the warm-viewer target to $level pressure', ({ level, targetWarmViewers }) => {
         expect(
             resolveWorkspaceMemoryBudget({
                 environment: {
                     totalMemoryBytes: 32 * GIB,
                     hardwareConcurrency: 8,
                 },
-                pressure: level ? {level} : undefined,
+                pressure: level ? { level } : undefined,
             }).targetWarmViewers,
         ).toBe(targetWarmViewers);
     });
@@ -40,30 +40,30 @@ describe('workspace memory budget', () => {
     it('enforces exact constrained desktop budgets on 2 GiB and 4 GiB hosts even under manual performance modes', () => {
         for (const performanceMode of ['auto', 'low', 'medium', 'high'] as const) {
             const healthy2g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode},
+                environment: { totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode },
             });
             const moderate2g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode},
-                pressure: {level: 'moderate'},
+                environment: { totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode },
+                pressure: { level: 'moderate' },
             });
             const critical2g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode},
-                pressure: {level: 'critical'},
+                environment: { totalMemoryBytes: 2 * GIB, hardwareConcurrency: 4, performanceMode },
+                pressure: { level: 'critical' },
             });
             expect(healthy2g.maxRasterSurfaceBytes).toBe(128 * MIB);
             expect(healthy2g.systemFreeReserveBytes).toBe(384 * MIB);
             expect([healthy2g.targetWarmViewers, moderate2g.targetWarmViewers, critical2g.targetWarmViewers]).toEqual([0, 0, 0]);
 
             const healthy4g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode},
+                environment: { totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode },
             });
             const moderate4g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode},
-                pressure: {level: 'moderate'},
+                environment: { totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode },
+                pressure: { level: 'moderate' },
             });
             const critical4g = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode},
-                pressure: {level: 'critical'},
+                environment: { totalMemoryBytes: 4 * GIB, hardwareConcurrency: 4, performanceMode },
+                pressure: { level: 'critical' },
             });
             expect(healthy4g.maxRasterSurfaceBytes).toBe(192 * MIB);
             expect(healthy4g.systemFreeReserveBytes).toBe(512 * MIB);
@@ -81,11 +81,11 @@ describe('workspace memory budget', () => {
             [32 * GIB, 8, 'high', 5, 4],
         ] as const) {
             const healthy = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: ramBytes, hardwareConcurrency: cpus},
+                environment: { totalMemoryBytes: ramBytes, hardwareConcurrency: cpus },
             });
             const moderate = resolveWorkspaceMemoryBudget({
-                environment: {totalMemoryBytes: ramBytes, hardwareConcurrency: cpus},
-                pressure: {level: 'moderate'},
+                environment: { totalMemoryBytes: ramBytes, hardwareConcurrency: cpus },
+                pressure: { level: 'moderate' },
             });
             expect(healthy.deviceTier).toBe(expectedTier);
             expect(healthy.maxRasterSurfaceBytes).toBe(Math.min(1536 * MIB, Math.max(128 * MIB, ramBytes * 0.06)));
@@ -96,7 +96,7 @@ describe('workspace memory budget', () => {
 
         // Unknown RAM falls back to existing medium tier defaults.
         const unknownRam = resolveWorkspaceMemoryBudget({
-            environment: {totalMemoryBytes: 0, hardwareConcurrency: 4},
+            environment: { totalMemoryBytes: 0, hardwareConcurrency: 4 },
         });
         expect(unknownRam.deviceTier).toBe('medium');
         expect(unknownRam.maxRasterSurfaceBytes).toBe(1536 * MIB);
@@ -105,13 +105,15 @@ describe('workspace memory budget', () => {
     });
 
     it('applies desktop web 128/192 MiB raster fallback only when navigator.deviceMemory positively reports <=2 / <=4', () => {
-        expect(resolveWorkspaceMemoryBudget({environment: {deviceMemory: 2, mobile: false}}).maxRasterSurfaceBytes).toBe(128 * MIB);
-        expect(resolveWorkspaceMemoryBudget({environment: {deviceMemory: 4, mobile: false}}).maxRasterSurfaceBytes).toBe(192 * MIB);
-        expect(resolveWorkspaceMemoryBudget({environment: {deviceMemory: 8, mobile: false}}).maxRasterSurfaceBytes).toBe(1536 * MIB);
+        expect(resolveWorkspaceMemoryBudget({ environment: { deviceMemory: 2, mobile: false } }).maxRasterSurfaceBytes).toBe(128 * MIB);
+        expect(resolveWorkspaceMemoryBudget({ environment: { deviceMemory: 4, mobile: false } }).maxRasterSurfaceBytes).toBe(192 * MIB);
+        expect(resolveWorkspaceMemoryBudget({ environment: { deviceMemory: 8, mobile: false } }).maxRasterSurfaceBytes).toBe(1536 * MIB);
         // Absent deviceMemory stays unchanged (medium fallback = 1536 MiB).
-        expect(resolveWorkspaceMemoryBudget({environment: {mobile: false, hardwareConcurrency: 4}}).maxRasterSurfaceBytes).toBe(1536 * MIB);
+        expect(resolveWorkspaceMemoryBudget({ environment: { mobile: false, hardwareConcurrency: 4 } }).maxRasterSurfaceBytes).toBe(
+            1536 * MIB,
+        );
         // Mobile stays unchanged at MOBILE_RASTER_BUDGET_MAX_BYTES (384 MiB) even if deviceMemory <= 2.
-        expect(resolveWorkspaceMemoryBudget({environment: {deviceMemory: 2, mobile: true}}).maxRasterSurfaceBytes).toBe(384 * MIB);
+        expect(resolveWorkspaceMemoryBudget({ environment: { deviceMemory: 2, mobile: true } }).maxRasterSurfaceBytes).toBe(384 * MIB);
     });
 
     it('tightens workstation raster surface budget on verified software-GPU hosts without altering hardware hosts', () => {

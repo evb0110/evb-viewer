@@ -1,5 +1,5 @@
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 export type TRendererBootstrapFailureKey = 'app-bootstrap' | 'electron-platform-contract' | 'electron-preload-bridge' | 'workspace-startup';
 
@@ -20,11 +20,11 @@ export function getOrCaptureRendererBootstrapFailure(options: IRendererBootstrap
         return existing;
     }
 
-    const failure = BrowserLogger.error(options.section, options.message, options.error, {code: 'RENDERER_STARTUP_WARMUP_FAILED'});
+    const failure = BrowserLogger.error(options.section, options.message, options.error, { code: 'RENDERER_STARTUP_WARMUP_FAILED' });
     const presentation: IFailurePresentation = {
         failure,
         title: options.title,
-        ...(options.description === undefined ? {} : {description: options.description}),
+        ...(options.description === undefined ? {} : { description: options.description }),
     };
     rendererBootstrapFailures.set(options.key, presentation);
     return presentation;

@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type PropType} from 'vue';
-import {LOCALE_MESSAGES} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type PropType } from 'vue';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
 import PdfOptimizeDialog from '@app/modules/pdf-viewer/components/PdfOptimizeDialog.vue';
-import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
-import type {IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeOptions} from '@contracts/electronApiDocuments';
+import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
+import type { IPdfOptimizeCandidateResult, IPdfOptimizeInspection, IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -26,19 +26,19 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
 
 const passthrough = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('div', slots.default?.()),
 });
 
 const ModalStub = defineComponent({
     props: {
-        ui: {type: Object as PropType<{content?: string}>, default: () => ({})},
-        dismissible: {type: Boolean, default: true},
-        close: {type: Boolean, default: true},
+        ui: { type: Object as PropType<{ content?: string }>, default: () => ({}) },
+        dismissible: { type: Boolean, default: true },
+        close: { type: Boolean, default: true },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             h(
                 'section',
@@ -60,7 +60,7 @@ const ButtonStub = defineComponent({
         label: String,
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -79,17 +79,17 @@ const RadioGroupStub = defineComponent({
         modelValue: String,
         disabled: Boolean,
         items: {
-            type: Array as PropType<Array<{value: string; label: string; description: string}>>,
+            type: Array as PropType<Array<{ value: string; label: string; description: string }>>,
             default: () => [],
         },
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit, slots}) =>
+        (props, { attrs, emit, slots }) =>
         () =>
             h(
                 'fieldset',
-                {'data-testid': attrs['data-testid']},
+                { 'data-testid': attrs['data-testid'] },
                 props.items.map((item) =>
                     h(
                         'button',
@@ -100,7 +100,7 @@ const RadioGroupStub = defineComponent({
                             disabled: props.disabled,
                             onClick: () => emit('update:modelValue', item.value),
                         },
-                        [slots.label?.({item}), slots.description?.({item})],
+                        [slots.label?.({ item }), slots.description?.({ item })],
                     ),
                 ),
             ),
@@ -113,9 +113,9 @@ const AlertStub = defineComponent({
         description: String,
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
-            h('div', {'data-testid': attrs['data-testid'], role: 'alert'}, [
+            h('div', { 'data-testid': attrs['data-testid'], role: 'alert' }, [
                 h('strong', props.title),
                 h('p', props.description),
                 slots.actions?.(),
@@ -123,13 +123,13 @@ const AlertStub = defineComponent({
 });
 
 const CollapsibleStub = defineComponent({
-    props: {open: Boolean},
+    props: { open: Boolean },
     emits: ['update:open'],
     setup:
-        (props, {emit, slots}) =>
+        (props, { emit, slots }) =>
         () =>
             h('div', [
-                h('div', {onClick: () => emit('update:open', !props.open)}, slots.default?.({open: props.open})),
+                h('div', { onClick: () => emit('update:open', !props.open) }, slots.default?.({ open: props.open })),
                 props.open ? slots.content?.() : null,
             ]),
 });
@@ -143,7 +143,7 @@ const CheckboxStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('label', [
                 h('input', {
@@ -165,7 +165,7 @@ const SliderStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('input', {
                 type: 'range',
@@ -207,7 +207,7 @@ const INSPECTION: IPdfOptimizeInspection = {
     samplePageNumber: 3,
 };
 
-const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> = {
+const READY_CANDIDATE: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> = {
     outcome: 'ready',
     candidateId: 'candidate-1',
     validation: {
@@ -252,8 +252,8 @@ type TDialogProps = Partial<{
         suggestion: 'switchToHighQuality' | 'disableLinearize' | 'openCustom' | null;
         options: IPdfOptimizeOptions | null;
     } | null;
-    candidate: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null;
-    readySizes: {original: string; optimized: string; percent: string} | null;
+    candidate: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> | null;
+    readySizes: { original: string; optimized: string; percent: string } | null;
 }>;
 
 const activeUnmounts = new Set<() => void>();
@@ -282,7 +282,7 @@ function mountDialog(initial: TDialogProps = {}) {
                     session: props.value.session ?? 1,
                     fileName: 'scan.pdf',
                     hasUnsavedChanges: props.value.hasUnsavedChanges ?? false,
-                    inspection: props.value.inspection ?? {status: 'ready', data: INSPECTION, ineligibleReason: null},
+                    inspection: props.value.inspection ?? { status: 'ready', data: INSPECTION, ineligibleReason: null },
                     isRunning: props.value.isRunning ?? false,
                     isCancelling: props.value.isCancelling ?? false,
                     isSaving: props.value.isSaving ?? false,
@@ -317,10 +317,10 @@ function mountDialog(initial: TDialogProps = {}) {
     app.component('UCheckbox', CheckboxStub);
     app.component('USlider', SliderStub);
     app.component('UBadge', passthrough);
-    app.component('UIcon', defineComponent({setup: () => () => null}));
-    app.component('UInputNumber', defineComponent({setup: () => () => h('input', {type: 'number'})}));
-    app.component('USelectMenu', defineComponent({setup: () => () => null}));
-    app.component('UProgress', defineComponent({setup: () => () => h('progress')}));
+    app.component('UIcon', defineComponent({ setup: () => () => null }));
+    app.component('UInputNumber', defineComponent({ setup: () => () => h('input', { type: 'number' }) }));
+    app.component('USelectMenu', defineComponent({ setup: () => () => null }));
+    app.component('UProgress', defineComponent({ setup: () => () => h('progress') }));
     app.mount(host);
     const unmount = () => {
         app.unmount();
@@ -328,7 +328,7 @@ function mountDialog(initial: TDialogProps = {}) {
         activeUnmounts.delete(unmount);
     };
     activeUnmounts.add(unmount);
-    return {host, open, props, events};
+    return { host, open, props, events };
 }
 
 async function openDialog(initial: TDialogProps = {}) {
@@ -355,27 +355,27 @@ afterEach(() => {
 
 describe('PdfOptimizeDialog', () => {
     it('keeps a user-chosen preset when inspection finishes later', async () => {
-        const {host, props, events} = await openDialog({
-            inspection: {status: 'loading', data: null, ineligibleReason: null},
+        const { host, props, events } = await openDialog({
+            inspection: { status: 'loading', data: null, ineligibleReason: null },
         });
         presetButton(host, 'smallScanned').click();
         await nextTick();
 
         props.value = {
             ...props.value,
-            inspection: {status: 'ready', data: INSPECTION, ineligibleReason: null},
+            inspection: { status: 'ready', data: INSPECTION, ineligibleReason: null },
         };
         await nextTick();
         await nextTick();
 
         expect(presetButton(host, 'smallScanned').getAttribute('aria-checked')).toBe('true');
         byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.click();
-        expect(events.submit).toStrictEqual([{preset: 'smallScanned'}]);
+        expect(events.submit).toStrictEqual([{ preset: 'smallScanned' }]);
     });
 
     it('refuses an ineligible document before any run', async () => {
-        const {host, events} = await openDialog({
-            inspection: {status: 'ineligible', data: null, ineligibleReason: 'signed'},
+        const { host, events } = await openDialog({
+            inspection: { status: 'ineligible', data: null, ineligibleReason: 'signed' },
         });
 
         expect(byTestId(host, 'optimize-pdf-ineligible')?.textContent).toContain('digitally signed');
@@ -386,7 +386,7 @@ describe('PdfOptimizeDialog', () => {
     });
 
     it('turns any edited control into custom settings, and a preset card resets them', async () => {
-        const {host, events} = await openDialog();
+        const { host, events } = await openDialog();
         presetButton(host, 'highQuality').click();
         await nextTick();
         byTestId(host, 'optimize-pdf-custom-toggle')!.click();
@@ -420,13 +420,13 @@ describe('PdfOptimizeDialog', () => {
         await nextTick();
         expect(byTestId(host, 'optimize-pdf-custom-badge')).toBeNull();
         byTestId<HTMLButtonElement>(host, 'optimize-pdf-submit')!.click();
-        expect(events.submit.at(-1)).toStrictEqual({preset: 'smallScanned'});
+        expect(events.submit.at(-1)).toStrictEqual({ preset: 'smallScanned' });
     });
 
     it('shows a ready candidate with its sizes and saves it from the click', async () => {
-        const {host, events} = await openDialog({
+        const { host, events } = await openDialog({
             candidate: READY_CANDIDATE,
-            readySizes: {original: '19.1 MB', optimized: '5.7 MB', percent: '70%'},
+            readySizes: { original: '19.1 MB', optimized: '5.7 MB', percent: '70%' },
         });
 
         expect(byTestId(host, 'optimize-pdf-ready-sizes')?.textContent).toContain('19.1 MB → 5.7 MB');
@@ -443,7 +443,7 @@ describe('PdfOptimizeDialog', () => {
 
         byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-smallScanned')!.click();
         await nextTick();
-        expect(events.submit).toStrictEqual([{preset: 'smallScanned'}]);
+        expect(events.submit).toStrictEqual([{ preset: 'smallScanned' }]);
 
         byTestId<HTMLButtonElement>(host, 'optimize-pdf-save-copy')!.click();
         // The emit runs inside the click, so a browser picker keeps its user activation.
@@ -453,7 +453,7 @@ describe('PdfOptimizeDialog', () => {
     });
 
     it('keeps one modal width across settings, a ready candidate, its sample and Adjust', async () => {
-        const {host, props} = await openDialog();
+        const { host, props } = await openDialog();
         const width = () => byTestId(host, 'modal')!.dataset.contentClass;
         const settingsWidth = width();
         expect(settingsWidth).toBe('sm:max-w-3xl');
@@ -462,7 +462,7 @@ describe('PdfOptimizeDialog', () => {
         await nextTick();
         expect(width()).toBe(settingsWidth);
 
-        props.value = {...props.value, candidate: READY_CANDIDATE};
+        props.value = { ...props.value, candidate: READY_CANDIDATE };
         await nextTick();
         // A lossy candidate opens its sample comparison.
         expect(byTestId(host, 'optimize-pdf-preview')).not.toBeNull();
@@ -473,30 +473,30 @@ describe('PdfOptimizeDialog', () => {
         expect(byTestId(host, 'optimize-pdf-preview')).toBeNull();
         expect(width()).toBe(settingsWidth);
 
-        props.value = {...props.value, candidate: null};
+        props.value = { ...props.value, candidate: null };
         await nextTick();
         expect(width()).toBe(settingsWidth);
     });
 
     it('cannot be dismissed and shows no close button while the copy is being written', async () => {
-        const {host, props} = await openDialog({candidate: READY_CANDIDATE});
+        const { host, props } = await openDialog({ candidate: READY_CANDIDATE });
         const modal = () => byTestId(host, 'modal')!;
         expect(modal().dataset.dismissible).toBe('true');
         expect(modal().dataset.close).toBe('true');
 
-        props.value = {...props.value, isSaving: true};
+        props.value = { ...props.value, isSaving: true };
         await nextTick();
         expect(modal().dataset.dismissible).toBe('false');
         expect(modal().dataset.close).toBe('false');
 
-        props.value = {...props.value, isSaving: false};
+        props.value = { ...props.value, isSaving: false };
         await nextTick();
         expect(modal().dataset.dismissible).toBe('true');
         expect(modal().dataset.close).toBe('true');
     });
 
     it('keeps its choices when hidden and revealed, and starts over only for a new session', async () => {
-        const {host, open, props} = await openDialog();
+        const { host, open, props } = await openDialog();
         presetButton(host, 'smallScanned').click();
         byTestId(host, 'optimize-pdf-custom-toggle')!.click();
         await nextTick();
@@ -508,14 +508,14 @@ describe('PdfOptimizeDialog', () => {
         expect(presetButton(host, 'smallScanned').getAttribute('aria-checked')).toBe('true');
         expect(byTestId(host, 'optimize-pdf-custom-settings')).not.toBeNull();
 
-        props.value = {...props.value, session: 2};
+        props.value = { ...props.value, session: 2 };
         await nextTick();
         expect(presetButton(host, 'smallScanned').getAttribute('aria-checked')).toBe('false');
         expect(byTestId(host, 'optimize-pdf-custom-settings')).toBeNull();
     });
 
     it('does not emit a second save while one is in flight', async () => {
-        const {host, events} = await openDialog({
+        const { host, events } = await openDialog({
             candidate: READY_CANDIDATE,
             isSaving: true,
         });
@@ -530,7 +530,7 @@ describe('PdfOptimizeDialog', () => {
 it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save Copy gated on Ready', async () => {
     const makeUrl = vi.spyOn(URL, 'createObjectURL');
     const revoke = vi.spyOn(URL, 'revokeObjectURL');
-    const {host, props, events} = await openDialog({hasUnsavedChanges: true});
+    const { host, props, events } = await openDialog({ hasUnsavedChanges: true });
     presetButton(host, 'highQuality').click();
     await nextTick();
     byTestId(host, 'optimize-pdf-custom-toggle')!.click();
@@ -539,11 +539,11 @@ it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save C
     slider.value = '65';
     slider.dispatchEvent(new Event('input'));
     await nextTick();
-    expect(events.draft.at(-1)).toMatchObject({jpegQuality: 65});
+    expect(events.draft.at(-1)).toMatchObject({ jpegQuality: 65 });
 
-    const sample = {pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
-    const frame = {sample, jpeg: new Uint8Array([2])};
-    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    const sample = { pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1]) };
+    const frame = { sample, jpeg: new Uint8Array([2]) };
+    props.value.draft = { pageNumber: 3, status: 'ready', frame };
     await nextTick();
     const draft = byTestId(host, 'optimize-pdf-draft')!;
     expect(draft.textContent).toContain('Draft preview · page 3');
@@ -553,13 +553,13 @@ it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save C
     expect(byTestId(host, 'optimize-pdf-save-copy')).toBeNull();
     expect(makeUrl.mock.calls.map(([blob]) => (blob instanceof Blob ? blob.type : null))).toEqual(['image/png', 'image/jpeg']);
 
-    const firstUrls = makeUrl.mock.results.map(({value}) => value);
-    props.value.draft = {pageNumber: 3, status: 'loading', frame: null};
+    const firstUrls = makeUrl.mock.results.map(({ value }) => value);
+    props.value.draft = { pageNumber: 3, status: 'loading', frame: null };
     await nextTick();
     expect(byTestId(draft, 'optimize-pdf-preview-after')).toBeNull();
     expect(revoke.mock.calls.flat()).toEqual(firstUrls);
 
-    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    props.value.draft = { pageNumber: 3, status: 'ready', frame };
     await nextTick();
     presetButton(host, 'lossless').click();
     await nextTick();
@@ -568,7 +568,7 @@ it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save C
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-draft')).toBeNull();
     expect(byTestId(host, 'optimize-pdf-save-copy')).not.toBeNull();
-    expect(revoke.mock.calls.flat()).toEqual(makeUrl.mock.results.map(({value}) => value));
+    expect(revoke.mock.calls.flat()).toEqual(makeUrl.mock.results.map(({ value }) => value));
     makeUrl.mockRestore();
     revoke.mockRestore();
 });
@@ -576,21 +576,21 @@ it('labels a one-page JPEG draft, retires its URLs immediately, and keeps Save C
 it('keeps one comparison stage and the same-page draft under a loading indicator while the quality changes', async () => {
     const makeUrl = vi.spyOn(URL, 'createObjectURL');
     const revoke = vi.spyOn(URL, 'revokeObjectURL');
-    const {host, props} = await openDialog();
+    const { host, props } = await openDialog();
     presetButton(host, 'highQuality').click();
     await nextTick();
     byTestId(host, 'optimize-pdf-custom-toggle')!.click();
     await nextTick();
 
-    props.value.draft = {pageNumber: 3, status: 'loading', frame: null};
+    props.value.draft = { pageNumber: 3, status: 'loading', frame: null };
     await nextTick();
     const stage = byTestId(host, 'optimize-pdf-preview-stage')!;
     expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
     expect(byTestId(stage, 'optimize-pdf-preview-after')).toBeNull();
 
-    const sample = {pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
-    const frame = {sample, jpeg: new Uint8Array([2])};
-    props.value.draft = {pageNumber: 3, status: 'ready', frame};
+    const sample = { pageNumber: 3, width: 200, height: 300, dpi: 96, png: new Uint8Array([1]) };
+    const frame = { sample, jpeg: new Uint8Array([2]) };
+    props.value.draft = { pageNumber: 3, status: 'ready', frame };
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
     expect(byTestId(stage, 'optimize-pdf-preview-loading')).toBeNull();
@@ -598,7 +598,7 @@ it('keeps one comparison stage and the same-page draft under a loading indicator
     const urlCount = makeUrl.mock.calls.length;
 
     // Another quality for the same page: the last frame stays under the indicator.
-    props.value.draft = {pageNumber: 3, status: 'loading', frame};
+    props.value.draft = { pageNumber: 3, status: 'loading', frame };
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
     expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
@@ -607,14 +607,14 @@ it('keeps one comparison stage and the same-page draft under a loading indicator
     expect(revoke).not.toHaveBeenCalled();
 
     // Another page: the stage empties, keeping its place.
-    props.value.draft = {pageNumber: 4, status: 'loading', frame: null};
+    props.value.draft = { pageNumber: 4, status: 'loading', frame: null };
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
     expect(byTestId(stage, 'optimize-pdf-preview-after')).toBeNull();
     expect(byTestId(stage, 'optimize-pdf-preview-loading')).not.toBeNull();
     expect(revoke).toHaveBeenCalledTimes(2);
 
-    props.value.draft = {pageNumber: 4, status: 'unavailable', frame: null};
+    props.value.draft = { pageNumber: 4, status: 'unavailable', frame: null };
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-preview-stage')).toBe(stage);
     expect(byTestId(stage, 'optimize-pdf-preview-unavailable')).not.toBeNull();
@@ -623,7 +623,7 @@ it('keeps one comparison stage and the same-page draft under a loading indicator
 });
 
 it('replaces the spinning disabled Optimize submit button with Hide while running', async () => {
-    const {host, props, events} = mountDialog({isRunning: true});
+    const { host, props, events } = mountDialog({ isRunning: true });
     await nextTick();
     expect(byTestId(host, 'optimize-pdf-submit')).toBeNull();
     expect(byTestId(host, 'optimize-pdf-cancel')).not.toBeNull();

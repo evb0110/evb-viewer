@@ -1,12 +1,12 @@
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {stageWasmArtifact} from '@scripts/build-wasm-tool.mjs';
-import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
-import type {IWasmArtifact} from '@scripts/wasm-artifacts.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from '@scripts/wasm-artifacts.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { stageWasmArtifact } from '@scripts/build-wasm-tool.mjs';
+import { readDesktopWasmPins } from '@scripts/desktopWasmManifest.mjs';
+import type { IWasmArtifact } from '@scripts/wasm-artifacts.mjs';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 import {
     computeWasmCacheKey,
     ensureWasmArtifacts,
@@ -15,14 +15,14 @@ import {
     restoreCachedWasmArtifact,
     storeCachedWasmArtifact,
 } from '@scripts/ensure-wasm-artifacts.mjs';
-import {VERIFIED_WASM_RECEIPT} from '@scripts/wasm-transfer.mjs';
+import { VERIFIED_WASM_RECEIPT } from '@scripts/wasm-transfer.mjs';
 
-const {fakeBytes} = vi.hoisted(() => ({fakeBytes: (label: string) => `fake bytes of ${label}`}));
+const { fakeBytes } = vi.hoisted(() => ({ fakeBytes: (label: string) => `fake bytes of ${label}` }));
 
 // Pin each prebuilt file to small stand-in bytes, so the test does not need the real engines on disk.
 vi.mock('@scripts/wasm-artifacts.mjs', async (importOriginal) => {
     const original = await importOriginal<typeof import('@scripts/wasm-artifacts.mjs')>();
-    const {createHash} = await import('node:crypto');
+    const { createHash } = await import('node:crypto');
     return {
         ...original,
         PREBUILT_WASM_FILES: original.PREBUILT_WASM_FILES.map((file) => ({
@@ -37,7 +37,7 @@ const tempRoots: string[] = [];
 
 function writeFixtureFile(root: string, relativePath: string, content: string | Uint8Array) {
     const file = path.join(root, relativePath);
-    mkdirSync(path.dirname(file), {recursive: true});
+    mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, content);
 }
 
@@ -45,7 +45,7 @@ afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     for (const root of tempRoots.splice(0)) {
-        rmSync(root, {force: true, recursive: true});
+        rmSync(root, { force: true, recursive: true });
     }
 });
 
@@ -99,9 +99,9 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         const driftedWasm = pingModule(0x7e);
         const artifact: IWasmArtifact = {
             abi: {
-                exports: {memory: {kind: 'memory'}, ping: {kind: 'func', params: ['i32'], results: []}},
+                exports: { memory: { kind: 'memory' }, ping: { kind: 'func', params: ['i32'], results: [] } },
                 imports: [],
-                memory: {direction: 'defined', shared: false, memory64: false},
+                memory: { direction: 'defined', shared: false, memory64: false },
             },
             builtFileName: 'demo.wasm',
             crateName: 'demo',
@@ -167,7 +167,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
             const target = path.join(process.cwd(), rel);
             const dest = path.join(tempWorktree, rel);
-            mkdirSync(path.dirname(dest), {recursive: true});
+            mkdirSync(path.dirname(dest), { recursive: true });
             symlinkSync(target, dest);
         }
         for (const file of PREBUILT_WASM_FILES) {
@@ -178,11 +178,11 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
             }
         }
 
-        const cacheMissEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir};
+        const cacheMissEnv: NodeJS.ProcessEnv = { ...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: emptyCacheDir };
         delete cacheMissEnv.EVB_CONSUME_WASM_TRANSFER;
         const staleReceipt = JSON.stringify({
             schemaVersion: 1,
-            files: [{path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64)}],
+            files: [{ path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64) }],
         });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleReceipt);
 
@@ -204,7 +204,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
             const target = path.join(process.cwd(), rel);
             const dest = path.join(tempWorktree, rel);
-            mkdirSync(path.dirname(dest), {recursive: true});
+            mkdirSync(path.dirname(dest), { recursive: true });
             symlinkSync(target, dest);
         }
         for (const file of PREBUILT_WASM_FILES) {
@@ -216,7 +216,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         }
 
         vi.stubEnv('EVB_CONSUME_WASM_TRANSFER', undefined);
-        const localEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir};
+        const localEnv: NodeJS.ProcessEnv = { ...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir };
         delete localEnv.EVB_CONSUME_WASM_TRANSFER;
 
         const expectedSha256ById = new Map<string, string>();
@@ -235,7 +235,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         const staleTransferReceipt = JSON.stringify({
             schemaVersion: 1,
-            files: [{path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64)}],
+            files: [{ path: 'public/wasm/evb-pdf-page-ops.wasm', sha256: '0'.repeat(64) }],
         });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
 
@@ -255,7 +255,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
         ).toBe(expectedSha256ById.get('pdf-page-ops'));
 
         // Already-current files must also pass restore-only with an empty cache.
-        rmSync(localCacheDir, {recursive: true});
+        rmSync(localCacheDir, { recursive: true });
         writeFixtureFile(tempWorktree, VERIFIED_WASM_RECEIPT, staleTransferReceipt);
         expect(readDesktopWasmPins(tempWorktree)['page-ops']).toBe('0'.repeat(64));
 
@@ -275,7 +275,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
 
         for (const rel of ['native', 'packages', 'scripts', 'public/fonts', 'public/pdf']) {
             const dest = path.join(tempWorktree, rel);
-            mkdirSync(path.dirname(dest), {recursive: true});
+            mkdirSync(path.dirname(dest), { recursive: true });
             symlinkSync(path.join(process.cwd(), rel), dest);
         }
         for (const file of PREBUILT_WASM_FILES) {
@@ -285,7 +285,7 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
                 writeFixtureFile(tempWorktree, publicPath, bytes);
             }
         }
-        const localEnv: NodeJS.ProcessEnv = {...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir};
+        const localEnv: NodeJS.ProcessEnv = { ...process.env, EVB_LOCAL_ARTIFACT_CACHE_DIR: localCacheDir };
         delete localEnv.EVB_CONSUME_WASM_TRANSFER;
         for (const artifact of WASM_ARTIFACTS) {
             const bytes = readFileSync(path.join(process.cwd(), artifact.publicRelativePath));
@@ -297,30 +297,32 @@ describe('ensure-wasm-artifacts prebuilt staleness', () => {
                 sha256: createHash('sha256').update(bytes).digest('hex'),
             });
         }
-        await ensureWasmArtifacts({env: localEnv, restoreOnly: true, root: tempWorktree});
-        expect(findWasmArtifactsToBuild(tempWorktree, {env: localEnv})).toEqual([]);
+        await ensureWasmArtifacts({ env: localEnv, restoreOnly: true, root: tempWorktree });
+        expect(findWasmArtifactsToBuild(tempWorktree, { env: localEnv })).toEqual([]);
 
-        const allIds = WASM_ARTIFACTS.map(({id}) => id);
-        expect(findWasmArtifactsToBuild(tempWorktree, {env: localEnv, rebuildAll: true}).map(({artifact}) => artifact.id)).toEqual(allIds);
+        const allIds = WASM_ARTIFACTS.map(({ id }) => id);
+        expect(findWasmArtifactsToBuild(tempWorktree, { env: localEnv, rebuildAll: true }).map(({ artifact }) => artifact.id)).toEqual(
+            allIds,
+        );
         // The cache holds every artifact, so only skipping the restore leaves all of them to build.
-        const missing = WASM_ARTIFACTS.map(({label}) => label).join(', ');
-        await expect(ensureWasmArtifacts({env: localEnv, rebuildAll: true, restoreOnly: true, root: tempWorktree})).rejects.toThrow(
+        const missing = WASM_ARTIFACTS.map(({ label }) => label).join(', ');
+        await expect(ensureWasmArtifacts({ env: localEnv, rebuildAll: true, restoreOnly: true, root: tempWorktree })).rejects.toThrow(
             `WASM cache miss in --restore-only mode for: ${missing}.`,
         );
     });
 });
 
 describe('ensure-wasm-artifacts build lanes', () => {
-    const entry = (id: string) => ({artifact: WASM_ARTIFACTS.find((artifact) => artifact.id === id)!});
+    const entry = (id: string) => ({ artifact: WASM_ARTIFACTS.find((artifact) => artifact.id === id)! });
 
     it('builds each Cargo target directory in its own lane and batches artifacts that share flags', () => {
         const root = '/repo';
         const lanes = partitionWasmBuildLanes(
             ['pdf-image-combine-host', 'pdf-page-ops', 'pdf-search', 'evb-raster-io', 'scan-cleanup', 'scan-cleanup-threads'].map(entry),
-            {defaultTargetDirectory: '/repo/native/target', root},
+            { defaultTargetDirectory: '/repo/native/target', root },
         );
         expect(
-            lanes.map(({groups, targetDirectory}) => [targetDirectory, groups.map((group) => group.map(({artifact}) => artifact.id))]),
+            lanes.map(({ groups, targetDirectory }) => [targetDirectory, groups.map((group) => group.map(({ artifact }) => artifact.id))]),
         ).toEqual([
             ['/repo/native/target/wasm-host', [['pdf-image-combine-host']]],
             ['/repo/native/target', [['pdf-page-ops', 'pdf-search', 'scan-cleanup'], ['evb-raster-io']]],
@@ -329,19 +331,19 @@ describe('ensure-wasm-artifacts build lanes', () => {
     });
 
     it('shares a lane when an explicit target directory resolves to the default one', () => {
-        const explicit = {artifact: {...entry('evb-raster-io').artifact, cargoTargetDir: 'native/target'}};
+        const explicit = { artifact: { ...entry('evb-raster-io').artifact, cargoTargetDir: 'native/target' } };
         const lanes = partitionWasmBuildLanes([entry('pdf-search'), explicit], {
             defaultTargetDirectory: '/repo/native/target',
             root: '/repo',
         });
-        expect(lanes).toEqual([{groups: [[entry('pdf-search')], [explicit]], targetDirectory: '/repo/native/target'}]);
+        expect(lanes).toEqual([{ groups: [[entry('pdf-search')], [explicit]], targetDirectory: '/repo/native/target' }]);
     });
 
     it('needs the default target directory only for artifacts without their own', () => {
-        expect(partitionWasmBuildLanes([entry('scan-cleanup-threads')], {defaultTargetDirectory: null, root: '/repo'})).toEqual([
-            {groups: [[entry('scan-cleanup-threads')]], targetDirectory: '/repo/native/target/wasm-threads'},
+        expect(partitionWasmBuildLanes([entry('scan-cleanup-threads')], { defaultTargetDirectory: null, root: '/repo' })).toEqual([
+            { groups: [[entry('scan-cleanup-threads')]], targetDirectory: '/repo/native/target/wasm-threads' },
         ]);
-        expect(() => partitionWasmBuildLanes([entry('scan-cleanup')], {defaultTargetDirectory: null, root: '/repo'})).toThrow(
+        expect(() => partitionWasmBuildLanes([entry('scan-cleanup')], { defaultTargetDirectory: null, root: '/repo' })).toThrow(
             'No Cargo target directory for Scan cleanup WASM',
         );
     });

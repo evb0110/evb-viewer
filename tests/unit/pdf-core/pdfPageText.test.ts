@@ -1,12 +1,12 @@
 import '@tests/helpers/pdfjsNodeOracleDomPolyfill';
-import {describe, expect, it} from 'vitest';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
-import {resolve} from 'node:path';
-import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
-import {readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
+import { describe, expect, it } from 'vitest';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import { resolve } from 'node:path';
+import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
+import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 
 function buildSyntheticPdf({
     pagesExtra = '',
@@ -49,25 +49,25 @@ describe('shared pdfPageText owner', () => {
             pagesExtra: '/MediaBox [0 0 600 800] /CropBox [100 100 500 700]',
             content: 'BT /F1 12 Tf 15 760 Td (HIDDEN NATIVE) Tj ET',
         });
-        const loadingTask = getDocument({data, useWorkerFetch: false});
+        const loadingTask = getDocument({ data, useWorkerFetch: false });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
             const viewBefore = page.view.slice();
-            const viewportBefore = page.getViewport({scale: 1});
+            const viewportBefore = page.getViewport({ scale: 1 });
 
             const [ocrProbe, catalog, visibleSearch] = await Promise.all([
-                readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'ocr-probe'}),
-                readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'}),
-                readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'visible-search'}),
+                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
+                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' }),
+                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
             ]);
 
-            expect(ocrProbe).toEqual({status: 'available', text: 'HIDDEN NATIVE'});
-            expect(catalog).toEqual({status: 'available', text: 'HIDDEN NATIVE'});
-            expect(visibleSearch).toEqual({status: 'available', text: ''});
+            expect(ocrProbe).toEqual({ status: 'available', text: 'HIDDEN NATIVE' });
+            expect(catalog).toEqual({ status: 'available', text: 'HIDDEN NATIVE' });
+            expect(visibleSearch).toEqual({ status: 'available', text: '' });
             expect(page.view).toEqual(viewBefore);
-            expect(page.getViewport({scale: 1}).width).toBe(viewportBefore.width);
-            expect(page.getViewport({scale: 1}).height).toBe(viewportBefore.height);
+            expect(page.getViewport({ scale: 1 }).width).toBe(viewportBefore.width);
+            expect(page.getViewport({ scale: 1 }).height).toBe(viewportBefore.height);
 
             // Cropped-only authored text keeps the page out of OCR across all 3 policies.
             const visibility = new Map([
@@ -93,7 +93,7 @@ describe('shared pdfPageText owner', () => {
                     texts.set(1, ocrProbe.text);
                 }
                 const selected = selectOcrPagesByExistingText({
-                    pages: [{pageNumber: 1, languages: ['eng']}],
+                    pages: [{ pageNumber: 1, languages: ['eng'] }],
                     supersessionPolicy: policy,
                     visibility,
                     texts,
@@ -120,14 +120,14 @@ describe('shared pdfPageText owner', () => {
             ].join(' '),
             extraObjects: ['6 0 obj\n<< /ActualText (NAMED PROP) >>\nendobj\n'],
         });
-        const loadingTask = getDocument({data, useWorkerFetch: false});
+        const loadingTask = getDocument({ data, useWorkerFetch: false });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
 
             const [ocrProbe, visibleSearch] = await Promise.all([
-                readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'ocr-probe'}),
-                readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'visible-search'}),
+                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
+                readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
             ]);
 
             expect(ocrProbe.status).toBe('available');
@@ -158,22 +158,22 @@ describe('shared pdfPageText owner', () => {
             streamTextContent: () =>
                 new ReadableStream({
                     start(controller) {
-                        controller.enqueue({items: [{str: 'legible'}]});
-                        controller.enqueue({items: [], hasUnmappedText: true});
+                        controller.enqueue({ items: [{ str: 'legible' }] });
+                        controller.enqueue({ items: [], hasUnmappedText: true });
                         controller.close();
                     },
                 }),
         };
-        await expect(readPdfPageText(page, {purpose: 'visible-search'})).resolves.toEqual({
+        await expect(readPdfPageText(page, { purpose: 'visible-search' })).resolves.toEqual({
             status: 'available',
             text: 'legible',
             incompleteText: true,
         });
         for (const purpose of ['ocr-probe', 'catalog'] as const) {
-            await expect(readPdfPageText(page, {purpose})).resolves.toMatchObject({status: 'unavailable', reason: 'unsupported-text'});
+            await expect(readPdfPageText(page, { purpose })).resolves.toMatchObject({ status: 'unavailable', reason: 'unsupported-text' });
         }
-        const unmapped = {getTextContent: async () => ({items: [], hasUnmappedText: true})};
-        await expect(readPdfPageText(unmapped, {purpose: 'visible-search'})).resolves.toMatchObject({
+        const unmapped = { getTextContent: async () => ({ items: [], hasUnmappedText: true }) };
+        await expect(readPdfPageText(unmapped, { purpose: 'visible-search' })).resolves.toMatchObject({
             status: 'unavailable',
             reason: 'unsupported-text',
         });
@@ -184,11 +184,11 @@ describe('shared pdfPageText owner', () => {
             pageExtra: '/MediaBox [0 0 600 800]',
             content: '/Span << /ActualText (VECTOR LOGO) >> BDC 0 0 10 10 re f EMC',
         });
-        const loadingTask = getDocument({data: unassociated, useWorkerFetch: false});
+        const loadingTask = getDocument({ data: unassociated, useWorkerFetch: false });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
-            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'ocr-probe'});
+            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' });
             expect(result).toEqual({
                 status: 'unavailable',
                 reason: 'unsupported-actual-text',
@@ -202,10 +202,10 @@ describe('shared pdfPageText owner', () => {
         const literalSentinel = '[text-probe-unavailable]';
         const literalSentinelPage: IPdfPageTextSource = {
             getTextContent: async () => ({
-                items: [{str: literalSentinel, dir: 'ltr', hasEOL: false}],
+                items: [{ str: literalSentinel, dir: 'ltr', hasEOL: false }],
             }),
         };
-        expect(await readPdfPageText(literalSentinelPage, {purpose: 'ocr-probe'})).toEqual({
+        expect(await readPdfPageText(literalSentinelPage, { purpose: 'ocr-probe' })).toEqual({
             status: 'available',
             text: literalSentinel,
         });
@@ -216,7 +216,7 @@ describe('shared pdfPageText owner', () => {
                 throw new Error('corrupt content stream');
             },
         };
-        expect(await readPdfPageText(brokenPage, {purpose: 'ocr-probe'})).toEqual({
+        expect(await readPdfPageText(brokenPage, { purpose: 'ocr-probe' })).toEqual({
             status: 'unavailable',
             reason: 'extraction-failed',
             message: 'corrupt content stream',
@@ -225,23 +225,23 @@ describe('shared pdfPageText owner', () => {
         // Abort, stale revision, and unproven termination always propagate.
         const controller = new AbortController();
         controller.abort(new DOMException('aborted', 'AbortError'));
-        await expect(readPdfPageText(literalSentinelPage, {purpose: 'ocr-probe', signal: controller.signal})).rejects.toMatchObject({
+        await expect(readPdfPageText(literalSentinelPage, { purpose: 'ocr-probe', signal: controller.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
 
         const stalePage: IPdfPageTextSource = {
             getTextContent: async () => {
-                throw createStaleRevisionError({message: 'Document revision changed during read'});
+                throw createStaleRevisionError({ message: 'Document revision changed during read' });
             },
         };
-        await expect(readPdfPageText(stalePage, {purpose: 'ocr-probe'})).rejects.toThrow();
+        await expect(readPdfPageText(stalePage, { purpose: 'ocr-probe' })).rejects.toThrow();
 
         const unprovenPage: IPdfPageTextSource = {
             getTextContent: async () => {
                 throw markUnprovenNativeTermination(new Error('process still running'), 'pid alive');
             },
         };
-        await expect(readPdfPageText(unprovenPage, {purpose: 'ocr-probe'})).rejects.toThrow('process still running');
+        await expect(readPdfPageText(unprovenPage, { purpose: 'ocr-probe' })).rejects.toThrow('process still running');
     });
 
     it('S1: extracts visible/printable Stamp and text-widget appearance text in ocr-probe and skips page 1 under all policies', async () => {
@@ -279,18 +279,18 @@ describe('shared pdfPageText owner', () => {
         ];
 
         for (const fixture of fixtures) {
-            const loadingTask = getDocument({data: fixture.data, useWorkerFetch: false, stopAtErrors: true});
+            const loadingTask = getDocument({ data: fixture.data, useWorkerFetch: false, stopAtErrors: true });
             try {
                 const doc = await loadingTask.promise;
                 const page = await doc.getPage(1);
                 const [ocrProbe, catalog, visibleSearch] = await Promise.all([
-                    readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'ocr-probe'}),
-                    readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'}),
-                    readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'visible-search'}),
+                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' }),
+                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' }),
+                    readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' }),
                 ]);
-                expect(ocrProbe, fixture.name).toEqual({status: 'available', text: 'Author note'});
-                expect(catalog, fixture.name).toEqual({status: 'available', text: 'Author note'});
-                expect(visibleSearch, fixture.name).toEqual({status: 'available', text: ''});
+                expect(ocrProbe, fixture.name).toEqual({ status: 'available', text: 'Author note' });
+                expect(catalog, fixture.name).toEqual({ status: 'available', text: 'Author note' });
+                expect(visibleSearch, fixture.name).toEqual({ status: 'available', text: '' });
 
                 const visibility = new Map([
                     [
@@ -311,7 +311,7 @@ describe('shared pdfPageText owner', () => {
                 ]);
                 for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
                     const selected = selectOcrPagesByExistingText({
-                        pages: [{pageNumber: 1, languages: ['eng']}],
+                        pages: [{ pageNumber: 1, languages: ['eng'] }],
                         supersessionPolicy: policy,
                         visibility,
                         texts: new Map([[1, ocrProbe.status === 'available' ? ocrProbe.text : '']]),
@@ -332,11 +332,11 @@ describe('shared pdfPageText owner', () => {
             // Non-stream dictionary instead of a Form XObject stream triggers FormatError under stopAtErrors: true.
             extraObjects: ['6 0 obj\n<< /Type /XObject /Subtype /Form >>\nendobj\n'],
         });
-        const loadingTask = getDocument({data: damagedForm, useWorkerFetch: false, stopAtErrors: true});
+        const loadingTask = getDocument({ data: damagedForm, useWorkerFetch: false, stopAtErrors: true });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
-            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'ocr-probe'});
+            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'ocr-probe' });
             expect(result.status).toBe('unavailable');
             if (result.status === 'unavailable') {
                 expect(result.reason).toBe('extraction-failed');
@@ -348,7 +348,7 @@ describe('shared pdfPageText owner', () => {
                 texts.set(1, result.text);
             }
             const selected = selectOcrPagesByExistingText({
-                pages: [{pageNumber: 1, languages: ['eng']}],
+                pages: [{ pageNumber: 1, languages: ['eng'] }],
                 supersessionPolicy: 'missing-only',
                 visibility: new Map(),
                 texts,
@@ -387,7 +387,7 @@ describe('shared pdfPageText owner', () => {
         const texts = new Map([[1, '[text-probe-unavailable]']]);
         for (const policy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
             const selected = selectOcrPagesByExistingText({
-                pages: [{pageNumber: 1, languages: ['eng']}],
+                pages: [{ pageNumber: 1, languages: ['eng'] }],
                 supersessionPolicy: policy,
                 visibility,
                 texts,
@@ -410,7 +410,7 @@ describe('shared pdfPageText owner', () => {
         try {
             const doc = await mixedVertical.promise;
             const page = await doc.getPage(1);
-            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: '日本語文\nhorizontal',
             });
@@ -428,11 +428,11 @@ describe('shared pdfPageText owner', () => {
             const doc = await foreignRtl.promise;
             const p1 = await doc.getPage(1);
             const p2 = await doc.getPage(2);
-            expect(await readPdfPageText(p1 as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(p1 as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: 'السلام عليكم\nاللغة العربية جميلة',
             });
-            expect(await readPdfPageText(p2 as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(p2 as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: 'הַקְדְשָה וְהַטְהֶרֶה',
             });
@@ -441,7 +441,7 @@ describe('shared pdfPageText owner', () => {
         }
 
         // Pure EVB OCR catalog returns decoded text + layout without touching getTextContent.
-        const layout = {regions: [{columns: [['Line one']], direction: 'ltr' as const}]};
+        const layout = { regions: [{ columns: [['Line one']], direction: 'ltr' as const }] };
         const neverReadPage: IPdfPageTextSource = {
             getTextContent: async () => {
                 throw new Error('should not call getTextContent for pure EVB catalog page');
@@ -463,7 +463,7 @@ describe('shared pdfPageText owner', () => {
             await readPdfPageText(neverReadPage, {
                 purpose: 'catalog',
                 visibility: pureEvbVisibility,
-                evbLayer: {text: 'Line one', layout},
+                evbLayer: { text: 'Line one', layout },
             }),
         ).toEqual({
             status: 'available',
@@ -473,13 +473,13 @@ describe('shared pdfPageText owner', () => {
 
         // Mixed painted + EVB page falls back to PDF.js MediaBox extraction instead of EVB-only override.
         const mixedPage: IPdfPageTextSource = {
-            getTextContent: async () => ({items: [{str: 'Painted native text', dir: 'ltr', hasEOL: false}]}),
+            getTextContent: async () => ({ items: [{ str: 'Painted native text', dir: 'ltr', hasEOL: false }] }),
         };
         expect(
             await readPdfPageText(mixedPage, {
                 purpose: 'catalog',
-                visibility: {...pureEvbVisibility, paintedText: true},
-                evbLayer: {text: 'EVB only', layout},
+                visibility: { ...pureEvbVisibility, paintedText: true },
+                evbLayer: { text: 'EVB only', layout },
             }),
         ).toEqual({
             status: 'available',
@@ -488,21 +488,31 @@ describe('shared pdfPageText owner', () => {
     });
 
     it('gates visible-search EVB override strictly on proven uncropped geometry and enforces streaming maxOutputBytes', async () => {
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, null)).toBe('uncropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: -10, y: -10, width: 620, height: 820})).toBe(
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, null)).toBe('uncropped');
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: -10, y: -10, width: 620, height: 820 })).toBe(
             'uncropped',
         );
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100.75, height: 200}, {x: 0, y: 0, width: 100.499, height: 200})).toBe(
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100.75, height: 200 }, { x: 0, y: 0, width: 100.499, height: 200 })).toBe(
             'cropped',
         );
         // All four fractional edges classify as cropped (exact effective-rectangle equality, D15).
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 0.2, y: 0, width: 599.8, height: 800})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 0, y: 0.2, width: 600, height: 799.8})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 0, y: 0, width: 599.8, height: 800})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 0, y: 0, width: 600, height: 799.8})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 1, y: 0, width: 599, height: 800})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 700, y: 0, width: 100, height: 800})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 600, height: 800}, {x: 0, y: 0, width: 0, height: 800})).toBe('cropped');
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0.2, y: 0, width: 599.8, height: 800 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0.2, width: 600, height: 799.8 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 599.8, height: 800 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 600, height: 799.8 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 1, y: 0, width: 599, height: 800 })).toBe('cropped');
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 700, y: 0, width: 100, height: 800 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 600, height: 800 }, { x: 0, y: 0, width: 0, height: 800 })).toBe('cropped');
         expect(resolvePdfPageCropStatus(null, null)).toBe('unknown');
 
         const pureEvbVisibility = {
@@ -520,7 +530,7 @@ describe('shared pdfPageText owner', () => {
         const clippedPage: IPdfPageTextSource = {
             view: [0, 0, 200, 200],
             getTextContent: async () => ({
-                items: [{str: 'CLIPPED VISIBLE', dir: 'ltr', hasEOL: false, transform: [12, 0, 0, 12, 10, 100], width: 80, height: 12}],
+                items: [{ str: 'CLIPPED VISIBLE', dir: 'ltr', hasEOL: false, transform: [12, 0, 0, 12, 10, 100], width: 80, height: 12 }],
                 styles: {},
             }),
         };
@@ -530,7 +540,7 @@ describe('shared pdfPageText owner', () => {
             await readPdfPageText(clippedPage, {
                 purpose: 'visible-search',
                 visibility: pureEvbVisibility,
-                evbLayer: {text: 'FULL EVB LINES'},
+                evbLayer: { text: 'FULL EVB LINES' },
                 cropStatus: 'uncropped',
             }),
         ).toEqual({
@@ -544,7 +554,7 @@ describe('shared pdfPageText owner', () => {
                 await readPdfPageText(clippedPage, {
                     purpose: 'visible-search',
                     visibility: pureEvbVisibility,
-                    evbLayer: {text: 'FULL EVB LINES'},
+                    evbLayer: { text: 'FULL EVB LINES' },
                     cropStatus,
                 }),
             ).toEqual({
@@ -570,7 +580,7 @@ describe('shared pdfPageText owner', () => {
                             return;
                         }
                         controller.enqueue({
-                            items: [{str: 'y'.repeat(1024), dir: 'ltr', hasEOL: false}],
+                            items: [{ str: 'y'.repeat(1024), dir: 'ltr', hasEOL: false }],
                             styles: {},
                         });
                     },
@@ -597,14 +607,14 @@ describe('shared pdfPageText owner', () => {
         const singleColumnPage: IPdfPageTextSource = {
             getTextContent: async () => ({
                 items: [
-                    {str: '日本', dir: 'ttb', transform: [20, 0, 0, 20, 200, 700], width: 20, height: 40, hasEOL: false},
-                    {str: '語', dir: 'ttb', transform: [20, 0, 0, 20, 200, 660], width: 20, height: 20, hasEOL: false, actualText: true},
-                    {str: '文', dir: 'ttb', transform: [20, 0, 0, 20, 200, 640], width: 20, height: 20, hasEOL: false},
+                    { str: '日本', dir: 'ttb', transform: [20, 0, 0, 20, 200, 700], width: 20, height: 40, hasEOL: false },
+                    { str: '語', dir: 'ttb', transform: [20, 0, 0, 20, 200, 660], width: 20, height: 20, hasEOL: false, actualText: true },
+                    { str: '文', dir: 'ttb', transform: [20, 0, 0, 20, 200, 640], width: 20, height: 20, hasEOL: false },
                 ],
                 styles: {},
             }),
         };
-        expect(await readPdfPageText(singleColumnPage, {purpose: 'catalog'})).toEqual({
+        expect(await readPdfPageText(singleColumnPage, { purpose: 'catalog' })).toEqual({
             status: 'available',
             text: '日本語文',
         });
@@ -612,15 +622,15 @@ describe('shared pdfPageText owner', () => {
         const twoColumnPage: IPdfPageTextSource = {
             getTextContent: async () => ({
                 items: [
-                    {str: '日本', dir: 'ttb', transform: [20, 0, 0, 20, 200, 700], width: 20, height: 40, hasEOL: false},
-                    {str: '語', dir: 'ttb', transform: [20, 0, 0, 20, 200, 660], width: 20, height: 20, hasEOL: false, actualText: true},
-                    {str: '文', dir: 'ttb', transform: [20, 0, 0, 20, 200, 640], width: 20, height: 20, hasEOL: false},
-                    {str: '次列', dir: 'ttb', transform: [20, 0, 0, 20, 160, 700], width: 20, height: 40, hasEOL: false},
+                    { str: '日本', dir: 'ttb', transform: [20, 0, 0, 20, 200, 700], width: 20, height: 40, hasEOL: false },
+                    { str: '語', dir: 'ttb', transform: [20, 0, 0, 20, 200, 660], width: 20, height: 20, hasEOL: false, actualText: true },
+                    { str: '文', dir: 'ttb', transform: [20, 0, 0, 20, 200, 640], width: 20, height: 20, hasEOL: false },
+                    { str: '次列', dir: 'ttb', transform: [20, 0, 0, 20, 160, 700], width: 20, height: 40, hasEOL: false },
                 ],
                 styles: {},
             }),
         };
-        expect(await readPdfPageText(twoColumnPage, {purpose: 'catalog'})).toEqual({
+        expect(await readPdfPageText(twoColumnPage, { purpose: 'catalog' })).toEqual({
             status: 'available',
             text: '日本語文\n次列',
         });

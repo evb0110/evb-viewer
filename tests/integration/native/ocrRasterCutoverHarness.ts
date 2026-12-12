@@ -1,23 +1,23 @@
-import {existsSync} from 'node:fs';
-import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {basename, join} from 'node:path';
-import {app, BrowserWindow, MessageChannelMain} from 'electron';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {createOcrEngineHost} from '@electron/features/ocr/main/ocrEngineHostClient';
-import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
-import {getOcrRuntimePolicy} from '@electron/features/ocr/main/ocrRuntimePolicy';
-import {runOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
-import type {IOcrPipelinePaths} from '@electron/features/ocr/pipeline/types';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {openPdfRasterJob, PDF_RASTER_HOST_ORIGIN, PdfRasterHostError} from '@electron/pdf/pdfRasterHost';
-import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
-import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
-import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime} from '@electron/utils/processIdentity';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { app, BrowserWindow, MessageChannelMain } from 'electron';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { createOcrEngineHost } from '@electron/features/ocr/main/ocrEngineHostClient';
+import { createOcrEnginePool } from '@electron/features/ocr/main/ocrEnginePool';
+import { getOcrRuntimePolicy } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import { runOcrJob } from '@electron/features/ocr/pipeline/runOcrJob';
+import type { IOcrPipelinePaths } from '@electron/features/ocr/pipeline/types';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { openPdfRasterJob, PDF_RASTER_HOST_ORIGIN, PdfRasterHostError } from '@electron/pdf/pdfRasterHost';
+import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
+import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
+import { isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime } from '@electron/utils/processIdentity';
 
 /** At an OCR job boundary, parked PageOps and qpdf lanes own only standalone memory charges. */
 function countWorkingBrokerLeases(snapshot = mainJobBroker.getSnapshot()): number {
@@ -33,7 +33,7 @@ interface IOcrCaseInput {
     outputPath: string;
     resumedOutputPath?: string;
     sharedTempDir?: string;
-    pages: Array<{pageNumber: number; languages: string[]}>;
+    pages: Array<{ pageNumber: number; languages: string[] }>;
     options: IOcrSearchablePdfOptions;
 }
 
@@ -71,11 +71,11 @@ interface IOcrRunStats {
 
 declare global {
     var __evbOcrHarnessOnNativeToolCommand:
-        | ((command: string, args: string[], options?: {commandLabel?: string}) => void)
+        | ((command: string, args: string[], options?: { commandLabel?: string }) => void)
         | undefined;
-    var __evbOcrHarnessOnHostRenderPageStart: ((request: {page: number}) => void) | undefined;
-    var __evbOcrHarnessOnHostRenderPageComplete: ((request: {page: number}) => void) | undefined;
-    var __evbOcrHarnessOnHostRenderPageEnd: ((request: {page: number}) => void) | undefined;
+    var __evbOcrHarnessOnHostRenderPageStart: ((request: { page: number }) => void) | undefined;
+    var __evbOcrHarnessOnHostRenderPageComplete: ((request: { page: number }) => void) | undefined;
+    var __evbOcrHarnessOnHostRenderPageEnd: ((request: { page: number }) => void) | undefined;
 }
 
 if (process.platform === 'darwin') {
@@ -96,7 +96,7 @@ async function runHarness() {
 
     configureMainJobBroker(
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({})} as never,
+            app: { getGPUFeatureStatus: () => ({}) } as never,
             performanceMode: 'auto',
         }),
     );
@@ -107,7 +107,7 @@ async function runHarness() {
         throw new Error('Missing EVB_W05_OCR_HARNESS_INPUT or EVB_W05_OCR_HARNESS_OUTPUT');
     }
     const input = JSON.parse(await readFile(inputPath, 'utf8')) as IHarnessInput;
-    await mkdir(input.outputDir, {recursive: true});
+    await mkdir(input.outputDir, { recursive: true });
 
     const pdfPageOpsBinary = resolveNativePageOpsPath();
     if (!pdfPageOpsBinary) {
@@ -135,7 +135,7 @@ async function runHarness() {
     const siblingWindow = new BrowserWindow({
         show: false,
         focusable: false,
-        webPreferences: {sandbox: true, contextIsolation: true, nodeIntegration: false},
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     await siblingWindow.loadURL('data:text/html,<!doctype html><title>sibling-viewer</title>');
     const siblingPid = siblingWindow.webContents.getOSProcessId();
@@ -161,7 +161,7 @@ async function runHarness() {
                     return;
                 }
                 const pid = win.webContents.getOSProcessId();
-                const entry: IRecordedRasterWindow = {pid, startTime: null};
+                const entry: IRecordedRasterWindow = { pid, startTime: null };
                 activeCaseWindows.push(entry);
                 void readProcessStartTime(pid)
                     .then((startTime) => {
@@ -186,10 +186,10 @@ async function runHarness() {
         inputPath: string;
         outputPath: string;
         tempDir: string;
-        pages: Array<{pageNumber: number; languages: string[]}>;
+        pages: Array<{ pageNumber: number; languages: string[] }>;
         options: IOcrSearchablePdfOptions;
     }): Promise<IOcrRunStats> => {
-        await mkdir(spec.tempDir, {recursive: true});
+        await mkdir(spec.tempDir, { recursive: true });
         activeCaseWindows.length = 0;
         activeCasePdftoppmInvocations = 0;
         const startedAt = performance.now();
@@ -221,7 +221,7 @@ async function runHarness() {
         const durationMs = Math.round(performance.now() - startedAt);
         if (result.success) {
             await copyFile(result.pdfPath, spec.outputPath);
-            await rm(result.pdfPath, {force: true}).catch(() => undefined);
+            await rm(result.pdfPath, { force: true }).catch(() => undefined);
         }
         const outputExists = existsSync(spec.outputPath);
         const outputSize = outputExists ? (await stat(spec.outputPath)).size : null;
@@ -287,7 +287,7 @@ async function runHarness() {
             caseResults.push({
                 id: item.id,
                 candidate,
-                ...(resumed === undefined ? {} : {resumed}),
+                ...(resumed === undefined ? {} : { resumed }),
             });
         }
 
@@ -318,7 +318,7 @@ async function runHarness() {
             // `{type: 'render'}` frame dispatch for page 2 (after source witness verification),
             // and abort immediately after dispatch so cancellation interrupts active renderer work.
             const cancelTempDir = join(input.outputDir, 'tmp-cancel');
-            await mkdir(cancelTempDir, {recursive: true});
+            await mkdir(cancelTempDir, { recursive: true });
             activeCaseWindows.length = 0;
             activeCasePdftoppmInvocations = 0;
             const cancelController = new AbortController();
@@ -344,7 +344,7 @@ async function runHarness() {
                 }
             };
             const probeChannel = new MessageChannelMain();
-            const messagePortProto = Object.getPrototypeOf(probeChannel.port1) as {postMessage: (message: unknown, ...rest: unknown[]) => void};
+            const messagePortProto = Object.getPrototypeOf(probeChannel.port1) as { postMessage: (message: unknown, ...rest: unknown[]) => void };
             probeChannel.port1.close();
             probeChannel.port2.close();
             const originalPortPostMessage = messagePortProto.postMessage;
@@ -355,9 +355,9 @@ async function runHarness() {
                     completedPagesBeforeCancel >= 1 &&
                     typeof message === 'object' &&
                     message !== null &&
-                    (message as {type?: unknown}).type === 'render'
+                    (message as { type?: unknown }).type === 'render'
                 ) {
-                    const dispatchedPage = (message as {page?: unknown}).page;
+                    const dispatchedPage = (message as { page?: unknown }).page;
                     if (typeof dispatchedPage === 'number') {
                         cancelTriggered = true;
                         inFlightRenderPage = dispatchedPage;
@@ -428,7 +428,7 @@ async function runHarness() {
         if (input.unprovenCase !== undefined) {
             const spec = input.unprovenCase;
             const tempDir = join(input.outputDir, 'tmp-unproven');
-            await mkdir(tempDir, {recursive: true});
+            await mkdir(tempDir, { recursive: true });
             activeCaseWindows.length = 0;
             let opened = 0;
             let engineInputs = 0;
@@ -491,9 +491,9 @@ async function runHarness() {
                 code = error.code;
             }
 
-            const retainedPnms = (await readdir(tempDir, {recursive: true})).filter((file) => file.endsWith('.ppm')).length;
+            const retainedPnms = (await readdir(tempDir, { recursive: true })).filter((file) => file.endsWith('.ppm')).length;
             const actualExit = await Promise.all(
-                activeCaseWindows.map(async ({pid, startTime}) => !(await isRecordedProcessRunning(pid, startTime, OWN_PROFILE))),
+                activeCaseWindows.map(async ({ pid, startTime }) => !(await isRecordedProcessRunning(pid, startTime, OWN_PROFILE))),
             );
             unprovenResult = {
                 code,
@@ -515,8 +515,8 @@ async function runHarness() {
                     ok: true,
                     siblingPid,
                     cases: caseResults,
-                    ...(cancelResult === undefined ? {} : {cancelResult}),
-                    ...(unprovenResult === undefined ? {} : {unprovenResult}),
+                    ...(cancelResult === undefined ? {} : { cancelResult }),
+                    ...(unprovenResult === undefined ? {} : { unprovenResult }),
                     finalBrokerWorkingLeases: countWorkingBrokerLeases(),
                 },
                 null,

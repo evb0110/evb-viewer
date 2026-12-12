@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {createHash} from 'node:crypto';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
-import {join, resolve} from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
 
 const policy = await import(pathToFileURL(resolve('scripts/release/policy.mjs')).href);
 const integrity = await import(pathToFileURL(resolve('scripts/release/assert-updater-artifact-integrity.mjs')).href);
@@ -157,7 +157,7 @@ describe('updater artifact transition policy', () => {
 
             expect(hashedFiles).toEqual(['EVB-Viewer-0.1.576-arm64.zip', 'EVB-Viewer-0.1.576-arm64.dmg']);
         } finally {
-            await rm(directory, {force: true, recursive: true});
+            await rm(directory, { force: true, recursive: true });
         }
     });
 });

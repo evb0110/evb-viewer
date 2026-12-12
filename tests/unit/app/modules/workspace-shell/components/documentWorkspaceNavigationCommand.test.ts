@@ -1,37 +1,37 @@
 // @vitest-environment happy-dom
 
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {afterAll, afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, inject, nextTick, ref, shallowRef} from 'vue';
-import type {App, Ref} from 'vue';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, inject, nextTick, ref, shallowRef } from 'vue';
+import type { App, Ref } from 'vue';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     documentOpenSurfaceSessionKey,
     type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {IReaderToolbarBinding} from '@app/types/workspaceExpose';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {provideDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {documentViewDetachKey, useDocumentViewContext, type TDocumentViewDetach} from '@app/modules/workspace-shell/documentViewContext';
-import {workspaceViewerChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
-import {cast} from '@tests/helpers/cast';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { IReaderToolbarBinding } from '@app/types/workspaceExpose';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { provideDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
+import { documentViewDetachKey, useDocumentViewContext, type TDocumentViewDetach } from '@app/modules/workspace-shell/documentViewContext';
+import { workspaceViewerChunkLoaders } from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import { cast } from '@tests/helpers/cast';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {seedOpeningSource} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { seedOpeningSource } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import DocumentWorkspace from '@app/modules/workspace-shell/components/DocumentWorkspace.vue';
 import DocumentSessionHost from '@app/modules/workspace-shell/components/DocumentSessionHost.vue';
 import type * as VueI18n from 'vue-i18n';
 
 vi.mock('vue-i18n', async (importOriginal) => {
     const module = await importOriginal<typeof VueI18n>();
-    const {default: messages} = await import('@i18n-app/messages/en');
+    const { default: messages } = await import('@i18n-app/messages/en');
     const i18n = module.createI18n<[typeof messages], 'en', false>({
         legacy: false,
         locale: 'en',
-        messages: {en: messages},
+        messages: { en: messages },
     });
     return {
         ...module,
@@ -45,7 +45,7 @@ const recentReadingViews = vi.hoisted(() => ({
 }));
 vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
-    getDocumentRecentFilesCapability: () => ({recentFiles: recentReadingViews}),
+    getDocumentRecentFilesCapability: () => ({ recentFiles: recentReadingViews }),
 }));
 
 // The window's reader toolbar consumes the shared navigation ticket through
@@ -63,7 +63,7 @@ const surfaceRenders = vi.hoisted(() => ({
         }
     >(),
     // The viewer's count of the reader's scrolls and drags.
-    interactionEpoch: {value: 0},
+    interactionEpoch: { value: 0 },
     sidebars: [] as Array<Record<string, unknown>>,
     viewers: [] as Array<Record<string, unknown>>,
 }));
@@ -72,10 +72,10 @@ vi.mock('@app/modules/pdf-viewer/components/PdfSidebar.vue', () => ({
     default: defineComponent({
         name: 'PdfSidebarStub',
         inheritAttrs: false,
-        setup(_props, {attrs}) {
+        setup(_props, { attrs }) {
             return () => {
-                surfaceRenders.sidebars.push({...attrs});
-                return h('aside', {class: 'pdf-sidebar-stub'});
+                surfaceRenders.sidebars.push({ ...attrs });
+                return h('aside', { class: 'pdf-sidebar-stub' });
             };
         },
     }),
@@ -88,7 +88,7 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders', () =
                 default: defineComponent({
                     name: 'DocumentViewerChassisStub',
                     inheritAttrs: false,
-                    setup(_props, {attrs, expose}) {
+                    setup(_props, { attrs, expose }) {
                         // The workspace owns its open surface; the viewer is where it is shared.
                         const tabId = useDocumentViewContext().tabId;
                         const surface = inject(documentOpenSurfaceSessionKey, null)!;
@@ -125,8 +125,8 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders', () =
                             },
                         });
                         return () => {
-                            surfaceRenders.viewers.push({...attrs});
-                            return h('div', {class: 'document-viewer-chassis-stub'});
+                            surfaceRenders.viewers.push({ ...attrs });
+                            return h('div', { class: 'document-viewer-chassis-stub' });
                         };
                     },
                 }),
@@ -139,14 +139,14 @@ vi.mock('@app/modules/scan-cleanup/public/workspace', () => ({
         name: 'ScanCleanupWorkspaceStub',
         emits: ['done', 'ready'],
         inheritAttrs: false,
-        setup: () => () => h('div', {class: 'scan-cleanup-workspace-stub'}),
+        setup: () => () => h('div', { class: 'scan-cleanup-workspace-stub' }),
     }),
 }));
 
 vi.mock('@app/modules/scan-cleanup/public/sourceIdentity', () => ({
     useScanCleanupSourceSha256: () => ({
         sha256: shallowRef(null),
-        identity: {state: shallowRef('unavailable'), retry: () => {}},
+        identity: { state: shallowRef('unavailable'), retry: () => {} },
     }),
     scanCleanupSourceIdentityKey: Symbol('scan-cleanup-source-identity'),
 }));
@@ -156,7 +156,7 @@ vi.mock('@app/modules/workspace-shell/components/ScanCleanupWorkspaceLoading.vue
         name: 'ScanCleanupWorkspaceLoadingStub',
         emits: ['done', 'ready'],
         inheritAttrs: false,
-        setup: () => () => h('div', {class: 'scan-cleanup-workspace-loading-stub'}),
+        setup: () => () => h('div', { class: 'scan-cleanup-workspace-loading-stub' }),
     }),
 }));
 
@@ -170,14 +170,14 @@ vi.mock('@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvaila
 }));
 
 const nuxtState = new Map<string, unknown>();
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 vi.stubGlobal('useState', (key: string, initialValue?: () => unknown) => {
     if (!nuxtState.has(key)) {
         nuxtState.set(key, shallowRef(initialValue?.()));
     }
     return nuxtState.get(key);
 });
-vi.stubGlobal('useCookie', (_key: string, options?: {default?: () => unknown}) => shallowRef(options?.default?.() ?? null));
+vi.stubGlobal('useCookie', (_key: string, options?: { default?: () => unknown }) => shallowRef(options?.default?.() ?? null));
 
 let mountedApp: App | null = null;
 let mountedHost: HTMLElement | null = null;
@@ -231,7 +231,7 @@ async function mountDocumentWorkspace(
         shown?: Ref<boolean>;
     } = {},
 ) {
-    const documentSession = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const documentSession = createWorkspaceDocumentController({ tabId: 'tab-1' });
     if (options.failedAssignedPath) {
         documentSession.assign({
             fileName: 'assigned.pdf',
@@ -255,7 +255,7 @@ async function mountDocumentWorkspace(
         });
     }
     // An open whose views have not presented its document keeps the tab opening.
-    const pendingPresentation = Promise.withResolvers<{status: 'presented'}>();
+    const pendingPresentation = Promise.withResolvers<{ status: 'presented' }>();
     const pendingOpen =
         options.pendingDocumentPath &&
         documentSession.runOpen(
@@ -266,14 +266,14 @@ async function mountDocumentWorkspace(
                     originalPath: options.pendingDocumentPath,
                 },
             },
-            async () => ({presentation: pendingPresentation.promise}),
+            async () => ({ presentation: pendingPresentation.promise }),
         );
     // Nuxt UI registers its primitives globally in the app; unit mounts resolve
     // them to an inert passthrough so the workspace tree itself stays real.
     const designSystemStub = defineComponent({
         name: 'DesignSystemStub',
         inheritAttrs: false,
-        setup(_props, {slots}) {
+        setup(_props, { slots }) {
             return () => h('div', slots.default?.({}) ?? []);
         },
     });
@@ -283,7 +283,7 @@ async function mountDocumentWorkspace(
             setup() {
                 registry = provideDocumentContextRegistry();
                 return () => [
-                    h(DocumentSessionHost, {documentController: documentSession}),
+                    h(DocumentSessionHost, { documentController: documentSession }),
                     ...(options.linkedSecondView ? ['tab-1', 'tab-2'] : ['tab-1']).map((tabId) =>
                         h(cast<never>(DocumentWorkspace), {
                             tabId,
@@ -303,7 +303,7 @@ async function mountDocumentWorkspace(
     if (options.detachDocumentView) {
         app.provide(documentViewDetachKey, options.detachDocumentView);
     }
-    cast<{_context: {components: unknown}}>(app)._context.components = new Proxy(
+    cast<{ _context: { components: unknown } }>(app)._context.components = new Proxy(
         {},
         {
             get: () => designSystemStub,
@@ -349,7 +349,7 @@ async function mountDocumentWorkspace(
         expose,
         documentSession,
         presentPendingOpen: async () => {
-            pendingPresentation.resolve({status: 'presented'});
+            pendingPresentation.resolve({ status: 'presented' });
             await pendingOpen?.finished;
         },
         documentContext: registry!.get(documentSession)!,
@@ -359,11 +359,11 @@ async function mountDocumentWorkspace(
 describe('DocumentWorkspace navigation command', () => {
     it('reopens its assigned document when Retry mounts a shown workspace after a failure', async () => {
         const path = requireDocumentRef('/tmp/assigned.pdf');
-        const workspace = await mountDocumentWorkspace({failedAssignedPath: path});
+        const workspace = await mountDocumentWorkspace({ failedAssignedPath: path });
 
         expect(workspace.documentSession.snapshot.value.activeTransaction).toMatchObject({
             kind: 'restore',
-            target: {originalPath: path},
+            target: { originalPath: path },
         });
     });
 
@@ -389,7 +389,7 @@ describe('DocumentWorkspace navigation command', () => {
             await nextTick();
             const anchors = [...surfaceRenders.presentations.values()].map((view) => view.captureReadingAnchor());
 
-            workspace.documentContext.file.publishPdfSource({...source}, 'adopt');
+            workspace.documentContext.file.publishPdfSource({ ...source }, 'adopt');
             for (const view of surfaceRenders.presentations.values()) {
                 view.clearPresentedDocument();
                 expect(view.captureReadingAnchor()).toBeNull();
@@ -424,7 +424,7 @@ describe('DocumentWorkspace navigation command', () => {
                 });
             }
             await nextTick();
-            expect(readToolbarNavigationTicket()?.request.target).toMatchObject({anchor: anchors[0]});
+            expect(readToolbarNavigationTicket()?.request.target).toMatchObject({ anchor: anchors[0] });
         },
     );
 
@@ -446,7 +446,7 @@ describe('DocumentWorkspace navigation command', () => {
         }
         await nextTick();
         workspace.expose.handleGoToPage(4);
-        workspace.documentContext.file.pdfSrc.value = {...source};
+        workspace.documentContext.file.pdfSrc.value = { ...source };
         await nextTick();
         expect(readToolbarNavigationTicket()?.request.target).toEqual({
             kind: 'page',
@@ -485,13 +485,13 @@ describe('DocumentWorkspace navigation command', () => {
         });
         const operation = workspace.documentSession.operationLease.runExclusive(kind, () => gate);
         await vi.waitFor(() => expect(workspace.documentSession.operationLease.activeKind.value).toBe(kind));
-        const {saveService} = workspace.documentContext;
+        const { saveService } = workspace.documentContext;
         const save = queuedSave === 'save-as' ? saveService.handleSaveAs() : queuedSave === 'save' ? saveService.handleSave() : null;
         try {
             // The queued save joins the operation lease within the next microtask.
             await nextTick();
             workspace.expose.handleGoToPage(4);
-            file.pdfSrc.value = {...source};
+            file.pdfSrc.value = { ...source };
             await nextTick();
             expect(readToolbarNavigationTicket()?.request.target).toEqual({
                 kind: 'page',
@@ -507,7 +507,7 @@ describe('DocumentWorkspace navigation command', () => {
     it('#1608 tells the user when closing the document cannot discard its Scan Cleanup settings', async () => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
-            add: (notice: {title: string; description?: string}) => {
+            add: (notice: { title: string; description?: string }) => {
                 messages.push([notice.title, notice.description].filter(Boolean).join(' '));
             },
             remove: vi.fn(),
@@ -530,12 +530,12 @@ describe('DocumentWorkspace navigation command', () => {
             expect(messages.join(' ')).toMatch(/cleanup|settings|preferences/i);
         } finally {
             write.mockRestore();
-            vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+            vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         }
     });
 
     it('shares one revision stream between the toolbar and the rest of the workspace', async () => {
-        const workspace = await mountDocumentWorkspace({openSurfaceDocument: requireDocumentRef('/tmp/navigation.pdf')});
+        const workspace = await mountDocumentWorkspace({ openSurfaceDocument: requireDocumentRef('/tmp/navigation.pdf') });
         const toolbarGoToPage = cast<(page: number, options?: IScrollToPageOptions) => void>(readReaderToolbar().listeners['go-to-page']);
         const navigationOptions: IScrollToPageOptions = {
             navigationSource: 'annotation',
@@ -617,11 +617,11 @@ describe('DocumentWorkspace navigation command', () => {
         // driven here directly, before the workspace re-renders and re-binds.
         async function mountFollowedView() {
             surfaceRenders.interactionEpoch.value = 3;
-            const {documentContext, expose} = await mountDocumentWorkspace();
+            const { documentContext, expose } = await mountDocumentWorkspace();
             const view = cast<{
-                pdfViewerRef: {value: unknown};
-                djvuViewerRef: {value: unknown};
-                documentViewerRef: {value: unknown};
+                pdfViewerRef: { value: unknown };
+                djvuViewerRef: { value: unknown };
+                documentViewerRef: { value: unknown };
             }>(documentContext.views.soleView.value!.view);
             await vi.waitFor(() => expect(view.documentViewerRef.value).not.toBeNull());
             const chassis = view.documentViewerRef.value;
@@ -656,8 +656,8 @@ describe('DocumentWorkspace navigation command', () => {
     });
 
     it('ends a normal open whose admission throws as a failed open ends: its view takes no later reading seed', async () => {
-        const {documentContext, documentSession, expose} = await mountDocumentWorkspace();
-        const {zoom: zoomBefore, zoomMode: zoomModeBefore} = expose.getToolbarSnapshot();
+        const { documentContext, documentSession, expose } = await mountDocumentWorkspace();
+        const { zoom: zoomBefore, zoomMode: zoomModeBefore } = expose.getToolbarSnapshot();
         recentReadingViews.readingView.mockResolvedValue({
             currentPage: 27,
             pageCount: 40,
@@ -695,7 +695,7 @@ describe('DocumentWorkspace navigation command', () => {
         'keeps a page-source open switched away before its first visual until its view %s',
         async (ending) => {
             const shown = ref(true);
-            const {documentContext, documentSession} = await mountDocumentWorkspace({shown});
+            const { documentContext, documentSession } = await mountDocumentWorkspace({ shown });
             const path = requireDocumentRef('/tmp/book.djvu');
             let settled: boolean | 'pending' = 'pending';
             void documentContext.views
@@ -772,7 +772,7 @@ describe('DocumentWorkspace navigation command', () => {
     );
 
     it.each([['failed', false]] as const)('ends a generated open by its source job, without a paint: %s', async (job, opened) => {
-        const {documentContext, documentSession} = await mountDocumentWorkspace();
+        const { documentContext, documentSession } = await mountDocumentWorkspace();
         const path = requireDocumentRef('/tmp/combined.pdf');
 
         await expect(
@@ -800,7 +800,7 @@ describe('DocumentWorkspace navigation command', () => {
                                   status: 'failed',
                                   error: new Error('The combined PDF did not load.'),
                               }
-                            : {status: 'presented'},
+                            : { status: 'presented' },
                     ),
                 }),
             ),

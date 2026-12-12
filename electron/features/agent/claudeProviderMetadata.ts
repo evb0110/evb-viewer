@@ -1,14 +1,14 @@
-import {getAssistantShellEnvironment} from '@electron/features/agent/assistantShellEnvironment';
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import {constants, existsSync} from 'node:fs';
-import {access, readFile} from 'node:fs/promises';
-import {createRequire} from 'node:module';
-import {dirname, join} from 'node:path';
-import {app} from 'electron';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {isUnsupportedClaudeSdkWrapper, resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
-import {isRecord} from '@contracts/runtimeGuards';
+import { getAssistantShellEnvironment } from '@electron/features/agent/assistantShellEnvironment';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
+import { constants, existsSync } from 'node:fs';
+import { access, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { app } from 'electron';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { isUnsupportedClaudeSdkWrapper, resolveInstalledAssistantExecutable } from '@electron/features/agent/assistantLocalSetups';
+import { isRecord } from '@contracts/runtimeGuards';
 
 const logger = createLogger('agent-claude-assistant');
 const requireFromHere = createRequire(import.meta.url);
@@ -108,7 +108,7 @@ export async function getClaudeAgentSdkInfo(options: IClaudeAgentSdkInfoOptions 
             executablePath,
             ...(executablePath
                 ? {}
-                : {error: 'Claude Code executable was not found. Install Claude Code or set the executable in Settings.'}),
+                : { error: 'Claude Code executable was not found. Install Claude Code or set the executable in Settings.' }),
         };
     } catch (error) {
         return {

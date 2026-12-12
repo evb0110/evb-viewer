@@ -1,8 +1,8 @@
-import {encode as encodePng} from 'fast-png';
-import {runBrowserScanCleanupWorkerRequest, warmBrowserRasterIoPngWasm} from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import {openBrowserTiffStageClient} from '@app/platform/browser-api/browserTiffExportWorkerClient';
-import {BROWSER_TIFF_STAGE_LOCK_FILE, BROWSER_TIFF_STAGE_ROOT_DIR} from '@app/platform/browser-api/browserTiffStage';
-import {compileBrowserRasterIoWasmOnce} from '@app/platform/browser-api/browserRasterIoWasm';
+import { encode as encodePng } from 'fast-png';
+import { runBrowserScanCleanupWorkerRequest, warmBrowserRasterIoPngWasm } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
+import { openBrowserTiffStageClient } from '@app/platform/browser-api/browserTiffExportWorkerClient';
+import { BROWSER_TIFF_STAGE_LOCK_FILE, BROWSER_TIFF_STAGE_ROOT_DIR } from '@app/platform/browser-api/browserTiffStage';
+import { compileBrowserRasterIoWasmOnce } from '@app/platform/browser-api/browserRasterIoWasm';
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
     const owned = new Uint8Array(bytes.byteLength);
@@ -40,10 +40,10 @@ async function extractPngFirstFilterByte(png: Uint8Array): Promise<number> {
     return inflated[0]!;
 }
 
-async function decodePngToRgbaHash(png: Uint8Array): Promise<{width: number; height: number; rgbaHash: string}> {
+async function decodePngToRgbaHash(png: Uint8Array): Promise<{ width: number; height: number; rgbaHash: string }> {
     const owned = new Uint8Array(png.byteLength);
     owned.set(png);
-    const bitmap = await createImageBitmap(new Blob([owned], {type: 'image/png'}));
+    const bitmap = await createImageBitmap(new Blob([owned], { type: 'image/png' }));
     try {
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         const ctx = canvas.getContext('2d')!;
@@ -59,7 +59,7 @@ async function decodePngToRgbaHash(png: Uint8Array): Promise<{width: number; hei
     }
 }
 
-function makeRgbPpm(width: number, height: number, seed: number): {ppm: Uint8Array<ArrayBuffer>; rgb: Uint8Array<ArrayBuffer>} {
+function makeRgbPpm(width: number, height: number, seed: number): { ppm: Uint8Array<ArrayBuffer>; rgb: Uint8Array<ArrayBuffer> } {
     const rgb = new Uint8Array(width * height * 3);
     for (let y = 0; y < height; y += 1) {
         for (let x = 0; x < width; x += 1) {
@@ -73,7 +73,7 @@ function makeRgbPpm(width: number, height: number, seed: number): {ppm: Uint8Arr
     const ppm = new Uint8Array(header.byteLength + rgb.byteLength);
     ppm.set(header, 0);
     ppm.set(rgb, header.byteLength);
-    return {ppm, rgb};
+    return { ppm, rgb };
 }
 
 function makeRgbaPattern(width: number, height: number, seed: number): Uint8Array<ArrayBuffer> {
@@ -111,7 +111,7 @@ async function decodeClassicDeflateTiffInBrowser(bytes: Uint8Array) {
     let ifdOffset = view.getUint32(4, false);
     while (ifdOffset !== 0) {
         const count = view.getUint16(ifdOffset, false);
-        const tags = new Map<number, {count: number; valueOffset: number; entryOffset: number}>();
+        const tags = new Map<number, { count: number; valueOffset: number; entryOffset: number }>();
         for (let i = 0; i < count; i += 1) {
             const entryOffset = ifdOffset + 2 + i * 12;
             tags.set(view.getUint16(entryOffset, false), {
@@ -126,7 +126,7 @@ async function decodeClassicDeflateTiffInBrowser(bytes: Uint8Array) {
             const entry = tags.get(tag)!;
             return entry.count === 1
                 ? [entry.valueOffset]
-                : Array.from({length: entry.count}, (_, i) => view.getUint32(entry.valueOffset + i * 4, false));
+                : Array.from({ length: entry.count }, (_, i) => view.getUint32(entry.valueOffset + i * 4, false));
         };
         const readRational = (tag: number) => {
             const offset = tags.get(tag)!.valueOffset;
@@ -183,12 +183,12 @@ async function listStageSessionEntries(): Promise<string[]> {
     const root = await navigator.storage.getDirectory();
     let stageRoot: FileSystemDirectoryHandle;
     try {
-        stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: false});
+        stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: false });
     } catch {
         return [];
     }
     const entries: string[] = [];
-    for await (const [name] of (stageRoot as unknown as {entries(): AsyncIterable<[string, FileSystemHandle]>}).entries()) {
+    for await (const [name] of (stageRoot as unknown as { entries(): AsyncIterable<[string, FileSystemHandle]> }).entries()) {
         entries.push(name);
     }
     return entries;
@@ -199,8 +199,8 @@ let pendingPreviewController: AbortController | null = null;
 
 const scenarios = {
     async startColdPreviewPngWhileWasmHeld() {
-        const {ppm, rgb} = makeRgbPpm(320, 240, 11);
-        const expectedJsPng = encodePng({width: 320, height: 240, data: rgb, channels: 3, depth: 8}, {zlib: {level: 1}});
+        const { ppm, rgb } = makeRgbPpm(320, 240, 11);
+        const expectedJsPng = encodePng({ width: 320, height: 240, data: rgb, channels: 3, depth: 8 }, { zlib: { level: 1 } });
         const expectedDecoded = await decodePngToRgbaHash(expectedJsPng);
 
         pendingPreviewPpm = ppm;
@@ -209,7 +209,7 @@ const scenarios = {
         // Server holds /wasm/evb-raster-io.wasm until after this cold encode returns.
         // Kick off warmup, then immediately dispatch encode-png without waiting.
         warmBrowserRasterIoPngWasm();
-        const coldResult = await runBrowserScanCleanupWorkerRequest('encode-png', {ppm: ppm.slice()}, pendingPreviewController.signal);
+        const coldResult = await runBrowserScanCleanupWorkerRequest('encode-png', { ppm: ppm.slice() }, pendingPreviewController.signal);
         const coldDecoded = await decodePngToRgbaHash(coldResult.png);
 
         return {
@@ -233,7 +233,7 @@ const scenarios = {
 
         const warmResult = await runBrowserScanCleanupWorkerRequest(
             'encode-png',
-            {ppm: pendingPreviewPpm.slice()},
+            { ppm: pendingPreviewPpm.slice() },
             pendingPreviewController.signal,
         );
         const warmFilter = await extractPngFirstFilterByte(warmResult.png);
@@ -258,14 +258,14 @@ const scenarios = {
         let secondClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
         let thirdClient: Awaited<ReturnType<typeof openBrowserTiffStageClient>> = null;
         try {
-            await activeClient.appendPage({width: 64, height: 48, dpiX: 150, dpiY: 150, rgba: pageRgba.slice()});
+            await activeClient.appendPage({ width: 64, height: 48, dpiX: 150, dpiY: 150, rgba: pageRgba.slice() });
 
             // 2. Plant an unlocked abandoned sibling directory (simulating a crashed tab).
             const root = await navigator.storage.getDirectory();
-            const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: true});
-            const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned-crash', {create: true});
-            await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, {create: true});
-            await abandonedDir.getFileHandle('part-001.tif', {create: true});
+            const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: true });
+            const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned-crash', { create: true });
+            await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
+            await abandonedDir.getFileHandle('part-001.tif', { create: true });
 
             // 3. Opening a second session must reclaim the abandoned dir while preserving the locked active sibling.
             secondClient = await openBrowserTiffStageClient();
@@ -331,8 +331,8 @@ const scenarios = {
         }
         let part1Bytes = new Uint8Array(0);
         try {
-            const a1 = await client1.appendPage({width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1.slice()});
-            const a2 = await client1.appendPage({width: 41, height: 29, dpiX: 150, dpiY: 300, rgba: page2.slice()});
+            const a1 = await client1.appendPage({ width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1.slice() });
+            const a2 = await client1.appendPage({ width: 41, height: 29, dpiX: 150, dpiY: 300, rgba: page2.slice() });
             const fin = await client1.finish();
             if (a1.completedPart !== null || a2.completedPart !== null || fin.completedPart === null) {
                 throw new Error('Expected one finalized TIFF part');
@@ -366,7 +366,7 @@ const scenarios = {
         const probeClient = await openBrowserTiffStageClient();
         let probeLimit = 0;
         try {
-            await probeClient!.appendPage({width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice()});
+            await probeClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
             const pFin = await probeClient!.finish();
             probeLimit = pFin.completedPart!.byteLength + 1024;
         } finally {
@@ -374,7 +374,7 @@ const scenarios = {
         }
 
         const splitParts: Uint8Array[] = [];
-        const splitClient = await openBrowserTiffStageClient({maxPartByteLength: probeLimit});
+        const splitClient = await openBrowserTiffStageClient({ maxPartByteLength: probeLimit });
         try {
             const readAndDrop = async (fileName: string) => {
                 const chunks: Uint8Array[] = [];
@@ -395,12 +395,18 @@ const scenarios = {
                 await splitClient!.removePart(fileName);
             };
             for (const rgba of splitPages) {
-                const {completedPart} = await splitClient!.appendPage({width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: rgba.slice()});
+                const { completedPart } = await splitClient!.appendPage({
+                    width: 200,
+                    height: 140,
+                    dpiX: 300,
+                    dpiY: 300,
+                    rgba: rgba.slice(),
+                });
                 if (completedPart !== null) {
                     await readAndDrop(completedPart.fileName);
                 }
             }
-            const {completedPart: finalPart} = await splitClient!.finish();
+            const { completedPart: finalPart } = await splitClient!.finish();
             if (finalPart !== null) {
                 await readAndDrop(finalPart.fileName);
             }
@@ -412,14 +418,14 @@ const scenarios = {
 
         // 3. Real Chromium K1 cancellation while holding an active FileSystemSyncAccessHandle.
         const abortController = new AbortController();
-        const cancelClient = await openBrowserTiffStageClient({signal: abortController.signal});
+        const cancelClient = await openBrowserTiffStageClient({ signal: abortController.signal });
         let cancelErrorName = '';
         try {
-            await cancelClient!.appendPage({width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice()});
+            await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[0]!.slice() });
             // Handle is actively open in the dedicated worker right now; abort triggers terminate() + K1 OPFS cleanup!
             abortController.abort(new DOMException('Canceled mid-export', 'AbortError'));
             try {
-                await cancelClient!.appendPage({width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[1]!.slice()});
+                await cancelClient!.appendPage({ width: 200, height: 140, dpiX: 300, dpiY: 300, rgba: splitPages[1]!.slice() });
             } catch (error) {
                 cancelErrorName = error instanceof Error || error instanceof DOMException ? error.name : String(error);
             }

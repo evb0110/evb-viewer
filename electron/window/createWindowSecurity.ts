@@ -1,9 +1,9 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import type {BrowserWindow} from 'electron';
-import {shell} from 'electron';
-import {inspectAllowedExternalUrl} from '@contracts/externalUrl';
-import {getErrorMessage} from '@electron/utils/error';
-import {isTrustedRendererUrl as matchesTrustedRendererUrl} from '@electron/security/isTrustedRendererUrl';
+import type { ILogger } from '@electron/utils/createLogger';
+import type { BrowserWindow } from 'electron';
+import { shell } from 'electron';
+import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
+import { getErrorMessage } from '@electron/utils/error';
+import { isTrustedRendererUrl as matchesTrustedRendererUrl } from '@electron/security/isTrustedRendererUrl';
 
 interface ICreateWindowSecurityOptions {
     getTrustedRendererUrl: () => string;
@@ -42,26 +42,26 @@ export function createWindowSecurity(options: ICreateWindowSecurityOptions) {
         const decision = inspectAllowedExternalUrl(url);
         if (!decision.ok) {
             if (decision.reason === 'unsupported-protocol') {
-                options.logger.warn('Blocked URL with unsupported protocol', {source, url});
+                options.logger.warn('Blocked URL with unsupported protocol', { source, url });
                 return;
             }
 
-            options.logger.warn('Blocked URL with invalid value', {source, url});
+            options.logger.warn('Blocked URL with invalid value', { source, url });
             return;
         }
         if (shouldThrottleExternalOpen(window, source)) {
-            options.logger.warn('Blocked repeated URL open', {source, normalizedUrl: decision.normalizedUrl});
+            options.logger.warn('Blocked repeated URL open', { source, normalizedUrl: decision.normalizedUrl });
             return;
         }
         void shell.openExternal(decision.normalizedUrl).catch((error) => {
-            options.logger.warn('Failed to open external URL', {source, errorMessage: getErrorMessage(error)});
+            options.logger.warn('Failed to open external URL', { source, errorMessage: getErrorMessage(error) });
         });
     }
 
     function hardenWindowWebContents(window: BrowserWindow) {
-        window.webContents.setWindowOpenHandler(({url}) => {
+        window.webContents.setWindowOpenHandler(({ url }) => {
             openExternalSafely(window, url, 'window-open');
-            return {action: 'deny'};
+            return { action: 'deny' };
         });
 
         window.webContents.on('will-navigate', (event, url) => {

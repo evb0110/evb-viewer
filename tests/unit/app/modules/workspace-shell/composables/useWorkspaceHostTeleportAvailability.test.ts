@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, nextTick, type Ref} from 'vue';
-import {useWorkspaceHostTeleportAvailability} from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, nextTick, type Ref } from 'vue';
+import { useWorkspaceHostTeleportAvailability } from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
 
 const TOOLBAR_HOST_ID = 'workspace-toolbar-teleport-host';
 const STATUS_HOST_ID = 'workspace-status-teleport-host';

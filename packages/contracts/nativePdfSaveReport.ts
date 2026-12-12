@@ -1,7 +1,7 @@
 import * as v from 'valibot';
-import {isRecord} from '@contracts/runtimeGuards';
-import {normalizePdfNativeAnnotationIdentityBindings} from '@contracts/nativePdfIdentityBindings';
-import {PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
+import { isRecord } from '@contracts/runtimeGuards';
+import { normalizePdfNativeAnnotationIdentityBindings } from '@contracts/nativePdfIdentityBindings';
+import { PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 
 export const PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA = v.object({
     affectedPageIndices: PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA,
@@ -26,7 +26,7 @@ export type TNativeAnnotationDeleteEffects = v.InferOutput<typeof PDF_NATIVE_ANN
 
 /** Older/whole saves emit only bindings. Deletion scope requires explicit proof. */
 export function parseNativePdfSaveReport(value: unknown) {
-    const report = isRecord(value) ? value : {identityBindings: value};
+    const report = isRecord(value) ? value : { identityBindings: value };
     return {
         identityBindings: normalizePdfNativeAnnotationIdentityBindings(report.identityBindings, 'native save bindings', {
             errorKind: 'error',
@@ -34,7 +34,7 @@ export function parseNativePdfSaveReport(value: unknown) {
         }),
         ...(report.annotationDeleteEffects === undefined
             ? {}
-            : {annotationDeleteEffects: v.parse(PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA, report.annotationDeleteEffects)}),
+            : { annotationDeleteEffects: v.parse(PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA, report.annotationDeleteEffects) }),
     };
 }
 

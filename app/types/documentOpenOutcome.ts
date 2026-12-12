@@ -1,6 +1,6 @@
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TPdfSourceJobOutcome} from '@app/types/pdfUi';
-import type {IWorkspaceOpenFailure} from '@app/types/workspaceExpose';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TPdfSourceJobOutcome } from '@app/types/pdfUi';
+import type { IWorkspaceOpenFailure } from '@app/types/workspaceExpose';
 
 export type TDocumentOpenOutcome =
     | {
@@ -13,7 +13,7 @@ export type TDocumentOpenOutcome =
           /** How the views take the published source: its PDF source job's end; null for a page source. */
           presentation: Promise<TPdfSourceJobOutcome> | null;
       }
-    | {status: 'cancelled'}
+    | { status: 'cancelled' }
     | {
           status: 'failed';
           error: string;
@@ -24,8 +24,8 @@ export type TDocumentOpenOutcome =
       };
 
 export type TWorkspaceOpenFinish =
-    | {status: 'presented' | 'accepted-without-visual' | 'cancelled' | 'superseded'}
-    | {status: 'failed'; failure: IWorkspaceOpenFailure | null};
+    | { status: 'presented' | 'accepted-without-visual' | 'cancelled' | 'superseded' }
+    | { status: 'failed'; failure: IWorkspaceOpenFailure | null };
 
 /** An open's file work admitted a document; how its views take it, null when no view has to. */
 export interface IWorkspaceOpenAdmission {
@@ -41,7 +41,7 @@ export interface IWorkspaceOpenOperation {
 export function isOpenFileResultOfKind<TKind extends TOpenFileResult['kind']>(
     result: TOpenFileResult,
     kind: TKind,
-): result is Extract<TOpenFileResult, {kind: TKind}> {
+): result is Extract<TOpenFileResult, { kind: TKind }> {
     return result.kind === kind;
 }
 
@@ -50,7 +50,7 @@ export function didOpenDocument(outcome: TDocumentOpenOutcome) {
 }
 
 /** The open ended with its document shown, or accepted where no view had to show it. */
-export function didPresent({status}: TWorkspaceOpenFinish) {
+export function didPresent({ status }: TWorkspaceOpenFinish) {
     return status === 'presented' || status === 'accepted-without-visual';
 }
 
@@ -66,8 +66,8 @@ export function admitOpenedDocument(
     return outcome.status === 'opened'
         ? {
               presentation:
-                  outcome.presentation?.then(({status}): TWorkspaceOpenFinish =>
-                      status === 'failed' ? {status, failure: readFailure()} : {status: status === 'presented' ? status : 'superseded'},
+                  outcome.presentation?.then(({ status }): TWorkspaceOpenFinish =>
+                      status === 'failed' ? { status, failure: readFailure() } : { status: status === 'presented' ? status : 'superseded' },
                   ) ?? null,
           }
         : null;

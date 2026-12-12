@@ -1,7 +1,7 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {basename, dirname, isAbsolute, relative, resolve, sep, win32} from 'path';
-import {existsSync, lstatSync, realpathSync, statSync} from 'fs';
-import {getManagedAppTempRoots, PINNED_REVISIONS_DIR_NAME} from '@electron/utils/appTempDir';
+import { getErrorMessage } from '@electron/utils/error';
+import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'path';
+import { existsSync, lstatSync, realpathSync, statSync } from 'fs';
+import { getManagedAppTempRoots, PINNED_REVISIONS_DIR_NAME } from '@electron/utils/appTempDir';
 
 interface IPathOps {
     basename(path: string): string;
@@ -12,7 +12,7 @@ interface IPathOps {
     sep: string;
 }
 
-type TManagedTempPathAccessValidator = (context: {senderId?: number}, filePath: unknown) => string | null | undefined;
+type TManagedTempPathAccessValidator = (context: { senderId?: number }, filePath: unknown) => string | null | undefined;
 
 let managedTempPathAccessValidator: TManagedTempPathAccessValidator | null = null;
 
@@ -20,7 +20,7 @@ export function setManagedTempPathAccessValidator(validator: TManagedTempPathAcc
     managedTempPathAccessValidator = validator;
 }
 
-export function getManagedTempPathAccessDecision(context: {senderId?: number}, filePath: unknown) {
+export function getManagedTempPathAccessDecision(context: { senderId?: number }, filePath: unknown) {
     return managedTempPathAccessValidator?.(context, filePath);
 }
 
@@ -136,7 +136,7 @@ interface IReservedDirIdentity {
 
 function readDirectoryIdentity(targetPath: string): IReservedDirIdentity | null {
     try {
-        const stats = statSync(targetPath, {bigint: true});
+        const stats = statSync(targetPath, { bigint: true });
         if (typeof stats?.dev === 'bigint' && typeof stats?.ino === 'bigint' && stats.ino !== 0n) {
             return {
                 dev: stats.dev,

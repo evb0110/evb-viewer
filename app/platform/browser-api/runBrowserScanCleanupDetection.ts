@@ -1,14 +1,14 @@
-import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {INativeScanCleanupPageMetadataV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {getErrorMessage} from '@app/utils/error';
-import {detectPageRasterFromPageSize, type IPdfPageSize, type IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupDetectionRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { INativeScanCleanupPageMetadataV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { getErrorMessage } from '@app/utils/error';
+import { detectPageRasterFromPageSize, type IPdfPageSize, type IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 import {
     createScanCleanupDetectionRecorder,
     type IScanCleanupDetectionOutcome,
     type TScanCleanupDetectionPublish,
 } from '@evb/scan-cleanup/core/createScanCleanupDetectionRecorder';
-import {deriveScanCleanupAnalysisVerdict} from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
+import { deriveScanCleanupAnalysisVerdict } from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
 import {
     DETECTION_DPI,
     describeScanCleanupAlternateView,
@@ -21,8 +21,8 @@ import {
     resolveScanCleanupManifestPageOptions,
     type IScanCleanupManifestPageFacts,
 } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
-import {collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches} from '@evb/scan-cleanup/core/pageBatches';
-import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
+import { collectScanCleanupPageScopeBatch, iterateScanCleanupPageBatches } from '@evb/scan-cleanup/core/pageBatches';
+import { resolveScanCleanupPageScopeLazy } from '@evb/scan-cleanup/core/pageScope';
 import {
     renderPageRaster,
     runBrowserScanCleanupAnalysis,
@@ -84,7 +84,7 @@ export async function runBrowserScanCleanupDetection({
                 qualityPath: request.options.preserveOriginalQuality ? 'lossless' : 'raster',
                 experimental: {
                     autoDewarp: request.options.autoDewarp ?? false,
-                    ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+                    ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
                 },
                 page: facts,
             });
@@ -201,7 +201,7 @@ export async function runBrowserScanCleanupDetection({
                     await batchRecorder.recordAnalyzed(verdictInput(page.pageNumber, page.view, result.pageMetadata, analyzedPages));
                 },
             });
-            for (const [index, {pageMetadata}] of finished.entries()) {
+            for (const [index, { pageMetadata }] of finished.entries()) {
                 const page = pages[index]!;
                 const view = pageMetadata.alternateView === true ? page.alternate!.media : page.view;
                 await batchRecorder.recordComplete(verdictInput(page.pageNumber, view, pageMetadata, index + 1));

@@ -1,4 +1,4 @@
-import type {IDebugLogEntry, IRendererLogEntry, TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
+import type { IDebugLogEntry, IRendererLogEntry, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
 import {
     DEFAULT_SETTINGS,
     decodeSettingsRecoveryNotice,
@@ -14,7 +14,7 @@ import {
     type TFeatureEventMap,
     type TFeatureInvokeMap,
 } from '@contracts/platformFeature';
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const invalidSettingsField = (field: string) => `invalid settings field: ${field}`;
@@ -28,27 +28,27 @@ const settingsPatchSchema = v.pipe(
             ...(isRecord(input) ? input : {}),
         }),
     })),
-    v.rawCheck(({dataset, addIssue}) => {
+    v.rawCheck(({ dataset, addIssue }) => {
         if (!dataset.typed) {
             return;
         }
-        const {input, normalized} = dataset.value;
+        const { input, normalized } = dataset.value;
         if (!isRecord(input)) {
-            addIssue({message: 'settings must be an object'});
+            addIssue({ message: 'settings must be an object' });
             return;
         }
         for (const key of Object.keys(input)) {
             if (!isSettingsSaveKey(key)) {
-                addIssue({message: invalidSettingsField(key)});
+                addIssue({ message: invalidSettingsField(key) });
                 return;
             }
             if (normalized[key] !== input[key]) {
-                addIssue({message: invalidSettingsField(key)});
+                addIssue({ message: invalidSettingsField(key) });
                 return;
             }
         }
     }),
-    v.transform(({input}) => input as TSettingsSavePatch),
+    v.transform(({ input }) => input as TSettingsSavePatch),
 );
 const settingsResultSchema = v.pipe(
     v.unknown(),
@@ -56,30 +56,30 @@ const settingsResultSchema = v.pipe(
         input,
         normalized: sanitizeSettings(input),
     })),
-    v.rawCheck(({dataset, addIssue}) => {
+    v.rawCheck(({ dataset, addIssue }) => {
         if (!dataset.typed) {
             return;
         }
-        const {input, normalized} = dataset.value;
+        const { input, normalized } = dataset.value;
         if (!isRecord(input)) {
-            addIssue({message: 'invalid settings result'});
+            addIssue({ message: 'invalid settings result' });
             return;
         }
         const allowedKeys = new Set(Object.keys(normalized));
         for (const key of Object.keys(input)) {
             if (!allowedKeys.has(key)) {
-                addIssue({message: invalidSettingsResultField(key)});
+                addIssue({ message: invalidSettingsResultField(key) });
                 return;
             }
         }
         for (const [key, candidate] of Object.entries(normalized)) {
             if (input[key] !== candidate) {
-                addIssue({message: invalidSettingsResultField(key)});
+                addIssue({ message: invalidSettingsResultField(key) });
                 return;
             }
         }
     }),
-    v.transform(({normalized}) => normalized),
+    v.transform(({ normalized }) => normalized),
 );
 const settingsRecoveryNoticeSchema = v.nullable(
     v.pipe(
@@ -117,7 +117,7 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'get',
                 context: 'none',
             },
-            browser: {method: 'get'},
+            browser: { method: 'get' },
             lazy: 'forwarded',
         },
         getRecoveryNotice: {
@@ -130,7 +130,7 @@ export const SETTINGS_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'getRecoveryNotice',
                 context: 'none',
             },
-            browser: {method: 'getRecoveryNotice'},
+            browser: { method: 'getRecoveryNotice' },
             lazy: 'forwarded',
         },
         save: defineForwardedPlatformMethod({

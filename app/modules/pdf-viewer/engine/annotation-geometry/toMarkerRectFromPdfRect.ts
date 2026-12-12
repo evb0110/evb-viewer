@@ -1,7 +1,7 @@
-import {getPageRectBounds, type IPageRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {normalizeMarkerRectBounds, orderPdfRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/pdfMarkerRect';
-import {type TPageRotation, normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { getPageRectBounds, type IPageRectBounds } from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { normalizeMarkerRectBounds, orderPdfRectBounds } from '@app/modules/pdf-viewer/engine/annotation-geometry/pdfMarkerRect';
+import { type TPageRotation, normalizePageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 export const MIN_MARKER_RECT_SIZE = 0.0016;
 
@@ -47,7 +47,7 @@ export function toMarkerRectFromPdfRect(
     const y1 = rect[1] ?? 0;
     const x2 = rect[2] ?? 0;
     const y2 = rect[3] ?? 0;
-    const {minX, maxX, minY, maxY} = orderPdfRectBounds(x1, y1, x2, y2);
+    const { minX, maxX, minY, maxY } = orderPdfRectBounds(x1, y1, x2, y2);
 
     const normalizedRotation = normalizePageRotation(pageRotation);
 
@@ -90,6 +90,6 @@ export function toMarkerRectFromPdfRect(
             right: normLeft + normWidth,
             bottom: normTop + normHeight,
         },
-        {clampSizeToRemaining: true},
+        { clampSizeToRemaining: true },
     );
 }

@@ -2,10 +2,10 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h} from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h } from 'vue';
 import AboutPage from '@app/pages/about.vue';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     desktopRuntime: false,
@@ -46,8 +46,8 @@ vi.mock('@app/composables/useRuntimeEnvironment', () => ({
         },
     }),
 }));
-const platformApi = createElectronPlatformApiFixture({shell: {openExternal: mocks.openExternal}});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+const platformApi = createElectronPlatformApiFixture({ shell: { openExternal: mocks.openExternal } });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 const NuxtLinkStub = defineComponent({
     props: {
@@ -57,11 +57,11 @@ const NuxtLinkStub = defineComponent({
         },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('a', {href: props.to}, slots.default?.()),
+            h('a', { href: props.to }, slots.default?.()),
 });
-const IconStub = defineComponent({setup: () => () => h('span', {'aria-hidden': 'true'})});
+const IconStub = defineComponent({ setup: () => () => h('span', { 'aria-hidden': 'true' }) });
 const activeUnmounts = new Set<() => void>();
 
 function mountPage() {
@@ -84,7 +84,7 @@ const APP_VERSION = '1.2.3+0123456789ab';
 
 beforeEach(() => {
     vi.stubGlobal('useHead', vi.fn());
-    vi.stubGlobal('useRuntimeConfig', () => ({public: {appVersion: APP_VERSION}}));
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { appVersion: APP_VERSION } }));
 });
 
 afterEach(() => {
@@ -127,19 +127,21 @@ describe('About and Acknowledgements page', () => {
 it('#1608 explains a failed desktop external link', async () => {
     const messages: string[] = [];
     vi.stubGlobal('useToast', () => ({
-        add: (notice: {title: string; description?: string}) => {
+        add: (notice: { title: string; description?: string }) => {
             messages.push([notice.title, notice.description].filter(Boolean).join(' '));
         },
     }));
     mocks.desktopRuntime = true;
     mocks.openExternal.mockRejectedValueOnce(new Error('No browser registered'));
     const host = mountPage();
-    host.querySelector<HTMLAnchorElement>('a[target="_blank"]')!.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+    host.querySelector<HTMLAnchorElement>('a[target="_blank"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
     await Promise.resolve();
     await Promise.resolve();
     expect(messages.join(' ')).toMatch(/link|browser|external/i);
 });
 
 beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

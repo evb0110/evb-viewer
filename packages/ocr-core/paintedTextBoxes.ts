@@ -1,5 +1,5 @@
-import type {IOcrStructuredLine, IOcrStructuredPageLayer, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
+import type { IOcrStructuredLine, IOcrStructuredPageLayer, TOcrAffine } from '@contracts/ocrStructuredPageLayer';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
 
 /**
  * Overlap thresholds for treating a candidate word box as already covered by
@@ -122,11 +122,11 @@ export function filterOcrLayerPaintedWords(
                 return normalized === null || !isBoxCoveredByAny(normalized, paintedBoxes);
             });
             if (words.length > 0) {
-                lines.push({...line, words: words.map((word) => ({...word, spaceAfter: true}))});
+                lines.push({ ...line, words: words.map((word) => ({ ...word, spaceAfter: true })) });
             }
         }
         if (lines.length > 0) {
-            blocks.push({...block, lines});
+            blocks.push({ ...block, lines });
         }
     }
     const lastWord = blocks.at(-1)?.lines.at(-1)?.words.at(-1);
@@ -207,12 +207,12 @@ interface IPdfTextItemLike {
 }
 
 interface IPdfTextPageLike {
-    getViewport(params: {scale: number}): {width: number; height: number; transform?: readonly number[]};
-    getTextContent(): Promise<{items: readonly unknown[]; styles?: Readonly<Record<string, IPdfTextStyleLike>>}>;
+    getViewport(params: { scale: number }): { width: number; height: number; transform?: readonly number[] };
+    getTextContent(): Promise<{ items: readonly unknown[]; styles?: Readonly<Record<string, IPdfTextStyleLike>> }>;
 }
 
 function isPdfTextItem(item: unknown): item is IPdfTextItemLike {
-    return typeof item === 'object' && item !== null && 'str' in item && typeof (item as {str: unknown}).str === 'string';
+    return typeof item === 'object' && item !== null && 'str' in item && typeof (item as { str: unknown }).str === 'string';
 }
 
 function finitePositive(value: number | undefined): number | undefined {
@@ -232,7 +232,7 @@ export async function extractPdfPageTextAndBoxes(page: IPdfTextPageLike): Promis
     text: string;
     boxes: TPdfOcrNormalizedBox[] | undefined;
 }> {
-    const viewport = page.getViewport({scale: 1});
+    const viewport = page.getViewport({ scale: 1 });
     const content = await page.getTextContent();
     const parts: string[] = [];
     const transform = Array.isArray(viewport.transform) && viewport.transform.length >= 6 ? viewport.transform : undefined;
@@ -305,7 +305,7 @@ export async function extractPdfPageTextAndBoxes(page: IPdfTextPageLike): Promis
             boxes.push(box);
         }
     }
-    return {text: parts.join(''), boxes};
+    return { text: parts.join(''), boxes };
 }
 
 /**
@@ -320,11 +320,11 @@ export async function probePdfPageTextAndBoxes(
     boxes: TPdfOcrNormalizedBox[] | undefined;
 }> {
     if (page === null) {
-        return {text: unavailableText, boxes: undefined};
+        return { text: unavailableText, boxes: undefined };
     }
     try {
         return await extractPdfPageTextAndBoxes(page);
     } catch {
-        return {text: unavailableText, boxes: undefined};
+        return { text: unavailableText, boxes: undefined };
     }
 }

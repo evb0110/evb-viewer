@@ -2,11 +2,11 @@ import type * as TViMockOriginalModule from '@electron/resources/jobBroker';
 import type * as TImageExportModule from '@electron/features/image-export/main/export';
 import type * as FsPromises from 'fs/promises';
 
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {listStagedNames} from '@tests/unit/electron/helpers/crashedExportRestart';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { listStagedNames } from '@tests/unit/electron/helpers/crashedExportRestart';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     getPageCount: vi.fn(),
@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
     // A real broker per test, so a lease kept for an unproven child stays in its test.
     broker: null as InstanceType<typeof TViMockOriginalModule.JobBroker> | null,
     promoteStagedFiles: vi.fn(),
-    createStagedFilePublicationLedger: vi.fn<(scratchPath?: string | null) => {promotedFiles: unknown[]}>(() => ({promotedFiles: []})),
+    createStagedFilePublicationLedger: vi.fn<(scratchPath?: string | null) => { promotedFiles: unknown[] }>(() => ({ promotedFiles: [] })),
     commitStagedFilePublications: vi.fn(),
     rollbackStagedFilePublications: vi.fn(),
     estimateTask: vi.fn(),
@@ -52,7 +52,7 @@ vi.mock('@electron/features/djvu/main/metadata', () => ({
     getDjvuPageCount: mocks.getPageCount,
     getDjvuResolution: async () => 300,
 }));
-vi.mock('@electron/features/djvu/main/buildOptimizedPdf', () => ({buildOptimizedPdf: mocks.estimateTask}));
+vi.mock('@electron/features/djvu/main/buildOptimizedPdf', () => ({ buildOptimizedPdf: mocks.estimateTask }));
 vi.mock('@electron/features/djvu/public', () => ({
     cancelConversion: vi.fn(async () => undefined),
     convertDjvuPageToImage: mocks.convertPage,
@@ -63,7 +63,7 @@ vi.mock('@electron/features/djvu/public', () => ({
     }),
     getDjvuPageSizeWindowsForViewing: mocks.getPageSizeWindows,
 }));
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: () => mocks.appTempDir}));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => mocks.appTempDir }));
 vi.mock('@electron/features/image-export/main/export', async () => ({
     validateImageExportPath: (await vi.importActual<typeof TImageExportModule>('@electron/features/image-export/main/export'))
         .validateImageExportPath,
@@ -116,7 +116,7 @@ describe('DjVu image export limits', () => {
 
     beforeEach(async () => {
         vi.clearAllMocks();
-        const {JobBroker} = await import('@electron/resources/jobBroker');
+        const { JobBroker } = await import('@electron/resources/jobBroker');
         mocks.broker = new JobBroker(LEASE_CAPACITY);
         mocks.beforeAppend = null;
         mocks.promoteStagedFiles.mockImplementation(
@@ -126,7 +126,7 @@ describe('DjVu image export limits', () => {
                     suffix: string;
                 }>,
             ) => {
-                const {buildOutputPathWithSuffix} = await import('@electron/utils/boundedPathComponent');
+                const { buildOutputPathWithSuffix } = await import('@electron/utils/boundedPathComponent');
                 return files.map((file) => buildOutputPathWithSuffix(file.targetPath, file.suffix));
             },
         );
@@ -158,7 +158,7 @@ describe('DjVu image export limits', () => {
                 ],
             };
         });
-        const {exportDjvuPagesAsPng} = await import('@electron/features/image-export/main/djvuImageExport');
+        const { exportDjvuPagesAsPng } = await import('@electron/features/image-export/main/djvuImageExport');
 
         const blockingLease = await mocks.broker!.acquire({
             ownerId: 'saturate-broker',
@@ -191,7 +191,7 @@ describe('DjVu image export limits', () => {
         const unchosen = join(tempDir, 'doc.tif');
         await writeFile(chosen, 'chosen original');
         await writeFile(unchosen, 'unchosen original');
-        const {exportDjvuAsMultiPageTiff} = await import('@electron/features/image-export/main/djvuImageExport');
+        const { exportDjvuAsMultiPageTiff } = await import('@electron/features/image-export/main/djvuImageExport');
         await expect(exportDjvuAsMultiPageTiff('/books/source.djvu', chosen)).rejects.toThrow('Choose a file name ending in .tif, .tiff');
         expect(await readFile(chosen, 'utf8')).toBe('chosen original');
         expect(await readFile(unchosen, 'utf8')).toBe('unchosen original');
@@ -203,7 +203,7 @@ describe('DjVu image export limits', () => {
         mocks.getPageSizeWindows.mockImplementation(async function* () {
             yield {
                 firstPage: 1,
-                sizes: Array.from({length: 2}, () => ({
+                sizes: Array.from({ length: 2 }, () => ({
                     width: 1_000,
                     height: 1_000,
                     dpi: 300,
@@ -226,11 +226,11 @@ describe('DjVu image export limits', () => {
             await writeFile(pngPath, 'png');
             return pngPath;
         });
-        const {exportDjvuPagesAsPng} = await import('@electron/features/image-export/main/djvuImageExport');
+        const { exportDjvuPagesAsPng } = await import('@electron/features/image-export/main/djvuImageExport');
 
         await expect(
             exportDjvuPagesAsPng('/books/failure.djvu', join(tempDir, 'page.png'), {
-                scratch: {using: async (_prefix, run) => run(tempDir)},
+                scratch: { using: async (_prefix, run) => run(tempDir) },
             }),
         ).rejects.toThrow('second page failed');
 
@@ -243,7 +243,7 @@ describe('DjVu image export limits', () => {
         mocks.getPageSizeWindows.mockImplementation(async function* () {
             yield {
                 firstPage: 1,
-                sizes: Array.from({length: 2}, () => ({
+                sizes: Array.from({ length: 2 }, () => ({
                     width: 1000,
                     height: 1000,
                     dpi: 300,
@@ -269,10 +269,10 @@ describe('DjVu image export limits', () => {
         mocks.rollbackStagedFilePublications.mockImplementation(actual.rollbackStagedFilePublications);
         const rival = join(tempDir, 'book-page-001.png');
         let publications = 0;
-        const {exportDjvuPagesAsPng} = await import('@electron/features/image-export/main/djvuImageExport');
+        const { exportDjvuPagesAsPng } = await import('@electron/features/image-export/main/djvuImageExport');
         try {
             const paths = await exportDjvuPagesAsPng('/books/book.djvu', join(tempDir, 'book.png'), {
-                scratch: {using: async (_prefix, run) => run(tempDir)},
+                scratch: { using: async (_prefix, run) => run(tempDir) },
                 beforePublish: async () => {
                     if (publications++ === 0) {
                         await writeFile(rival, 'earlier page bytes');
@@ -288,21 +288,21 @@ describe('DjVu image export limits', () => {
         } finally {
             mocks.commitStagedFilePublications.mockReset();
             mocks.rollbackStagedFilePublications.mockReset();
-            mocks.createStagedFilePublicationLedger.mockImplementation(() => ({promotedFiles: []}));
+            mocks.createStagedFilePublicationLedger.mockImplementation(() => ({ promotedFiles: [] }));
         }
     });
 
     // A read-only record is refused by the filesystem, except on Windows or as root.
     it('exports multi-page DjVu PNGs and TIFFs in bounded broker-sized parallel waves with deterministic page ordering', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'djvu-parallel-export-test-'));
-        const {JobBroker, resolveMainJobBrokerCapacity} = await import('@electron/resources/jobBroker');
-        const {exportDjvuAsMultiPageTiff, exportDjvuPagesAsPng} = await import('@electron/features/image-export/main/djvuImageExport');
+        const { JobBroker, resolveMainJobBrokerCapacity } = await import('@electron/resources/jobBroker');
+        const { exportDjvuAsMultiPageTiff, exportDjvuPagesAsPng } = await import('@electron/features/image-export/main/djvuImageExport');
 
         mocks.getPageCount.mockResolvedValue(4);
         mocks.getPageSizeWindows.mockImplementation(async function* () {
             yield {
                 firstPage: 1,
-                sizes: Array.from({length: 4}, () => ({
+                sizes: Array.from({ length: 4 }, () => ({
                     width: 1_000,
                     height: 1_000,
                     dpi: 300,
@@ -346,7 +346,7 @@ describe('DjVu image export limits', () => {
 
         // Multi-core broker runs pages in parallel (capped to the shared 2-worker DjVu pool) and preserves exact page order.
         const pngOutputs = await exportDjvuPagesAsPng('/books/parallel.djvu', join(tempDir, 'doc.png'), {
-            scratch: {using: async (_prefix, run) => run(tempDir)},
+            scratch: { using: async (_prefix, run) => run(tempDir) },
         });
         expect(peakRenders).toBe(2);
         expect(pngOutputs).toEqual([
@@ -358,7 +358,7 @@ describe('DjVu image export limits', () => {
 
         // Multi-page TIFF also renders pages in parallel and passes them to the combiner in exact page order.
         let tiffCombinedPaths: string[] = [];
-        mocks.combineTiff.mockImplementation(async (options: {inputPaths: string[]}) => {
+        mocks.combineTiff.mockImplementation(async (options: { inputPaths: string[] }) => {
             tiffCombinedPaths = [...options.inputPaths];
             return {
                 outputPath: '',
@@ -370,7 +370,7 @@ describe('DjVu image export limits', () => {
         peakRenders = 0;
         pageGates.clear();
         await exportDjvuAsMultiPageTiff('/books/parallel.djvu', join(tempDir, 'doc.tiff'), {
-            scratch: {using: async (_prefix, run) => run(tempDir)},
+            scratch: { using: async (_prefix, run) => run(tempDir) },
         });
         expect(peakRenders).toBe(2);
         expect(tiffCombinedPaths.map((path) => path.slice(path.lastIndexOf('page-')))).toEqual([
@@ -395,7 +395,7 @@ describe('DjVu image export limits', () => {
         allowReverseFinish = false;
         peakRenders = 0;
         await exportDjvuPagesAsPng('/books/low.djvu', join(tempDir, 'low.png'), {
-            scratch: {using: async (_prefix, run) => run(tempDir)},
+            scratch: { using: async (_prefix, run) => run(tempDir) },
         });
         expect(peakRenders).toBe(1);
     });

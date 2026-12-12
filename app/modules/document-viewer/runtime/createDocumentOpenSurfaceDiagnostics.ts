@@ -1,5 +1,5 @@
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IDocumentViewportSessionState} from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IDocumentViewportSessionState } from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
 
 export interface IDocumentOpenSurfaceDiagnosticFence {
     readonly generation: number;
@@ -28,7 +28,7 @@ export interface IDocumentOpenSurfaceDiagnosticEntry {
 
 interface IDocumentOpenSurfaceDiagnosticSnapshot {
     readonly generation: number;
-    readonly identity: {readonly documentRevision: string} | null;
+    readonly identity: { readonly documentRevision: string } | null;
     readonly phase: string;
     readonly presentation: string;
 }
@@ -43,7 +43,7 @@ export function createDocumentOpenSurfaceDiagnostics(readState: () => IDocumentO
     const historyLimit = 20;
 
     function record(event: string, accepted: boolean, reason: string | null = null, details?: Readonly<Record<string, unknown>>) {
-        const {snapshot, viewport} = readState();
+        const { snapshot, viewport } = readState();
         const revision = snapshot.identity?.documentRevision ?? 'none';
         const viewportRenderFence = viewport.renderFence;
         history.push(
@@ -70,7 +70,7 @@ export function createDocumentOpenSurfaceDiagnostics(readState: () => IDocumentO
                               requestId: viewportRenderFence.requestId,
                               pageNumber: viewportRenderFence.pageNumber,
                           },
-                ...(details ? {details: Object.freeze({...details})} : {}),
+                ...(details ? { details: Object.freeze({ ...details }) } : {}),
             }),
         );
         if (history.length > historyLimit) {

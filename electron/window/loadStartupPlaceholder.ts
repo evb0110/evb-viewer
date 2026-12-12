@@ -1,7 +1,7 @@
-import type {BrowserWindow} from 'electron';
-import {escape} from 'es-toolkit/string';
-import type {ILogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import type { BrowserWindow } from 'electron';
+import { escape } from 'es-toolkit/string';
+import type { ILogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 interface IStartupAppearance {
     theme?: 'light' | 'dark' | 'system';
@@ -9,9 +9,9 @@ interface IStartupAppearance {
 }
 
 // The main.css window surface resolves to white or Nuxt UI's zinc-900.
-export const STARTUP_WINDOW_BACKGROUNDS = {light: '#ffffff', dark: '#18181b'} as const;
+export const STARTUP_WINDOW_BACKGROUNDS = { light: '#ffffff', dark: '#18181b' } as const;
 
-export function buildStartupPlaceholderHtml(title: string, {theme, uiScale = 1}: IStartupAppearance = {}) {
+export function buildStartupPlaceholderHtml(title: string, { theme, uiScale = 1 }: IStartupAppearance = {}) {
     const colorScheme = theme === 'light' || theme === 'dark' ? theme : 'light dark';
     const scale = Number.isFinite(uiScale) ? Math.max(0.85, Math.min(uiScale, 1.25)) : 1;
 
@@ -103,6 +103,6 @@ export async function loadStartupPlaceholder(
             document.close();
         `);
     } catch (error) {
-        options.logger.warn('Failed to load startup placeholder', {errorMessage: getErrorMessage(error)});
+        options.logger.warn('Failed to load startup placeholder', { errorMessage: getErrorMessage(error) });
     }
 }

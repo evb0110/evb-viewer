@@ -1,6 +1,6 @@
-import type {SDKAssistantMessage, SDKResultMessage, SDKUserMessage} from '@anthropic-ai/claude-agent-sdk';
-import type {IAgentAssistantTokenUsage} from '@contracts/agent';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { SDKAssistantMessage, SDKResultMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { IAgentAssistantTokenUsage } from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export interface IClaudeAssistantToolActivity {
     toolId: string;
@@ -19,13 +19,13 @@ export function extractClaudeMessageItems(message: SDKAssistantMessage | SDKUser
         .flatMap((block) => (isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
         .join('\n\n');
     let emittedText = false;
-    return content.flatMap((block): (IClaudeAssistantToolActivity | {messageId: string; text: string})[] => {
+    return content.flatMap((block): (IClaudeAssistantToolActivity | { messageId: string; text: string })[] => {
         if (!isRecord(block)) {
             return [];
         }
         if (message.type === 'assistant' && block.type === 'text' && text && !emittedText) {
             emittedText = true;
-            return [{messageId: message.uuid, text}];
+            return [{ messageId: message.uuid, text }];
         }
         if (message.type === 'assistant' && block.type === 'tool_use' && typeof block.id === 'string') {
             return [
@@ -54,6 +54,6 @@ export function extractClaudeTokenUsage(message: SDKResultMessage): IAgentAssist
     return {
         inputTokens: usage.input_tokens,
         outputTokens: usage.output_tokens,
-        ...(cachedInputTokens > 0 ? {cachedInputTokens} : {}),
+        ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
     };
 }

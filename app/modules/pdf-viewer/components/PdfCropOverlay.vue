@@ -45,17 +45,17 @@ import {
     type IRegionSelectionOverlayBaseProps,
     type IRegionSelectionOverlayEmits,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSelectionOverlay';
-import {pdfCropSelectionKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
-import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
-import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
+import { pdfCropSelectionKeyboardKey } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
+import { usePdfSelectionOverlayFocus } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
+import { regionRectStyle } from '@app/modules/pdf-viewer/engine/regionRectStyle';
 
-const {active, selectionRect, hintLabel} = defineProps<IRegionSelectionOverlayBaseProps>();
+const { active, selectionRect, hintLabel } = defineProps<IRegionSelectionOverlayBaseProps>();
 const emit = defineEmits<IRegionSelectionOverlayEmits>();
 const overlayRef = ref<HTMLElement | null>(null);
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const keyboardController = inject(pdfCropSelectionKeyboardKey, null);
 
-const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = usePdfRegionSelectionOverlay(
+const { handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel } = usePdfRegionSelectionOverlay(
     () => active,
     emit,
 );
@@ -66,7 +66,7 @@ function cancelSelection() {
     emit('cancel');
 }
 
-const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
+const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     isActive: () => active,
     overlayRef,
     keyboardController,

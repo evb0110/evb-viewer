@@ -1,4 +1,4 @@
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 export function nowMs() {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();

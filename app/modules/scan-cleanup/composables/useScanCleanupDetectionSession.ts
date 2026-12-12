@@ -13,7 +13,7 @@ import type {
     TScanCleanupJobClosure,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {isScanCleanupJobClosure} from '@contracts/scan-cleanup/ipc';
+import { isScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
@@ -28,15 +28,15 @@ import {
     usesScanCleanupInkAlignment,
     type IScanCleanupInkSheet,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {createScanCleanupPlacementAnchorCalibrationSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {isScanCleanupSourceSha256, toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createEpochMs} from '@contracts/timestamps';
-import {createDisposalFlag} from '@app/utils/createDisposalFlag';
-import type {TJobId} from '@contracts/shared';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {ComputedRef} from 'vue';
-import {until} from '@vueuse/core';
+import { createScanCleanupPlacementAnchorCalibrationSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import { isScanCleanupSourceSha256, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createEpochMs } from '@contracts/timestamps';
+import { createDisposalFlag } from '@app/utils/createDisposalFlag';
+import type { TJobId } from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { ComputedRef } from 'vue';
+import { until } from '@vueuse/core';
 import {
     scanCleanupAutoDetectionCanceledDocuments as autoDetectionCanceledDocuments,
     scanCleanupDetectionSessionCache as detectionSessionCache,
@@ -46,16 +46,16 @@ import {
     retireSupersededScanCleanupDetectionState,
     type IScanCleanupDetectionSessionCacheEntry as IDetectionSessionCacheEntry,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import type {IScanCleanupPageLayoutReview} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
-import {resolveScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import type { IScanCleanupPageLayoutReview } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import { resolveScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
 import {
     formatScanCleanupErrorByCode,
     formatScanCleanupErrorMessage,
     formatScanCleanupScratchMessage,
 } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import {
     type IScanCleanupPageReviewEvidence,
     selectScanCleanupPageReviewEvidence,
@@ -63,7 +63,7 @@ import {
 
 type TScanCleanupLayoutClassification = IScanCleanupPreviewResult['pageMetadata']['layoutClassification'];
 
-export {formatScanCleanupScratchMessage};
+export { formatScanCleanupScratchMessage };
 
 const DETECTION_CANCELLATION_TIMEOUT_MS = 10_000;
 // Native emits full result arrays only below this document-size boundary.
@@ -192,7 +192,7 @@ function detectionPhaseRank(stage: TScanCleanupDetectionJobState['progress']['st
     return 2;
 }
 
-function detectionIsTerminal(state: {status: string} | null) {
+function detectionIsTerminal(state: { status: string } | null) {
     return state !== null && ['completed', 'failed', 'canceled'].includes(state.status);
 }
 
@@ -228,7 +228,7 @@ function withoutMargins(documentSignature: string) {
 // to pages already measured, so the index keeps the pages of each turn apart
 // under one signature, as a page's own turn keeps its unturned text axis.
 function reviewIndexSignature(documentSignature: string) {
-    const parsed = JSON.parse(withoutMargins(documentSignature)) as {pageOverrideDefaults: string};
+    const parsed = JSON.parse(withoutMargins(documentSignature)) as { pageOverrideDefaults: string };
     return JSON.stringify({
         ...parsed,
         pageOverrideDefaults: JSON.stringify({
@@ -239,7 +239,7 @@ function reviewIndexSignature(documentSignature: string) {
 }
 
 function documentRotation(documentSignature: string) {
-    return signatureRotation((JSON.parse(documentSignature) as {pageOverrideDefaults: string}).pageOverrideDefaults);
+    return signatureRotation((JSON.parse(documentSignature) as { pageOverrideDefaults: string }).pageOverrideDefaults);
 }
 
 export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetectionSessionOptions) => {
@@ -249,7 +249,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         options.settings.marginsMm,
     );
     const i18n = useTypedI18n();
-    const {t} = i18n;
+    const { t } = i18n;
     const starting = ref(false);
     const autoPending = ref(Boolean(options.active() && options.sourcePath.value && options.documentSettingsReady.value));
     // The job this session follows. Its id, canvas plan and completeness are
@@ -281,9 +281,9 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             return undefined;
         }
         return {
-            ...(result.layoutDecisionBasis === undefined ? {} : {decisionBasis: result.layoutDecisionBasis}),
-            ...(result.cohortConflict === undefined ? {} : {cohortConflict: result.cohortConflict}),
-            ...(result.suggestedKeepHalf === undefined ? {} : {suggestedKeepHalf: result.suggestedKeepHalf}),
+            ...(result.layoutDecisionBasis === undefined ? {} : { decisionBasis: result.layoutDecisionBasis }),
+            ...(result.cohortConflict === undefined ? {} : { cohortConflict: result.cohortConflict }),
+            ...(result.suggestedKeepHalf === undefined ? {} : { suggestedKeepHalf: result.suggestedKeepHalf }),
         };
     });
     const recommendedOutputModeByPage = select((record) => record.result?.recommendedOutputMode);
@@ -615,8 +615,8 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     // turn or detection measures it again.
     const reviewEvidenceByPage = computed<ReadonlyMap<number, IScanCleanupPageReviewEvidence>>(() => {
         const pages = new Map<number, IScanCleanupPageReviewEvidence>();
-        for (const [pageNumber, {suggestionRotation, ...entry}] of readReviewIndex(documentSignature.value)) {
-            const {suggestedKeepHalf: _otherTurn, ...unsuggested} = entry;
+        for (const [pageNumber, { suggestionRotation, ...entry }] of readReviewIndex(documentSignature.value)) {
+            const { suggestedKeepHalf: _otherTurn, ...unsuggested } = entry;
             pages.set(pageNumber, suggestionRotation === pageRotation(pageNumber) ? entry : unsuggested);
         }
         return pages;
@@ -645,13 +645,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         kept: IScanCleanupPageReviewEvidence | undefined,
     ): IScanCleanupIndexedReviewEvidence | null {
         const rotation = pageRotation(measured.pageNumber);
-        const {textAxis: _turnedTextAxis, ...layoutEvidence} = measured;
+        const { textAxis: _turnedTextAxis, ...layoutEvidence } = measured;
         const entry = selectScanCleanupPageReviewEvidence(
             rotation === 0
                 ? measured
                 : {
                       ...layoutEvidence,
-                      ...(kept?.textAxis === undefined ? {} : {textAxis: kept.textAxis}),
+                      ...(kept?.textAxis === undefined ? {} : { textAxis: kept.textAxis }),
                   },
         );
         return entry?.suggestedKeepHalf === undefined
@@ -1511,7 +1511,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 scheduleAutoDetect();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // Aliases, superseded entries and the settings baseline follow the settled
     // tuple: a half-published path and legacy key name no document, and the
@@ -1550,7 +1550,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             observedPageOverrideSignatures = readPageOverrideSignatures();
             observedTotalPages = options.totalPages.value;
         },
-        {immediate: true},
+        { immediate: true },
     );
     // Recommendations are page diagnostics and survive output-mode changes.
     // Switching back to automatic mode must have usable recommendations, so a
@@ -1673,18 +1673,18 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             return undefined;
         }
         return {
-            ...(result.documentPrior == null ? {} : {documentPrior: result.documentPrior}),
-            ...(result.pagePlanEvidence === undefined ? {} : {pagePlanEvidence: result.pagePlanEvidence}),
-            ...(result.recommendedOutputMode === undefined ? {} : {recommendedOutputMode: result.recommendedOutputMode}),
+            ...(result.documentPrior == null ? {} : { documentPrior: result.documentPrior }),
+            ...(result.pagePlanEvidence === undefined ? {} : { pagePlanEvidence: result.pagePlanEvidence }),
+            ...(result.recommendedOutputMode === undefined ? {} : { recommendedOutputMode: result.recommendedOutputMode }),
             ...(result.softAlphaForegroundRecommendation === undefined
                 ? {}
-                : {softAlphaForegroundRecommendation: result.softAlphaForegroundRecommendation}),
+                : { softAlphaForegroundRecommendation: result.softAlphaForegroundRecommendation }),
         };
     }
 
     function resolveConversionEvidence(
         pageNumbers: readonly number[] | null,
-        resolveOptions?: {includeLegacyRequestFields?: boolean},
+        resolveOptions?: { includeLegacyRequestFields?: boolean },
     ): IScanCleanupConversionEvidence {
         const currentRecords = records.value;
         const layouts = authoritativeLayoutByPage.value;
@@ -1731,12 +1731,12 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             recommendedOutputModeByPage,
             recommendedOutputModeCount: recommendedOutputModeByPage.size,
             legacyRequestFields: {
-                ...(outputModeRecommendations === undefined ? {} : {outputModeRecommendations}),
-                ...(softAlphaForegroundRecommendations === undefined ? {} : {softAlphaForegroundRecommendations}),
+                ...(outputModeRecommendations === undefined ? {} : { outputModeRecommendations }),
+                ...(softAlphaForegroundRecommendations === undefined ? {} : { softAlphaForegroundRecommendations }),
                 layoutByPage: toScanCleanupLayoutByPage(layouts),
-                ...(sourcePageMetadataByPage === undefined ? {} : {sourcePageMetadataByPage}),
-                ...(documentPriorByPage === undefined ? {} : {documentPriorByPage}),
-                ...(pagePlanEvidenceByPage.size === 0 ? {} : {pagePlanEvidenceByPage: Object.fromEntries(pagePlanEvidenceByPage)}),
+                ...(sourcePageMetadataByPage === undefined ? {} : { sourcePageMetadataByPage }),
+                ...(documentPriorByPage === undefined ? {} : { documentPriorByPage }),
+                ...(pagePlanEvidenceByPage.size === 0 ? {} : { pagePlanEvidenceByPage: Object.fromEntries(pagePlanEvidenceByPage) }),
             },
         };
     }

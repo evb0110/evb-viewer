@@ -1,11 +1,11 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {createDocument, type IDocumentStore} from '@document-store/documentDirectory';
-import {writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { createDocument, type IDocumentStore } from '@document-store/documentDirectory';
+import { writeWorkspaceCheckpoint } from '@document-store/workspaceCheckpoint';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
 import {
     browserDjvuComponentGroupLockName,
     DJVU_COMPONENT_DB_NAME,
@@ -15,10 +15,10 @@ import {
     putBrowserDjvuComponentGroup,
     validateStoredDjvuComponentGroup,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import {createFileSystemFileHandle, FakeIndexedDbFactory, FakeLockManager} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {createEpochMs} from '@contracts/timestamps';
-import {createPaneId} from '@contracts/editorPanes';
-import {createTabId} from '@contracts/windowTabs';
+import { createFileSystemFileHandle, FakeIndexedDbFactory, FakeLockManager } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createEpochMs } from '@contracts/timestamps';
+import { createPaneId } from '@contracts/editorPanes';
+import { createTabId } from '@contracts/windowTabs';
 
 const SAMPLE_DIGEST = 'b'.repeat(64);
 const sampleGroup = () => ({
@@ -48,32 +48,32 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
             }),
         };
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         vi.stubGlobal('localStorage', localStorage);
-        vi.stubGlobal('window', {localStorage});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage });
+        vi.stubGlobal('document', { cookie: '' });
     });
 
     afterEach(async () => {
-        const {browserDocumentStore} = await import('@app/platform/browser/browserDocumentRepository');
+        const { browserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
         await Promise.all(browserDocumentStore.openEntries().map((entry) => entry.doc?.close()));
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
         vi.resetModules();
     });
 
     async function loadRecoveryEnvironment() {
-        const {browserPublication} = await import('@app/platform/browser/browserPublication');
-        const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
-        const {browserDocumentStore} = await import('@app/platform/browser/browserDocumentRepository');
-        const {fileHandleStore} = await import('@app/platform/browser/browserFileHandleStore');
-        const {BrowserRecentFilesStore} = await import('@app/platform/browser/browserRecentFilesStore');
+        const { browserPublication } = await import('@app/platform/browser/browserPublication');
+        const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
+        const { browserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
+        const { fileHandleStore } = await import('@app/platform/browser/browserFileHandleStore');
+        const { BrowserRecentFilesStore } = await import('@app/platform/browser/browserRecentFilesStore');
         const recoveryApi = await import('@app/platform/browser/browserWorkspaceRecovery');
         const componentStore = await import('@app/platform/browser/browserDjvuComponentStore');
-        const store: IDocumentStore = {port: createNodeStorePort(root), publication: browserPublication};
-        const memory: IDocumentStore = {port: createMemoryStorePort(), publication: browserPublication};
-        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: store, memory});
+        const store: IDocumentStore = { port: createNodeStorePort(root), publication: browserPublication };
+        const memory: IDocumentStore = { port: createMemoryStorePort(), publication: browserPublication };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({ durable: store, memory });
         return {
             store,
             repo: browserDocumentStore,
@@ -87,21 +87,21 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
     it('validates persisted component group shapes at the trust boundary', async () => {
         const validFile = new File([Uint8Array.of(1, 2)], 'p1.djvu');
         expect(validateStoredDjvuComponentGroup(null)).toBeNull();
-        expect(validateStoredDjvuComponentGroup({indexDigest: 'short', files: [validFile]})).toBeNull();
-        expect(validateStoredDjvuComponentGroup({indexDigest: SAMPLE_DIGEST, files: []})).toBeNull();
-        expect(validateStoredDjvuComponentGroup({indexDigest: SAMPLE_DIGEST, files: [{name: 'fake.djvu'}]})).toBeNull();
-        expect(validateStoredDjvuComponentGroup({indexDigest: SAMPLE_DIGEST, files: [validFile, validFile]})).toEqual({
+        expect(validateStoredDjvuComponentGroup({ indexDigest: 'short', files: [validFile] })).toBeNull();
+        expect(validateStoredDjvuComponentGroup({ indexDigest: SAMPLE_DIGEST, files: [] })).toBeNull();
+        expect(validateStoredDjvuComponentGroup({ indexDigest: SAMPLE_DIGEST, files: [{ name: 'fake.djvu' }] })).toBeNull();
+        expect(validateStoredDjvuComponentGroup({ indexDigest: SAMPLE_DIGEST, files: [validFile, validFile] })).toEqual({
             indexDigest: SAMPLE_DIGEST,
             files: [validFile],
         });
 
         await putBrowserDjvuComponentGroup('corrupt-id', sampleGroup());
-        fakeIdb.getDatabase(DJVU_COMPONENT_DB_NAME)!.getStoreRecords(DJVU_COMPONENT_STORE_NAME).set('corrupt-id', {bad: true});
+        fakeIdb.getDatabase(DJVU_COMPONENT_DB_NAME)!.getStoreRecords(DJVU_COMPONENT_STORE_NAME).set('corrupt-id', { bad: true });
         expect(await getBrowserDjvuComponentGroup('corrupt-id')).toBeNull();
     });
 
     it('protects mixed-workspace DjVu index/handle/group and live reader handle, collects orphans, and reconciles after layout replacement', async () => {
-        const {store, fileHandleStore, recentStore, recoveryApi, componentStore} = await loadRecoveryEnvironment();
+        const { store, fileHandleStore, recentStore, recoveryApi, componentStore } = await loadRecoveryEnvironment();
 
         // 1. Unsaved PDF in a crashed window's checkpoint beside a clean indirect DjVu background tab (not in Recent).
         const pdfRef = createBrowserDocumentRef('notes.pdf', 'pdf-unsaved');
@@ -109,8 +109,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
         const liveHandleId = 'djvu-live-reader';
         const orphanGroupId = 'djvu-orphan-crash';
 
-        const pdfDoc = await createDocument(store, {id: 'pdf-unsaved', name: 'notes.pdf', source: new Blob(['%PDF-1.7'])});
-        await pdfDoc.setDrafts(1, {note: 'unsaved'});
+        const pdfDoc = await createDocument(store, { id: 'pdf-unsaved', name: 'notes.pdf', source: new Blob(['%PDF-1.7']) });
+        await pdfDoc.setDrafts(1, { note: 'unsaved' });
         await pdfDoc.close();
         const djvuIndexDoc = await createDocument(store, {
             id: 'djvu-workspace',
@@ -119,9 +119,9 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
         });
         await djvuIndexDoc.close();
 
-        await fileHandleStore.put('djvu-workspace', {handle: createFileSystemFileHandle({name: 'book.djvu'}), name: 'book.djvu'});
-        await fileHandleStore.put(liveHandleId, {handle: createFileSystemFileHandle({name: 'live.djvu'}), name: 'live.djvu'});
-        await fileHandleStore.put('stale-handle', {handle: createFileSystemFileHandle({name: 'stale.pdf'}), name: 'stale.pdf'});
+        await fileHandleStore.put('djvu-workspace', { handle: createFileSystemFileHandle({ name: 'book.djvu' }), name: 'book.djvu' });
+        await fileHandleStore.put(liveHandleId, { handle: createFileSystemFileHandle({ name: 'live.djvu' }), name: 'live.djvu' });
+        await fileHandleStore.put('stale-handle', { handle: createFileSystemFileHandle({ name: 'stale.pdf' }), name: 'stale.pdf' });
 
         await componentStore.putBrowserDjvuComponentGroup('djvu-workspace', sampleGroup());
         await componentStore.putBrowserDjvuComponentGroup(liveHandleId, sampleGroup());
@@ -134,14 +134,14 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
         const pdfTabId = createTabId('tab-pdf');
         const djvuTabId = createTabId('tab-djvu');
         await writeWorkspaceCheckpoint(store.port, 'crashed-window', {
-            tabs: {'pdf-unsaved': {directory: 'pdf-unsaved', view: null}},
+            tabs: { 'pdf-unsaved': { directory: 'pdf-unsaved', view: null } },
             layout: {
                 version: 1,
                 capturedAt: createEpochMs(1_000),
                 activePaneId: paneId,
                 activeTabId: pdfTabId,
-                layout: {type: 'leaf', paneId},
-                panes: [{paneId, tabIds: [pdfTabId, djvuTabId], activeTabId: pdfTabId}],
+                layout: { type: 'leaf', paneId },
+                panes: [{ paneId, tabIds: [pdfTabId, djvuTabId], activeTabId: pdfTabId }],
                 tabs: [
                     {
                         tabId: pdfTabId,
@@ -198,8 +198,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
             capturedAt: createEpochMs(2_000),
             activePaneId: paneId,
             activeTabId: pdfTabId,
-            layout: {type: 'leaf', paneId},
-            panes: [{paneId, tabIds: [pdfTabId], activeTabId: pdfTabId}],
+            layout: { type: 'leaf', paneId },
+            panes: [{ paneId, tabIds: [pdfTabId], activeTabId: pdfTabId }],
             tabs: [
                 {
                     tabId: pdfTabId,
@@ -221,8 +221,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
     });
 
     it('defers destructive collection when Recent storage or a workspace checkpoint is unreadable', async () => {
-        const {store, fileHandleStore, recoveryApi, componentStore} = await loadRecoveryEnvironment();
-        await fileHandleStore.put('kept-handle', {handle: createFileSystemFileHandle({name: 'kept.djvu'}), name: 'kept.djvu'});
+        const { store, fileHandleStore, recoveryApi, componentStore } = await loadRecoveryEnvironment();
+        await fileHandleStore.put('kept-handle', { handle: createFileSystemFileHandle({ name: 'kept.djvu' }), name: 'kept.djvu' });
         await componentStore.putBrowserDjvuComponentGroup('kept-group', sampleGroup());
 
         // Case 1: unreadable checkpoint defers handle & group deletion.
@@ -237,8 +237,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
             throw new DOMException('Storage blocked', 'SecurityError');
         });
         await store.port.remove('workspaces/corrupt-win.json');
-        const unsavedDoc = await createDocument(store, {id: 'unsaved-t2', name: 'draft.pdf', source: new Blob(['%PDF-1.7'])});
-        await unsavedDoc.setDrafts(1, {note: 'must recover'});
+        const unsavedDoc = await createDocument(store, { id: 'unsaved-t2', name: 'draft.pdf', source: new Blob(['%PDF-1.7']) });
+        await unsavedDoc.setDrafts(1, { note: 'must recover' });
         await unsavedDoc.close();
         const reloaded = await loadRecoveryEnvironment();
         const recovered = await reloaded.recoveryApi.claimBrowserWorkspaceCheckpoint('window-check-2');
@@ -248,10 +248,10 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
     });
 
     it('discovers a dirty orphan working copy whose sourceRef appears in a layout without being listed in checkpoint tabs', async () => {
-        const {store, recoveryApi} = await loadRecoveryEnvironment();
+        const { store, recoveryApi } = await loadRecoveryEnvironment();
         const orphanRef = createBrowserDocumentRef('orphan.pdf', 'dirty-orphan');
-        const orphanDoc = await createDocument(store, {id: 'dirty-orphan', name: 'orphan.pdf', source: new Blob(['%PDF-1.7'])});
-        await orphanDoc.setDrafts(1, {note: 'orphan draft'});
+        const orphanDoc = await createDocument(store, { id: 'dirty-orphan', name: 'orphan.pdf', source: new Blob(['%PDF-1.7']) });
+        await orphanDoc.setDrafts(1, { note: 'orphan draft' });
         await orphanDoc.close();
 
         const paneId = createPaneId('pane-1');
@@ -264,8 +264,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
                 capturedAt: createEpochMs(1_000),
                 activePaneId: paneId,
                 activeTabId: tabId,
-                layout: {type: 'leaf', paneId},
-                panes: [{paneId, tabIds: [tabId], activeTabId: tabId}],
+                layout: { type: 'leaf', paneId },
+                panes: [{ paneId, tabIds: [tabId], activeTabId: tabId }],
                 tabs: [
                     {
                         tabId,
@@ -288,15 +288,15 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
     });
 
     it('re-checks current roots under per-source locks before deleting handles and skips IDB on standalone layout saves', async () => {
-        const {fileHandleStore, recentStore, recoveryApi} = await loadRecoveryEnvironment();
-        const {browserFileHandleLockName} = await import('@app/platform/browser/browserPublication');
+        const { fileHandleStore, recentStore, recoveryApi } = await loadRecoveryEnvironment();
+        const { browserFileHandleLockName } = await import('@app/platform/browser/browserPublication');
 
         // Simulate a handle stored concurrently by another window after startup root snapshot:
         // holding its handle lock or committing it to Recent before deletion prevents stale cleanup.
         const newlyPublishedRef = createBrowserDocumentRef('new.djvu', 'newly-published');
         const lockedHandleId = 'in-flight-handle';
-        await fileHandleStore.put('newly-published', {handle: createFileSystemFileHandle({name: 'new.djvu'}), name: 'new.djvu'});
-        await fileHandleStore.put(lockedHandleId, {handle: createFileSystemFileHandle({name: 'inflight.djvu'}), name: 'inflight.djvu'});
+        await fileHandleStore.put('newly-published', { handle: createFileSystemFileHandle({ name: 'new.djvu' }), name: 'new.djvu' });
+        await fileHandleStore.put(lockedHandleId, { handle: createFileSystemFileHandle({ name: 'inflight.djvu' }), name: 'inflight.djvu' });
         fakeLocks.holdElsewhere(browserFileHandleLockName(lockedHandleId), 'exclusive');
 
         // Inject newly-published into Recent right as fileHandleStore.keys() runs (simulating concurrent window commit).
@@ -320,8 +320,8 @@ describe('browserDjvuComponentStore and workspace recovery roots', () => {
             capturedAt: createEpochMs(3_000),
             activePaneId: paneId,
             activeTabId: tabId,
-            layout: {type: 'leaf', paneId},
-            panes: [{paneId, tabIds: [tabId], activeTabId: tabId}],
+            layout: { type: 'leaf', paneId },
+            panes: [{ paneId, tabIds: [tabId], activeTabId: tabId }],
             tabs: [
                 {
                     tabId,

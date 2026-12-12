@@ -4,8 +4,8 @@ import type {
     TEvbAutomationEventPredicate,
     TEvbAutomationEventType,
 } from '@app/types/evbAutomationEvents';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
 
 const DEFAULT_AUTOMATION_EVENT_TIMEOUT_MS = 30_000;
 const MAX_AUTOMATION_EVENTS = 200;

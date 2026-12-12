@@ -1,13 +1,13 @@
-import {copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {delimiter, join} from 'node:path';
-import {afterAll, afterEach, beforeAll, beforeEach} from 'vitest';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
-import {startElectronE2ESession, startHostVisibleElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {formatElectronE2ESessionFailure, runElectronE2EInfrastructureStage} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach } from 'vitest';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
+import { startElectronE2ESession, startHostVisibleElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { formatElectronE2ESessionFailure, runElectronE2EInfrastructureStage } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 
 const TEARDOWN_INVARIANT_AUDIT_TIMEOUT_MS = 2_000;
 
@@ -30,7 +30,7 @@ interface IElectronE2ESessionFixtureControls {
     start: (options?: Pick<IElectronE2ESessionRestartOptions, 'sessionName' | 'clean' | 'extraEnv'>) => Promise<IElectronE2ESession>;
     restart: (options?: IElectronE2ESessionRestartOptions) => Promise<IElectronE2ESession>;
     resetForE2E: () => Promise<IElectronE2ESession>;
-    stop: (options?: {preserveArtifacts?: boolean}) => Promise<void>;
+    stop: (options?: { preserveArtifacts?: boolean }) => Promise<void>;
 }
 
 interface IElectronE2ESessionFixtureOptions {
@@ -55,13 +55,13 @@ function setSlowAssistantVersionProbe(directory: string, enabled: boolean) {
                   'codex-slow.ps1':
                       "if ($args[0] -ne '--version') { exit 1 }\nStart-Sleep -Milliseconds 2700\nWrite-Output 'codex-cli 1.0.0'\n",
               }
-            : {'codex-slow': '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\n/bin/sleep 2.7\nprintf "codex-cli 1.0.0\\n"\n'};
+            : { 'codex-slow': '#!/bin/sh\n[ "$1" = "--version" ] || exit 1\n/bin/sleep 2.7\nprintf "codex-cli 1.0.0\\n"\n' };
     for (const [name, script] of Object.entries(launchers)) {
         const path = join(directory, 'bin', name);
         if (enabled) {
-            writeFileSync(path, script, {mode: 0o755});
+            writeFileSync(path, script, { mode: 0o755 });
         } else {
-            rmSync(path, {force: true});
+            rmSync(path, { force: true });
         }
     }
 }
@@ -93,7 +93,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
                 const extraEnv = startOptions.extraEnv ?? options.extraEnv;
                 const started = await startSession(sessionName, {
                     clean: startOptions.clean ?? true,
-                    extraEnv: {...extraEnv, ...assistantEnv},
+                    extraEnv: { ...extraEnv, ...assistantEnv },
                 });
                 session = started;
                 bootFailure = null;
@@ -123,7 +123,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
                     async () => previousSession.browser.disconnect(),
                 );
                 if (hard && clean) {
-                    await previousSession.stop({preserveArtifacts: preserveFailureArtifacts});
+                    await previousSession.stop({ preserveArtifacts: preserveFailureArtifacts });
                 } else {
                     // A non-clean hard restart must retain Electron user data.
                     // Calling the session wrapper's stop method here removes
@@ -149,7 +149,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
                 return await controls.start({
                     sessionName,
                     clean,
-                    ...(restartOptions.extraEnv ? {extraEnv: restartOptions.extraEnv} : {}),
+                    ...(restartOptions.extraEnv ? { extraEnv: restartOptions.extraEnv } : {}),
                 });
             } catch (error) {
                 bootFailure = formatElectronE2ESessionFailure('Electron E2E session restart failed.', error);
@@ -201,7 +201,7 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
             }
             session = await startSession(sessionName, {
                 clean: options.clean ?? true,
-                extraEnv: {...options.extraEnv, ...assistantEnv},
+                extraEnv: { ...options.extraEnv, ...assistantEnv },
             });
             bootFailure = null;
         } catch (error) {
@@ -243,17 +243,17 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
         try {
             const audit = await waitForBoundedOperation(
                 session.page.evaluate(
-                    (input: {captureAudit: boolean; resetMemoryAfterRead: boolean}) => {
+                    (input: { captureAudit: boolean; resetMemoryAfterRead: boolean }) => {
                         interface ITeardownInvariantHandle {
                             checkNow: (checkOptions: Record<string, unknown>) => {
                                 passed: string[];
-                                skipped: Array<{id: string; kind: string}>;
-                                violations: Array<{id: string; message: string}>;
+                                skipped: Array<{ id: string; kind: string }>;
+                                violations: Array<{ id: string; message: string }>;
                             };
-                            readViolations: () => readonly {id: string; message: string}[];
+                            readViolations: () => readonly { id: string; message: string }[];
                             resetMemory: () => void;
                         }
-                        const invariants = (window as Window & {__evbViewerInvariants?: ITeardownInvariantHandle}).__evbViewerInvariants;
+                        const invariants = (window as Window & { __evbViewerInvariants?: ITeardownInvariantHandle }).__evbViewerInvariants;
                         if (!invariants) {
                             return null;
                         }
@@ -268,14 +268,14 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
                             retain: false,
                             stateless: true,
                         });
-                        const monitorViolations = invariants.readViolations().map(({id, message}) => ({id, message}));
+                        const monitorViolations = invariants.readViolations().map(({ id, message }) => ({ id, message }));
                         if (input.resetMemoryAfterRead) {
                             invariants.resetMemory();
                         }
                         return {
                             monitorViolations,
                             passedCount: report.passed.length,
-                            statelessViolations: report.violations.map(({id, message}) => ({id, message})),
+                            statelessViolations: report.violations.map(({ id, message }) => ({ id, message })),
                         };
                     },
                     {
@@ -305,9 +305,9 @@ function createElectronE2ESessionFixtureWithStarter(options: IElectronE2ESession
     });
 
     afterAll(async () => {
-        await controls.stop({preserveArtifacts: preserveFailureArtifacts});
+        await controls.stop({ preserveArtifacts: preserveFailureArtifacts });
         if (assistantToolsDirectory) {
-            rmSync(assistantToolsDirectory, {recursive: true, force: true});
+            rmSync(assistantToolsDirectory, { recursive: true, force: true });
         }
     });
 

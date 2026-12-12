@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {getSettingsAssistantStatusModel} from '@app/modules/workspace-shell/agent/getSettingsAssistantStatusModel';
-import {createAssistantInstance} from '@tests/helpers/createAgentAssistantStatus';
+import { describe, expect, it } from 'vitest';
+import { getSettingsAssistantStatusModel } from '@app/modules/workspace-shell/agent/getSettingsAssistantStatusModel';
+import { createAssistantInstance } from '@tests/helpers/createAgentAssistantStatus';
 
 describe('settings instance status', () => {
     it('preserves the provider message verbatim for display beside its own state', () => {

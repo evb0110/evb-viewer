@@ -1,9 +1,9 @@
-import {randomUUID} from 'node:crypto';
-import {createReadStream, createWriteStream, lstatSync, statSync, type BigIntStats} from 'node:fs';
-import {mkdir, open, readdir, rm, stat, truncate} from 'node:fs/promises';
-import {basename, dirname, extname, join} from 'node:path';
-import {pipeline} from 'node:stream/promises';
-import {readDirectoryManifest, SIGNED_ORIGINAL_FILE_PATTERN, SIGNED_ORIGINALS_DIR} from '@document-store/collectDocuments';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, lstatSync, statSync, type BigIntStats } from 'node:fs';
+import { mkdir, open, readdir, rm, stat, truncate } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { readDirectoryManifest, SIGNED_ORIGINAL_FILE_PATTERN, SIGNED_ORIGINALS_DIR } from '@document-store/collectDocuments';
 import {
     createDocument,
     DocumentDirectory,
@@ -20,9 +20,9 @@ import {
     type TSaveResult,
     type TStaleRevision,
 } from '@document-store/documentDirectory';
-import {isOpenOnlyManifest} from '@document-store/manifest';
-import {copyNewFile, copyNewWorkingFile, createNodeStorePort} from '@document-store/nodeStorePort';
-import {createRevisionTokenCodec, OpenDocument} from '@document-store/openDocument';
+import { isOpenOnlyManifest } from '@document-store/manifest';
+import { copyNewFile, copyNewWorkingFile, createNodeStorePort } from '@document-store/nodeStorePort';
+import { createRevisionTokenCodec, OpenDocument } from '@document-store/openDocument';
 import {
     checkpointWindowId,
     type IUnreadableEntry,
@@ -38,8 +38,8 @@ import {
     waitForUnrefDelay,
     withForegroundDocumentOpen,
 } from '@electron/bootstrap/startupWorkProfile';
-import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { createMissingRevisionError, createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     parseDocumentRevisionToken,
     requireDocumentRevisionToken,
@@ -48,25 +48,25 @@ import {
     type TDocumentRevisionChangeReason,
     type TDocumentRevisionToken,
 } from '@contracts/documentRevision';
-import type {IPdfNativePageGeometry} from '@contracts/electronApiDocuments';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {createEpochMs} from '@contracts/timestamps';
-import {createDesktopPublication} from '@electron/file-access/documentPublication';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {WorkingCopyMissingError} from '@electron/file-access/workingCopyMissingError';
-import {drainWorkingCopyMutations, enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
+import type { IPdfNativePageGeometry } from '@contracts/electronApiDocuments';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { createEpochMs } from '@contracts/timestamps';
+import { createDesktopPublication } from '@electron/file-access/documentPublication';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { WorkingCopyMissingError } from '@electron/file-access/workingCopyMissingError';
+import { drainWorkingCopyMutations, enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
 import {
     cancelMainOperationsForClosingWorkingCopy,
     snapshotCancellableWorkingCopyDependents,
     waitForMainOperationsSettled,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {isWorkingCopyQuarantined, quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {getAppTempDirPath, PINNED_REVISIONS_DIR_NAME} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { isWorkingCopyQuarantined, quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { getAppTempDirPath, PINNED_REVISIONS_DIR_NAME } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const log = createLogger('document-store');
 const STORE_DIR = 'document-store';
@@ -78,8 +78,8 @@ export class WorkingCopyMaterializationError extends Error {
     readonly code: 'SOURCE_BACKING_CHANGED' | 'SOURCE_BACKING_UNAVAILABLE';
     readonly retryable: boolean;
 
-    constructor(code: WorkingCopyMaterializationError['code'], message: string, options: {cause?: unknown; retryable?: boolean} = {}) {
-        super(message, options.cause === undefined ? undefined : {cause: options.cause});
+    constructor(code: WorkingCopyMaterializationError['code'], message: string, options: { cause?: unknown; retryable?: boolean } = {}) {
+        super(message, options.cause === undefined ? undefined : { cause: options.cause });
         this.name = 'WorkingCopyMaterializationError';
         this.code = code;
         this.retryable = options.retryable ?? false;
@@ -193,7 +193,7 @@ function notifyOpenDocumentClosed(entry: IOpenDocument) {
         try {
             listener(entry);
         } catch (error) {
-            log.debug('Failed to notify a document close listener', {errorMessage: getErrorMessage(error)});
+            log.debug('Failed to notify a document close listener', { errorMessage: getErrorMessage(error) });
         }
     }
 }
@@ -217,7 +217,7 @@ function hasSymlinkAncestor(targetPath: string): boolean {
     let current = dirname(targetPath);
     while (current) {
         try {
-            if (lstatSync(current, {bigint: true}).isSymbolicLink()) {
+            if (lstatSync(current, { bigint: true }).isSymbolicLink()) {
                 return true;
             }
         } catch {
@@ -237,7 +237,7 @@ function resolveCachedStoreDirectory(slot: 'documentsDir' | 'pinnedRevisionsDir'
     const current = cache[slot];
     let stats: BigIntStats | null = null;
     try {
-        stats = lstatSync(rawPath, {bigint: true});
+        stats = lstatSync(rawPath, { bigint: true });
     } catch {
         cache[slot] = null;
         return normalizePathForLookup(rawPath) || (fallbackToRaw ? rawPath : '');
@@ -352,7 +352,7 @@ function parseStorePath(path: string) {
         return null;
     }
     const [id, name, ...rest] = normalizedPath.slice(prefix.length).split(isWindows ? /[\\/]/u : '/');
-    return id && name && rest.length === 0 && STORE_ID_PATTERN.test(id) ? {id, name} : null;
+    return id && name && rest.length === 0 && STORE_ID_PATTERN.test(id) ? { id, name } : null;
 }
 
 function canUse(entry: IOpenDocument, senderId?: number) {
@@ -424,8 +424,8 @@ interface IOpenDocumentRegistration extends Omit<IOpenDocument, 'ref' | 'doc' | 
     originalPath?: string;
 }
 
-function register(doc: DocumentDirectory, {originalPath, ...options}: IOpenDocumentRegistration) {
-    const entryBox: {current?: IOpenDocument} = {};
+function register(doc: DocumentDirectory, { originalPath, ...options }: IOpenDocumentRegistration) {
+    const entryBox: { current?: IOpenDocument } = {};
     const session = new OpenDocument(doc, {
         codec: DESKTOP_REVISION_CODEC,
         beforeEdit: () => nameDirectory(entryBox.current!),
@@ -471,7 +471,7 @@ export function openDocumentFromFile(
         await ensureStartupSettled();
         let before: BigIntStats;
         try {
-            before = await stat(destination, {bigint: true});
+            before = await stat(destination, { bigint: true });
         } catch (error) {
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 throw new DocumentOpenRefusalError('not-found', `File not found: ${destination}`, {
@@ -481,9 +481,9 @@ export function openDocumentFromFile(
             }
             throw error;
         }
-        const doc = await createDocument(getDocumentStore(), {destination, ext: extensionOf(destination)});
+        const doc = await createDocument(getDocumentStore(), { destination, ext: extensionOf(destination) });
         sessionTouchedDirectories.add(doc.id);
-        const after = await stat(destination, {bigint: true}).catch(() => null);
+        const after = await stat(destination, { bigint: true }).catch(() => null);
         if (!after || !sameIdentity(before, after)) {
             await removeDirectory(doc);
             throw new DocumentOpenRefusalError('source-changed', 'The original document changed while it was being opened');
@@ -492,7 +492,7 @@ export function openDocumentFromFile(
             originalPath: options.originalPath ?? destination,
             admission: after,
             role: 'current',
-            ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
+            ...(options.ownerWebContentsId === undefined ? {} : { ownerWebContentsId: options.ownerWebContentsId }),
         });
     });
 }
@@ -515,8 +515,8 @@ export function createDocumentFromSource(
         sessionTouchedDirectories.add(doc.id);
         return register(doc, {
             role: 'current',
-            ...(options.originalPath === undefined ? {} : {originalPath: options.originalPath}),
-            ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
+            ...(options.originalPath === undefined ? {} : { originalPath: options.originalPath }),
+            ...(options.ownerWebContentsId === undefined ? {} : { ownerWebContentsId: options.ownerWebContentsId }),
         });
     });
 }
@@ -525,14 +525,14 @@ export function createDocumentFromSource(
 export async function forkOpenDocument(entry: IOpenDocument, ownerWebContentsId?: number) {
     return register(await entry.doc.run(() => forkDocument(getDocumentStore(), entry.doc.id)), {
         role: 'snapshot',
-        ...(entry.originalPath === undefined ? {} : {originalPath: entry.originalPath}),
-        ...(entry.admission === undefined ? {} : {admission: entry.admission}),
-        ...(ownerWebContentsId === undefined ? {} : {ownerWebContentsId}),
+        ...(entry.originalPath === undefined ? {} : { originalPath: entry.originalPath }),
+        ...(entry.admission === undefined ? {} : { admission: entry.admission }),
+        ...(ownerWebContentsId === undefined ? {} : { ownerWebContentsId }),
     });
 }
 
 /** Reopens a document directory a checkpoint names, after a crash or a restart, through the store's recovery steps. */
-export function reopenStoredDocument(id: string, options: {ownerWebContentsId?: number; originalPath?: string}) {
+export function reopenStoredDocument(id: string, options: { ownerWebContentsId?: number; originalPath?: string }) {
     return withForegroundDocumentOpen(async () => {
         await ensureStartupSettled();
         const existing = findByDirectory(id);
@@ -559,16 +559,16 @@ export function reopenStoredDocument(id: string, options: {ownerWebContentsId?: 
                 return existingAfterHold;
             }
             const doc = await openDocument(getDocumentStore(), id);
-            const {destination} = doc.state();
+            const { destination } = doc.state();
             const originalPath = destination ?? options.originalPath;
             // A clean document without bytes of its own reads its destination again from here on.
             const admission =
-                destination !== null && !doc.state().current ? await stat(destination, {bigint: true}).catch(() => undefined) : undefined;
+                destination !== null && !doc.state().current ? await stat(destination, { bigint: true }).catch(() => undefined) : undefined;
             return register(doc, {
                 role: 'current',
-                ...(originalPath === undefined ? {} : {originalPath}),
-                ...(options.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: options.ownerWebContentsId}),
-                ...(admission === undefined ? {} : {admission}),
+                ...(originalPath === undefined ? {} : { originalPath }),
+                ...(options.ownerWebContentsId === undefined ? {} : { ownerWebContentsId: options.ownerWebContentsId }),
+                ...(admission === undefined ? {} : { admission }),
             });
         } finally {
             openingDirectories.delete(id);
@@ -609,7 +609,7 @@ export function onDocumentRevisionChanged(listener: (event: IDocumentRevisionCha
 }
 
 function notifyRevisionChanged(entry: IOpenDocument, previousToken: TDocumentRevisionToken, reason: TDocumentRevisionChangeReason) {
-    const event: IDocumentRevisionChangedEvent = {...getDocumentRevisionInfo(entry), previousToken, reason};
+    const event: IDocumentRevisionChangedEvent = { ...getDocumentRevisionInfo(entry), previousToken, reason };
     if (event.token === previousToken) {
         return event;
     }
@@ -618,14 +618,14 @@ function notifyRevisionChanged(entry: IOpenDocument, previousToken: TDocumentRev
         try {
             listener(event);
         } catch (error) {
-            log.debug('Failed to notify a document revision listener', {errorMessage: getErrorMessage(error)});
+            log.debug('Failed to notify a document revision listener', { errorMessage: getErrorMessage(error) });
         }
     }
     return event;
 }
 
 export function normalizeExpectedDocumentRevisionToken(
-    options?: {expectedDocumentRevisionToken?: TDocumentRevisionToken | null} | null,
+    options?: { expectedDocumentRevisionToken?: TDocumentRevisionToken | null } | null,
 ): TDocumentRevisionToken | null {
     const token = options?.expectedDocumentRevisionToken;
     if (token === undefined || token === null) {
@@ -650,9 +650,9 @@ export function assertWorkingCopyRevisionCurrent(path: string, token: TDocumentR
 /** A mutation must name the revision it was planned on. */
 export function assertQueuedWorkingCopyMutationPreconditions(path: string, token?: TDocumentRevisionToken | null) {
     const entry = requireOpenDocument(path);
-    const check = entry.session.checkRevision(token, {requireToken: true});
+    const check = entry.session.checkRevision(token, { requireToken: true });
     if (check.status === 'missing-revision') {
-        return Promise.reject(createMissingRevisionError({documentRef: requireDocumentRef(entry.ref)}));
+        return Promise.reject(createMissingRevisionError({ documentRef: requireDocumentRef(entry.ref) }));
     }
     if (check.status === 'stale-revision') {
         return Promise.reject(staleRevisionError(entry, token ?? null, entry.doc.state().current));
@@ -665,7 +665,7 @@ export function getWorkingCopyRevision(path: string, senderId?: number) {
 }
 
 async function assertAdmission(entry: IOpenDocument, destination: string) {
-    const now = await stat(destination, {bigint: true}).catch((error: unknown) => {
+    const now = await stat(destination, { bigint: true }).catch((error: unknown) => {
         throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is unavailable', {
             cause: error,
             retryable: true,
@@ -682,7 +682,7 @@ function revisionPath(entry: IOpenDocument, revision: IRevision) {
 
 /** Reads the document's bytes: its current revision, or its destination while it has none of its own. */
 export async function readOpenDocument(entry: IOpenDocument, offset: number, length: number) {
-    const {current, destination} = entry.doc.state();
+    const { current, destination } = entry.doc.state();
     if (current) {
         return entry.doc.read(offset, length);
     }
@@ -694,7 +694,7 @@ export async function readOpenDocument(entry: IOpenDocument, offset: number, len
     let bytes: Uint8Array;
     try {
         const buffer = new Uint8Array(Math.max(0, Math.min(length, Number(entry.admission!.size) - offset)));
-        const {bytesRead} = await handle.read(buffer, 0, buffer.byteLength, offset);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, offset);
         bytes = buffer.subarray(0, bytesRead);
     } finally {
         await handle.close();
@@ -705,14 +705,14 @@ export async function readOpenDocument(entry: IOpenDocument, offset: number, len
 
 /** Size and modification time of the document's bytes. Synchronous on purpose (ADR 0001). */
 export function statOpenDocument(entry: IOpenDocument) {
-    const {current, destination} = entry.doc.state();
+    const { current, destination } = entry.doc.state();
     if (current) {
         return {
             size: current.length,
             modifiedAt: Math.trunc(statSync(revisionPath(entry, current)).mtimeMs),
         };
     }
-    const now = destination === null ? null : statSync(destination, {bigint: true});
+    const now = destination === null ? null : statSync(destination, { bigint: true });
     if (!now || !entry.admission || !sameIdentity(now, entry.admission)) {
         throw sourceChangedError();
     }
@@ -744,7 +744,7 @@ export async function ensureWorkingCopyMaterialized(
     },
 ) {
     options.signal?.throwIfAborted();
-    return {physicalWorkingCopyPath: await requireDocumentFile(requireOpenDocument(path, options.ownerWebContentsId))};
+    return { physicalWorkingCopyPath: await requireDocumentFile(requireOpenDocument(path, options.ownerWebContentsId)) };
 }
 
 /**
@@ -754,7 +754,7 @@ export async function ensureWorkingCopyMaterialized(
 export async function runWithWorkingCopyReadBacking<TResult>(
     ref: string,
     operation: (physicalReadPath: string, assertOriginalUnchanged: () => Promise<void>) => Promise<TResult>,
-    options: {ownerWebContentsId?: number} = {},
+    options: { ownerWebContentsId?: number } = {},
 ) {
     const pinnedKey = parsePinnedRevisionKey(ref);
     if (pinnedKey !== null) {
@@ -764,7 +764,7 @@ export async function runWithWorkingCopyReadBacking<TResult>(
     if (!entry) {
         throw new Error('Working copy path is not managed');
     }
-    const {current, destination} = entry.doc.state();
+    const { current, destination } = entry.doc.state();
     if (current) {
         return operation(revisionPath(entry, current), () => Promise.resolve());
     }
@@ -780,13 +780,13 @@ export async function runWithWorkingCopyReadBacking<TResult>(
 
 /** Removes what an interrupted native tool left at the next revision's path, in the directory's call order. */
 function clearNextRevision(entry: IOpenDocument) {
-    return entry.doc.run(() => rm(absolute(entry.doc.nextRevisionPath()), {force: true}));
+    return entry.doc.run(() => rm(absolute(entry.doc.nextRevisionPath()), { force: true }));
 }
 
 function throwFailedMutation(
     entry: IOpenDocument,
     token: TDocumentRevisionToken | null,
-    result: TStaleRevision | {status: 'conflict'},
+    result: TStaleRevision | { status: 'conflict' },
 ): never {
     if (result.status === 'stale-revision') {
         throw staleRevisionError(entry, token, result.current);
@@ -806,7 +806,7 @@ export async function commitDocumentMutation(
 ) {
     const outcome = await entry.session.mutate(
         token,
-        {...change, drafts: 'clear'},
+        { ...change, drafts: 'clear' },
         {
             beforeRun: () => clearNextRevision(entry),
         },
@@ -818,7 +818,7 @@ export async function commitDocumentMutation(
         throw sourceChangedError();
     }
     if (outcome.status === 'missing-revision') {
-        throw createMissingRevisionError({documentRef: requireDocumentRef(entry.ref)});
+        throw createMissingRevisionError({ documentRef: requireDocumentRef(entry.ref) });
     }
     return notifyRevisionChanged(entry, requireDocumentRevisionToken(outcome.previousToken), reason);
 }
@@ -841,13 +841,13 @@ export async function rewriteDocument(
     const previous = documentRevisionToken(entry);
     // The tool reads its input to the end, where an append no one committed may still be.
     const current = await entry.doc.ownCurrentFile();
-    const {destination} = entry.doc.state();
+    const { destination } = entry.doc.state();
     const input = current ? revisionPath(entry, current) : destination;
     if (input === null) {
         throw new WorkingCopyMissingError();
     }
     const output = absolute(entry.doc.nextRevisionPath());
-    const removeOutput = () => entry.doc.run(() => rm(output, {force: true}));
+    const removeOutput = () => entry.doc.run(() => rm(output, { force: true }));
     await removeOutput();
     try {
         if (!current) {
@@ -861,7 +861,7 @@ export async function rewriteDocument(
             kind: 'rewrite',
             source: () => Promise.resolve(),
             drafts: 'clear',
-            ...(reason === 'open' ? {openOnly: true} : {}),
+            ...(reason === 'open' ? { openOnly: true } : {}),
         });
         if (result.status !== 'committed') {
             throwFailedMutation(entry, previous, result);
@@ -888,7 +888,7 @@ export async function prepareDocumentAppend(entry: IOpenDocument, asItIs = false
         throw new WorkingCopyMaterializationError(
             'SOURCE_BACKING_UNAVAILABLE',
             `The original file cannot be read: ${getErrorMessage(error)}`,
-            {cause: error, retryable: true},
+            { cause: error, retryable: true },
         );
     });
     if (!revision) {
@@ -913,12 +913,12 @@ export function endDocumentAppend(entry: IOpenDocument, path: string, staged: Bi
     return enqueueWorkingCopyMutation(
         entry.ref,
         async () => {
-            const now = await stat(path, {bigint: true}).catch(() => null);
+            const now = await stat(path, { bigint: true }).catch(() => null);
             if (now && now.size === staged.size && now.mtimeNs === staged.mtimeNs && now.ctimeNs === staged.ctimeNs) {
                 await discardDocumentAppend(entry);
             }
         },
-        {kind: 'document-append-end'},
+        { kind: 'document-append-end' },
     ).catch(() => undefined);
 }
 
@@ -936,7 +936,7 @@ export async function appendToDocument(
     const path = await prepareDocumentAppend(entry);
     try {
         await append(path, path);
-        const result = await entry.doc.mutate(entry.session.resolveExpectedId(previous), {kind: 'extend', drafts: 'clear'});
+        const result = await entry.doc.mutate(entry.session.resolveExpectedId(previous), { kind: 'extend', drafts: 'clear' });
         if (result.status !== 'committed') {
             throwFailedMutation(entry, previous, result);
         }
@@ -973,7 +973,7 @@ export async function restoreOpenDocumentRevision(
     token: TDocumentRevisionToken,
     expected: TDocumentRevisionToken | null,
 ) {
-    const outcome = await entry.session.restore(expected, token, {ownCurrentFileAfterRestore: true});
+    const outcome = await entry.session.restore(expected, token, { ownCurrentFileAfterRestore: true });
     if (outcome.status === 'conflict') {
         if (outcome.sourceBackingUnavailable) {
             throw openedBytesNotKeptError();
@@ -984,10 +984,10 @@ export async function restoreOpenDocumentRevision(
         throw staleRevisionError(entry, expected, entry.doc.state().current);
     }
     if (outcome.status === 'missing-revision') {
-        throw createMissingRevisionError({documentRef: requireDocumentRef(entry.ref)});
+        throw createMissingRevisionError({ documentRef: requireDocumentRef(entry.ref) });
     }
     if (!outcome.revision) {
-        entry.admission = await stat(entry.doc.state().destination!, {bigint: true});
+        entry.admission = await stat(entry.doc.state().destination!, { bigint: true });
     }
     return notifyRevisionChanged(entry, requireDocumentRevisionToken(outcome.previousToken), 'write');
 }
@@ -1018,12 +1018,12 @@ export async function saveOpenDocument(
     const previous = documentRevisionToken(entry);
     try {
         const outcome = await entry.session.save(token, {
-            ...(options.commit ? {commitReplacement: options.commit} : {}),
-            ...(options.saveAs === undefined ? {} : {saveAs: options.saveAs}),
+            ...(options.commit ? { commitReplacement: options.commit } : {}),
+            ...(options.saveAs === undefined ? {} : { saveAs: options.saveAs }),
             beforeSave: () => clearNextRevision(entry),
         });
         if (outcome.status !== 'result') {
-            return {status: 'stale-revision', current: entry.doc.state().current ?? null};
+            return { status: 'stale-revision', current: entry.doc.state().current ?? null };
         }
         // The document now answers for the file it was saved as, which its manifest names.
         if (outcome.result.status === 'saved' && options.saveAs !== undefined) {
@@ -1037,8 +1037,8 @@ export async function saveOpenDocument(
 
 /** The bytes a pin names until it is copied: the destination as admitted, or the first `length` bytes of a revision file. */
 type TPinBacking =
-    | {readonly kind: 'destination'; readonly destination: string; readonly admission: BigIntStats}
-    | {readonly kind: 'revision'; readonly file: string; readonly length: number};
+    | { readonly kind: 'destination'; readonly destination: string; readonly admission: BigIntStats }
+    | { readonly kind: 'revision'; readonly file: string; readonly length: number };
 
 interface IPinnedRevision {
     /** Canonical directory + app-issued lowercase filename key (`<canonicalDir>\0<uuid>.<ext>`), binding the pin to its directory. */
@@ -1085,7 +1085,7 @@ function parsePinnedRevisionKey(ref: string): string | null {
 
 async function preparePinDirectory() {
     const directory = pinnedRevisionsDirectory();
-    await mkdir(directory, {recursive: true});
+    await mkdir(directory, { recursive: true });
     return directory;
 }
 
@@ -1099,14 +1099,14 @@ export async function pinOpenDocumentRevision(workingPath: string, expectedRevis
     const entry = requireOpenDocument(workingPath, senderId);
     return enqueueWorkingCopyMutation(
         entry.ref,
-        async ({signal}) => {
+        async ({ signal }) => {
             const assertCurrent = () => {
                 // A window that ended while this waited released its pins then, so none is recorded for it now.
                 signal.throwIfAborted();
                 if (openDocuments.get(entry.ref) !== entry || !canUse(entry, senderId)) {
                     throw new WorkingCopyMissingError();
                 }
-                const {current} = entry.doc.state();
+                const { current } = entry.doc.state();
                 if (documentRevisionToken(entry) !== expectedRevisionToken) {
                     throw staleRevisionError(entry, expectedRevisionToken, current);
                 }
@@ -1118,7 +1118,7 @@ export async function pinOpenDocumentRevision(workingPath: string, expectedRevis
             };
             assertCurrent();
             const directory = await preparePinDirectory();
-            const {current, destination} = entry.doc.state();
+            const { current, destination } = entry.doc.state();
             if (!current) {
                 if (destination === null) {
                     throw new WorkingCopyMissingError();
@@ -1130,9 +1130,9 @@ export async function pinOpenDocumentRevision(workingPath: string, expectedRevis
             const state = entry.doc.state();
             let backing: TPinBacking;
             if (state.current) {
-                backing = {kind: 'revision', file: revisionPath(entry, state.current), length: state.current.length};
+                backing = { kind: 'revision', file: revisionPath(entry, state.current), length: state.current.length };
             } else if (state.destination !== null && entry.admission) {
-                backing = {kind: 'destination', destination: state.destination, admission: entry.admission};
+                backing = { kind: 'destination', destination: state.destination, admission: entry.admission };
             } else {
                 throw sourceChangedError();
             }
@@ -1153,20 +1153,20 @@ export async function pinOpenDocumentRevision(workingPath: string, expectedRevis
             });
             return requireDocumentRef(ref);
         },
-        {kind: 'document-revision-pin', ...(senderId === undefined ? {} : {ownerWebContentsId: senderId})},
+        { kind: 'document-revision-pin', ...(senderId === undefined ? {} : { ownerWebContentsId: senderId }) },
     );
 }
 
 /** Copies exactly `[0, length)` of `source` to the new file `target`: a clone when that is the whole file. */
 async function copyRevisionPrefix(source: string, target: string, length: number) {
-    const {size} = await stat(source);
+    const { size } = await stat(source);
     if (size < length) {
         throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The pinned revision file was cut short');
     }
     if (size === length) {
         await copyNewFile(source, target);
     } else {
-        await pipeline(createReadStream(source, {start: 0, end: Math.max(0, length - 1)}), createWriteStream(target, {flags: 'wx'}));
+        await pipeline(createReadStream(source, { start: 0, end: Math.max(0, length - 1) }), createWriteStream(target, { flags: 'wx' }));
     }
     // A native tool may have appended to the source during a clone: those bytes belong to a later revision.
     const copied = await stat(target);
@@ -1190,12 +1190,12 @@ async function copyAdmittedFile(source: string, admission: BigIntStats, target: 
     });
     try {
         const assertAdmitted = async () => {
-            if (!sameIdentity(await handle.stat({bigint: true}), admission)) {
+            if (!sameIdentity(await handle.stat({ bigint: true }), admission)) {
                 throw sourceChangedError();
             }
         };
         await assertAdmitted();
-        await pipeline(handle.createReadStream({start: 0, autoClose: false}), createWriteStream(target, {flags: 'wx'}));
+        await pipeline(handle.createReadStream({ start: 0, autoClose: false }), createWriteStream(target, { flags: 'wx' }));
         await assertAdmitted();
     } finally {
         await handle.close();
@@ -1212,7 +1212,7 @@ async function copyAdmittedFile(source: string, admission: BigIntStats, target: 
 function materializePin(pin: IPinnedRevision) {
     pin.materializing ??= (async () => {
         try {
-            const {backing} = pin;
+            const { backing } = pin;
             if (backing.kind === 'destination') {
                 await copyAdmittedFile(backing.destination, backing.admission, pin.ref);
             } else {
@@ -1222,7 +1222,7 @@ function materializePin(pin: IPinnedRevision) {
                 pin.state = 'materialized';
             }
         } catch (error) {
-            await rm(pin.ref, {force: true}).catch(() => undefined);
+            await rm(pin.ref, { force: true }).catch(() => undefined);
             if (pin.state === 'pinned') {
                 pin.state = 'unavailable';
                 pin.error = error;
@@ -1298,7 +1298,7 @@ async function removePinFile(pin: IPinnedRevision) {
     await pin.materializing;
     // A native reader that did not provably stop may still hold the copy; the next start removes it.
     if (!isWorkingCopyQuarantined(pin.ref)) {
-        await rm(pin.ref, {force: true}).catch(() => undefined);
+        await rm(pin.ref, { force: true }).catch(() => undefined);
     }
 }
 
@@ -1345,7 +1345,7 @@ export function getPinnedRevisionStateForTests(ref: string) {
 
 async function removeDirectory(doc: DocumentDirectory, manifestOnly = false) {
     await (manifestOnly ? doc.close() : doc.close().catch(() => undefined));
-    const {port} = getDocumentStore();
+    const { port } = getDocumentStore();
     await port.remove(manifestOnly ? doc.path(MANIFEST_NAME) : `${DOCUMENTS_DIR}/${doc.id}`);
     await port.remove(`signed-originals/${doc.id}.json`).catch(() => undefined);
 }
@@ -1377,7 +1377,7 @@ const MAX_DEPENDENT_CANCELLATION_ROUNDS = 4;
  * another stops. `false` when one would not stop or the document was replaced meanwhile.
  */
 async function stopDependents(entry: IOpenDocument) {
-    const ownership = {isRegistrationCurrent: () => openDocuments.get(entry.ref) === entry};
+    const ownership = { isRegistrationCurrent: () => openDocuments.get(entry.ref) === entry };
     for (let round = 0; round < MAX_DEPENDENT_CANCELLATION_ROUNDS; round += 1) {
         const canceled = cancelMainOperationsForClosingWorkingCopy(entry.ref, CLOSING_REASON, ownership);
         if (canceled === null) {
@@ -1386,7 +1386,7 @@ async function stopDependents(entry: IOpenDocument) {
         if (canceled.length === 0) {
             return true;
         }
-        if (!(await waitForMainOperationsSettled(canceled, {timeoutMs: DEPENDENT_SETTLEMENT_TIMEOUT_MS})).settled) {
+        if (!(await waitForMainOperationsSettled(canceled, { timeoutMs: DEPENDENT_SETTLEMENT_TIMEOUT_MS })).settled) {
             return false;
         }
     }
@@ -1404,7 +1404,7 @@ export async function cleanupWorkingCopy(ref: string, senderId?: number) {
     }
     await drainWorkingCopyMutations(entry.ref);
     if (!(await stopDependents(entry))) {
-        log.warn('Retained a closing document whose readers did not stop', {ref: entry.ref});
+        log.warn('Retained a closing document whose readers did not stop', { ref: entry.ref });
         return false;
     }
     await drainWorkingCopyMutations(entry.ref);
@@ -1412,7 +1412,7 @@ export async function cleanupWorkingCopy(ref: string, senderId?: number) {
 }
 
 /** Closes every document at a normal quit: those in `keep` stay in the store for the next start, the rest go. */
-export async function clearAllWorkingCopies(options: {skipPaths?: ReadonlySet<string>} = {}) {
+export async function clearAllWorkingCopies(options: { skipPaths?: ReadonlySet<string> } = {}) {
     await endPins(() => true);
     await Promise.allSettled(
         [...openDocuments.values()].map(async (entry) => {
@@ -1459,14 +1459,14 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
     }
     const rawDiscovery = (async (): Promise<IStartupDiscoveryResult> => {
         const docStore = getDocumentStore();
-        const {port} = docStore;
+        const { port } = docStore;
 
         // Snapshot leftover pinned revisions before admitting opens so background
         // reclamation removes only pre-existing leftovers and never races a new pin.
         const pinsDir = pinnedRevisionsDirectory();
         const stalePinnedEntries = await readdir(pinsDir).catch((error: unknown) => {
             if (!(isErrnoException(error) && error.code === 'ENOENT')) {
-                log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)});
+                log.warn('Kept pinned revisions an earlier run left', { errorMessage: getErrorMessage(error) });
             }
             return [] as string[];
         });
@@ -1487,7 +1487,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                 workspaceEntries = await port.list(WORKSPACES_DIR);
             } catch (error) {
                 workspaceListReadable = false;
-                unreadable.push({path: WORKSPACES_DIR, error});
+                unreadable.push({ path: WORKSPACES_DIR, error });
             }
             checkpoints = workspaceListReadable ? [...(await readWorkspaceCheckpoints(port, unreadable, workspaceEntries)).values()] : [];
         }
@@ -1504,7 +1504,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
             signedOriginals = await port.list(SIGNED_ORIGINALS_DIR);
         } catch (error) {
             signedOriginalsReadable = false;
-            unreadable.push({path: SIGNED_ORIGINALS_DIR, error});
+            unreadable.push({ path: SIGNED_ORIGINALS_DIR, error });
         }
 
         // Single pass over documents/: read each manifest once, settle interrupted saves
@@ -1528,7 +1528,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                         errorMessage: getErrorMessage(error),
                     });
                 // Opening keeps a save it cannot settle recorded without failing; the reason is told here.
-                const {publication} = docStore;
+                const { publication } = docStore;
                 const settling: IPublicationPort = {
                     ...publication,
                     settle: async (record, baseline, expected) => {
@@ -1540,7 +1540,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                         }
                     },
                 };
-                await openDocument({...docStore, publication: settling}, id)
+                await openDocument({ ...docStore, publication: settling }, id)
                     .then((doc) => doc.close())
                     .catch(kept);
                 manifest = await readDirectoryManifest(port, id, unreadable);
@@ -1558,7 +1558,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                 surviving.add(id);
             } else if (!manifest || unnamed) {
                 if (referencesKnown) {
-                    stale.push({id, hasManifest: manifest !== undefined});
+                    stale.push({ id, hasManifest: manifest !== undefined });
                 } else {
                     surviving.add(id);
                 }
@@ -1575,8 +1575,8 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
                   })
                 : [];
 
-        for (const {path, error} of unreadable) {
-            log.warn('Kept recovery data that cannot be read', {path, errorMessage: getErrorMessage(error)});
+        for (const { path, error } of unreadable) {
+            log.warn('Kept recovery data that cannot be read', { path, errorMessage: getErrorMessage(error) });
         }
 
         return {
@@ -1597,7 +1597,7 @@ function ensureStartupSettled(prefetchedWorkspaces?: IPrefetchedStartupWorkspace
             return result;
         })
         .catch((error: unknown): IStartupDiscoveryResult => {
-            log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
+            log.warn('Document collection stopped', { errorMessage: getErrorMessage(error) });
             // Do not permanently cache a transient discovery failure (e.g. EIO listing documents/):
             // allow the next claim/open to retry once the store directory is readable again.
             if (startupDiscovery === discoveryPromise) {
@@ -1634,18 +1634,18 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
     const hadAlreadySettledDiscovery = startupDiscoverySettled;
     const controller = new AbortController();
     reclamationAbortController = controller;
-    const {signal} = controller;
+    const { signal } = controller;
 
     startupReclamation = (async (): Promise<IStartupCollectionResult> => {
         const plan = await ensureStartupSettled();
         const docStore = getDocumentStore();
-        const {port} = docStore;
+        const { port } = docStore;
         const profile = getStartupWorkProfile();
         const removed: string[] = [];
         const held: string[] = [];
 
         if (signal.aborted) {
-            return {removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable]};
+            return { removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable] };
         }
 
         if (plan.stalePinnedEntries.length > 0) {
@@ -1662,8 +1662,8 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
                 if (livePinFileNames.has(entryName)) {
                     continue;
                 }
-                await rm(join(pinsDir, entryName), {recursive: true, force: true}).catch((error: unknown) =>
-                    log.warn('Kept pinned revisions an earlier run left', {errorMessage: getErrorMessage(error)}),
+                await rm(join(pinsDir, entryName), { recursive: true, force: true }).catch((error: unknown) =>
+                    log.warn('Kept pinned revisions an earlier run left', { errorMessage: getErrorMessage(error) }),
                 );
             }
         }
@@ -1702,7 +1702,7 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
                 referencesKnown = false;
             });
             if (signal.aborted) {
-                return {removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable]};
+                return { removed, unsaved: [...plan.unsaved], held, unreadable: [...plan.unreadable] };
             }
         }
 
@@ -1724,7 +1724,7 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
                 }
             }
 
-            const {id, hasManifest} = candidate;
+            const { id, hasManifest } = candidate;
             if (findByDirectory(id) !== null || openingDirectories.has(id) || sessionTouchedDirectories.has(id)) {
                 held.push(id);
                 continue;
@@ -1777,8 +1777,8 @@ function reclaimStaleDocuments(): Promise<IStartupCollectionResult> {
             unreadable: [...plan.unreadable],
         };
     })().catch((error: unknown): IStartupCollectionResult => {
-        log.warn('Document collection stopped', {errorMessage: getErrorMessage(error)});
-        return {removed: [], unsaved: [], held: [], unreadable: []};
+        log.warn('Document collection stopped', { errorMessage: getErrorMessage(error) });
+        return { removed: [], unsaved: [], held: [], unreadable: [] };
     });
 
     return startupReclamation;
@@ -1800,9 +1800,9 @@ export function hasSessionTouchedDocuments(): boolean {
  */
 export async function unheldUnsavedDocuments(
     prefetchedWorkspaces?: IPrefetchedStartupWorkspaces,
-    options: {excludeOpenOnlyWhenReferencesKnown?: boolean} = {},
+    options: { excludeOpenOnlyWhenReferencesKnown?: boolean } = {},
 ) {
-    const {unsaved, openOnlyUnsaved, unreadable, referencesKnown} = await ensureStartupSettled(prefetchedWorkspaces);
+    const { unsaved, openOnlyUnsaved, unreadable, referencesKnown } = await ensureStartupSettled(prefetchedWorkspaces);
     const excludeOpenOnly = options.excludeOpenOnlyWhenReferencesKnown === true && referencesKnown;
     return [
         ...(excludeOpenOnly ? unsaved.filter((id) => !openOnlyUnsaved.has(id)) : unsaved),
@@ -1813,7 +1813,7 @@ export async function unheldUnsavedDocuments(
 /** The document `ref` names, with the file it was opened from or saved to. */
 export function getWorkingCopyOriginalPath(ref: string, senderId?: number) {
     const entry = getWorkingCopyBackingEntry(ref, senderId);
-    return entry?.originalPath === undefined ? null : {originalPath: entry.originalPath};
+    return entry?.originalPath === undefined ? null : { originalPath: entry.originalPath };
 }
 
 /** The newest current document opened from `originalPath` that `senderId` may use. */
@@ -1851,13 +1851,13 @@ export function getWorkingCopyOwnerWebContentsId(ref: string) {
  */
 export function getBaselineFileVersion(ref: string, senderId?: number) {
     const fact = /(?:^| )file-v2:(\d+):(\d+):/u.exec(getWorkingCopyBackingEntry(ref, senderId)?.doc.state().baseline ?? '');
-    return fact ? {size: BigInt(fact[1]!), mtimeNs: BigInt(fact[2]!)} : null;
+    return fact ? { size: BigInt(fact[1]!), mtimeNs: BigInt(fact[2]!) } : null;
 }
 
 /** The revision of the open document whose directory holds `path`, such as a native tool's staged output. */
 export function readWorkingCopyRevision(path: string) {
     const entry = getOpenDocument(path);
-    return entry ? {token: documentRevisionToken(entry)} : null;
+    return entry ? { token: documentRevisionToken(entry) } : null;
 }
 
 /** A tab move hands the document to `targetOwner` at once; the returned registration id ends the move. */

@@ -1,26 +1,26 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {createDocumentPersistence} from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
-import {cast} from '@tests/helpers/cast';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IPdfOptimizeCandidateResult, IPdfOptimizeResult, TPreparedPdfOptimizeCandidateSave} from '@contracts/electronApiDocuments';
-import type {TRequestId} from '@contracts/shared';
-import {createRequestId} from '@contracts/shared';
-import type {IPdfPersistResult} from '@app/types/pdfUi';
-import {setBrowserPlatformApi} from '@app/utils/platform';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { createDocumentPersistence } from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
+import { cast } from '@tests/helpers/cast';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IPdfOptimizeCandidateResult, IPdfOptimizeResult, TPreparedPdfOptimizeCandidateSave } from '@contracts/electronApiDocuments';
+import type { TRequestId } from '@contracts/shared';
+import { createRequestId } from '@contracts/shared';
+import type { IPdfPersistResult } from '@app/types/pdfUi';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 import {
     createDeps,
     toastAddMock,
     useWorkspaceSaveServiceForTest,
 } from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
-import type {IWorkspaceSaveDependencies} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import type { IWorkspaceSaveDependencies } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 
 type TOptimizeCopyPersist = NonNullable<IWorkspaceSaveDependencies['persistence']['optimizeWorkingCopyAsCopy']>;
 
 const SAVED_PATH = requireDocumentRef('browser://documents/scan-optimized.pdf');
 
-const READY: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> = {
+const READY: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> = {
     outcome: 'ready',
     candidateId: 'candidate-1',
     validation: {
@@ -53,7 +53,7 @@ function installDocumentFiles(files: Record<string, unknown>) {
     setBrowserPlatformApi(
         createPlatformApiFixture({
             backend: 'browser',
-            overrides: {documentFiles: files},
+            overrides: { documentFiles: files },
         }),
     );
 }
@@ -86,7 +86,7 @@ async function prepareReadyCandidate(
     service: ReturnType<typeof useWorkspaceSaveServiceForTest>,
     requestId: TRequestId = createRequestId('pdf-optimize'),
 ) {
-    const outcome = await service.prepareOptimizedPdfCandidate({preset: 'balancedScanned'}, requestId);
+    const outcome = await service.prepareOptimizedPdfCandidate({ preset: 'balancedScanned' }, requestId);
     if (outcome.status !== 'ready') {
         throw new Error(`Expected a ready candidate, got ${outcome.status}`);
     }
@@ -100,7 +100,7 @@ beforeEach(() => {
 describe('optimized PDF candidates in the save service', () => {
     it('discards a candidate an edit overtook while it was prepared', async () => {
         const discard = vi.fn(async () => true);
-        const {deps} = createDeps();
+        const { deps } = createDeps();
         installDocumentFiles({
             prepareOptimizedPdfCandidate: vi.fn(async () => {
                 deps.annotationDirty.value = true;
@@ -111,7 +111,7 @@ describe('optimized PDF candidates in the save service', () => {
         const service = useWorkspaceSaveServiceForTest(deps);
 
         await expect(
-            service.prepareOptimizedPdfCandidate({preset: 'balancedScanned'}, createRequestId('pdf-optimize')),
+            service.prepareOptimizedPdfCandidate({ preset: 'balancedScanned' }, createRequestId('pdf-optimize')),
         ).resolves.toStrictEqual({
             status: 'stale',
         });
@@ -125,20 +125,20 @@ describe('optimized PDF candidates in the save service', () => {
             prepareSaveOptimizedPdfCandidate: vi.fn(async () => write),
         });
         const optimizeWorkingCopyAsCopy = adoptingPersistence();
-        const {deps} = createDeps({optimizeWorkingCopyAsCopy});
+        const { deps } = createDeps({ optimizeWorkingCopyAsCopy });
         const service = useWorkspaceSaveServiceForTest(deps);
         const session = await prepareReadyCandidate(service);
 
         const first = service.saveOptimizedPdfCandidate(session);
-        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({outcome: 'busy'});
+        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({ outcome: 'busy' });
 
-        await expect(first).resolves.toStrictEqual({outcome: 'saved', result: savedResult(), adoptionFailed: false});
+        await expect(first).resolves.toStrictEqual({ outcome: 'saved', result: savedResult(), adoptionFailed: false });
         expect(write).toHaveBeenCalledExactlyOnceWith('browser://documents/work.pdf', 'candidate-1', undefined);
         expect(toastAddMock).not.toHaveBeenCalled();
     });
 
     it('keeps the tab on its edits when one arrives while the copy is written', async () => {
-        const {deps} = createDeps();
+        const { deps } = createDeps();
         const write = vi.fn<TPreparedPdfOptimizeCandidateSave>(async () => {
             deps.annotationDirty.value = true;
             return savedResult();
@@ -173,11 +173,11 @@ describe('optimized PDF candidates in the save service', () => {
             prepareOptimizedPdfCandidate: prepare,
         });
         const annotationDirty = ref(true);
-        const {deps} = createDeps({wasEncrypted: ref(true), annotationDirty});
+        const { deps } = createDeps({ wasEncrypted: ref(true), annotationDirty });
         const service = useWorkspaceSaveServiceForTest(deps);
 
         await expect(service.inspectPdfForOptimization()).rejects.toThrow('Optimize PDF does not rewrite an encrypted PDF');
-        await expect(service.prepareOptimizedPdfCandidate({preset: 'lossless'}, createRequestId('pdf-optimize'))).rejects.toThrow(
+        await expect(service.prepareOptimizedPdfCandidate({ preset: 'lossless' }, createRequestId('pdf-optimize'))).rejects.toThrow(
             'Optimize PDF does not rewrite an encrypted PDF',
         );
         expect(inspect).not.toHaveBeenCalled();
@@ -194,11 +194,11 @@ describe('optimized PDF candidates in the save service', () => {
             prepareOptimizedPdfCandidate: vi.fn(async () => READY),
             prepareSaveOptimizedPdfCandidate: vi.fn(async () => write),
         });
-        const {deps} = createDeps({optimizeWorkingCopyAsCopy: adoptingPersistence()});
+        const { deps } = createDeps({ optimizeWorkingCopyAsCopy: adoptingPersistence() });
         const service = useWorkspaceSaveServiceForTest(deps);
         const session = await prepareReadyCandidate(service);
 
-        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({outcome: 'failed'});
+        await expect(service.saveOptimizedPdfCandidate(session)).resolves.toStrictEqual({ outcome: 'failed' });
         expect(toastAddMock).toHaveBeenCalledTimes(1);
         expect(service.hasSaveFailure.value).toBe(false);
         expect(service.canSave.value).toBe(false);
@@ -235,11 +235,11 @@ describe('optimized copy adoption', () => {
                 documentRevisionToken: ref(null),
                 isActiveWorkingCopy: (path: string) => path === workingPath,
             }),
-            cast({captureHistoryCleanState: () => vi.fn(async () => undefined)}),
+            cast({ captureHistoryCleanState: () => vi.fn(async () => undefined) }),
         );
         const onResult = vi.fn();
 
-        const persisted = await persistence.optimizeWorkingCopyAsCopy({preset: 'balancedScanned'}, undefined, {
+        const persisted = await persistence.optimizeWorkingCopyAsCopy({ preset: 'balancedScanned' }, undefined, {
             onResult,
             preparedOptimize: vi.fn(async () => savedResult()),
         });

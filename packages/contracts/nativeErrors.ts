@@ -1,6 +1,6 @@
-import type {NativeErrorCode} from '@contracts/scan-cleanup/nativeWire.generated';
-import {isOneOf, isRecord, isSuppressedErrorLike} from '@contracts/runtimeGuards';
-import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
+import type { NativeErrorCode } from '@contracts/scan-cleanup/nativeWire.generated';
+import { isOneOf, isRecord, isSuppressedErrorLike } from '@contracts/runtimeGuards';
+import { SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
 import * as v from 'valibot';
 
 export const NATIVE_ERROR_CODES = [
@@ -32,10 +32,10 @@ export const NATIVE_ERROR_ENVELOPE_SCHEMA = v.object({
 export type INativeErrorEnvelope = v.InferOutput<typeof NATIVE_ERROR_ENVELOPE_SCHEMA>;
 
 export function isNativeErrorEnvelope(value: unknown): value is INativeErrorEnvelope {
-    return v.safeParse(NATIVE_ERROR_ENVELOPE_SCHEMA, value, {abortEarly: true}).success;
+    return v.safeParse(NATIVE_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
 }
 
-export function hasNativeErrorCode(value: unknown): value is {code: TNativeErrorCode} {
+export function hasNativeErrorCode(value: unknown): value is { code: TNativeErrorCode } {
     return isRecord(value) && isOneOf(NATIVE_ERROR_CODES, value.code);
 }
 
@@ -87,8 +87,8 @@ export function getUnprovenNativeTerminationDetail(error: unknown): string | und
             return detail;
         }
 
-        if (Object.hasOwn(candidate, 'cause') && (candidate as {cause?: unknown}).cause !== undefined) {
-            stack.push((candidate as {cause?: unknown}).cause);
+        if (Object.hasOwn(candidate, 'cause') && (candidate as { cause?: unknown }).cause !== undefined) {
+            stack.push((candidate as { cause?: unknown }).cause);
         }
         if (candidate instanceof AggregateError) {
             for (let index = candidate.errors.length - 1; index >= 0; index -= 1) {

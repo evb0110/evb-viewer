@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveInitialClientProfile} from '@landing/shared/clientProfileCookie';
+import { describe, expect, it } from 'vitest';
+import { resolveInitialClientProfile } from '@landing/shared/clientProfileCookie';
 
 describe('clientProfileCookie', () => {
     it('prefers Client Hints headers and fills unknown architecture from a matching cookie', () => {
@@ -15,7 +15,7 @@ describe('clientProfileCookie', () => {
                 },
                 'windows-x64',
             ),
-        ).toEqual({platform: 'macos', arch: 'arm64'});
+        ).toEqual({ platform: 'macos', arch: 'arm64' });
 
         expect(
             resolveInitialClientProfile(
@@ -25,7 +25,7 @@ describe('clientProfileCookie', () => {
                 },
                 'macos-arm64',
             ),
-        ).toEqual({platform: 'macos', arch: 'arm64'});
+        ).toEqual({ platform: 'macos', arch: 'arm64' });
     });
 
     it('ignores a cookie for a different platform or for unsupported mobile/Chrome OS clients', () => {
@@ -42,17 +42,17 @@ describe('clientProfileCookie', () => {
                 },
                 'macos-arm64',
             ),
-        ).toEqual({platform: 'windows', arch: 'x64'});
+        ).toEqual({ platform: 'windows', arch: 'x64' });
 
-        expect(resolveInitialClientProfile({'user-agent': androidUa}, 'macos-arm64')).toEqual({
+        expect(resolveInitialClientProfile({ 'user-agent': androidUa }, 'macos-arm64')).toEqual({
             platform: 'unknown',
             arch: 'unknown',
         });
-        expect(resolveInitialClientProfile({'user-agent': iosUa}, 'windows-x64')).toEqual({
+        expect(resolveInitialClientProfile({ 'user-agent': iosUa }, 'windows-x64')).toEqual({
             platform: 'unknown',
             arch: 'unknown',
         });
-        expect(resolveInitialClientProfile({'sec-ch-ua-platform': '"Chrome OS"'}, 'linux-x64')).toEqual({
+        expect(resolveInitialClientProfile({ 'sec-ch-ua-platform': '"Chrome OS"' }, 'linux-x64')).toEqual({
             platform: 'unknown',
             arch: 'unknown',
         });

@@ -1,6 +1,6 @@
 import type * as AppTempDir from '@electron/utils/appTempDir';
 import type * as FileSystem from 'node:fs/promises';
-import {createHash} from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
     existsSync,
     mkdirSync,
@@ -14,9 +14,9 @@ import {
     rmSync,
     writeFileSync,
 } from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     assertDjvuSourceIdentity,
     createDjvuDiskQuotaMonitor,
@@ -120,7 +120,7 @@ describe('DjVu artifact manifests', () => {
         );
         try {
             writeFileSync(sourcePath, 'BBBB');
-            expect(statSync(sourcePath, {bigint: true}).ino).toBe(job.sourceIdentity.ino);
+            expect(statSync(sourcePath, { bigint: true }).ino).toBe(job.sourceIdentity.ino);
             await expect(assertDjvuSourceIdentity(sourcePath, job.sourceIdentity)).rejects.toThrow('source changed');
         } finally {
             await job.cleanup?.();
@@ -150,7 +150,7 @@ describe('DjVu artifact manifests', () => {
             writeFileSync(replacementPath, 'BBBB');
             utimesSync(replacementPath, timestamp, timestamp);
             renameSync(replacementPath, sourcePath);
-            expect(statSync(sourcePath, {bigint: true}).mtimeNs).toBe(job.sourceIdentity.mtimeNs);
+            expect(statSync(sourcePath, { bigint: true }).mtimeNs).toBe(job.sourceIdentity.mtimeNs);
             expect(readFileSync(sourcePath, 'utf8')).toBe('BBBB');
             await expect(assertDjvuSourceIdentity(sourcePath, job.sourceIdentity)).rejects.toThrow('source changed');
         } finally {
@@ -179,7 +179,7 @@ describe('DjVu artifact manifests', () => {
             status: 'verified',
             size: 15,
         });
-        await first.updateRange(1, {status: 'running'});
+        await first.updateRange(1, { status: 'running' });
         await first.close();
         const savedManifest = JSON.parse(readFileSync(first.manifestPath, 'utf8')) as Record<string, unknown> & {
             ranges: Array<Record<string, unknown>>;
@@ -217,12 +217,12 @@ describe('DjVu artifact manifests', () => {
             vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {
                 'pdf-image-combine-host': createHash('sha256').update(readFileSync(wasmV1Path)).digest('hex'),
             });
-            const first = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
+            const first = await openDjvuArtifactJob(sourcePath, ranges, { artifactKind: 'compact-page' });
             writeFileSync(first.manifest.ranges[0]!.outputPath, 'old-recipe-pixels');
-            await first.updateRange(0, {status: 'verified'});
+            await first.updateRange(0, { status: 'verified' });
             await first.close();
 
-            const same = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
+            const same = await openDjvuArtifactJob(sourcePath, ranges, { artifactKind: 'compact-page' });
             expect(same.manifest.ranges[0]!.status).toBe('verified');
             expect(readFileSync(same.manifest.ranges[0]!.outputPath, 'utf8')).toBe('old-recipe-pixels');
             await same.close();
@@ -231,7 +231,7 @@ describe('DjVu artifact manifests', () => {
             vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {
                 'pdf-image-combine-host': createHash('sha256').update(readFileSync(wasmV2Path)).digest('hex'),
             });
-            const changed = await openDjvuArtifactJob(sourcePath, ranges, {artifactKind: 'compact-page'});
+            const changed = await openDjvuArtifactJob(sourcePath, ranges, { artifactKind: 'compact-page' });
             try {
                 expect(changed.manifest.ranges[0]!.status).toBe('pending');
             } finally {
@@ -257,13 +257,13 @@ describe('DjVu artifact manifests', () => {
         ];
         const first = await openDjvuArtifactJob(sourcePath, ranges, {});
         writeFileSync(first.manifest.ranges[0]!.outputPath, 'AAAA');
-        await first.updateRange(0, {status: 'verified'});
+        await first.updateRange(0, { status: 'verified' });
         await first.close();
         writeFileSync(first.manifest.ranges[0]!.outputPath, 'BBBB');
 
         const resumed = await openDjvuArtifactJob(sourcePath, ranges, {});
 
-        expect(resumed.manifest.ranges[0]).toMatchObject({status: 'pending'});
+        expect(resumed.manifest.ranges[0]).toMatchObject({ status: 'pending' });
         await resumed.cleanup?.();
     });
 
@@ -280,7 +280,7 @@ describe('DjVu artifact manifests', () => {
         ];
         const first = await openDjvuArtifactJob(sourcePath, ranges, {});
         await first.close();
-        const manifest = JSON.parse(readFileSync(first.manifestPath, 'utf8')) as {ranges: Array<{outputPath: string}>};
+        const manifest = JSON.parse(readFileSync(first.manifestPath, 'utf8')) as { ranges: Array<{ outputPath: string }> };
         manifest.ranges[0]!.outputPath = join(directory, 'unowned.pdf');
         writeFileSync(first.manifestPath, JSON.stringify(manifest));
 
@@ -318,7 +318,7 @@ describe('DjVu artifact manifests', () => {
         await expect(
             job.updateRange(
                 0,
-                {status: 'verified'},
+                { status: 'verified' },
                 {
                     additionalArtifacts: [
                         {
@@ -331,7 +331,7 @@ describe('DjVu artifact manifests', () => {
             ),
         ).rejects.toThrow('DjVu disk quota exceeded');
 
-        expect(job.manifest.ranges[0]).toMatchObject({status: 'failed'});
+        expect(job.manifest.ranges[0]).toMatchObject({ status: 'failed' });
         expect(() => readFileSync(checkpointPath)).toThrow();
         expect(() => readFileSync(layerPath)).toThrow();
         await job.cleanup?.();
@@ -386,7 +386,7 @@ describe('DjVu pruning concurrent claims', () => {
             reason: 'stale age',
             claim: 'open job',
         },
-    ])('preserves a $claim admitted during $reason enumeration', async ({reason, claim}) => {
+    ])('preserves a $claim admitted during $reason enumeration', async ({ reason, claim }) => {
         const root = mkdtempSync(join(tmpdir(), 'evb-djvu-prune-'));
         pruneState.root = root;
         pruneState.captured = Promise.withResolvers<undefined>();
@@ -415,7 +415,7 @@ describe('DjVu pruning concurrent claims', () => {
         const pruning = pruneStaleDjvuArtifactJobs();
         await pruneState.captured.promise;
         const consumer = claim === 'closed consumer';
-        const admitted = await openDjvuArtifactJob(sourcePath, ranges, {consumer});
+        const admitted = await openDjvuArtifactJob(sourcePath, ranges, { consumer });
         try {
             if (claim !== 'open job') {
                 await admitted.close();
@@ -429,7 +429,7 @@ describe('DjVu pruning concurrent claims', () => {
             pruneState.resume.resolve(undefined);
             await admitted.close();
             if (consumer) {
-                await releaseDjvuArtifactConsumer(admitted.directory, {remove: true});
+                await releaseDjvuArtifactConsumer(admitted.directory, { remove: true });
             }
             pruneState.root = '';
             pruneState.intercept = false;

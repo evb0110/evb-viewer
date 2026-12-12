@@ -1,5 +1,5 @@
-import {SerializableError} from '@contracts/serializableError';
-import {canAllocateDjvuCanvas} from '@app/platform/browser-api/browserDjvuCanvas';
+import { SerializableError } from '@contracts/serializableError';
+import { canAllocateDjvuCanvas } from '@app/platform/browser-api/browserDjvuCanvas';
 
 function djvuRasterLimit(message: string) {
     return new SerializableError({

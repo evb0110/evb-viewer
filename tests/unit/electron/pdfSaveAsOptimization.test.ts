@@ -1,10 +1,10 @@
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs';
-import {chmod, copyFile, stat, unlink, writeFile} from 'fs/promises';
-import {join} from 'path';
-import {tmpdir} from 'os';
-import type {THostResourceTier} from '@contracts/hostResourceProfile';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmod, copyFile, stat, unlink, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import type { THostResourceTier } from '@contracts/hostResourceProfile';
 
 const mocks = vi.hoisted(() => ({
     analyzePdfConformanceFile: vi.fn(),
@@ -37,7 +37,7 @@ vi.mock('@electron/utils/atomicReplace', () => ({
     atomicReplace: (...args: unknown[]) => mocks.atomicReplace(...args),
     makeSiblingTempPath: (...args: [string]) => mocks.makeSiblingTempPath(...args),
 }));
-vi.mock('@electron/resources/hostResourceProfile', () => ({getHostResourceProfileSnapshot: () => ({tier: mocks.hostTier})}));
+vi.mock('@electron/resources/hostResourceProfile', () => ({ getHostResourceProfileSnapshot: () => ({ tier: mocks.hostTier }) }));
 
 describe('pdfSaveAsOptimization', () => {
     let tempRoot = '';
@@ -82,14 +82,14 @@ describe('pdfSaveAsOptimization', () => {
         mocks.runNativeToolCommand.mockImplementation(async () => {
             await writeFile(optimizedPath, 'small');
         });
-        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(tempPath, {optimizeLossless: true})).resolves.toMatchObject({isValid: true});
+        await expect(optimizePdfForSaveAs(tempPath, { optimizeLossless: true })).resolves.toMatchObject({ isValid: true });
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            {command: 'lossless-rewrite', inputPath: tempPath, outputPath: optimizedPath},
-            expect.objectContaining({commandLabel: 'qpdf(save-as-optimize)'}),
+            { command: 'lossless-rewrite', inputPath: tempPath, outputPath: optimizedPath },
+            expect.objectContaining({ commandLabel: 'qpdf(save-as-optimize)' }),
         );
         expect(mocks.validatePdfFile).toHaveBeenCalledWith(optimizedPath, {});
         expect(mocks.atomicReplace).toHaveBeenCalledWith(optimizedPath, tempPath);
@@ -110,9 +110,9 @@ describe('pdfSaveAsOptimization', () => {
             errors: ['damaged'],
             warnings: [],
         });
-        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(tempPath, {optimizeLossless: true})).resolves.toBeNull();
+        await expect(optimizePdfForSaveAs(tempPath, { optimizeLossless: true })).resolves.toBeNull();
 
         expect(mocks.atomicReplace).not.toHaveBeenCalled();
         expect(readFileSyncUtf8(tempPath)).toBe('original-pdf');
@@ -127,14 +127,16 @@ describe('pdfSaveAsOptimization', () => {
         mocks.runNativeToolCommand.mockImplementation(async () => {
             await writeFile(optimizedPath, 'smaller');
         });
-        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(sourcePath, {optimizeLossless: true}, {outputPath})).resolves.toMatchObject({isValid: true});
+        await expect(optimizePdfForSaveAs(sourcePath, { optimizeLossless: true }, { outputPath })).resolves.toMatchObject({
+            isValid: true,
+        });
 
         expect(mocks.runNativeToolCommand).toHaveBeenCalledWith(
             '/native/qpdf',
-            {command: 'lossless-rewrite', inputPath: sourcePath, outputPath: optimizedPath},
-            expect.objectContaining({commandLabel: 'qpdf(save-as-optimize)'}),
+            { command: 'lossless-rewrite', inputPath: sourcePath, outputPath: optimizedPath },
+            expect.objectContaining({ commandLabel: 'qpdf(save-as-optimize)' }),
         );
         expect(mocks.atomicReplace).toHaveBeenCalledWith(optimizedPath, outputPath);
         expect(readFileSyncUtf8(sourcePath)).toBe('live-original-pdf-bytes');
@@ -154,9 +156,9 @@ describe('pdfSaveAsOptimization', () => {
             canIncrementalSave: false,
             saveRestrictions: ['signed'],
         });
-        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(tempPath, {optimizeLossless: true})).resolves.toBeNull();
+        await expect(optimizePdfForSaveAs(tempPath, { optimizeLossless: true })).resolves.toBeNull();
 
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
         expect(readFileSyncUtf8(tempPath)).toBe('signed-pdf');
@@ -172,9 +174,11 @@ describe('pdfSaveAsOptimization', () => {
             await writeFile(optimizedPath, 'small');
             await chmod(optimizedPath, 0o644);
         });
-        const {optimizePdfForSaveAs} = await import('@electron/features/documents/main/pdfSaveAsOptimization');
+        const { optimizePdfForSaveAs } = await import('@electron/features/documents/main/pdfSaveAsOptimization');
 
-        await expect(optimizePdfForSaveAs(sourcePath, {optimizeLossless: true}, {outputPath})).resolves.toMatchObject({isValid: true});
+        await expect(optimizePdfForSaveAs(sourcePath, { optimizeLossless: true }, { outputPath })).resolves.toMatchObject({
+            isValid: true,
+        });
         expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
     });
 });

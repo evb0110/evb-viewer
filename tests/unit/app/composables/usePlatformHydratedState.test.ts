@@ -1,7 +1,7 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, type Ref} from 'vue';
-import {installNuxtStateTestStubs} from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import {usePlatformHydratedState} from '@app/composables/usePlatformHydratedState';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, type Ref } from 'vue';
+import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
+import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 
 const cookieStore = new Map<string, Ref<unknown>>();
 const stateStore = new Map<string, Ref<unknown>>();
@@ -73,26 +73,26 @@ describe('usePlatformHydratedState', () => {
     });
 
     it('does not clobber a local write that landed while the load was in flight', async () => {
-        const deferred = createDeferred<{theme: string}>();
+        const deferred = createDeferred<{ theme: string }>();
         const onLoaded = vi.fn();
-        let hydrated!: ReturnType<typeof usePlatformHydratedState<{theme: string}>>;
+        let hydrated!: ReturnType<typeof usePlatformHydratedState<{ theme: string }>>;
         const scope = effectScope();
 
         scope.run(() => {
             hydrated = usePlatformHydratedState({
                 key: 'mutation-fence-test',
-                initialValue: () => ({theme: 'system'}),
+                initialValue: () => ({ theme: 'system' }),
                 initialResolved: false,
                 loadValue: () => deferred.promise,
                 onLoaded,
             });
         });
         const loadPromise = hydrated.load();
-        hydrated.state.value = {theme: 'dark'};
-        deferred.resolve({theme: 'light'});
+        hydrated.state.value = { theme: 'dark' };
+        deferred.resolve({ theme: 'light' });
 
-        await expect(loadPromise).resolves.toEqual({theme: 'light'});
-        expect(hydrated.state.value).toEqual({theme: 'dark'});
+        await expect(loadPromise).resolves.toEqual({ theme: 'light' });
+        expect(hydrated.state.value).toEqual({ theme: 'dark' });
         expect(hydrated.isResolved.value).toBe(true);
         expect(onLoaded).not.toHaveBeenCalled();
 

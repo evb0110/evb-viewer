@@ -1,13 +1,13 @@
-import {createHash} from 'node:crypto';
-import {EventEmitter, once} from 'node:events';
-import {existsSync, lstatSync, writeFileSync} from 'node:fs';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {readDesktopWasmPins} from '../../../scripts/desktopWasmManifest.mjs';
+import { createHash } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, lstatSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { readDesktopWasmPins } from '../../../scripts/desktopWasmManifest.mjs';
 import esbuild from 'esbuild';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import type {
     IDesktopEngineLane,
     IDesktopEngineLaneReadyInfo,
@@ -83,7 +83,7 @@ class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
             terminateDeferred,
             readyDeferred: this.readyDeferred,
             markReady: (details?: Record<string, unknown>) => {
-                this.readyDeferred.resolve(details ? {details} : {});
+                this.readyDeferred.resolve(details ? { details } : {});
             },
             failReady: (error: Error) => {
                 this.failure ??= error;
@@ -103,12 +103,12 @@ class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
                 this.emit('error', error);
             },
             replyOk: (id: number, result: unknown, heapBytes = 1024, memory?: IWasmLinearMemorySample) => {
-                this.emit('message', {id, ok: true, heapBytes, result, memory}, {requestId: id});
+                this.emit('message', { id, ok: true, heapBytes, result, memory }, { requestId: id });
             },
             replyStaged: (id: number, stagedPath: string, payload: unknown, heapBytes = 1024) => {
                 const bytes = Buffer.from(JSON.stringify(payload), 'utf8');
                 writeFileSync(stagedPath, bytes);
-                const st = lstatSync(stagedPath, {bigint: true});
+                const st = lstatSync(stagedPath, { bigint: true });
                 this.emit(
                     'message',
                     {
@@ -126,7 +126,7 @@ class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
                             },
                         },
                     },
-                    {requestId: id},
+                    { requestId: id },
                 );
             },
         };
@@ -151,7 +151,7 @@ class FakeDjvuLane extends EventEmitter implements IDesktopEngineLane {
         this.control.posted.push(message);
     }
 
-    public cancel(options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown}) {
+    public cancel(options?: { requestId?: number | undefined; reason?: string | undefined; message?: unknown }) {
         this.control.canceled.push(options ?? {});
     }
 
@@ -186,7 +186,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 vi.mock('@electron/resources/hostResourceProfile', () => ({
-    getHostResourceProfileSnapshot: () => ({...laneControls.hostProfile}),
+    getHostResourceProfileSnapshot: () => ({ ...laneControls.hostProfile }),
 }));
 
 describe('djvuEnginePool hosted utility lanes, admission, and termination proof', () => {
@@ -210,7 +210,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
     });
 
     afterEach(async () => {
-        const {setDjvuEngineLaneFactoryForTests, shutdownDjvuEnginePool} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { setDjvuEngineLaneFactoryForTests, shutdownDjvuEnginePool } = await import('@electron/features/djvu/main/djvuEnginePool');
         shutdownDjvuEnginePool();
         setDjvuEngineLaneFactoryForTests(null);
         for (const control of laneControls.spawned) {
@@ -232,19 +232,19 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
     it('awaits hosted startup within admission bounds, rechecks cancellation, and sends no WASM module over the wire', async () => {
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
-        laneControls.hostProfile = {...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
+        laneControls.hostProfile = { ...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3 };
         laneControls.autoReady = false;
         const compileSpy = vi.spyOn(WebAssembly, 'compile');
 
-        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
         setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
 
-        const a = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/a.djvu'}, {memoryAdmissionTimeoutMs: null});
-        const b = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/b.djvu'}, {memoryAdmissionTimeoutMs: null});
+        const a = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/a.djvu' }, { memoryAdmissionTimeoutMs: null });
+        const b = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/b.djvu' }, { memoryAdmissionTimeoutMs: null });
         const controller = new AbortController();
         const canceled = runDjvuEngine(
-            {type: 'hasText', djvuPath: '/tmp/c.djvu'},
-            {signal: controller.signal, memoryAdmissionTimeoutMs: null},
+            { type: 'hasText', djvuPath: '/tmp/c.djvu' },
+            { signal: controller.signal, memoryAdmissionTimeoutMs: null },
         );
 
         await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(2));
@@ -260,7 +260,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
 
         // Third request queued behind the 2-lane cap cancels cleanly without spawning a lane.
         controller.abort();
-        await expect(canceled).rejects.toMatchObject({name: 'AbortError'});
+        await expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
         expect(laneControls.spawned).toHaveLength(2);
 
         for (const lane of laneControls.spawned) {
@@ -268,16 +268,16 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         }
         await vi.waitFor(() => expect(laneControls.spawned.every((lane) => lane.posted.length === 1)).toBe(true));
         for (const lane of laneControls.spawned) {
-            lane.replyOk((lane.posted[0] as {id: number}).id, true);
+            lane.replyOk((lane.posted[0] as { id: number }).id, true);
         }
         await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
     });
 
     it('delivers the same internally verified module to two lanes while main-to-host wire carries only path, witness, and controls', async () => {
-        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', {djvu: EMPTY_WASM_SHA256});
+        vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', { djvu: EMPTY_WASM_SHA256 });
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
-        laneControls.hostProfile = {...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3};
+        laneControls.hostProfile = { ...laneControls.hostProfile, tier: 'medium', logicalCpus: 4, totalRamBytes: 16 * 1024 ** 3 };
 
         const fakeModule = new WebAssembly.Module(EMPTY_WASM);
         const compileSpy = vi.spyOn(WebAssembly, 'compile').mockResolvedValue(fakeModule);
@@ -291,9 +291,9 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         }> = [];
         const wireRequests: TDesktopEngineHostRequest[] = [];
 
-        const {createDesktopEngineHostController} = await import('@electron/utils/desktopEngineHostClient');
-        const {loadVerifiedWasmModule} = await import('@node-runtime/verifiedWasmLoader');
-        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { createDesktopEngineHostController } = await import('@electron/utils/desktopEngineHostClient');
+        const { loadVerifiedWasmModule } = await import('@node-runtime/verifiedWasmLoader');
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
 
         // Simulated utility host executing the real verified loader cache and inner Worker construction.
         class InProcessDjvuUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
@@ -311,27 +311,27 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
                         expectedSha256: typed.start.wasm!.expectedSha256,
                         expectedFileIdentity: typed.start.wasm!.expectedFileIdentity,
                         cache: typed.start.wasm!.cache ?? true,
-                    }).then(({module, sha256}) => {
+                    }).then(({ module, sha256 }) => {
                         const workerEmitter = new EventEmitter();
                         const workerRecord = {
                             workerPath: 'djvu-engine-worker.js',
-                            workerData: {...(typed.start.workerData ?? {}), wasmModule: module},
+                            workerData: { ...(typed.start.workerData ?? {}), wasmModule: module },
                             posted: [] as unknown[],
                             emitter: workerEmitter,
                         };
                         constructedWorkers.push(workerRecord);
                         this.laneWorkers.set(typed.lane, workerEmitter);
                         workerEmitter.on('message', (payload: unknown) => {
-                            this.emit('message', {type: 'reply', lane: typed.lane, message: payload});
+                            this.emit('message', { type: 'reply', lane: typed.lane, message: payload });
                         });
-                        this.emit('message', {type: 'ready', lane: typed.lane, details: {sha256}});
+                        this.emit('message', { type: 'ready', lane: typed.lane, details: { sha256 } });
                     });
                 } else if (typed.type === 'run') {
                     const workerRecord = constructedWorkers.find((w) => w.emitter === this.laneWorkers.get(typed.lane));
                     workerRecord?.posted.push(typed.message);
                 } else if (typed.type === 'end') {
                     this.laneWorkers.delete(typed.lane);
-                    this.emit('message', {type: 'exited', lane: typed.lane, code: 0});
+                    this.emit('message', { type: 'exited', lane: typed.lane, code: 0 });
                 } else if (typed.type === 'shutdown') {
                     this.emit('exit', 0);
                 }
@@ -357,15 +357,15 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         setDjvuEngineLaneFactoryForTests((start, options) => controller.openLane(start, options));
 
         try {
-            const reqA = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/doc-a.djvu'}, {memoryAdmissionTimeoutMs: null});
-            const reqB = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/doc-b.djvu'}, {memoryAdmissionTimeoutMs: null});
+            const reqA = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/doc-a.djvu' }, { memoryAdmissionTimeoutMs: null });
+            const reqB = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/doc-b.djvu' }, { memoryAdmissionTimeoutMs: null });
             await vi.waitFor(() =>
                 expect(constructedWorkers.every((w) => w.posted.length === 1) && constructedWorkers.length === 2).toBe(true),
             );
 
             // Every frame on the main-to-host wire is strictly bounded plain data (path + witness + controls only).
             const startFrames = wireRequests.filter(
-                (req): req is Extract<TDesktopEngineHostRequest, {type: 'start'}> => req.type === 'start',
+                (req): req is Extract<TDesktopEngineHostRequest, { type: 'start' }> => req.type === 'start',
             );
             expect(startFrames).toHaveLength(2);
             for (const frame of startFrames) {
@@ -385,8 +385,8 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             expect(constructedWorkers[1]!.workerData.wasmModule).toBe(constructedWorkers[0]!.workerData.wasmModule);
 
             for (const w of constructedWorkers) {
-                const req = w.posted[0] as {id: number};
-                w.emitter.emit('message', {id: req.id, ok: true, heapBytes: 1024, result: true});
+                const req = w.posted[0] as { id: number };
+                w.emitter.emit('message', { id: req.id, ok: true, heapBytes: 1024, result: true });
             }
             await expect(Promise.all([reqA, reqB])).resolves.toEqual([true, true]);
         } finally {
@@ -395,16 +395,16 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
     });
 
     it('scales DjVu engine pool size safely across host resource tiers while keeping low/2-core/8-GiB at 1', async () => {
-        const {resolveDjvuEnginePoolSize} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { resolveDjvuEnginePoolSize } = await import('@electron/features/djvu/main/djvuEnginePool');
         const GIB = 1024 ** 3;
 
-        expect(resolveDjvuEnginePoolSize({tier: 'low', logicalCpus: 2, totalRamBytes: 4 * GIB})).toBe(1);
-        expect(resolveDjvuEnginePoolSize({tier: 'low', logicalCpus: 4, totalRamBytes: 8 * GIB})).toBe(1);
-        expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 2, totalRamBytes: 16 * GIB})).toBe(1);
-        expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 8, totalRamBytes: 8 * GIB})).toBe(1);
-        expect(resolveDjvuEnginePoolSize({tier: 'medium', logicalCpus: 6, totalRamBytes: 16 * GIB})).toBe(2);
-        expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 8, totalRamBytes: 16 * GIB})).toBe(3);
-        expect(resolveDjvuEnginePoolSize({tier: 'high', logicalCpus: 12, totalRamBytes: 32 * GIB})).toBe(4);
+        expect(resolveDjvuEnginePoolSize({ tier: 'low', logicalCpus: 2, totalRamBytes: 4 * GIB })).toBe(1);
+        expect(resolveDjvuEnginePoolSize({ tier: 'low', logicalCpus: 4, totalRamBytes: 8 * GIB })).toBe(1);
+        expect(resolveDjvuEnginePoolSize({ tier: 'high', logicalCpus: 2, totalRamBytes: 16 * GIB })).toBe(1);
+        expect(resolveDjvuEnginePoolSize({ tier: 'high', logicalCpus: 8, totalRamBytes: 8 * GIB })).toBe(1);
+        expect(resolveDjvuEnginePoolSize({ tier: 'medium', logicalCpus: 6, totalRamBytes: 16 * GIB })).toBe(2);
+        expect(resolveDjvuEnginePoolSize({ tier: 'high', logicalCpus: 8, totalRamBytes: 16 * GIB })).toBe(3);
+        expect(resolveDjvuEnginePoolSize({ tier: 'high', logicalCpus: 12, totalRamBytes: 32 * GIB })).toBe(4);
     });
 
     it('retires a worker whose retained sample exceeds 256 MiB despite a small legacy heapBytes, awaits its exit event, and spawns a fresh worker next', async () => {
@@ -412,7 +412,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
 
-        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
         setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
 
         const firstRequest = runDjvuEngine(
@@ -421,14 +421,14 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
                 djvuPath: '/tmp/huge.djvu',
                 pageNumber: 1,
                 outputPath: '/tmp/huge.ppm',
-                options: {format: 'ppm'},
+                options: { format: 'ppm' },
             },
-            {memoryAdmissionTimeoutMs: null},
+            { memoryAdmissionTimeoutMs: null },
         );
         await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(1));
         const firstLane = laneControls.spawned[0]!;
         await vi.waitFor(() => expect(firstLane.posted).toHaveLength(1));
-        const firstPosted = firstLane.posted[0] as {id: number};
+        const firstPosted = firstLane.posted[0] as { id: number };
 
         let firstSettled = false;
         void firstRequest.then(
@@ -441,7 +441,7 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         );
 
         // Reply reports linear heap > 256 MiB (e.g., 478.4 MiB measured for 10,000x8,001).
-        firstLane.replyOk(firstPosted.id, {width: 10_000, height: 8_001, present: true}, 1024, {
+        firstLane.replyOk(firstPosted.id, { width: 10_000, height: 8_001, present: true }, 1024, {
             scope: 'djvu',
             generation: 1,
             peakLinearBytes: 478 * 1024 * 1024,
@@ -457,14 +457,14 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         expect(firstSettled).toBe(false);
 
         firstLane.emitExit(0);
-        await expect(firstRequest).resolves.toEqual({width: 10_000, height: 8_001, present: true});
+        await expect(firstRequest).resolves.toEqual({ width: 10_000, height: 8_001, present: true });
 
         // Next request must receive a newly spawned lane.
-        const secondRequest = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/next.djvu'}, {memoryAdmissionTimeoutMs: null});
+        const secondRequest = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/next.djvu' }, { memoryAdmissionTimeoutMs: null });
         await vi.waitFor(() => expect(laneControls.spawned).toHaveLength(2));
         const secondLane = laneControls.spawned[1]!;
         await vi.waitFor(() => expect(secondLane.posted).toHaveLength(1));
-        const secondPosted = secondLane.posted[0] as {id: number};
+        const secondPosted = secondLane.posted[0] as { id: number };
         secondLane.replyOk(secondPosted.id, false, 300 * 1024 * 1024, {
             scope: 'djvu',
             generation: 1,
@@ -479,37 +479,37 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
 
-        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
         setDjvuEngineLaneFactoryForTests((start, options) => new FakeDjvuLane(start, options));
 
         // Warm a single idle lane (pool size = 1 on low tier).
-        const warmReq = runDjvuEngine({type: 'hasText', djvuPath: '/tmp/warm.djvu'}, {memoryAdmissionTimeoutMs: null});
-        await vi.waitFor(() => expect(laneControls.spawned[0]?.posted).toHaveLength(1), {interval: 2});
+        const warmReq = runDjvuEngine({ type: 'hasText', djvuPath: '/tmp/warm.djvu' }, { memoryAdmissionTimeoutMs: null });
+        await vi.waitFor(() => expect(laneControls.spawned[0]?.posted).toHaveLength(1), { interval: 2 });
         const warmLane = laneControls.spawned[0]!;
-        warmLane.replyOk((warmLane.posted[0] as {id: number}).id, true);
+        warmLane.replyOk((warmLane.posted[0] as { id: number }).id, true);
         await expect(warmReq).resolves.toBe(true);
 
         // Fail response-dir creation with ENOSPC before lane reservation.
-        laneControls.mkdtempOverride = () => Promise.reject(Object.assign(new Error('no space left on device'), {code: 'ENOSPC'}));
-        await expect(runDjvuEngine({type: 'getDocInfo', djvuPath: '/tmp/warm.djvu'}, {memoryAdmissionTimeoutMs: null})).rejects.toThrow(
+        laneControls.mkdtempOverride = () => Promise.reject(Object.assign(new Error('no space left on device'), { code: 'ENOSPC' }));
+        await expect(runDjvuEngine({ type: 'getDocInfo', djvuPath: '/tmp/warm.djvu' }, { memoryAdmissionTimeoutMs: null })).rejects.toThrow(
             'no space left on device',
         );
         expect(warmLane.posted).toHaveLength(1);
 
         // The warm lane must remain idle and reusable on the next request without spawning a new lane.
         laneControls.mkdtempOverride = null;
-        const nextReq = runDjvuEngine({type: 'getMetadata', djvuPath: '/tmp/warm.djvu'}, {memoryAdmissionTimeoutMs: null});
-        await vi.waitFor(() => expect(warmLane.posted).toHaveLength(2), {interval: 2});
+        const nextReq = runDjvuEngine({ type: 'getMetadata', djvuPath: '/tmp/warm.djvu' }, { memoryAdmissionTimeoutMs: null });
+        await vi.waitFor(() => expect(warmLane.posted).toHaveLength(2), { interval: 2 });
         expect(laneControls.spawned).toHaveLength(1);
-        warmLane.replyOk((warmLane.posted[1] as {id: number}).id, {title: 'ok'});
-        await expect(nextReq).resolves.toEqual({title: 'ok'});
+        warmLane.replyOk((warmLane.posted[1] as { id: number }).id, { title: 'ok' });
+        await expect(nextReq).resolves.toEqual({ title: 'ok' });
     });
 
     it('batches large explicit pageNumbers arrays within the 20,000-node frame budget and preserves order and abort (S4)', async () => {
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
 
-        const {DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST, runDjvuEngine, setDjvuEngineLaneFactoryForTests} =
+        const { DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST, runDjvuEngine, setDjvuEngineLaneFactoryForTests } =
             await import('@electron/features/djvu/main/djvuEnginePool');
         setDjvuEngineLaneFactoryForTests((start, options) => {
             const lane = new FakeDjvuLane(start, options);
@@ -517,17 +517,17 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             lane.postMessage = (message: unknown) => {
                 expect(isBoundedDesktopEnginePlainData(message)).toBe(true);
                 origPost(message);
-                const req = message as {id: number; type: string; pageNumbers?: number[]};
+                const req = message as { id: number; type: string; pageNumbers?: number[] };
                 queueMicrotask(() => {
                     if (req.type === 'getPageSizes') {
                         lane.control.replyOk(
                             req.id,
-                            (req.pageNumbers ?? []).map((p) => ({width: p, height: p * 2, dpi: 300})),
+                            (req.pageNumbers ?? []).map((p) => ({ width: p, height: p * 2, dpi: 300 })),
                         );
                     } else if (req.type === 'getPageStructures') {
                         lane.control.replyOk(
                             req.id,
-                            (req.pageNumbers ?? []).map((p) => ({pageNumber: p, chunks: []})),
+                            (req.pageNumbers ?? []).map((p) => ({ pageNumber: p, chunks: [] })),
                         );
                     }
                 });
@@ -535,23 +535,23 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
             return lane;
         });
 
-        const twentyThousandPages = Array.from({length: 20_000}, (_, index) => index + 1);
+        const twentyThousandPages = Array.from({ length: 20_000 }, (_, index) => index + 1);
         const sizes = await runDjvuEngine(
             {
                 type: 'getPageSizes',
                 djvuPath: '/tmp/huge-pages.djvu',
                 pageNumbers: twentyThousandPages,
             },
-            {memoryAdmissionTimeoutMs: null},
+            { memoryAdmissionTimeoutMs: null },
         );
         expect(sizes).toHaveLength(20_000);
-        expect(sizes[0]).toEqual({width: 1, height: 2, dpi: 300});
-        expect(sizes[19_999]).toEqual({width: 20_000, height: 40_000, dpi: 300});
+        expect(sizes[0]).toEqual({ width: 1, height: 2, dpi: 300 });
+        expect(sizes[19_999]).toEqual({ width: 20_000, height: 40_000, dpi: 300 });
 
         const lane = laneControls.spawned[0]!;
         const expectedSlices = Math.ceil(20_000 / DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
         expect(lane.posted).toHaveLength(expectedSlices);
-        for (const msg of lane.posted as Array<{pageNumbers: number[]}>) {
+        for (const msg of lane.posted as Array<{ pageNumbers: number[] }>) {
             expect(msg.pageNumbers.length).toBeLessThanOrEqual(DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
         }
 
@@ -565,10 +565,10 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         };
         await expect(
             runDjvuEngine(
-                {type: 'getPageStructures', djvuPath: '/tmp/huge-pages.djvu', pageNumbers: twentyThousandPages},
-                {signal: controller.signal, memoryAdmissionTimeoutMs: null},
+                { type: 'getPageStructures', djvuPath: '/tmp/huge-pages.djvu', pageNumbers: twentyThousandPages },
+                { signal: controller.signal, memoryAdmissionTimeoutMs: null },
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(lane.posted.length).toBe(postedBeforeAbort + 1);
     });
 
@@ -576,14 +576,14 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         const jobBrokerModule = await import('@electron/resources/jobBroker');
         vi.spyOn(jobBrokerModule, 'getConfiguredMainJobBroker').mockReturnValue(null);
 
-        const {runDjvuEngine, setDjvuEngineLaneFactoryForTests} = await import('@electron/features/djvu/main/djvuEnginePool');
-        let onPosted: ((lane: FakeDjvuLane, message: {id: number; responsePath: string}) => void) | null = null;
+        const { runDjvuEngine, setDjvuEngineLaneFactoryForTests } = await import('@electron/features/djvu/main/djvuEnginePool');
+        let onPosted: ((lane: FakeDjvuLane, message: { id: number; responsePath: string }) => void) | null = null;
         setDjvuEngineLaneFactoryForTests((start, options) => {
             const fakeLane = new FakeDjvuLane(start, options);
             const origPost = fakeLane.postMessage.bind(fakeLane);
             fakeLane.postMessage = (message: unknown) => {
                 origPost(message);
-                onPosted?.(fakeLane, message as {id: number; responsePath: string});
+                onPosted?.(fakeLane, message as { id: number; responsePath: string });
             };
             return fakeLane;
         });
@@ -601,21 +601,21 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         let req1Path = '';
         onPosted = (fakeLane, req) => {
             req1Path = req.responsePath;
-            fakeLane.control.replyStaged(req.id, req.responsePath, {title: 'should-not-resolve'});
+            fakeLane.control.replyStaged(req.id, req.responsePath, { title: 'should-not-resolve' });
         };
 
         const controller = new AbortController();
         const abortedReq = runDjvuEngine(
-            {type: 'getMetadata', djvuPath: '/tmp/staged-abort.djvu'},
-            {signal: controller.signal, memoryAdmissionTimeoutMs: null},
+            { type: 'getMetadata', djvuPath: '/tmp/staged-abort.djvu' },
+            { signal: controller.signal, memoryAdmissionTimeoutMs: null },
         );
         await abortReadStarted.promise;
         controller.abort();
-        await expect(abortedReq).rejects.toMatchObject({name: 'AbortError'});
+        await expect(abortedReq).rejects.toMatchObject({ name: 'AbortError' });
         const lane = laneControls.spawned[0]!;
         expect(lane.terminateCalled).toBe(false);
         abortGate.resolve();
-        await vi.waitFor(() => expect(existsSync(req1Path)).toBe(false), {interval: 2});
+        await vi.waitFor(() => expect(existsSync(req1Path)).toBe(false), { interval: 2 });
 
         // Case 2: Deadline timer expires while staged response read is paused.
         const timeoutGate = Promise.withResolvers<void>();
@@ -628,17 +628,17 @@ describe('djvuEnginePool hosted utility lanes, admission, and termination proof'
         let req2Path = '';
         onPosted = (fakeLane, req) => {
             req2Path = req.responsePath;
-            fakeLane.control.replyStaged(req.id, req.responsePath, {title: 'should-timeout'});
+            fakeLane.control.replyStaged(req.id, req.responsePath, { title: 'should-timeout' });
         };
         const timedOutReq = runDjvuEngine(
-            {type: 'getMetadata', djvuPath: '/tmp/staged-timeout.djvu'},
-            {timeoutMs: 15, memoryAdmissionTimeoutMs: null},
+            { type: 'getMetadata', djvuPath: '/tmp/staged-timeout.djvu' },
+            { timeoutMs: 15, memoryAdmissionTimeoutMs: null },
         );
         await timeoutReadStarted.promise;
         await expect(timedOutReq).rejects.toThrow('DjVuLibre engine timed out');
         expect(lane.terminateCalled).toBe(false);
         timeoutGate.resolve();
-        await vi.waitFor(() => expect(existsSync(req2Path)).toBe(false), {interval: 2});
+        await vi.waitFor(() => expect(existsSync(req2Path)).toBe(false), { interval: 2 });
     });
 });
 
@@ -657,7 +657,7 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
                 platform: 'node',
                 format: 'esm',
                 tsconfig: resolve('tsconfig.base.json'),
-                define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
+                define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
                 outfile: workerBundlePath,
             }),
             readFile(resolve('public/wasm/evb-djvulibre.wasm')),
@@ -667,24 +667,24 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
 
     afterAll(async () => {
         if (harnessDir) {
-            await rm(harnessDir, {recursive: true, force: true});
+            await rm(harnessDir, { recursive: true, force: true });
         }
     });
 
     it('reports retained DjVu memory from the real Desktop worker on success and failure', async () => {
-        const {Worker} = await import('node:worker_threads');
+        const { Worker } = await import('node:worker_threads');
         const worker = new Worker(workerBundlePath, {
-            workerData: {engineDir: resolve('public/wasm'), wasmModule: compiledWasmModule},
+            workerData: { engineDir: resolve('public/wasm'), wasmModule: compiledWasmModule },
         });
         try {
             const request = async (id: number, djvuPath: string) => {
                 const reply = once(worker, 'message');
-                worker.postMessage({id, type: 'hasText', djvuPath});
+                worker.postMessage({ id, type: 'hasText', djvuPath });
                 const [message] = await reply;
                 return message;
             };
             const success = await request(1, resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
-            expect(success).toMatchObject({id: 1, ok: true, memory: {scope: 'djvu', generation: 1}});
+            expect(success).toMatchObject({ id: 1, ok: true, memory: { scope: 'djvu', generation: 1 } });
             const retained = success.memory.retainedLinearBytes;
             expect(retained).toBeGreaterThan(0);
             expect(retained % 65_536).toBe(0);
@@ -693,7 +693,7 @@ describe('djvuEnginePool real-worker high-water retirement failure (S2)', () => 
             expect(failure).toMatchObject({
                 id: 2,
                 ok: false,
-                memory: {scope: 'djvu', generation: 1, retainedLinearBytes: retained, peakLinearBytes: retained},
+                memory: { scope: 'djvu', generation: 1, retainedLinearBytes: retained, peakLinearBytes: retained },
             });
         } finally {
             await worker.terminate();

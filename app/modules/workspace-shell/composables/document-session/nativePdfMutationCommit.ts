@@ -1,13 +1,13 @@
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfNativeAnnotationIdentityBinding,
     IPdfNativeMutationSet,
     IPdfNativeStagedCommitOptions,
 } from '@contracts/electronApiDocuments';
-import {normalizePdfNativeAnnotationIdentityBindings} from '@contracts/nativePdfMutations';
+import { normalizePdfNativeAnnotationIdentityBindings } from '@contracts/nativePdfMutations';
 
-export {collectExpectedNativeIdentityIds} from '@pdf-core/nativePdfMutationPolicy';
+export { collectExpectedNativeIdentityIds } from '@pdf-core/nativePdfMutationPolicy';
 
 const MAX_TARGETED_PDF_OBJECT_REFS = 128;
 
@@ -17,7 +17,7 @@ export function createDocumentMutationRevisionOptions(
     if (expectedDocumentRevisionToken === null || expectedDocumentRevisionToken === undefined) {
         return undefined;
     }
-    return {expectedDocumentRevisionToken};
+    return { expectedDocumentRevisionToken };
 }
 
 function collectChangedPdfObjectRefs(mutations: IPdfNativeMutationSet): string[] {
@@ -56,8 +56,8 @@ export function createNativeStagedCommitOptions(
     const changedObjectRefs = collectChangedPdfObjectRefs(mutations);
     return {
         ...revision,
-        ...(changedObjectRefs.length ? {changedObjectRefs} : {}),
-        ...(identityBindings.length ? {identityBindings: [...identityBindings]} : {}),
+        ...(changedObjectRefs.length ? { changedObjectRefs } : {}),
+        ...(identityBindings.length ? { identityBindings: [...identityBindings] } : {}),
     };
 }
 
@@ -66,7 +66,7 @@ export function validateNativeIdentityBindings(
     expectedAnnotationIds: readonly string[],
     label: string,
 ): IPdfNativeAnnotationIdentityBinding[] {
-    const bindings = normalizePdfNativeAnnotationIdentityBindings(value, label, {errorKind: 'error'});
+    const bindings = normalizePdfNativeAnnotationIdentityBindings(value, label, { errorKind: 'error' });
     const expected = new Set(expectedAnnotationIds);
     if (bindings.length !== expected.size) {
         throw new Error(`${label} did not bind exactly the newly authored annotation identities`);

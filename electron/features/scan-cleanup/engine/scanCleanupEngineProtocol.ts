@@ -1,4 +1,4 @@
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
+import type { TNativeErrorCode } from '@contracts/nativeErrors';
 import type {
     TScanCleanupWasmPlaneEncoding,
     TScanCleanupWasmPlaneKind,
@@ -24,7 +24,7 @@ import {
     SCAN_CLEANUP_WASM_PLANES_ENCODED,
     SCAN_CLEANUP_WASM_PLANES_RAW,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
-import type {SubPageStage} from '@contracts/scan-cleanup/nativeWire.generated';
+import type { SubPageStage } from '@contracts/scan-cleanup/nativeWire.generated';
 
 export type TScanCleanupEngineOperation =
     | 'render-page'
@@ -165,7 +165,7 @@ export class ScanCleanupEngineError extends Error {
             nativeErrorCode?: TNativeErrorCode;
         },
     ) {
-        super(message, options?.cause === undefined ? undefined : {cause: options.cause});
+        super(message, options?.cause === undefined ? undefined : { cause: options.cause });
         this.name = 'ScanCleanupEngineError';
         this.code = code;
         this.nativeErrorCode = options?.nativeErrorCode;

@@ -7,16 +7,16 @@ import {
     isScanCleanupFacingPreviewReady,
     readScanCleanupFacingPreview,
 } from '@tests/helpers/createScanCleanupFacingFixture';
-import {createCanvas} from '@napi-rs/canvas';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {encode} from 'fast-png';
-import {PDFDocument} from 'pdf-lib';
-import type {BrowserContext, Page} from 'playwright';
-import {afterAll, describe, expect, it} from 'vitest';
+import { createCanvas } from '@napi-rs/canvas';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { encode } from 'fast-png';
+import { PDFDocument } from 'pdf-lib';
+import type { BrowserContext, Page } from 'playwright';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
     collectConsoleProblems,
     lifecycle,
@@ -25,9 +25,9 @@ import {
     settleActiveOpen,
     waitForOpenFileReady,
 } from './documentLifecycleTestHelpers';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
-import type {IProbe} from './scanCleanupUiTestHelpers';
-import {LOCALE_MESSAGES} from '@i18n-app';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
+import type { IProbe } from './scanCleanupUiTestHelpers';
+import { LOCALE_MESSAGES } from '@i18n-app';
 import {
     evidenceRoot,
     scanCleanupUiTimeoutMs,
@@ -96,7 +96,7 @@ async function createFixture(pageScale = 1) {
         });
     }
     const bytes = Buffer.from(await pdf.save());
-    await mkdir(evidenceRoot, {recursive: true});
+    await mkdir(evidenceRoot, { recursive: true });
     const evidencePrefix = pageScale === 1 ? '' : 'save-as-';
     await writeFile(join(evidenceRoot, `${evidencePrefix}source.pdf`), bytes);
     await writeFile(
@@ -120,7 +120,7 @@ async function createFixture(pageScale = 1) {
 }
 
 const conversionSourcePath = resolve('tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf');
-let conversionSourceOnce: Promise<{bytes: Buffer; inspection: Awaited<ReturnType<typeof inspectConversionPdf>>}> | undefined;
+let conversionSourceOnce: Promise<{ bytes: Buffer; inspection: Awaited<ReturnType<typeof inspectConversionPdf>> }> | undefined;
 const conversionSource = () =>
     (conversionSourceOnce ??= readFile(conversionSourcePath).then(async (bytes) => ({
         bytes,
@@ -130,7 +130,7 @@ const conversionSource = () =>
 const documentRef = (page: Page) =>
     page.evaluate(
         () =>
-            (Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi).readActiveWorkspaceStateValues?.<{originalPath: string}>([
+            (Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi).readActiveWorkspaceStateValues?.<{ originalPath: string }>([
                 'originalPath',
             ]).originalPath,
     );
@@ -162,7 +162,7 @@ async function exerciseBwThreshold(page: Page) {
     if ((await advanced.getAttribute('aria-expanded')) !== 'true') {
         await advanced.click();
     }
-    await threshold.waitFor({state: 'visible'});
+    await threshold.waitFor({ state: 'visible' });
     expect(await readout.textContent()).toBe('0');
     await threshold.focus();
     await threshold.press('ArrowRight');
@@ -173,8 +173,8 @@ async function exerciseBwThreshold(page: Page) {
 
     await advanced.click();
     expect(await advanced.getAttribute('aria-expanded')).toBe('false');
-    await threshold.waitFor({state: 'hidden'});
-    await badge.waitFor({state: 'visible'});
+    await threshold.waitFor({ state: 'hidden' });
+    await badge.waitFor({ state: 'visible' });
     expect(await badge.textContent()).toBe('B&W threshold: +2');
     // The exact-name locator still resolves: the badge describes, not renames.
     expect(await advanced.getAttribute('aria-describedby')).toBe(await badge.getAttribute('id'));
@@ -188,13 +188,13 @@ async function exerciseBwThreshold(page: Page) {
     const footer = page.locator('[data-settings-footer="document"]');
     for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
         await page.evaluate(
-            async ({locale, messages}) => {
+            async ({ locale, messages }) => {
                 const i18n = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__').$nuxt.$i18n;
                 i18n.setLocaleMessage(locale, messages);
                 await i18n.setLocale(locale);
                 await document.fonts.ready;
             },
-            {locale, messages},
+            { locale, messages },
         );
         await expect
             .poll(
@@ -203,7 +203,7 @@ async function exerciseBwThreshold(page: Page) {
                         .locator('[data-reset-document]')
                         .textContent()
                         .then((text) => text?.trim()),
-                {message: locale},
+                { message: locale },
             )
             .toBe(messages.scanCleanup.settingsBadges.reset);
         const fit = await footer.evaluate((element) => {
@@ -242,7 +242,7 @@ async function exerciseBwThreshold(page: Page) {
     await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe(String(railWidth));
 
     await advanced.click();
-    await threshold.waitFor({state: 'visible'});
+    await threshold.waitFor({ state: 'visible' });
     expect(await badge.count()).toBe(0);
     await select(page, 'Output', 'Grayscale');
     await expect.poll(() => note.textContent()).toBe('This page uses Grayscale. The B&W threshold has no effect on this page.');
@@ -252,7 +252,7 @@ async function exerciseBwThreshold(page: Page) {
     await threshold.press('ArrowLeft');
     // Back at 0, and no page can use it: the row leaves, and keyboard focus
     // moves on to the next Advanced control rather than the page body.
-    await threshold.waitFor({state: 'detached'});
+    await threshold.waitFor({ state: 'detached' });
     await expect
         .poll(() =>
             page
@@ -280,7 +280,7 @@ async function exercisePageListResize(page: Page) {
     const box = (await sash.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, {steps: 8});
+    await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, { steps: 8 });
     await page.mouse.up();
     await expect.poll(() => sash.getAttribute('aria-valuenow')).toBe('312');
     await expect.poll(async () => Math.round((await width(rail)) - railBefore)).toBe(120);
@@ -300,7 +300,7 @@ async function exercisePageListResize(page: Page) {
 
 describe('browser Scan Cleanup workspace', () => {
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
-        const context = await lifecycle.browser.newContext({viewport: {width: 1440, height: 950}});
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 950 } });
         try {
             const page = await context.newPage();
             await installProbe(page);
@@ -311,19 +311,19 @@ describe('browser Scan Cleanup workspace', () => {
             });
             await select(page, 'Output', 'Black and white');
             await expect
-                .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), {timeout: 90_000})
+                .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 90_000 })
                 .toBe('completed');
 
-            await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, {timeout: 30_000});
+            await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await exercisePageListResize(page);
             const preview = async () =>
-                (await page.evaluate(readScanCleanupFacingPreview)).map(({half, png, dpi}) => ({
+                (await page.evaluate(readScanCleanupFacingPreview)).map(({ half, png, dpi }) => ({
                     half,
                     dpi,
                     ...facingInk(Buffer.from(png, 'base64'), dpi),
                 }));
             const before = await preview();
-            expect(before.map(({half}) => half)).toEqual(['left', 'right']);
+            expect(before.map(({ half }) => half)).toEqual(['left', 'right']);
             const [left, right] = before;
             for (const landmark of ['bodyX', 'headX', 'headY'] as const) {
                 expect(left![landmark]).not.toBeNull();
@@ -336,13 +336,13 @@ describe('browser Scan Cleanup workspace', () => {
             await drag(page, leftControl, 16, 0);
             await expect
                 .poll(async () => {
-                    const placedX = (await preview()).find(({half}) => half === 'left')?.bodyX;
+                    const placedX = (await preview()).find(({ half }) => half === 'left')?.bodyX;
                     return placedX != null && placedX !== left!.bodyX;
                 })
                 .toBe(true);
-            const placed = (await preview()).find(({half}) => half === 'left')!;
-            await page.getByRole('radio', {name: 'Right to left', exact: true}).click();
-            await page.getByRole('checkbox', {name: 'Skip blank pages', exact: true}).check();
+            const placed = (await preview()).find(({ half }) => half === 'left')!;
+            await page.getByRole('radio', { name: 'Right to left', exact: true }).click();
+            await page.getByRole('checkbox', { name: 'Skip blank pages', exact: true }).check();
             await expect
                 .poll(() =>
                     page
@@ -355,33 +355,38 @@ describe('browser Scan Cleanup workspace', () => {
             const plateThumbnail = page.locator(
                 `.scan-thumbnail-list [data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="${FACING_FIXTURE_PLATE}"])`,
             );
-            await plateThumbnail.click({modifiers: ['ControlOrMeta']});
+            await plateThumbnail.click({ modifiers: ['ControlOrMeta'] });
             await page.locator('[data-settings-tab="pages"]').click();
             await page.locator('[data-run-selection]').click();
-            await expect.poll(() => newDocumentRef(page, original), {timeout: 120_000}).toBe(true);
+            await expect.poll(() => newDocumentRef(page, original), { timeout: 120_000 }).toBe(true);
             await settleActiveOpen(page);
-            await page.getByRole('button', {name: 'Save options', exact: true}).click();
-            const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', {name: /^Save As/u}).click()]);
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            const [download] = await Promise.all([
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
             const savedBytes = await readDownloadBytes(download);
             const saved = await inspectConversionPdf(savedBytes);
             const stamp = decodeScanCleanupProvenanceStampHex(saved.stamps[0]!);
-            const indexOptions = stamp.effectiveOptions.perSourcePage.find(({sourcePage}) => sourcePage === FACING_FIXTURE_INDEX)?.options;
-            expect(indexOptions).toMatchObject({layoutMode: 'auto', pageAlignment: 'ink', readingOrder: 'rtl', skipBlankPages: true});
+            const indexOptions = stamp.effectiveOptions.perSourcePage.find(
+                ({ sourcePage }) => sourcePage === FACING_FIXTURE_INDEX,
+            )?.options;
+            expect(indexOptions).toMatchObject({ layoutMode: 'auto', pageAlignment: 'ink', readingOrder: 'rtl', skipBlankPages: true });
             expect(indexOptions?.placementOverrides.left).toBeDefined();
             expect(indexOptions?.placementOverrides.right).toBeUndefined();
-            expect(stamp.outputMappings.filter(({sourcePage}) => sourcePage === FACING_FIXTURE_INDEX).map(({half}) => half)).toEqual([
+            expect(stamp.outputMappings.filter(({ sourcePage }) => sourcePage === FACING_FIXTURE_INDEX).map(({ half }) => half)).toEqual([
                 'right',
                 'left',
             ]);
             expect(saved.pages).toHaveLength(4);
-            const loadingTask = getDocument({data: Uint8Array.from(savedBytes), ...createPdfjsNodeDocumentOptions()});
+            const loadingTask = getDocument({ data: Uint8Array.from(savedBytes), ...createPdfjsNodeDocumentOptions() });
             try {
                 const pdf = await loadingTask.promise;
                 const savedInk = async (source: number, half: 'left' | 'right', dpi = placed.dpi) => {
                     const ordinal = stamp.outputMappings.find((entry) => entry.sourcePage === source && entry.half === half)?.outputOrdinal;
                     expect(ordinal).toBeTypeOf('number');
                     const savedPage = await pdf.getPage(ordinal!);
-                    const viewport = savedPage.getViewport({scale: dpi / 72});
+                    const viewport = savedPage.getViewport({ scale: dpi / 72 });
                     const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
                     await savedPage.render({
                         canvas: canvas as unknown as HTMLCanvasElement,
@@ -393,7 +398,7 @@ describe('browser Scan Cleanup workspace', () => {
                 const printed = await savedInk(FACING_FIXTURE_INDEX, 'left');
                 expect(printed.tallestColumnShare).toBeLessThan(0.42);
                 for (const landmark of ['bodyX', 'headX', 'headY'] as const) {
-                    expect(printed[landmark], JSON.stringify({landmark, printed, placed})).not.toBeNull();
+                    expect(printed[landmark], JSON.stringify({ landmark, printed, placed })).not.toBeNull();
                     expect(Math.abs(printed[landmark]! - placed[landmark]!)).toBeLessThanOrEqual(72 / placed.dpi + 0.15);
                 }
                 const plate = await savedInk(FACING_FIXTURE_PLATE, 'right', FACING_FIXTURE_DPI);
@@ -409,7 +414,7 @@ describe('browser Scan Cleanup workspace', () => {
 
     // One source journey, five independently timed output contracts. Keep the
     // source surface mounted so layout analysis belongs to the document once.
-    describe('conversion modes', {concurrent: false}, () => {
+    describe('conversion modes', { concurrent: false }, () => {
         let context: BrowserContext;
         let page: Page;
         let problems: string[];
@@ -444,7 +449,7 @@ describe('browser Scan Cleanup workspace', () => {
                     page = await context.newPage();
                     problems = collectConsoleProblems(page);
                     await installProbe(page);
-                    ({bytes: sourceBytes, inspection: source} = await conversionSource());
+                    ({ bytes: sourceBytes, inspection: source } = await conversionSource());
                     expect(source.pages).toHaveLength(4);
                     await openWorkspace(page, conversionSourcePath);
                     // Set geometry before waiting for detection, rather than waiting
@@ -457,12 +462,12 @@ describe('browser Scan Cleanup workspace', () => {
                     expect(sourceTabId).toBeTruthy();
                     tabCount = await page.locator('.tab[data-tab-id]').count();
                     const setupMs = Math.round(performance.now() - setupStartedAt);
-                    console.info('Scan Cleanup conversion setup timing', JSON.stringify({setupMs}));
-                    await mkdir(evidenceRoot, {recursive: true});
-                    await writeFile(join(evidenceRoot, 'conversion-setup.json'), JSON.stringify({setupMs}, null, 2));
+                    console.info('Scan Cleanup conversion setup timing', JSON.stringify({ setupMs }));
+                    await mkdir(evidenceRoot, { recursive: true });
+                    await writeFile(join(evidenceRoot, 'conversion-setup.json'), JSON.stringify({ setupMs }, null, 2));
                 }
                 const modeDirectory = join(evidenceRoot, `conversion-${mode.name.toLowerCase().replaceAll(' ', '-')}`);
-                await mkdir(modeDirectory, {recursive: true});
+                await mkdir(modeDirectory, { recursive: true });
                 const startedAt = performance.now();
                 const timings: Record<string, number> = {};
                 const observations: Record<string, unknown> = {
@@ -473,7 +478,7 @@ describe('browser Scan Cleanup workspace', () => {
                     observations.sourceSha256 = sha256(sourceBytes);
                     await select(page, 'Output', mode.radio);
                     timings.optionsMs = Math.round(performance.now() - startedAt);
-                    const cleanUp = page.locator('.scan-cleanup-toolbar button').filter({hasText: /^Clean up/u});
+                    const cleanUp = page.locator('.scan-cleanup-toolbar button').filter({ hasText: /^Clean up/u });
                     observations.beforeRun = {
                         detection: await page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'),
                         selectedMode: mode.name,
@@ -483,20 +488,20 @@ describe('browser Scan Cleanup workspace', () => {
                         sourceTabId,
                         tabCount,
                     };
-                    await page.screenshot({path: join(modeDirectory, 'before-run.png')});
+                    await page.screenshot({ path: join(modeDirectory, 'before-run.png') });
                     console.info('Browser Scan Cleanup conversion ready', JSON.stringify(observations.beforeRun));
                     await assertBrowserScope(page);
                     await cleanUp.click();
                     const meter = page.locator('.scan-cleanup-run-meter [role="progressbar"]');
-                    await meter.waitFor({state: 'visible'});
+                    await meter.waitFor({ state: 'visible' });
                     observations.progress = {
                         text: await meter.getAttribute('aria-valuetext'),
                         cancelOrFinishing: await page.locator('.scan-cleanup-toolbar-primary-action').innerText(),
                     };
-                    expect(observations.progress).toMatchObject({cancelOrFinishing: expect.stringMatching(/Cancel|Finishing/u)});
-                    await page.screenshot({path: join(modeDirectory, 'progress.png')});
-                    await expect.poll(() => page.locator('.tab[data-tab-id]').count(), {timeout: 60_000}).toBe(tabCount + 1);
-                    await expect.poll(() => newDocumentRef(page, sourceRef), {timeout: 30_000}).toBe(true);
+                    expect(observations.progress).toMatchObject({ cancelOrFinishing: expect.stringMatching(/Cancel|Finishing/u) });
+                    await page.screenshot({ path: join(modeDirectory, 'progress.png') });
+                    await expect.poll(() => page.locator('.tab[data-tab-id]').count(), { timeout: 60_000 }).toBe(tabCount + 1);
+                    await expect.poll(() => newDocumentRef(page, sourceRef), { timeout: 30_000 }).toBe(true);
                     await settleActiveOpen(page);
                     timings.outputReadyMs = Math.round(performance.now() - startedAt);
                     const outputTab = page.locator('.tab.is-active[data-tab-id]');
@@ -516,7 +521,7 @@ describe('browser Scan Cleanup workspace', () => {
                             exact: true,
                         })
                         .click();
-                    await page.getByRole('menuitem', {name: /^Save As/u}).click();
+                    await page.getByRole('menuitem', { name: /^Save As/u }).click();
                     const download = await downloading;
                     expect(download.suggestedFilename()).toMatch(/cleaned.*\.pdf$/u);
                     const outputPath = join(modeDirectory, 'output.pdf');
@@ -535,13 +540,13 @@ describe('browser Scan Cleanup workspace', () => {
                         ...output,
                         stamp,
                     };
-                    await page.screenshot({path: join(modeDirectory, 'output-tab.png')});
+                    await page.screenshot({ path: join(modeDirectory, 'output-tab.png') });
                     // Closing the saved result returns to the still-mounted source.
                     // Done would unmount Scan Cleanup and needlessly detect it again.
                     await page.locator(`.tab[data-tab-id="${outputTabId}"] .tab-close`).click();
                     await expect.poll(() => page.locator('.tab[data-tab-id]').count()).toBe(tabCount);
-                    await expect.poll(() => documentRef(page), {timeout: 30_000}).toBe(sourceRef);
-                    await page.locator('.scan-cleanup-surface').waitFor({state: 'visible'});
+                    await expect.poll(() => documentRef(page), { timeout: 30_000 }).toBe(sourceRef);
+                    await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
                     // Exercise the source controls after every result, including the
                     // final mode, without tearing down its completed detection.
                     const advanced = page.getByRole('button', {
@@ -551,13 +556,13 @@ describe('browser Scan Cleanup workspace', () => {
                     if (mode.name === 'Keep original images') {
                         expect(await advanced.count()).toBe(0);
                         await page.locator('[data-settings-tab="pages"]').click();
-                        await page.locator('[data-settings-tab-panel="pages"]').waitFor({state: 'visible'});
+                        await page.locator('[data-settings-tab-panel="pages"]').waitFor({ state: 'visible' });
                         await page.locator('[data-settings-tab="document"]').click();
-                        await page.locator('[data-settings-tab-panel="document"]').waitFor({state: 'visible'});
+                        await page.locator('[data-settings-tab-panel="document"]').waitFor({ state: 'visible' });
                     } else {
                         if (mode.name === 'Gray') {
                             await exerciseBwThreshold(page);
-                            await page.screenshot({path: join(modeDirectory, 'bw-threshold.png')});
+                            await page.screenshot({ path: join(modeDirectory, 'bw-threshold.png') });
                         }
                         await advanced.click();
                         expect(await advanced.getAttribute('aria-expanded')).toBe('false');
@@ -582,9 +587,9 @@ describe('browser Scan Cleanup workspace', () => {
                         await page
                             .locator('.page_container[data-page="1"][data-page-raster="current"] canvas')
                             .first()
-                            .waitFor({state: 'visible'});
+                            .waitFor({ state: 'visible' });
                     }
-                    await page.screenshot({path: join(modeDirectory, 'source-still-usable.png')});
+                    await page.screenshot({ path: join(modeDirectory, 'source-still-usable.png') });
                     expect(problems).toEqual([]);
                     timings.totalMs = Math.round(performance.now() - startedAt);
                     console.info(
@@ -597,7 +602,7 @@ describe('browser Scan Cleanup workspace', () => {
                 } catch (error) {
                     observations.failure = error instanceof Error ? error.message : String(error);
                     // A failed capture must not replace the failure it records.
-                    await page.screenshot({path: join(modeDirectory, 'failure.png')}).catch(() => undefined);
+                    await page.screenshot({ path: join(modeDirectory, 'failure.png') }).catch(() => undefined);
                     throw error;
                 } finally {
                     await writeFile(join(modeDirectory, 'observations.json'), JSON.stringify(observations, null, 2));
@@ -672,7 +677,7 @@ describe('browser Scan Cleanup workspace', () => {
                     documentGrayscale,
                     previewSha256,
                 });
-                await page.screenshot({path: join(evidenceRoot, `${stage}-page-${String(pageNumber)}.png`)});
+                await page.screenshot({ path: join(evidenceRoot, `${stage}-page-${String(pageNumber)}.png`) });
                 await Promise.all(
                     previews.map((bytes, index) =>
                         writeFile(join(evidenceRoot, `${stage}-page-${String(pageNumber)}-preview-${String(index)}.png`), bytes),
@@ -728,7 +733,7 @@ describe('browser Scan Cleanup workspace', () => {
                         exact: true,
                     })
                     .click();
-                await page.getByRole('menuitem', {name: /^Save As/u}).click();
+                await page.getByRole('menuitem', { name: /^Save As/u }).click();
                 const download = await downloaded;
                 recordPhase('Save As download received');
                 expect(download.suggestedFilename()).toBe(source.name);
@@ -775,12 +780,12 @@ describe('browser Scan Cleanup workspace', () => {
                 // Reload without closing/discarding. The newest Recent entry has
                 // the same label as the imported original; verify its saved identity.
                 recordPhase('reload requested');
-                await page.reload({waitUntil: 'domcontentloaded'});
+                await page.reload({ waitUntil: 'domcontentloaded' });
                 recordPhase('reload document ready');
                 await waitForOpenFileReady(page);
                 recordPhase('reloaded app ready');
                 await page
-                    .getByRole('button', {name: /sc3b-three-scans\.pdf/u})
+                    .getByRole('button', { name: /sc3b-three-scans\.pdf/u })
                     .first()
                     .click();
                 await expect.poll(() => documentRef(page)).toBe(savedRef);

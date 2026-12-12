@@ -1,19 +1,19 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import type * as TVueModule from 'vue';
 import {
     clearRegisteredPdfRasterDisplayProfilesForTests,
     getRegisteredPdfRasterDisplayProfileCountForTests,
 } from '@app/types/pdfRasterDisplayProfile';
-import type {IDjvuConvertOptions, IDjvuConvertResult, IDjvuOpenResult, IDjvuProgress} from '@contracts/electronApiDjvu';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {TJobId, TRequestId} from '@contracts/shared';
-import {requireJobId, requireRequestId} from '@contracts/shared';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {toastDescription} from '@tests/helpers/toastDescription';
+import type { IDjvuConvertOptions, IDjvuConvertResult, IDjvuOpenResult, IDjvuProgress } from '@contracts/electronApiDjvu';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { TJobId, TRequestId } from '@contracts/shared';
+import { requireJobId, requireRequestId } from '@contracts/shared';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { toastDescription } from '@tests/helpers/toastDescription';
 
 vi.mock('vue', async (importOriginal) => {
     const actual = await importOriginal<typeof TVueModule>();
@@ -23,8 +23,8 @@ vi.mock('vue', async (importOriginal) => {
     };
 });
 
-const mockDocumentFilesCapability = vi.hoisted(() => ({savePdfDialog: vi.fn()}));
-const mockDocumentWorkingCopyCapability = vi.hoisted(() => ({cleanupFile: vi.fn()}));
+const mockDocumentFilesCapability = vi.hoisted(() => ({ savePdfDialog: vi.fn() }));
+const mockDocumentWorkingCopyCapability = vi.hoisted(() => ({ cleanupFile: vi.fn() }));
 const mockOpenJobResult = vi.hoisted(() => vi.fn<(path: string) => Promise<IDjvuOpenResult>>());
 const mockConvertJobResult = vi.hoisted(() =>
     vi.fn<(path: string, outputPath: string, options: IDjvuConvertOptions) => Promise<IDjvuConvertResult>>(),
@@ -79,13 +79,13 @@ const mockDjvuModeState = {
     djvuTempPdfPath: ref<string | null>(null),
 };
 
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => mockElectronAPI}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => mockElectronAPI }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal_1) => ({
     ...(await importOriginal_1<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: browserLoggerMock}));
-vi.stubGlobal('useToast', () => ({add: toastAddMock}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: browserLoggerMock }));
+vi.stubGlobal('useToast', () => ({ add: toastAddMock }));
 
 vi.mock('@app/modules/workspace-shell/public/useDocumentSourceSession', () => {
     const activateDocumentSource = vi.fn((_kind: 'pdf' | 'djvu', source: string, temp: string | null = null) => {
@@ -100,7 +100,7 @@ vi.mock('@app/modules/workspace-shell/public/useDocumentSourceSession', () => {
         mockDjvuModeState.djvuTempPdfPath.value = temp;
         return mockDjvuModeState.activeActivation;
     });
-    const clearDocumentSource = vi.fn((expected?: {generation: number}) => {
+    const clearDocumentSource = vi.fn((expected?: { generation: number }) => {
         if (expected && expected.generation !== mockDjvuModeState.activeActivation?.generation) {
             return false;
         }
@@ -124,10 +124,10 @@ vi.mock('@app/modules/workspace-shell/public/useDocumentSourceSession', () => {
     };
 });
 
-const {useDjvu} = await import('@app/composables/useDjvu');
+const { useDjvu } = await import('@app/composables/useDjvu');
 
 function createUnusedConvertedPdfOpen() {
-    return vi.fn(async () => ({status: 'cancelled' as const}));
+    return vi.fn(async () => ({ status: 'cancelled' as const }));
 }
 
 function createDeferred<T>() {
@@ -238,7 +238,7 @@ describe('useDjvu', () => {
 
             await expect(djvu.openDjvuFile('/bad.djvu')).rejects.toMatchObject({
                 message: nativeMessage,
-                errorEnvelope: {code: 'invalid-djvu'},
+                errorEnvelope: { code: 'invalid-djvu' },
                 failure: mainReceipt,
             });
             expect(djvu.source.value.openingPath).toBeNull();
@@ -282,7 +282,7 @@ describe('useDjvu', () => {
             const djvu = useDjvu();
             const closeActiveDocument = vi.fn(async () => undefined);
 
-            const opening = djvu.openDjvuFile('/handoff.djvu', {closeActiveDocument});
+            const opening = djvu.openDjvuFile('/handoff.djvu', { closeActiveDocument });
             await Promise.resolve();
             await Promise.resolve();
 
@@ -310,7 +310,7 @@ describe('useDjvu', () => {
             const closeActiveDocument = vi.fn(async () => undefined);
             const djvu = useDjvu();
 
-            await expect(djvu.openDjvuFile('/corrupt.djvu', {closeActiveDocument})).rejects.toThrow('DjVu directory is corrupt');
+            await expect(djvu.openDjvuFile('/corrupt.djvu', { closeActiveDocument })).rejects.toThrow('DjVu directory is corrupt');
 
             expect(closeActiveDocument).not.toHaveBeenCalled();
             expect(djvu.source.value.isDjvuMode).toBe(false);
@@ -406,14 +406,14 @@ describe('useDjvu', () => {
                 mockConvertJobResult.mockResolvedValue({
                     success: true,
                     pdfPath: requireDocumentRef('/tmp/out.pdf'),
-                    ...(notice === undefined ? {} : {notice}),
+                    ...(notice === undefined ? {} : { notice }),
                 });
                 const djvu = useDjvu();
                 await djvu.openDjvuFile('/tmp/input.djvu');
                 await djvu.convertToPdf(1, true, 'compact-djvu-aware', createUnusedConvertedPdfOpen());
 
                 if (notice) {
-                    expect(toastAddMock).toHaveBeenCalledExactlyOnceWith({description: 'djvu.sourceTextOmitted'});
+                    expect(toastAddMock).toHaveBeenCalledExactlyOnceWith({ description: 'djvu.sourceTextOmitted' });
                 } else {
                     expect(toastAddMock).not.toHaveBeenCalled();
                 }
@@ -459,7 +459,7 @@ describe('useDjvu', () => {
                 expect.objectContaining({
                     color: 'error',
                     description: toastDescription('Windows converter failed\nerrors.runtime.errorId: 01234567'),
-                    actions: expect.arrayContaining([expect.objectContaining({label: 'errors.runtime.copy'})]),
+                    actions: expect.arrayContaining([expect.objectContaining({ label: 'errors.runtime.copy' })]),
                 }),
             );
             expect(browserLoggerMock.error).toHaveBeenCalledWith('djvu', 'Conversion failed', 'Windows converter failed', {
@@ -541,7 +541,7 @@ describe('useDjvu', () => {
                     path: '/tmp/input.djvu',
                     error: expect.any(Error),
                 }),
-                {code: 'RENDERER_DJVU_OPERATION_FAILED'},
+                { code: 'RENDERER_DJVU_OPERATION_FAILED' },
             );
             expect(toastAddMock).toHaveBeenCalledWith(
                 expect.objectContaining({

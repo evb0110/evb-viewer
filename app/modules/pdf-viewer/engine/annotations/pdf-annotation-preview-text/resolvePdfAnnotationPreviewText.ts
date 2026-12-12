@@ -1,8 +1,8 @@
-import {isFiniteNumber} from '@contracts/runtimeGuards';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import {isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
+import { isFiniteNumber } from '@contracts/runtimeGuards';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { clamp01 } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
 import type {
     IPdfTextPreviewItem,
     IPdfTextPreviewViewport,
@@ -113,7 +113,7 @@ function intervalContains(value: number, start: number, end: number) {
 }
 
 function toTextRangeForTarget(
-    {text, rect: textRect, horizontal: isHorizontal, reversed}: ITextPreviewItemGeometry,
+    { text, rect: textRect, horizontal: isHorizontal, reversed }: ITextPreviewItemGeometry,
     targetRect: IAnnotationMarkerRect,
 ) {
     const expandedTarget = expandMarkerRect(targetRect);
@@ -190,7 +190,7 @@ function mergeTextRanges(ranges: ITextRange[]) {
     for (const range of ordered) {
         const previous = merged.at(-1);
         if (!previous || range.start > previous.end) {
-            merged.push({...range});
+            merged.push({ ...range });
             continue;
         }
         previous.end = Math.max(previous.end, range.end);
@@ -200,7 +200,7 @@ function mergeTextRanges(ranges: ITextRange[]) {
 }
 
 function extractTextItemSegments(item: ITextPreviewItemGeometry, targets: readonly IAnnotationMarkerRect[]) {
-    const {text} = item;
+    const { text } = item;
     const ranges = mergeTextRanges(
         targets.flatMap((target) => {
             const range = toTextRangeForTarget(item, target);

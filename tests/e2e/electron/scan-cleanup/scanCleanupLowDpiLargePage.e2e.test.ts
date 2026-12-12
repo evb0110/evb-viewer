@@ -1,15 +1,15 @@
-import {mkdtempSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createCanvas} from '@napi-rs/canvas';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {FIXTURE_SERIF_FONT_FAMILY} from '@tests/e2e/electron/helpers/fixtureFonts';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { FIXTURE_SERIF_FONT_FAMILY } from '@tests/e2e/electron/helpers/fixtureFonts';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
 // Some scanners store each image pixel as one PDF point. This page's 2912x4368
 // scan therefore declares a sheet over a metre tall, and a fixed 150-DPI
@@ -20,7 +20,7 @@ const SCAN_HEIGHT = 4368;
 const CLEANED_IMAGE = '.preview-result-layer img.cleaned-image.preview-pixel:not(.is-outgoing):not(.is-incoming)';
 const PREVIEW_ERROR = '.preview-refresh-error, .preview-message.is-error, .preview-error-detail';
 
-const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-low-dpi-${Date.now()}`});
+const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-low-dpi-${Date.now()}` });
 
 async function createOnePixelPerPointScanPdf(path: string) {
     const canvas = createCanvas(SCAN_WIDTH, SCAN_HEIGHT);
@@ -84,7 +84,7 @@ describe('scan cleanup of a scan stored at one pixel per point', () => {
                 const painted = Boolean(image?.complete && image.naturalWidth > 0);
                 return detection === 'completed' && (painted || document.querySelector(errorSelector) !== null);
             },
-            {timeout: 120_000},
+            { timeout: 120_000 },
             CLEANED_IMAGE,
             PREVIEW_ERROR,
         );

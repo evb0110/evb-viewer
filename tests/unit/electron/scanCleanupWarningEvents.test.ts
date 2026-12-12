@@ -1,10 +1,10 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     describeScanCleanupNativeWarnings,
     formatScanCleanupWarningEvent,
     toScanCleanupDpiThousandths,
 } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 describe('scan cleanup warning events', () => {
     it('spells the digits its producer quantized rather than rounding a float itself', () => {
@@ -96,7 +96,7 @@ describe('scan cleanup warning events', () => {
             describeScanCleanupNativeWarnings(
                 {
                     warnings: ['Content crop was skipped because no content box was detected'],
-                    warningEvents: [{code: 'matched-canvas-margins-reduced'}],
+                    warningEvents: [{ code: 'matched-canvas-margins-reduced' }],
                 },
                 2,
             ),

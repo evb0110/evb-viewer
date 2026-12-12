@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
 
 /** Bump with the pinned engine artifact so existing browser caches cannot mix runtimes. */
 export const BROWSER_QPDF_ENGINE_REVISION = '12.3.2-r1';
@@ -222,6 +222,6 @@ export type IBrowserQpdfFileRunResult = v.InferOutput<typeof BROWSER_QPDF_FILE_R
 export type IBrowserQpdfNormalizeResult = v.InferOutput<typeof BROWSER_QPDF_NORMALIZE_RESULT_SCHEMA>;
 
 export function parseBrowserQpdfEngineRequest(value: unknown) {
-    const parsed = v.safeParse(requestSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(requestSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }

@@ -1,10 +1,10 @@
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {ITab} from '@app/types/tabs';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import type {IWorkspaceDocumentViewSeed} from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { ITab } from '@app/types/tabs';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import type { IWorkspaceDocumentViewSeed } from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
 import {
     createWorkspaceDocumentController,
     identityHasDocument,
@@ -12,8 +12,8 @@ import {
     type IWorkspaceDocumentController,
     type TWorkspaceDocumentAssignment,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IWorkspaceRecordedFailure} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import type { IWorkspaceRecordedFailure } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 
 /**
  * The document controller of every tab, created with the tab. A split can
@@ -21,12 +21,12 @@ import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/creat
  * disposed when the last tab viewing it goes. Each tab reads and writes its
  * own view record on it.
  */
-export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string | null>; tabs: Ref<ITab[]>}) => {
+export const useWorkspaceDocumentSessions = (options: { activeTabId: Ref<string | null>; tabs: Ref<ITab[]> }) => {
     const sessionsByTabId = shallowRef(new Map<string, IWorkspaceDocumentController>());
     const pendingAssignments = new Map<string, TWorkspaceDocumentAssignment>();
     const retainedDjvuSources = new Map<TDocumentRef, number>();
-    const {t} = useTypedI18n();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
 
     // Every tab's failed open is told here, once, whether the tab then shows
     // Start, keeps its document or is removed. A failure without a receipt is
@@ -42,8 +42,8 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
                 failure: recorded.failure,
                 title,
                 description,
-                ...(recorded.technicalDetails ? {technicalDetails: recorded.technicalDetails} : {}),
-                ...(recorded.actions ? {actions: recorded.actions} : {}),
+                ...(recorded.technicalDetails ? { technicalDetails: recorded.technicalDetails } : {}),
+                ...(recorded.actions ? { actions: recorded.actions } : {}),
             });
             return;
         }
@@ -59,7 +59,7 @@ export const useWorkspaceDocumentSessions = (options: {activeTabId: Ref<string |
             return true;
         }
         for (const session of new Set(sessionsByTabId.value.values())) {
-            const {identity, activeTransaction} = session.snapshot.value;
+            const { identity, activeTransaction } = session.snapshot.value;
             if (
                 (identity.isDjvu && identity.originalPath === path) ||
                 (activeTransaction?.target?.isDjvu && activeTransaction.target.originalPath === path)

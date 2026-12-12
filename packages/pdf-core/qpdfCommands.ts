@@ -1,8 +1,8 @@
-import {compact} from 'es-toolkit';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {TQpdfCommand, TQpdfInspect} from '@contracts/qpdfCommand';
+import { compact } from 'es-toolkit';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { TQpdfCommand, TQpdfInspect } from '@contracts/qpdfCommand';
 
-export type {IQpdfInput, IQpdfRewritePaths, IQpdfRotation, TQpdfCommand, TQpdfInspect, TQpdfPageSelection} from '@contracts/qpdfCommand';
+export type { IQpdfInput, IQpdfRewritePaths, IQpdfRotation, TQpdfCommand, TQpdfInspect, TQpdfPageSelection } from '@contracts/qpdfCommand';
 
 /**
  * The qpdf command lines EVB Viewer runs and how it reads their results. Both
@@ -56,7 +56,7 @@ export function getQpdfLosslessRewriteArgs(inputPath: string, outputPath: string
 export function getQpdfOptimizeRewriteArgs(
     inputPath: string,
     outputPath: string,
-    {compressStreams = true, linearize = false}: {compressStreams?: boolean; linearize?: boolean} = {},
+    { compressStreams = true, linearize = false }: { compressStreams?: boolean; linearize?: boolean } = {},
 ) {
     const streamArgs = compressStreams
         ? ['--stream-data=compress', '--recompress-flate', '--compression-level=9']
@@ -75,12 +75,12 @@ export const QPDF_PAGE_RANGE_PATTERN = /^(?:r?\d+|z)(?:-(?:r?\d+|z))?(?:,(?:r?\d
 const QPDF_OBJECT_NUMBER_PATTERN = /^\d+$/u;
 const QPDF_NULL_DEVICE = '/dev/null';
 
-const QPDF_ENCRYPTION_BY_REVISION: Readonly<Record<2 | 3 | 4 | 5 | 6, {weak: boolean; bits: string; flags: readonly string[]}>> = {
-    2: {weak: true, bits: '40', flags: []},
-    3: {weak: true, bits: '128', flags: ['--use-aes=n']},
-    4: {weak: false, bits: '128', flags: ['--use-aes=y']},
-    5: {weak: true, bits: '256', flags: ['--force-R5']},
-    6: {weak: false, bits: '256', flags: []},
+const QPDF_ENCRYPTION_BY_REVISION: Readonly<Record<2 | 3 | 4 | 5 | 6, { weak: boolean; bits: string; flags: readonly string[] }>> = {
+    2: { weak: true, bits: '40', flags: [] },
+    3: { weak: true, bits: '128', flags: ['--use-aes=n'] },
+    4: { weak: false, bits: '128', flags: ['--use-aes=y'] },
+    5: { weak: true, bits: '256', flags: ['--force-R5'] },
+    6: { weak: false, bits: '256', flags: [] },
 };
 
 function checkedPageRange(range: string) {
@@ -115,7 +115,7 @@ function getQpdfInspectArgs(inspect: TQpdfInspect, paths: IQpdfCommandPaths) {
     }
 }
 
-function getQpdfAssemblePagesArgs(command: Extract<TQpdfCommand, {command: 'assemble-pages'}>, paths: IQpdfCommandPaths) {
+function getQpdfAssemblePagesArgs(command: Extract<TQpdfCommand, { command: 'assemble-pages' }>, paths: IQpdfCommandPaths) {
     if (command.pages.length === 0) {
         throw new RangeError('qpdf page assembly needs at least one page selection');
     }
@@ -134,8 +134,8 @@ function getQpdfAssemblePagesArgs(command: Extract<TQpdfCommand, {command: 'asse
     return [primary, ...(command.coalesceContents ? ['--coalesce-contents'] : []), '--pages', ...selections, '--', paths.output];
 }
 
-function getQpdfFixtureEncryptArgs(command: Extract<TQpdfCommand, {command: 'fixture-encrypt'}>, paths: IQpdfCommandPaths) {
-    const {weak, bits, flags} = QPDF_ENCRYPTION_BY_REVISION[command.revision];
+function getQpdfFixtureEncryptArgs(command: Extract<TQpdfCommand, { command: 'fixture-encrypt' }>, paths: IQpdfCommandPaths) {
+    const { weak, bits, flags } = QPDF_ENCRYPTION_BY_REVISION[command.revision];
     return [
         ...(command.preserveStreamData ? ['--stream-data=preserve'] : []),
         ...(command.disableObjectStreams ? ['--object-streams=disable'] : []),
@@ -182,7 +182,7 @@ export function buildQpdfCommandArgs(command: TQpdfCommand, paths: IQpdfCommandP
             return getQpdfAssemblePagesArgs(command, paths);
         case 'rotate':
             return [
-                ...command.rotations.map(({degrees, range}) => `--rotate=${degrees}:${checkedPageRange(range)}`),
+                ...command.rotations.map(({ degrees, range }) => `--rotate=${degrees}:${checkedPageRange(range)}`),
                 paths.input(command.inputPath),
                 paths.output,
             ];

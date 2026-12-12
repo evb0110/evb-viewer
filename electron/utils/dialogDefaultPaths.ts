@@ -1,5 +1,5 @@
-import {app} from 'electron';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { app } from 'electron';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 export function getDocumentsDialogDefaultPath() {
     return app.getPath('documents');

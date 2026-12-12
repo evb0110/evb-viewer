@@ -1,6 +1,6 @@
-import type {ConsoleMessage, Page} from 'puppeteer-core';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import type { ConsoleMessage, Page } from 'puppeteer-core';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 // What a user notices when something breaks: an error toast, a broken document
 // surface, or a renderer stack in the console. Unhandled rejections are the

@@ -39,9 +39,9 @@
 </template>
 
 <script setup lang="ts">
-import type {ISettingsData} from '@contracts/shared';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import type { ISettingsData } from '@contracts/shared';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 const PERFORMANCE_MODE_OPTION_DEFINITIONS = [
     {
@@ -65,11 +65,11 @@ const PERFORMANCE_MODE_OPTION_DEFINITIONS = [
     labelKey: string;
 }>;
 
-const {settings} = defineProps<{settings: ISettingsData}>();
+const { settings } = defineProps<{ settings: ISettingsData }>();
 
-const emit = defineEmits<{'update:performance-mode': [value: string | {value: string}]}>();
+const emit = defineEmits<{ 'update:performance-mode': [value: string | { value: string }] }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const showRestartNotice = computed(() => settings.performanceMode !== getPerformanceProfile().performanceMode);
 

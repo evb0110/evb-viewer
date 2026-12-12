@@ -16,7 +16,7 @@ export function hasNoShortcutModifiers(event: IShortcutModifierEvent) {
  * Ctrl+Meta and unexpected Shift keeps renderer shortcuts aligned with native
  * menu accelerators.
  */
-export function hasCommandShortcutModifiers(event: IShortcutModifierEvent, options: {readonly shift?: boolean} = {}) {
+export function hasCommandShortcutModifiers(event: IShortcutModifierEvent, options: { readonly shift?: boolean } = {}) {
     const shift = options.shift ?? false;
     return Boolean(event.ctrlKey) !== Boolean(event.metaKey) && !event.altKey && Boolean(event.shiftKey) === shift;
 }
@@ -28,7 +28,7 @@ export function hasCommandShortcutModifiers(event: IShortcutModifierEvent, optio
  * physical key, as desktop menu accelerators do; a Latin layout such as AZERTY,
  * Dvorak or BÉPO keeps the letter it types, accented or not.
  */
-export function readShortcutKey(event: {readonly key: string; readonly code?: string}) {
+export function readShortcutKey(event: { readonly key: string; readonly code?: string }) {
     const key = event.key.toLowerCase();
     if (!/^\p{L}$/u.test(key) || /^\p{Script=Latin}$/u.test(key)) {
         return key;

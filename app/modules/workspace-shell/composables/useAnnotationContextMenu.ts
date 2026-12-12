@@ -1,7 +1,7 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IAnnotationContextMenuState} from '@app/types/pdfContextMenu';
-import {usePositionedMenu} from '@app/composables/usePositionedMenu';
-import {annotationKindLabelFromSubtype} from '@app/services/pdf/annotationSubtype';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { IAnnotationContextMenuState } from '@app/types/pdfContextMenu';
+import { usePositionedMenu } from '@app/composables/usePositionedMenu';
+import { annotationKindLabelFromSubtype } from '@app/services/pdf/annotationSubtype';
 
 export interface IContextMenuDeleteLabels {
     delete: string;
@@ -31,7 +31,7 @@ const MARKUP_DELETE_LABEL_BY_SUBTYPE: Readonly<Record<string, TMarkupDeleteLabel
     squiggly: 'deleteSquiggly',
 };
 
-function normalizeCommentSubtype(comment: {subtype?: string | null | undefined}) {
+function normalizeCommentSubtype(comment: { subtype?: string | null | undefined }) {
     return (comment.subtype ?? '').trim().toLowerCase();
 }
 
@@ -65,7 +65,7 @@ export function resolveContextMenuDeleteActionLabel(comment: IContextMenuDeleteC
 }
 
 export const useAnnotationContextMenu = () => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
 
     function createInitialAnnotationContextMenuState(): IAnnotationContextMenuState {
         return {
@@ -86,7 +86,7 @@ export const useAnnotationContextMenu = () => {
         showPositionedMenu,
         resetMenu,
     } = usePositionedMenu<IAnnotationContextMenuState>('.annotation-context-menu', createInitialAnnotationContextMenuState, {
-        autoDismiss: {onOutsideClick: true},
+        autoDismiss: { onOutsideClick: true },
     });
 
     const annotationContextMenuCanCopy = computed(() => {

@@ -1,4 +1,4 @@
-import {createHash, createHmac} from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 const DEFAULT_REQUEST_TIMEOUT_MS = 2 * 60_000;
@@ -176,7 +176,7 @@ export function parseListObjectsV2Xml(xml) {
         return {
             Key: extractXmlTag(block, 'Key'),
             ETag: extractXmlTag(block, 'ETag'),
-            ...(size === undefined ? {} : {Size: size}),
+            ...(size === undefined ? {} : { Size: size }),
         };
     });
     const isTruncatedRaw = extractXmlTag(xml, 'IsTruncated');
@@ -188,7 +188,7 @@ export function parseListObjectsV2Xml(xml) {
     return {
         Contents: contents,
         IsTruncated: isTruncated,
-        ...(nextContinuationToken ? {NextContinuationToken: nextContinuationToken} : {}),
+        ...(nextContinuationToken ? { NextContinuationToken: nextContinuationToken } : {}),
     };
 }
 
@@ -224,7 +224,7 @@ export function parseDeleteObjectsXml(xml) {
 /** @param {{Objects: Array<{Key: string}>, Quiet?: boolean | undefined}} deleteInput @returns {string} */
 export function buildDeleteObjectsXml(deleteInput) {
     const quietElement = deleteInput.Quiet ? '<Quiet>true</Quiet>' : '';
-    const objectElements = deleteInput.Objects.map(({Key}) => `<Object><Key>${escapeXml(Key)}</Key></Object>`).join('');
+    const objectElements = deleteInput.Objects.map(({ Key }) => `<Object><Key>${escapeXml(Key)}</Key></Object>`).join('');
     return `<?xml version="1.0" encoding="UTF-8"?><Delete xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${quietElement}${objectElements}</Delete>`;
 }
 
@@ -284,7 +284,7 @@ function normalizeNetworkError(error) {
     if (error instanceof Error && error.cause && typeof error.cause === 'object' && 'code' in error.cause) {
         const code = /** @type {{code?: unknown}} */ (error.cause).code;
         if (typeof code === 'string' && !('code' in error)) {
-            return Object.assign(error, {code});
+            return Object.assign(error, { code });
         }
     }
     return error;
@@ -397,7 +397,7 @@ export function signAwsV4Request({
  * @param {{controller: AbortController, totalTimer: ReturnType<typeof setTimeout>, idleTimeoutMs: number, label: string}} guard
  * @returns {IS3ResponseBody}
  */
-function createTimedMirrorBody(response, {controller, totalTimer, idleTimeoutMs, label}) {
+function createTimedMirrorBody(response, { controller, totalTimer, idleTimeoutMs, label }) {
     let consumed = false;
 
     async function* iterateChunks() {
@@ -413,7 +413,7 @@ function createTimedMirrorBody(response, {controller, totalTimer, idleTimeoutMs,
         const onAbort = () => {
             void reader.cancel().catch(() => {});
         };
-        controller.signal.addEventListener('abort', onAbort, {once: true});
+        controller.signal.addEventListener('abort', onAbort, { once: true });
         try {
             while (true) {
                 if (controller.signal.aborted) {
@@ -433,7 +433,7 @@ function createTimedMirrorBody(response, {controller, totalTimer, idleTimeoutMs,
                                 : createTimeoutError(`${label} timed out while reading body`),
                         );
                     };
-                    controller.signal.addEventListener('abort', rejectOnAbort, {once: true});
+                    controller.signal.addEventListener('abort', rejectOnAbort, { once: true });
                 });
                 const readPromise = reader.read();
                 if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
@@ -498,7 +498,7 @@ function createTimedMirrorBody(response, {controller, totalTimer, idleTimeoutMs,
 
 export class S3Client {
     /** @param {IS3ClientOptions} options */
-    constructor({endpoint, region = 'ru-central1', credentials, requestHandler, fetchFn = fetch, now = () => new Date()}) {
+    constructor({ endpoint, region = 'ru-central1', credentials, requestHandler, fetchFn = fetch, now = () => new Date() }) {
         this.endpoint = endpoint;
         this.region = region;
         this.credentials = credentials;
@@ -521,7 +521,7 @@ export class S3Client {
      * }} request
      * @returns {Promise<{response: Response, bodyText: string, timedBody?: IS3ResponseBody | undefined}>}
      */
-    async #execute({method, bucket, key, query, headers, body = Buffer.alloc(0), streamBody = false}) {
+    async #execute({ method, bucket, key, query, headers, body = Buffer.alloc(0), streamBody = false }) {
         const label = `S3 ${method} ${bucket}${key ? `/${key}` : ''}`;
         const signed = signAwsV4Request({
             endpoint: this.endpoint,
@@ -585,7 +585,7 @@ export class S3Client {
                 const error = Object.assign(new Error(message), {
                     name: code,
                     code,
-                    $metadata: {httpStatusCode: response.status},
+                    $metadata: { httpStatusCode: response.status },
                 });
                 throw error;
             }
@@ -598,11 +598,11 @@ export class S3Client {
                     idleTimeoutMs: this.socketTimeoutMs,
                     label,
                 });
-                return {response, bodyText: '', timedBody};
+                return { response, bodyText: '', timedBody };
             }
 
             const bodyText = method === 'HEAD' ? '' : await response.text();
-            return {response, bodyText};
+            return { response, bodyText };
         } catch (error) {
             if (controller.signal.aborted && controller.signal.reason instanceof Error) {
                 throw controller.signal.reason;
@@ -621,7 +621,7 @@ export class S3Client {
     /** @param {TS3Command} command @returns {Promise<any>} */
     async send(command) {
         if (command instanceof HeadObjectCommand) {
-            const {response} = await this.#execute({
+            const { response } = await this.#execute({
                 method: 'HEAD',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -632,12 +632,12 @@ export class S3Client {
                 ContentLength: contentLength,
                 ETag: response.headers.get('etag') ?? undefined,
                 Metadata: extractUserMetadata(response.headers),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
         if (command instanceof GetObjectCommand) {
-            const {response, timedBody} = await this.#execute({
+            const { response, timedBody } = await this.#execute({
                 method: 'GET',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -650,7 +650,7 @@ export class S3Client {
                 ContentLength: contentLength,
                 ETag: response.headers.get('etag') ?? undefined,
                 Metadata: extractUserMetadata(response.headers),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -683,7 +683,7 @@ export class S3Client {
                     headers[`x-amz-meta-${metaKey.toLowerCase()}`] = metaValue;
                 }
             }
-            const {response} = await this.#execute({
+            const { response } = await this.#execute({
                 method: 'PUT',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -692,7 +692,7 @@ export class S3Client {
             });
             return {
                 ETag: response.headers.get('etag') ?? undefined,
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -702,14 +702,14 @@ export class S3Client {
             if (command.input.IfMatch) {
                 headers['if-match'] = command.input.IfMatch;
             }
-            const {response} = await this.#execute({
+            const { response } = await this.#execute({
                 method: 'DELETE',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
                 headers,
             });
             return {
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -717,7 +717,7 @@ export class S3Client {
             const xml = buildDeleteObjectsXml(command.input.Delete);
             const body = Buffer.from(xml, 'utf8');
             const contentMd5 = createHash('md5').update(body).digest('base64');
-            const {response, bodyText} = await this.#execute({
+            const { response, bodyText } = await this.#execute({
                 method: 'POST',
                 bucket: command.input.Bucket,
                 query: [['delete', '']],
@@ -729,7 +729,7 @@ export class S3Client {
             });
             return {
                 ...parseDeleteObjectsXml(bodyText),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -745,14 +745,14 @@ export class S3Client {
             if (command.input.MaxKeys !== undefined) {
                 query.push(['max-keys', String(command.input.MaxKeys)]);
             }
-            const {response, bodyText} = await this.#execute({
+            const { response, bodyText } = await this.#execute({
                 method: 'GET',
                 bucket: command.input.Bucket,
                 query,
             });
             return {
                 ...parseListObjectsV2Xml(bodyText),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -770,7 +770,7 @@ export class S3Client {
                     headers[`x-amz-meta-${metaKey.toLowerCase()}`] = metaValue;
                 }
             }
-            const {response, bodyText} = await this.#execute({
+            const { response, bodyText } = await this.#execute({
                 method: 'POST',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -779,7 +779,7 @@ export class S3Client {
             });
             return {
                 ...parseCreateMultipartUploadXml(bodyText),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -795,7 +795,7 @@ export class S3Client {
             if (command.input.ContentMD5) {
                 headers['content-md5'] = command.input.ContentMD5;
             }
-            const {response} = await this.#execute({
+            const { response } = await this.#execute({
                 method: 'PUT',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -808,7 +808,7 @@ export class S3Client {
             });
             return {
                 ETag: response.headers.get('etag') ?? undefined,
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
@@ -816,11 +816,11 @@ export class S3Client {
             const xml = buildCompleteMultipartUploadXml(command.input.MultipartUpload?.Parts ?? []);
             const body = Buffer.from(xml, 'utf8');
             /** @type {Record<string, string>} */
-            const headers = {'content-type': 'application/xml'};
+            const headers = { 'content-type': 'application/xml' };
             if (command.input.IfNoneMatch) {
                 headers['if-none-match'] = command.input.IfNoneMatch;
             }
-            const {response, bodyText} = await this.#execute({
+            const { response, bodyText } = await this.#execute({
                 method: 'POST',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
@@ -836,24 +836,24 @@ export class S3Client {
                 throw Object.assign(new Error(message), {
                     name: code,
                     code,
-                    $metadata: {httpStatusCode: 500},
+                    $metadata: { httpStatusCode: 500 },
                 });
             }
             return {
                 ...parseCompleteMultipartUploadXml(bodyText),
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 
         if (command instanceof AbortMultipartUploadCommand) {
-            const {response} = await this.#execute({
+            const { response } = await this.#execute({
                 method: 'DELETE',
                 bucket: command.input.Bucket,
                 key: command.input.Key,
                 query: [['uploadId', command.input.UploadId]],
             });
             return {
-                $metadata: {httpStatusCode: response.status},
+                $metadata: { httpStatusCode: response.status },
             };
         }
 

@@ -1,8 +1,8 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {useWorkspaceExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import { useWorkspaceExport } from '@app/modules/workspace-shell/composables/useWorkspaceExport';
 
 // Every key reads back with its parameters, plural ones included.
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -18,7 +18,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
     getImageExportCapability: () => ({
         exportPdfToImages: imageExportMocks.exportPdfToImages,
-        cancelExport: async () => ({canceled: true}),
+        cancelExport: async () => ({ canceled: true }),
         onProgress: () => () => undefined,
     }),
     getDocumentWorkingCopyCapability: () => ({
@@ -39,13 +39,13 @@ describe('an image export outcome', () => {
     let exportWorkflow!: ReturnType<typeof useWorkspaceExport>;
 
     beforeEach(() => {
-        vi.stubGlobal('useToast', () => ({add: toastAdd}));
+        vi.stubGlobal('useToast', () => ({ add: toastAdd }));
         scope = effectScope();
         exportWorkflow = scope.run(() =>
             useWorkspaceExport({
                 workingCopyPath: ref(WORKING_COPY),
                 exportTargets: {
-                    imageTarget: ref({sourceKind: 'pdf', sourcePath: WORKING_COPY, requiresFreshWorkingCopy: false}),
+                    imageTarget: ref({ sourceKind: 'pdf', sourcePath: WORKING_COPY, requiresFreshWorkingCopy: false }),
                     multiPageTiffTarget: ref(null),
                 },
                 totalPages: ref(3),
@@ -65,18 +65,18 @@ describe('an image export outcome', () => {
         const finished = Promise.withResolvers<unknown>();
         imageExportMocks.exportPdfToImages.mockReturnValue(finished.promise);
         const exporting = exportWorkflow.handleExportImages([1, 2]);
-        exportWorkflow.handleExportScopeDialogSubmit({pageNumbers: [1, 2]});
+        exportWorkflow.handleExportScopeDialogSubmit({ pageNumbers: [1, 2] });
         await vi.waitFor(() => {
             expect(imageExportMocks.exportPdfToImages).toHaveBeenCalledOnce();
         });
         // While it runs, the document's activity shows it.
-        expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 2, phase: 'rendering'});
+        expect(exportWorkflow.runningExport.value).toEqual({ kind: 'images', pageCount: 2, phase: 'rendering' });
         finished.resolve(result);
         await exporting;
     }
 
     it('ends its activity, tells the export succeeded, and offers Reveal in Folder on desktop', async () => {
-        await exportPages({success: true, outputPaths: ['/out/page-1.png', '/out/page-2.png']});
+        await exportPages({ success: true, outputPaths: ['/out/page-1.png', '/out/page-2.png'] });
         expect(exportWorkflow.runningExport.value).toBeNull();
         expect(toastAdd).toHaveBeenCalledOnce();
         const toastPayload = toastAdd.mock.calls[0]![0] as {
@@ -84,7 +84,7 @@ describe('an image export outcome', () => {
             title: string;
             description: string;
             duration?: number;
-            actions?: Array<{label: string; icon?: string; onClick: () => void}>;
+            actions?: Array<{ label: string; icon?: string; onClick: () => void }>;
         };
         expect(toastPayload).toMatchObject({
             color: 'success',
@@ -105,7 +105,7 @@ describe('an image export outcome', () => {
     });
 
     it('omits the Reveal in Folder action for browser-stored exports', async () => {
-        await exportPages({success: true, outputPaths: ['browser://documents/abc/page-1.png']});
+        await exportPages({ success: true, outputPaths: ['browser://documents/abc/page-1.png'] });
         expect(toastAdd).toHaveBeenCalledExactlyOnceWith({
             color: 'success',
             title: 'export.successImages',
@@ -114,9 +114,9 @@ describe('an image export outcome', () => {
     });
 
     it('ends its activity and tells the export failed', async () => {
-        await exportPages({success: false, error: 'Disk full'});
+        await exportPages({ success: false, error: 'Disk full' });
         expect(exportWorkflow.runningExport.value).toBeNull();
         expect(toastAdd).toHaveBeenCalledOnce();
-        expect(toastAdd.mock.calls[0]![0]).toMatchObject({title: 'errors.export.images'});
+        expect(toastAdd.mock.calls[0]![0]).toMatchObject({ title: 'errors.export.images' });
     });
 });

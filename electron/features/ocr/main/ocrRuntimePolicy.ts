@@ -1,14 +1,14 @@
-import {stat} from 'node:fs/promises';
-import {join} from 'node:path';
-import {clamp} from 'es-toolkit/math';
-import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {HOST_TIER_LOW_RAM_MAX_GIB, isConstrainedHostMemory} from '@contracts/hostResourceProfile';
-import {type TOcrModelCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
-import {parseBoundedEnvInt} from '@contracts/resourcePolicies';
-import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {readPnmSize} from '@ocr-core/ppmRaster';
-import type {TOcrEngineImageInput} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { clamp } from 'es-toolkit/math';
+import type { IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import { HOST_TIER_LOW_RAM_MAX_GIB, isConstrainedHostMemory } from '@contracts/hostResourceProfile';
+import { type TOcrModelCode, withOcrModelSublanguages } from '@contracts/ocrLanguages';
+import { parseBoundedEnvInt } from '@contracts/resourcePolicies';
+import type { TOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { readPnmSize } from '@ocr-core/ppmRaster';
+import type { TOcrEngineImageInput } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import {
     getScanCleanupEngineIdentitySync,
     resolveScanCleanupEngineOcrPreprocessResources,
@@ -16,9 +16,9 @@ import {
     SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES,
     SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import type { IJobResourceVector } from '@electron/resources/jobBroker';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -171,7 +171,7 @@ function readRasterPixelCount(image: TOcrEngineImageInput) {
         return image.width * image.height;
     }
     try {
-        const {width, height} = readPnmSize(image);
+        const { width, height } = readPnmSize(image);
         return width * height;
     } catch {
         return image.byteLength;

@@ -1,4 +1,4 @@
-import {createPdfEngineDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
+import { createPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 import {
     createRangePdfAbortError,
     isAbortLikeError,
@@ -8,15 +8,20 @@ import {
     type TRangePdfMainToWorkerMessage,
     type TRangePdfWorkerToMainMessage,
 } from '@app/platform/browser-api/rangePdfProtocol';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
-import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {getErrorMessage} from '@app/utils/error';
-import type {TPdfPageImageResult, TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import {isMatchingPdfViewerDataResult, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData, type TPdfViewerQuery} from '@contracts/pdfViewerData';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
+import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { getErrorMessage } from '@app/utils/error';
+import type { TPdfPageImageResult, TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import {
+    isMatchingPdfViewerDataResult,
+    PDF_VIEWER_QUERY_SCHEMA,
+    type TPdfViewerData,
+    type TPdfViewerQuery,
+} from '@contracts/pdfViewerData';
 import * as v from 'valibot';
 
 const PDF_TILE_WASM_PATH = browserWasmPath('evb-pdf-tile.wasm');
@@ -114,7 +119,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
     }
 
     const controller = new AbortController();
-    const {signal: lifetimeSignal} = controller;
+    const { signal: lifetimeSignal } = controller;
     let terminated = false;
     let nextOperationId = 1;
     let activeOp: TQueuedOperation | null = null;
@@ -123,8 +128,8 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
 
     const worker =
         resolvedWorkerUrl !== null
-            ? new Worker(resolvedWorkerUrl, {type: 'module'})
-            : new Worker(new URL('./rangePdf.worker.ts', import.meta.url), {type: 'module'});
+            ? new Worker(resolvedWorkerUrl, { type: 'module' })
+            : new Worker(new URL('./rangePdf.worker.ts', import.meta.url), { type: 'module' });
 
     function postToWorker(message: TRangePdfMainToWorkerMessage, transfer?: Transferable[]) {
         if (terminated) {
@@ -217,20 +222,24 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
             activeOp = next;
             try {
                 if (next.kind === 'query') {
-                    postToWorker({type: 'query', id: next.id, query: next.query});
+                    postToWorker({ type: 'query', id: next.id, query: next.query });
                 } else if (next.kind === 'tile') {
-                    postToWorker({type: 'tile', id: next.id, request: next.request});
+                    postToWorker({ type: 'tile', id: next.id, request: next.request });
                 } else {
-                    postToWorker({type: 'cleanup', id: next.id, ...(next.pageNumber === undefined ? {} : {pageNumber: next.pageNumber})});
+                    postToWorker({
+                        type: 'cleanup',
+                        id: next.id,
+                        ...(next.pageNumber === undefined ? {} : { pageNumber: next.pageNumber }),
+                    });
                 }
             } catch (error) {
-                failFatal(error instanceof Error ? error : new Error(getErrorMessage(error), {cause: error}));
+                failFatal(error instanceof Error ? error : new Error(getErrorMessage(error), { cause: error }));
             }
             return;
         }
     }
 
-    async function handleRangeRequest(message: Extract<TRangePdfWorkerToMainMessage, {type: 'range-request'}>) {
+    async function handleRangeRequest(message: Extract<TRangePdfWorkerToMainMessage, { type: 'range-request' }>) {
         if (terminated) {
             return;
         }
@@ -369,7 +378,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
                 } else if (message.pixels.byteLength !== op.request.width * op.request.height * 4) {
                     op.reject(new Error('Range PDF worker returned incomplete tile pixels'));
                 } else {
-                    op.resolve({pixels: message.pixels});
+                    op.resolve({ pixels: message.pixels });
                 }
             }
             pumpQueue();
@@ -395,8 +404,8 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
         failFatal(new Error('Range PDF worker message deserialization failed'));
     }
 
-    options.signal.addEventListener('abort', onParentAbort, {once: true});
-    lifetimeSignal.addEventListener('abort', onLifetimeAbort, {once: true});
+    options.signal.addEventListener('abort', onParentAbort, { once: true });
+    lifetimeSignal.addEventListener('abort', onLifetimeAbort, { once: true });
     worker.addEventListener('message', onWorkerMessage);
     worker.addEventListener('error', onWorkerError);
     worker.addEventListener('messageerror', onWorkerMessageError);
@@ -405,7 +414,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
         if (terminated || lifetimeSignal.aborted) {
             return Promise.reject(createRangePdfAbortError(lifetimeSignal.reason));
         }
-        const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, {abortEarly: true});
+        const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, { abortEarly: true });
         if (!parsedQuery.success) {
             return Promise.reject(new RangeError('Invalid PDF viewer query'));
         }
@@ -431,14 +440,14 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
         if (tileSignal.aborted) {
             return Promise.reject(createRangePdfAbortError(tileSignal.reason));
         }
-        const parsedRequest = v.safeParse(RANGE_PDF_TILE_REQUEST_SCHEMA, request, {abortEarly: true});
+        const parsedRequest = v.safeParse(RANGE_PDF_TILE_REQUEST_SCHEMA, request, { abortEarly: true });
         if (!parsedRequest.success) {
             return Promise.reject(new RangeError('Invalid PDF page tile request'));
         }
         const id = nextOperationId;
         nextOperationId += 1;
         return new Promise<TPdfPageImageResult>((resolve, reject) => {
-            const op: Extract<TQueuedOperation, {kind: 'tile'}> = {
+            const op: Extract<TQueuedOperation, { kind: 'tile' }> = {
                 kind: 'tile',
                 id,
                 request: parsedRequest.output,
@@ -454,7 +463,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
                     if (queuedIndex !== -1) {
                         pendingQueue.splice(queuedIndex, 1);
                     } else if (activeOp === op) {
-                        postToWorker({type: 'cancel', id: op.id});
+                        postToWorker({ type: 'cancel', id: op.id });
                         if (activeRange !== null && activeRange.opId === op.id && !activeRange.controller.signal.aborted) {
                             activeRange.controller.abort(abortError);
                         }
@@ -465,7 +474,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
                 reject,
                 cancelled: false,
             };
-            tileSignal.addEventListener('abort', op.onAbort, {once: true});
+            tileSignal.addEventListener('abort', op.onAbort, { once: true });
             pendingQueue.push(op);
             pumpQueue();
         });
@@ -481,7 +490,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
             pendingQueue.push({
                 kind: 'cleanup',
                 id,
-                ...(pageNumber === undefined ? {} : {pageNumber}),
+                ...(pageNumber === undefined ? {} : { pageNumber }),
                 resolve,
                 reject,
                 cancelled: false,
@@ -498,7 +507,7 @@ export async function openRangePdfDocument(options: IOpenRangePdfDocumentOptions
             maxRangeBytes: options.maxRangeBytes,
         });
 
-        const info = await awaitWithAbort(read({kind: 'document'}), lifetimeSignal);
+        const info = await awaitWithAbort(read({ kind: 'document' }), lifetimeSignal);
         lifetimeSignal.throwIfAborted();
         if (info.kind !== 'document') {
             throw new Error('Cannot read the PDF page tree');

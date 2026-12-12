@@ -12,10 +12,10 @@
 // - SIGINT/SIGTERM are forwarded to all active subprocess trees so cancelling
 //   this orchestrator does not leave background production deploys running.
 
-import {spawn} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
+import { fileURLToPath } from 'node:url';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
 const defaultProjectRoot = path.resolve(import.meta.dirname, '../..');
 
@@ -86,7 +86,7 @@ export function buildTargetEnv(targetId, env = process.env) {
         return env;
     }
     /** @type {NodeJS.ProcessEnv} */
-    const sanitized = {...env};
+    const sanitized = { ...env };
     for (const key of EXTENSION_STRIPPED_ENV_KEYS) {
         delete sanitized[key];
     }
@@ -190,7 +190,7 @@ function signalChildTree(child, signal) {
  * }} options
  * @returns {Promise<ITargetOutcome>}
  */
-function runTargetSubprocess(target, {activeChildren, cwd, env, stderr, stdout}) {
+function runTargetSubprocess(target, { activeChildren, cwd, env, stderr, stdout }) {
     const startedAt = Date.now();
     const prefix = `[${target.id}] `;
     const targetEnv = buildTargetEnv(target.id, env);
@@ -288,9 +288,9 @@ export async function runPublishWebAndExtension({
     const execute = (target) => {
         const targetEnv = buildTargetEnv(target.id, env);
         if (runTarget) {
-            return runTarget(target, {env: targetEnv, signal: abortController.signal});
+            return runTarget(target, { env: targetEnv, signal: abortController.signal });
         }
-        return runTargetSubprocess(target, {activeChildren, cwd, env, stderr, stdout});
+        return runTargetSubprocess(target, { activeChildren, cwd, env, stderr, stdout });
     };
 
     try {

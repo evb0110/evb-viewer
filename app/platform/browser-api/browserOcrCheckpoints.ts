@@ -1,9 +1,9 @@
-import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
-import {decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import type {IStorePort} from '@document-store/storePort';
-import {OcrFatalJobError, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
+import { heldBrowserLockNames, holdBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
+import { decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import type { IStorePort } from '@document-store/storePort';
+import { OcrFatalJobError, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 
 const OCR_CHECKPOINT_ROOT = 'ocr-checkpoints';
 /** Version 2: a page's serialized structured layer replaced Tesseract's page PDF and its word fitting. */
@@ -121,7 +121,7 @@ export async function sweepStaleBrowserOcrCheckpoints(
                     (await readTimestamp(port, `${dir}/meta.json`, 'createdAt', now));
                 if (witnessedAt === null) {
                     await port
-                        .writeAtomic(`${dir}/${UNOWNED_SINCE_FILE}`, encoder.encode(JSON.stringify({since: now})))
+                        .writeAtomic(`${dir}/${UNOWNED_SINCE_FILE}`, encoder.encode(JSON.stringify({ since: now })))
                         .catch(() => undefined);
                 } else if (now - witnessedAt > STALE_CHECKPOINT_TTL_MS) {
                     await port.remove(dir).catch(() => undefined);
@@ -160,7 +160,7 @@ export async function createBrowserOcrCheckpointStore(
             if (!releaseDirectoryLock) {
                 throw new Error(`OCR checkpoint directory ${dir} is in use`);
             }
-            await durablePort.writeAtomic(`${dir}/meta.json`, encoder.encode(JSON.stringify({createdAt: Date.now()})));
+            await durablePort.writeAtomic(`${dir}/meta.json`, encoder.encode(JSON.stringify({ createdAt: Date.now() })));
             hasOpfsDirectory = true;
             void sweepStaleBrowserOcrCheckpoints(durablePort);
         } catch (error) {
@@ -190,11 +190,11 @@ export async function createBrowserOcrCheckpointStore(
             throw storageFull
                 ? new OcrFatalJobError(
                       "Browser storage is full and the in-memory OCR checkpoint limit was reached. Free this site's storage and try again.",
-                      {code: 'OCR_STORAGE_QUOTA_EXCEEDED'},
+                      { code: 'OCR_STORAGE_QUOTA_EXCEEDED' },
                   )
                 : new OcrFatalJobError(
                       'Browser storage quota was exceeded and the in-memory OCR checkpoint limit was reached. Free browser storage or run OCR on fewer pages at a time.',
-                      {code: 'OCR_DOCUMENT_TOO_LARGE'},
+                      { code: 'OCR_DOCUMENT_TOO_LARGE' },
                   );
         }
         aggregateMemoryFallbackBytes += delta;
@@ -219,10 +219,10 @@ export async function createBrowserOcrCheckpointStore(
     };
 
     /** A page's layer, read back from OPFS only when its bytes are those its record's digest names. */
-    const readPage = async (pageNumber: number): Promise<{layer: Uint8Array; fromOpfs: boolean}> => {
+    const readPage = async (pageNumber: number): Promise<{ layer: Uint8Array; fromOpfs: boolean }> => {
         const inMemory = memoryFallback.get(pageNumber);
         if (inMemory) {
-            return {layer: inMemory, fromOpfs: false};
+            return { layer: inMemory, fromOpfs: false };
         }
         if (!durablePort) {
             throw new Error(`OCR checkpoint missing for page ${pageNumber}`);
@@ -238,7 +238,7 @@ export async function createBrowserOcrCheckpointStore(
         ) {
             throw new Error(`The recognized text of page ${pageNumber} is damaged; run OCR again`);
         }
-        return {layer, fromOpfs: true};
+        return { layer, fromOpfs: true };
     };
 
     return {
@@ -340,7 +340,7 @@ export async function createBrowserOcrCheckpointStore(
                 // Keep fallback memory charged while the consumer's async append holds the buffers,
                 // and release on both normal advance and early return/throw.
                 try {
-                    yield {pageNumbers, pageLayers};
+                    yield { pageNumbers, pageLayers };
                 } finally {
                     if (consume) {
                         for (const pageNumber of memoryConsumedPages) {

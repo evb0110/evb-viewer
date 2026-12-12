@@ -8,7 +8,7 @@ export function buildScanCleanupCompactManifest(
     provenanceStampHex?: string,
 ): IScanCleanupCompactManifestEnvelope {
     return {
-        ...(provenanceStampHex === undefined ? {} : {provenanceStampHex}),
+        ...(provenanceStampHex === undefined ? {} : { provenanceStampHex }),
         pages: [...pages],
     };
 }
@@ -76,18 +76,18 @@ export function buildScanCleanupPageOpsInstructions(
     catalog?: 'assembly',
 ): IScanCleanupPageOpsInstructionEnvelope {
     return {
-        ...(provenanceStampHex === undefined ? {} : {provenanceStampHex}),
-        ...(catalog === undefined ? {} : {catalog}),
+        ...(provenanceStampHex === undefined ? {} : { provenanceStampHex }),
+        ...(catalog === undefined ? {} : { catalog }),
         pages: pages.map((page) => ({
             ...page,
-            outputs: page.outputs.map((output) => ({...output})),
+            outputs: page.outputs.map((output) => ({ ...output })),
         })),
     };
 }
 
 /** The envelope an assembler without provenance-stamp support reads: pages only. */
 export function toLegacyScanCleanupPageOpsInstructions(instructions: IScanCleanupPageOpsInstructionEnvelope) {
-    return {pages: instructions.pages};
+    return { pages: instructions.pages };
 }
 
 export interface IScanCleanupTextLayerInstruction {

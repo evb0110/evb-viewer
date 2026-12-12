@@ -1,8 +1,8 @@
-import {clamp} from 'es-toolkit/math';
-import {admitPdfPageLabelStartNumber, PDF_PAGE_LABEL_STYLE_VALUES} from '@contracts/pdfPageLabels';
-import {getLabelForOffset, pageLabelMatchesText, pageLabelValuesMatch, formatPageLabelForDisplay} from '@pdf-core/pdfPageLabelFormatting';
-import type {IPdfPageLabelRange, IPdfPageLabelSegment, TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
-export {formatPageLabelForDisplay} from '@pdf-core/pdfPageLabelFormatting';
+import { clamp } from 'es-toolkit/math';
+import { admitPdfPageLabelStartNumber, PDF_PAGE_LABEL_STYLE_VALUES } from '@contracts/pdfPageLabels';
+import { getLabelForOffset, pageLabelMatchesText, pageLabelValuesMatch, formatPageLabelForDisplay } from '@pdf-core/pdfPageLabelFormatting';
+import type { IPdfPageLabelRange, IPdfPageLabelSegment, TPdfPageLabelStyle } from '@contracts/pdfPageLabels';
+export { formatPageLabelForDisplay } from '@pdf-core/pdfPageLabelFormatting';
 
 /** Maximum number of labels returned by one bounded window read. */
 export const PAGE_LABEL_MAX_WINDOW_PAGES = 128;
@@ -114,7 +114,7 @@ function parseAlphabetic(value: string) {
     return (repeatCount - 1) * 26 + offset + 1;
 }
 
-function findRangeIndexForPage(page: number, ranges: ReadonlyArray<{startPage: number}>) {
+function findRangeIndexForPage(page: number, ranges: ReadonlyArray<{ startPage: number }>) {
     let low = 0;
     let high = ranges.length - 1;
     let result = 0;
@@ -463,7 +463,7 @@ export function replacePageLabelRanges(
 ): IDocumentPageLabelRange[] {
     const normalizedTotalPages = Number.isSafeInteger(totalPages) ? Math.max(0, totalPages) : 0;
     const currentRanges = normalizePageLabelRanges(ranges, normalizedTotalPages);
-    const spans = edits.flatMap(({target, replacement}) => {
+    const spans = edits.flatMap(({ target, replacement }) => {
         const span = normalizePageRangeForEdit(normalizedTotalPages, target);
         const style = normalizeStyle(replacement.style);
         return span
@@ -494,7 +494,7 @@ export function replacePageLabelRanges(
             startPage,
             owner: -1,
         }));
-    const nextUnpainted = Array.from({length: pieces.length + 1}, (_, index) => index);
+    const nextUnpainted = Array.from({ length: pieces.length + 1 }, (_, index) => index);
     const findUnpainted = (piece: number) => {
         let root = piece;
         while (nextUnpainted[root] !== root) {
@@ -518,7 +518,7 @@ export function replacePageLabelRanges(
     }
 
     const nextRanges = currentRanges.filter((range) => pieces[findRangeIndexForPage(range.startPage, pieces)]?.owner === -1);
-    for (const {startPage, owner} of pieces) {
+    for (const { startPage, owner } of pieces) {
         const range = spans[owner]?.range ?? getRangeForPage(startPage, currentRanges);
         if (owner !== -1 || range.startPage !== startPage) {
             nextRanges.push(continuePageLabelRange(range, startPage));

@@ -1,9 +1,9 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
-import {homedir} from 'node:os';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
-import {getCargoRustcLauncher} from './cargo-rustc-launcher.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { getCargoRustcLauncher } from './cargo-rustc-launcher.mjs';
 
 // The environment values the viewer build reads. nuxt.config.ts and the build
 // scripts take their values from readBuildEnvironment, and the release build
@@ -86,7 +86,7 @@ function isVersionOnlyPackageJsonDirty(statusLines, gitOptions) {
         if (typeof working.version !== 'string' || working.version.length === 0) {
             return false;
         }
-        return isDeepStrictEqual({...committed, version: working.version}, working);
+        return isDeepStrictEqual({ ...committed, version: working.version }, working);
     } catch {
         return false;
     }
@@ -99,9 +99,9 @@ function isVersionOnlyPackageJsonDirty(statusLines, gitOptions) {
  * @param {ReturnType<typeof readBuildEnvironment>} buildEnv
  * @param {{cwd?: string}} [options]
  */
-export function resolveBuildGitSha(buildEnv, {cwd} = {}) {
+export function resolveBuildGitSha(buildEnv, { cwd } = {}) {
     const gitOptions = {
-        ...(cwd ? {cwd} : {}),
+        ...(cwd ? { cwd } : {}),
         encoding: /** @type {const} */ ('utf8'),
         stdio: /** @type {['ignore', 'pipe', 'ignore']} */ (['ignore', 'pipe', 'ignore']),
     };
@@ -166,7 +166,7 @@ export function getCargoFingerprintEnvironment(env) {
 
 // Both native and release receipts use the same optional Cargo configuration.
 /** @param {{env?: NodeJS.ProcessEnv, projectRoot: string}} options */
-export function getCargoConfigurationInputs({env = process.env, projectRoot}) {
+export function getCargoConfigurationInputs({ env = process.env, projectRoot }) {
     const cargoHome = getCargoHome(env, projectRoot);
     return [
         path.join(projectRoot, '.cargo', 'config'),
@@ -285,7 +285,7 @@ function getRustSourceRemap(env, projectRoot, runCommand) {
  * @param {{env?: NodeJS.ProcessEnv, extraRustflags?: string[], projectRoot: string, runCommand?: TRunCommand}} options
  * @returns {string[]}
  */
-export function getCargoRustflags({env = process.env, extraRustflags = [], projectRoot, runCommand = spawnSync}) {
+export function getCargoRustflags({ env = process.env, extraRustflags = [], projectRoot, runCommand = spawnSync }) {
     return [
         `--remap-path-prefix=${getCargoHome(env, projectRoot)}=/cargo-home`,
         `--remap-path-prefix=${getRustupHome(env, projectRoot)}=/rustup-home`,
@@ -311,7 +311,7 @@ export function getCargoBuildEnvironment({
     projectRoot,
     runCommand = spawnSync,
 }) {
-    const probe = !env.RUSTC_WRAPPER && env.EVB_RUST_SCCACHE === '1' ? runCommand('sccache', ['--version'], {encoding: 'utf8'}) : null;
+    const probe = !env.RUSTC_WRAPPER && env.EVB_RUST_SCCACHE === '1' ? runCommand('sccache', ['--version'], { encoding: 'utf8' }) : null;
     const inner = env.RUSTC_WRAPPER || (probe?.status === 0 ? 'sccache' : '');
     return {
         env: {

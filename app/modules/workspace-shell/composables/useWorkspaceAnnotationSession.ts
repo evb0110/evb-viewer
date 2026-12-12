@@ -1,17 +1,17 @@
-import type {Ref} from 'vue';
-import type {TWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
-import {syncRef, useStorage} from '@vueuse/core';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {getLocalStorageForVueUse} from '@app/utils/localStorage';
-import {annotationIdForSummary, type AnnotationId, type TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness} from '@app/types/annotations';
-import {useAnnotationNoteWindows} from '@app/modules/workspace-shell/composables/useAnnotationNoteWindows';
-import {usePageAnnotationTools} from '@app/modules/workspace-shell/composables/usePageAnnotationTools';
-import type {IWorkspacePdfViewerAnnotationSessionPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {hasAnnotationChanges as detectAnnotationChanges} from '@app/modules/workspace-shell/annotations/hasAnnotationChanges';
-import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
+import type { Ref } from 'vue';
+import type { TWorkspaceFailureSurface } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import { syncRef, useStorage } from '@vueuse/core';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { getLocalStorageForVueUse } from '@app/utils/localStorage';
+import { annotationIdForSummary, type AnnotationId, type TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness } from '@app/types/annotations';
+import { useAnnotationNoteWindows } from '@app/modules/workspace-shell/composables/useAnnotationNoteWindows';
+import { usePageAnnotationTools } from '@app/modules/workspace-shell/composables/usePageAnnotationTools';
+import type { IWorkspacePdfViewerAnnotationSessionPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { hasAnnotationChanges as detectAnnotationChanges } from '@app/modules/workspace-shell/annotations/hasAnnotationChanges';
+import type { TDocumentViews } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
 const INVISIBLE_NOTE_PLACEHOLDER_RE = /[\u200B\uFEFF]/gu;
 
 interface IWorkspaceAnnotationSessionOptions {
@@ -24,7 +24,7 @@ interface IWorkspaceAnnotationSessionOptions {
 }
 
 export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessionOptions) => {
-    const {views, pdfDocument, documentAnnotations} = options;
+    const { views, pdfDocument, documentAnnotations } = options;
     const pdfViewerRef: Readonly<Ref<IWorkspacePdfViewerAnnotationSessionPort | null>> = views.pdfViewer;
 
     function clearAnnotationChanges() {}
@@ -87,7 +87,7 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
     }
 
     function getAnnotationSaveStateToken() {
-        return JSON.stringify({revision: getAnnotationRevision()});
+        return JSON.stringify({ revision: getAnnotationRevision() });
     }
 
     function resetAnnotationTracking() {

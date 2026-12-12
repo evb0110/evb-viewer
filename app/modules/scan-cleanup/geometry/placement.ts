@@ -1,5 +1,5 @@
-import type {IScanCleanupPreviewMetadata, IScanCleanupPixelRect} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {CSSProperties} from 'vue';
+import type { IScanCleanupPreviewMetadata, IScanCleanupPixelRect } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { CSSProperties } from 'vue';
 
 export interface IScanCleanupPreviewPlacement {
     canvasWidthPx: number;
@@ -52,7 +52,7 @@ export function toPreviewSourceCropStyle(metadata: IScanCleanupPreviewMetadata):
         return {};
     }
     const contentWidthPx = metadata.matchedCanvasContentWidthPx ?? metadata.outputWidthPx;
-    return {clipPath: `inset(0 ${(rightPx / contentWidthPx) * 100}% 0 ${(leftPx / contentWidthPx) * 100}%)`};
+    return { clipPath: `inset(0 ${(rightPx / contentWidthPx) * 100}% 0 ${(leftPx / contentWidthPx) * 100}%)` };
 }
 
 export function toPreviewStyleRect(rect: IScanCleanupPixelRect, placement: IScanCleanupPreviewPlacement): CSSProperties {

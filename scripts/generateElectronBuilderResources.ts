@@ -1,9 +1,9 @@
-import {readdir, readFile} from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {writeGeneratedFileIfChanged} from '@scripts/writeGeneratedFileIfChanged';
-import {BUNDLED_OCR_LANGUAGE_CODES, OCR_MODEL_CODES, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode} from '@contracts/ocrLanguages';
-import {readTraineddataComponent, TRAINEDDATA_CONFIG} from '@ocr-core/readTraineddataWordList';
+import { fileURLToPath } from 'node:url';
+import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChanged';
+import { BUNDLED_OCR_LANGUAGE_CODES, OCR_MODEL_CODES, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode } from '@contracts/ocrLanguages';
+import { readTraineddataComponent, TRAINEDDATA_CONFIG } from '@ocr-core/readTraineddataWordList';
 import {
     ELECTRON_BUILDER_PLATFORM_KEYS,
     GLOBAL_PACKAGED_RESOURCES,
@@ -84,7 +84,7 @@ export function renderElectronBuilderResources(
 async function assertOcrRegistryMatchesResources(root: string, bundledOnly: boolean) {
     const registryCodes: TOcrModelCode[] = [...(bundledOnly ? BUNDLED_OCR_LANGUAGE_CODES : OCR_MODEL_CODES)].sort();
     const tessdataDirectory = path.join(root, tessdataRelativePath);
-    const tessdataCodes = (await readdir(tessdataDirectory, {withFileTypes: true}))
+    const tessdataCodes = (await readdir(tessdataDirectory, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith('.traineddata'))
         .map((entry) => entry.name.slice(0, -'.traineddata'.length))
         .sort();

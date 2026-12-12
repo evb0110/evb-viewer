@@ -1,7 +1,7 @@
-import {createHash} from 'node:crypto';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {createCanvas, loadImage} from '@napi-rs/canvas';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 
 function sha256(bytes) {
     return createHash('sha256').update(bytes).digest('hex');
@@ -78,7 +78,7 @@ function comparisonHasMovement(comparison) {
 }
 
 export async function createForcedPostSettleMovementProbeLeaves(leaves, outputDirectory) {
-    await mkdir(outputDirectory, {recursive: true});
+    await mkdir(outputDirectory, { recursive: true });
     return Promise.all(
         leaves.map(async (leaf) => {
             const image = await loadImage(leaf.metricsPath);
@@ -104,7 +104,7 @@ export async function createForcedPostSettleMovementProbeLeaves(leaves, outputDi
 
 // Only independently captured frames can establish temporal stability. Native
 // candidate files and a simulation of the commit policy are not observations.
-export async function measurePreviewPresentationStability({observations, compareMargins, measureMargins}) {
+export async function measurePreviewPresentationStability({ observations, compareMargins, measureMargins }) {
     const skipped = {
         status: 'skipped',
         reason: 'Temporal stability requires independently observed provisional and settled frames at the renderer presentation boundary.',
@@ -219,7 +219,7 @@ export function createPreviewPresentationStabilityReport({
             action: settleCommit.action,
             leaves: settleCommitComparisons,
         },
-        settledLoadingCandidate: {action: settledLoadingCommit.action},
+        settledLoadingCandidate: { action: settledLoadingCommit.action },
         postSettle: {
             action: postSettleCommit.action,
             leaves: postSettleComparisons,

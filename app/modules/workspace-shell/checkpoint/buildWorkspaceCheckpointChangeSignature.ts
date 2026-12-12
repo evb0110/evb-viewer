@@ -1,7 +1,7 @@
-import type {Ref} from 'vue';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
-import type {IWorkspaceDocumentRefs} from '@app/types/workspaceDocumentRecovery';
+import type { Ref } from 'vue';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
+import type { IWorkspaceDocumentRefs } from '@app/types/workspaceDocumentRecovery';
 import {
     describeTabDocument,
     type IWorkspaceDocumentController,

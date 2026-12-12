@@ -1,7 +1,7 @@
-import {collectSearchMatchWords, findPdfSearchMatches, normalizeSearchText} from '@pdf-core';
-import type {IPdfTextContent, IPdfTextItem} from '@app/types/pdfDocument';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {extractBrowserSearchPageData, extractBrowserSearchPageText} from '@app/platform/browser-api/extractBrowserSearchPageText';
+import { collectSearchMatchWords, findPdfSearchMatches, normalizeSearchText } from '@pdf-core';
+import type { IPdfTextContent, IPdfTextItem } from '@app/types/pdfDocument';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { extractBrowserSearchPageData, extractBrowserSearchPageText } from '@app/platform/browser-api/extractBrowserSearchPageText';
 
 describe('extractBrowserSearchPageText', () => {
     it('keeps text item offsets compatible with rendered text layers', async () => {
@@ -84,7 +84,7 @@ describe('extractBrowserSearchPageText', () => {
             eol: false,
             expected: 'הַ קְ',
         },
-    ])('retains RTL metadata boundaries: $label', async ({mirrored, x, font, separator, eol, expected}) => {
+    ])('retains RTL metadata boundaries: $label', async ({ mirrored, x, font, separator, eol, expected }) => {
         const item = (str: string, origin: number, fontName: string, hasEOL: boolean): IPdfTextItem => ({
             str,
             dir: 'rtl',
@@ -120,7 +120,7 @@ describe('extractBrowserSearchPageText', () => {
             styles: {},
             lang: null,
         };
-        const page = {getTextContent: vi.fn(async () => textContent)};
+        const page = { getTextContent: vi.fn(async () => textContent) };
 
         await expect(extractBrowserSearchPageText(page)).resolves.toBe(repeatedText);
     });
@@ -140,11 +140,11 @@ describe('extractBrowserSearchPageText', () => {
                         hasEOL: false,
                     },
                 ],
-                styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                 lang: null,
             }),
         };
-        const data = await extractBrowserSearchPageData(page, {includeWordBoxes: true});
+        const data = await extractBrowserSearchPageData(page, { includeWordBoxes: true });
         expect(data.text).toBe(logical);
         // Reuse the logical text layer's ranges rather than visual-order boxes.
         expect(data.words).toBeUndefined();
@@ -174,11 +174,11 @@ describe('extractBrowserSearchPageText', () => {
                         hasEOL: false,
                     },
                 ],
-                styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                 lang: null,
             }),
         };
-        const data = await extractBrowserSearchPageData(page, {includeWordBoxes: true});
+        const data = await extractBrowserSearchPageData(page, { includeWordBoxes: true });
         expect(data.text).toBe('Cafe\u0301');
         expect(data.words).toBeUndefined();
         expect(collectSearchMatchWords(data, 0, 5)).toBeUndefined();
@@ -201,11 +201,11 @@ describe('extractBrowserSearchPageText', () => {
                         hasEOL: false,
                     },
                 ],
-                styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                 lang: null,
             }),
         };
-        await expect(extractBrowserSearchPageData(overBudgetPage, {includeWordBoxes: true, maxOutputBytes: 4})).resolves.toEqual({
+        await expect(extractBrowserSearchPageData(overBudgetPage, { includeWordBoxes: true, maxOutputBytes: 4 })).resolves.toEqual({
             text: '',
             overBudget: true,
         });
@@ -219,9 +219,9 @@ describe('extractBrowserSearchPageText', () => {
                 {
                     view: [0, 0, 612, 792],
                     cleanup: abortCleanup,
-                    getTextContent: vi.fn(async () => ({items: [], styles: {}, lang: null})),
+                    getTextContent: vi.fn(async () => ({ items: [], styles: {}, lang: null })),
                 },
-                {includeWordBoxes: true, signal: controller.signal},
+                { includeWordBoxes: true, signal: controller.signal },
             ),
         ).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
         expect(abortCleanup).toHaveBeenCalledOnce();
@@ -264,14 +264,14 @@ describe('word boxes from Rust native text items', () => {
     }
 
     async function readRustFixturePath(path: string, pageNumber = 1, includeWordBoxes = true) {
-        const {extractPdfDocumentText} = await import('@electron/features/search/pdfTextExtraction');
-        const {openRustPdfViewerDocument} = await import('@electron/features/search/rustPdfViewerSource');
+        const { extractPdfDocumentText } = await import('@electron/features/search/pdfTextExtraction');
+        const { openRustPdfViewerDocument } = await import('@electron/features/search/rustPdfViewerSource');
         const desktop = await extractPdfDocumentText(path);
-        const doc = await openRustPdfViewerDocument({pdfPath: path});
+        const doc = await openRustPdfViewerDocument({ pdfPath: path });
         try {
             const page = await doc.getPage(pageNumber);
             return {
-                data: await extractBrowserSearchPageData(page, {includeWordBoxes}),
+                data: await extractBrowserSearchPageData(page, { includeWordBoxes }),
                 desktop: desktop[pageNumber - 1]!.text,
             };
         } finally {
@@ -280,15 +280,15 @@ describe('word boxes from Rust native text items', () => {
     }
 
     async function readRustFixture(name: string, pageNumber = 1) {
-        const {resolve} = await import('node:path');
+        const { resolve } = await import('node:path');
         return readRustFixturePath(resolve('tests/fixtures/browser/search', `${name}.pdf`), pageNumber, true);
     }
 
     async function readPdfjsOperatorReference(source: string | Uint8Array, pageNumber = 1) {
-        const {readFileSync} = await import('node:fs');
-        const {createPdfjsNodeDocumentOptions} = await import('@tests/helpers/pdfjsNodeOracleOptions');
-        const {extractPdfjsWordBoxesFromOperatorList} = await import('@tests/helpers/pdfjsOperatorWordBoxes');
-        const {getPdfPageViewBox} = await import('@pdf-core/pdfTextGeometry');
+        const { readFileSync } = await import('node:fs');
+        const { createPdfjsNodeDocumentOptions } = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const { extractPdfjsWordBoxesFromOperatorList } = await import('@tests/helpers/pdfjsOperatorWordBoxes');
+        const { getPdfPageViewBox } = await import('@pdf-core/pdfTextGeometry');
         const pdfjs = await loadTestOnlyPdfjs();
         const bytes = typeof source === 'string' ? new Uint8Array(readFileSync(source)) : source;
         const task = pdfjs.getDocument({
@@ -320,9 +320,9 @@ describe('word boxes from Rust native text items', () => {
     }
 
     async function readPdfjsTextOnlyFixture(name: string, pageNumber = 1) {
-        const {readFileSync} = await import('node:fs');
-        const {resolve} = await import('node:path');
-        const {createPdfjsNodeDocumentOptions} = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const { readFileSync } = await import('node:fs');
+        const { resolve } = await import('node:path');
+        const { createPdfjsNodeDocumentOptions } = await import('@tests/helpers/pdfjsNodeOracleOptions');
         const pdfjs = await loadTestOnlyPdfjs();
         const path = resolve('tests/fixtures/browser/search', `${name}.pdf`);
         const task = pdfjs.getDocument({
@@ -337,7 +337,7 @@ describe('word boxes from Rust native text items', () => {
                     getTextContent: (opts) => page.getTextContent(opts),
                     cleanup: () => page.cleanup(),
                 },
-                {includeWordBoxes: true},
+                { includeWordBoxes: true },
             );
             return data;
         } finally {
@@ -371,32 +371,32 @@ describe('word boxes from Rust native text items', () => {
     }
 
     async function extractRustSyntheticPage(stream: string, form?: string, cropBox = '[0 0 300 200]') {
-        const {mkdtempSync, rmSync, writeFileSync} = await import('node:fs');
-        const {tmpdir} = await import('node:os');
-        const {join} = await import('node:path');
-        const {openRustPdfViewerDocument} = await import('@electron/features/search/rustPdfViewerSource');
+        const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { openRustPdfViewerDocument } = await import('@electron/features/search/rustPdfViewerSource');
         const bytes = onePagePdf(stream, form, cropBox);
         const dir = mkdtempSync(join(tmpdir(), 'evb-browser-search-rust-'));
         const pdfPath = join(dir, 'synthetic.pdf');
         writeFileSync(pdfPath, bytes);
         try {
-            const doc = await openRustPdfViewerDocument({pdfPath});
+            const doc = await openRustPdfViewerDocument({ pdfPath });
             try {
                 const page = await doc.getPage(1);
                 return {
                     bytes,
-                    data: await extractBrowserSearchPageData(page, {includeWordBoxes: true}),
+                    data: await extractBrowserSearchPageData(page, { includeWordBoxes: true }),
                 };
             } finally {
                 await doc.destroy();
             }
         } finally {
-            rmSync(dir, {recursive: true, force: true});
+            rmSync(dir, { recursive: true, force: true });
         }
     }
 
     it('matches public s2-crop-boundary.pdf canonical text and differential PDF.js operator geometry', async () => {
-        const {resolve} = await import('node:path');
+        const { resolve } = await import('node:path');
         const s2Path = resolve('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
 
         const p1 = await readRustFixturePath(s2Path, 1, true);
@@ -424,9 +424,9 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('produces full-coverage monotonic word boxes aligned with PDF.js operator geometry on two-col-six-pitches.pdf', async () => {
-        const {resolve} = await import('node:path');
+        const { resolve } = await import('node:path');
         const fixturePath = resolve('tests/fixtures/pdf-text/two-col-six-pitches.pdf');
-        const {data, desktop} = await readRustFixturePath(fixturePath, 1, true);
+        const { data, desktop } = await readRustFixturePath(fixturePath, 1, true);
         const reference = await readPdfjsOperatorReference(fixturePath, 1);
 
         expect(data.text).toBe(desktop);
@@ -446,7 +446,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('keeps generated-text.pdf and forms.pdf visible text free of widget appearances while attaching valid visible word boxes', async () => {
-        const {resolve} = await import('node:path');
+        const { resolve } = await import('node:path');
         const generatedPath = resolve('tests/fixtures/electron/generated-text.pdf');
         const generated = await readRustFixturePath(generatedPath, 1, true);
         expect(generated.data.text).toBe('Hello Arabic world\nOther\nSome more text\nПервый');
@@ -470,12 +470,12 @@ describe('word boxes from Rust native text items', () => {
         const formsPath = resolve('tests/fixtures/electron/pdf-preservation/forms.pdf');
         for (const pageNumber of [1, 2]) {
             const formPage = await readRustFixturePath(formsPath, pageNumber, true);
-            expect(formPage.data).toEqual({text: ''});
+            expect(formPage.data).toEqual({ text: '' });
         }
     });
 
     it('retains a zero-advance accent in zero-mark.pdf with its exact native run box', async () => {
-        const {data, desktop} = await readRustFixture('zero-mark');
+        const { data, desktop } = await readRustFixture('zero-mark');
         expect(data.text).toBe(desktop);
         expect(data.text).toBe('Cafe\u0301');
         expect(findPdfSearchMatches(data.text, 'café')).toEqual([
@@ -485,8 +485,8 @@ describe('word boxes from Rust native text items', () => {
             },
         ]);
         expect(findPdfSearchMatches(data.text, 'Cafe')).toEqual([]);
-        expect(data.words).toEqual([{text: 'Cafe\u0301', x: 100, y: 72, width: 48, height: 20}]);
-        expect(collectSearchMatchWords(data, 0, 5)).toEqual([{text: 'Cafe\u0301', x: 100, y: 72, width: 48, height: 20}]);
+        expect(data.words).toEqual([{ text: 'Cafe\u0301', x: 100, y: 72, width: 48, height: 20 }]);
+        expect(collectSearchMatchWords(data, 0, 5)).toEqual([{ text: 'Cafe\u0301', x: 100, y: 72, width: 48, height: 20 }]);
     });
 
     // Derived from saved-rtl-ocr.pdf: all EVB markers renamed and 3 Tr changed
@@ -500,8 +500,8 @@ describe('word boxes from Rust native text items', () => {
             page: 2,
             query: 'הַקְדְשָה',
         },
-    ])('repairs painted foreign RTL page $page and declines word boxes', async ({page, query}) => {
-        const {data, desktop} = await readRustFixture('foreign-rtl', page);
+    ])('repairs painted foreign RTL page $page and declines word boxes', async ({ page, query }) => {
+        const { data, desktop } = await readRustFixture('foreign-rtl', page);
         expect(data.text).toBe(desktop);
         const expected = findPdfSearchMatches(desktop, query);
         expect(expected).toHaveLength(1);
@@ -518,7 +518,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it.each(['vertical', 'mixed-vertical'])('uses text-layer geometry for %s writing', async (name) => {
-        const {data, desktop} = await readRustFixture(name);
+        const { data, desktop } = await readRustFixture(name);
         const reference = await readPdfjsTextOnlyFixture(name);
         expect(data.text).toBe(reference.text);
         expect(desktop).toBe(reference.text);
@@ -535,16 +535,16 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('keeps canonical text and aligned word boxes when TJ moves back over a letter', async () => {
-        const {data} = await extractRustSyntheticPage('BT /F1 10 Tf 1 0 0 1 10 170 Tm [(cafe) 556 (\\047s) -600 (menu)] TJ ET');
+        const { data } = await extractRustSyntheticPage('BT /F1 10 Tf 1 0 0 1 10 170 Tm [(cafe) 556 (\\047s) -600 (menu)] TJ ET');
 
         expect(data.text).toBe('cafe ’s menu');
         expect(data.words?.map((word) => word.text)).toEqual(['cafe', '’s', 'menu']);
-        expect(data.words![0]).toMatchObject({x: 10, y: 20, height: 10});
+        expect(data.words![0]).toMatchObject({ x: 10, y: 20, height: 10 });
         expect(data.words![2]!.x).toBeGreaterThan(data.words![0]!.x);
     });
 
     it('splits words a wide TJ gap separates and keeps kerned letters together', async () => {
-        const {data} = await extractRustSyntheticPage('BT /F1 10 Tf 1 0 0 1 10 170 Tm [(he) -40 (llo) -600 (world)] TJ ET');
+        const { data } = await extractRustSyntheticPage('BT /F1 10 Tf 1 0 0 1 10 170 Tm [(he) -40 (llo) -600 (world)] TJ ET');
 
         expect(data.text).toBe('hello world');
         expect(data.words?.map((word) => word.text)).toEqual(['hello', 'world']);
@@ -553,7 +553,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('leaves out the words a CropBox hides', async () => {
-        const {data} = await extractRustSyntheticPage(
+        const { data } = await extractRustSyntheticPage(
             'BT /F1 10 Tf 1 0 0 1 10 170 Tm (visible) Tj 1 0 0 1 200 170 Tm (hidden) Tj ET',
             '',
             '[0 0 150 200]',
@@ -565,7 +565,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('finds 0 Tz text without producing a phantom highlight rectangle', async () => {
-        const {data} = await extractRustSyntheticPage('BT /F1 15 Tf 0 Tz 20 100 Td (ZERO-HSCALE) Tj ET');
+        const { data } = await extractRustSyntheticPage('BT /F1 15 Tf 0 Tz 20 100 Td (ZERO-HSCALE) Tj ET');
 
         expect(data.text).toBe('ZERO-HSCALE');
         expect(findPdfSearchMatches(data.text, 'ZERO-HSCALE')).toEqual([
@@ -579,7 +579,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('restores the font size a graphics-state restore brings back', async () => {
-        const {data, bytes} = await extractRustSyntheticPage(
+        const { data, bytes } = await extractRustSyntheticPage(
             'BT /F1 10 Tf 1 0 0 1 10 170 Tm (A) Tj ET\nq\nBT /F1 20 Tf 1 0 0 1 10 130 Tm (B) Tj ET\nQ\nBT 1 0 0 1 10 90 Tm (C) Tj ET',
         );
         const reference = await readPdfjsOperatorReference(bytes, 1);
@@ -587,8 +587,8 @@ describe('word boxes from Rust native text items', () => {
         const c = data.words!.find((word) => word.text === 'C')!;
 
         expect(c.height).toBeCloseTo(a.height, 5);
-        expect(data.words!.map(({text, x, y, width, height}) => ({text, x, y, width, height}))).toEqual(
-            reference.visibleWords.map(({text, x, y, width, height}) => ({
+        expect(data.words!.map(({ text, x, y, width, height }) => ({ text, x, y, width, height }))).toEqual(
+            reference.visibleWords.map(({ text, x, y, width, height }) => ({
                 text,
                 x: expect.closeTo(x, 4),
                 y: expect.closeTo(y, 4),
@@ -599,7 +599,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it("places text a Form draws under the Form's matrix", async () => {
-        const {data, bytes} = await extractRustSyntheticPage(
+        const { data, bytes } = await extractRustSyntheticPage(
             'q /Fm1 Do Q BT /F1 10 Tf 1 0 0 1 10 170 Tm (outside) Tj ET',
             'BT /F1 10 Tf 1 0 0 1 10 20 Tm (inside) Tj ET',
         );
@@ -616,7 +616,7 @@ describe('word boxes from Rust native text items', () => {
     });
 
     it('computes exact rotated horizontal word boxes matching the operator-list reference', async () => {
-        const {data, bytes} = await extractRustSyntheticPage('BT /F1 10 Tf 0 1 -1 0 100 50 Tm (Rotated) Tj ET');
+        const { data, bytes } = await extractRustSyntheticPage('BT /F1 10 Tf 0 1 -1 0 100 50 Tm (Rotated) Tj ET');
         const reference = await readPdfjsOperatorReference(bytes, 1);
 
         expect(data.text).toBe('Rotated');
@@ -651,11 +651,11 @@ describe('fallback search CropBox intersections', () => {
                 view: [0, 0, 100, 100],
                 getTextContent: async () => ({
                     items,
-                    styles: {f1: fontStyle},
+                    styles: { f1: fontStyle },
                     lang: null,
                 }),
             },
-            {includeWordBoxes},
+            { includeWordBoxes },
         );
     }
     it.each([
@@ -673,21 +673,21 @@ describe('fallback search CropBox intersections', () => {
             width: 10,
             height: 50,
         },
-    ])('keeps visible $name text whose baseline origin is outside', async ({transform, vertical, width, height}) => {
+    ])('keeps visible $name text whose baseline origin is outside', async ({ transform, vertical, width, height }) => {
         const fontStyle = {
             ...style,
             vertical,
         };
-        await expect(extract([item('VISIBLE', transform, width, height)], fontStyle, false)).resolves.toEqual({text: 'VISIBLE'});
+        await expect(extract([item('VISIBLE', transform, width, height)], fontStyle, false)).resolves.toEqual({ text: 'VISIBLE' });
         const withBoxes = await extract([item('VISIBLE', transform, width, height)], fontStyle, true);
         if (vertical) {
-            expect(withBoxes).toEqual({text: 'VISIBLE'});
+            expect(withBoxes).toEqual({ text: 'VISIBLE' });
         } else {
             expect(withBoxes).toEqual({
                 text: 'VISIBLE',
                 pageWidth: 100,
                 pageHeight: 100,
-                words: [{text: 'VISIBLE', x: -5, y: 40, width: 50, height: 10}],
+                words: [{ text: 'VISIBLE', x: -5, y: 40, width: 50, height: 10 }],
             });
         }
     });
@@ -707,14 +707,14 @@ describe('fallback search CropBox intersections', () => {
             pageWidth: 100,
             pageHeight: 100,
             words: [
-                {text: 'alpha', x: 10, y: 20, width: 20, height: 10},
-                {text: 'beta', x: 10, y: 40, width: 20, height: 10},
+                { text: 'alpha', x: 10, y: 20, width: 20, height: 10 },
+                { text: 'beta', x: 10, y: 40, width: 20, height: 10 },
             ],
         });
     });
     it.each([[], [10, 0, 0, 10, Number.NaN, 50]])('keeps text with unusable geometry (%j)', async (...transform) => {
-        await expect(extract([item('UNKNOWN', transform)], style, false)).resolves.toEqual({text: 'UNKNOWN'});
-        await expect(extract([item('UNKNOWN', transform)], style, true)).resolves.toEqual({text: 'UNKNOWN'});
+        await expect(extract([item('UNKNOWN', transform)], style, false)).resolves.toEqual({ text: 'UNKNOWN' });
+        await expect(extract([item('UNKNOWN', transform)], style, true)).resolves.toEqual({ text: 'UNKNOWN' });
     });
 });
 
@@ -746,7 +746,7 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
                     hasEOL: false,
                 },
             ],
-            styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+            styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
             lang: null,
         }));
         const getPage = vi.fn(async () => ({
@@ -754,7 +754,7 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             getTextContent,
             cleanup: vi.fn(),
         }));
-        const pageOps = vi.fn(async (type: string, payload: {pages?: number[]}) => {
+        const pageOps = vi.fn(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'ocrTextVisibility') {
                 return {
                     format: 'evb-pdf-ocr-text-visibility',
@@ -799,7 +799,7 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             loadBrowserPdfDocument: vi.fn(async () => ({
                 numPages: 5,
                 getPage,
-                loadingTask: {destroy: vi.fn(async () => undefined)},
+                loadingTask: { destroy: vi.fn(async () => undefined) },
             })),
         }));
         vi.doMock('@app/platform/browserDocumentStore', () => ({
@@ -817,7 +817,7 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
             yieldToBrowser: vi.fn(async () => undefined),
         }));
 
-        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const { streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
         const extracted = [];
         for await (const page of streamBrowserSearchDocumentPages('/tmp/rtl-book.pdf')) {
             extracted.push({
@@ -829,27 +829,27 @@ describe('S6: pure-EVB uncropped bypass and windowed crop geometry in browser se
 
         // (a) Pages 1-3 are pure-EVB uncropped: bypassed getPage/getTextContent directly.
         expect(extracted.slice(0, 3)).toEqual([
-            {pageNumber: 1, text: 'שלום 1', words: undefined},
-            {pageNumber: 2, text: 'שלום 2', words: undefined},
-            {pageNumber: 3, text: 'שלום 3', words: undefined},
+            { pageNumber: 1, text: 'שלום 1', words: undefined },
+            { pageNumber: 2, text: 'שלום 2', words: undefined },
+            { pageNumber: 3, text: 'שלום 3', words: undefined },
         ]);
         // (b) Crop geometry was queried once for the document, never once per page or per window.
         expect(pageOps.mock.calls.filter(([type]) => type === 'readPageCropStatuses')).toHaveLength(1);
         expect(pageOps.mock.calls.filter(([type]) => type === 'getPageGeometry')).toHaveLength(0);
         // (c) Page 4 (cropped pure-EVB) and page 5 (uncropped mixed hiddenText: true) both ran positioned extraction
         //     without attaching word boxes during background text-only streaming.
-        expect(extracted[3]).toEqual({pageNumber: 4, text: 'CLIPPED VISIBLE', words: undefined});
-        expect(extracted[4]).toEqual({pageNumber: 5, text: 'CLIPPED VISIBLE', words: undefined});
+        expect(extracted[3]).toEqual({ pageNumber: 4, text: 'CLIPPED VISIBLE', words: undefined });
+        expect(extracted[4]).toEqual({ pageNumber: 5, text: 'CLIPPED VISIBLE', words: undefined });
         expect(getPage).toHaveBeenCalledTimes(2);
         expect(getPage).toHaveBeenNthCalledWith(1, 4);
         expect(getPage).toHaveBeenNthCalledWith(2, 5);
         expect(getTextContent).toHaveBeenCalledTimes(2);
 
         // (d) Requesting word boxes explicitly via `loadBrowserSearchDocument` derives boxes from positioned text items.
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/rtl-book.pdf');
         try {
-            const page4 = await doc.extractPage(4, {includeWordBoxes: true});
+            const page4 = await doc.extractPage(4, { includeWordBoxes: true });
             expect(page4.text).toBe('CLIPPED VISIBLE');
             expect(page4.pageWidth).toBe(200);
             expect(page4.pageHeight).toBe(200);

@@ -10,7 +10,7 @@
             :key="item.value"
             type="button"
             class="scan-cleanup-segmented-option"
-            :class="{'is-selected': item.value === modelValue}"
+            :class="{ 'is-selected': item.value === modelValue }"
             role="radio"
             :aria-label="item.ariaLabel ?? item.label"
             :aria-checked="item.value === modelValue"
@@ -46,7 +46,7 @@ const {
     modelValue: string;
 }>();
 
-const emit = defineEmits<{'update:modelValue': [value: string]}>();
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
 const group = ref<HTMLElement | null>(null);
 const hasSelectedItem = computed(() => items.some((item) => item.value === modelValue));
 

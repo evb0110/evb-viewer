@@ -64,7 +64,7 @@
                     class="note-item"
                     :data-annotation-id="row.id"
                     :data-annotation-kind="row.comment.annotationKind"
-                    :class="{'is-active': row.active}"
+                    :class="{ 'is-active': row.active }"
                     :style="row.style"
                 >
                     <button
@@ -261,21 +261,21 @@
 </template>
 
 <script setup lang="ts">
-import {isFiniteNumber} from '@contracts/runtimeGuards';
-import {clamp} from 'es-toolkit/math';
-import {useResizeObserver, useVirtualList} from '@vueuse/core';
-import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
+import { isFiniteNumber } from '@contracts/runtimeGuards';
+import { clamp } from 'es-toolkit/math';
+import { useResizeObserver, useVirtualList } from '@vueuse/core';
+import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
-import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { resolveAnnotationCommentRowMetrics } from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
 import {
     getAnnotationCommentDisplayTimestamp,
     getAnnotationCommentPreviewText,
     matchesCommentQuery,
     splitByQueryMatches,
 } from '@app/utils/pdfAnnotationComments';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
-import {annotationKindLabelFromSubtype, isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
+import { isNoteEligibleComment } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { annotationKindLabelFromSubtype, isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
 interface IProps {
@@ -286,7 +286,7 @@ interface IProps {
     authorName?: string | null | undefined;
 }
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 
 const {
     activeCommentStableKey: activeCommentStableKeyProp = undefined,
@@ -305,7 +305,7 @@ const emit = defineEmits<{
 
 const query = ref('');
 const searchVisible = ref(false);
-const searchInputRef = useTemplateRef<{focus: () => void}>('searchInputRef');
+const searchInputRef = useTemplateRef<{ focus: () => void }>('searchInputRef');
 
 // Dates read in the app's selected language, and follow a language switch.
 const timeFormatter = computed(
@@ -338,7 +338,7 @@ const filteredComments = computed(() => {
 // row box and therefore the scroll offsets all come out of these metrics, so a
 // non-default UI scale can no longer make them disagree (rows overlapped by
 // ~11 px at 0.9 and gapped by ~11 px at 1.1 while the stride was hardcoded).
-const {rootFontSizePx} = useRootFontSize();
+const { rootFontSizePx } = useRootFontSize();
 const rowMetrics = computed(() => resolveAnnotationCommentRowMetrics(rootFontSizePx.value));
 const replyStatusLabels = computed<Record<string, string>>(() => ({
     'Review:Accepted': t('annotations.replyStatus.accepted'),
@@ -378,7 +378,7 @@ const replyLayoutKeys = computed(() => {
     }
     return keys;
 });
-const measuredReplyRows = shallowReactive(new Map<string, {layoutKey: string; heightPx: number}>());
+const measuredReplyRows = shallowReactive(new Map<string, { layoutKey: string; heightPx: number }>());
 
 function measuredRowHeightPx(comment: IAnnotationCommentSummary) {
     if (!comment.replies?.length) {
@@ -392,7 +392,7 @@ function measuredRowHeightPx(comment: IAnnotationCommentSummary) {
 function rowMetricsFor(comment: IAnnotationCommentSummary) {
     return resolveAnnotationCommentRowMetrics(
         rootFontSizePx.value,
-        (comment.replies ?? []).map((reply) => ({contents: replyDisplayText(reply)})),
+        (comment.replies ?? []).map((reply) => ({ contents: replyDisplayText(reply) })),
         measuredRowHeightPx(comment),
     );
 }
@@ -417,7 +417,7 @@ const {
 });
 
 const mountedCommentRows = computed(() =>
-    virtualComments.value.map(({data: comment}) => {
+    virtualComments.value.map(({ data: comment }) => {
         const id = annotationIdForSummary(comment);
         const chipKind = inlineChipKind(comment);
         const markupKind = textMarkupKind(comment);
@@ -479,7 +479,7 @@ watch(
 
         commentsContainerProps.onScroll();
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 function readPx(value: string) {
@@ -533,7 +533,7 @@ useResizeObserver(commentsContainerProps.ref, () => {
 });
 // A render can change a reply card's text or mount new rows; a width change
 // rewraps the rows already mounted without rendering them again.
-watch([mountedCommentRows, listContentWidthPx], measureReplyRows, {flush: 'post'});
+watch([mountedCommentRows, listContentWidthPx], measureReplyRows, { flush: 'post' });
 
 // A new query is a new list. The old offset would open it partway down and
 // hide its first matches.
@@ -712,7 +712,7 @@ function textMarkupKind(comment: IAnnotationCommentSummary) {
 }
 
 function textMarkupStyle(comment: IAnnotationCommentSummary) {
-    return {'--note-item-marker-color': comment.color ?? 'currentcolor'};
+    return { '--note-item-marker-color': comment.color ?? 'currentcolor' };
 }
 
 function inlineChipKind(comment: IAnnotationCommentSummary) {
@@ -720,7 +720,7 @@ function inlineChipKind(comment: IAnnotationCommentSummary) {
 }
 
 function inlineChipStyle(comment: IAnnotationCommentSummary) {
-    return {'--note-item-chip-color': comment.color ?? 'currentcolor'};
+    return { '--note-item-chip-color': comment.color ?? 'currentcolor' };
 }
 
 function inlineChipAriaLabel(comment: IAnnotationCommentSummary) {

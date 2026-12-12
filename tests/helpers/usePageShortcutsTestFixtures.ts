@@ -1,16 +1,19 @@
-import {computed, ref} from 'vue';
-import {vi} from 'vitest';
-import type {TAnnotationTool} from '@app/types/annotations';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {TPdfSource} from '@app/types/pdfUi';
-import {createKeyboardEventFixture, type IKeyboardEventFixtureOptions} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { computed, ref } from 'vue';
+import { vi } from 'vitest';
+import type { TAnnotationTool } from '@app/types/annotations';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { TPdfSource } from '@app/types/pdfUi';
+import {
+    createKeyboardEventFixture,
+    type IKeyboardEventFixtureOptions,
+} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 const pageShortcutsMocks = vi.hoisted(() => ({
     useEventListener: vi.fn(),
     isBrowserPlatformActive: vi.fn(),
 }));
 
-vi.mock('@vueuse/core', () => ({useEventListener: pageShortcutsMocks.useEventListener}));
+vi.mock('@vueuse/core', () => ({ useEventListener: pageShortcutsMocks.useEventListener }));
 vi.mock('@app/utils/platform', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/utils/platform')>()),
     isBrowserPlatformActive: pageShortcutsMocks.isBrowserPlatformActive,
@@ -21,7 +24,7 @@ export function getPageShortcutsMocks() {
 }
 
 export function createPageShortcutDeps() {
-    const pdfSrc = ref<TPdfSource | null>(new Blob([], {type: 'application/pdf'}));
+    const pdfSrc = ref<TPdfSource | null>(new Blob([], { type: 'application/pdf' }));
     return {
         isActive: ref(true),
         // Mirrors the workspace wiring, which derives the flag from the open PDF
@@ -32,7 +35,7 @@ export function createPageShortcutDeps() {
         canSave: ref(true),
         showSettings: ref(false),
         annotationTool: ref<TAnnotationTool>('none'),
-        pdfViewerRef: ref({deleteSelectedShape: vi.fn()}),
+        pdfViewerRef: ref({ deleteSelectedShape: vi.fn() }),
         annotationContextMenuVisible: ref(false),
         pageContextMenuVisible: ref(false),
         closeAnnotationContextMenu: vi.fn(),
@@ -87,7 +90,7 @@ export function resetPageShortcutsTest() {
     pageShortcutsMocks.isBrowserPlatformActive.mockReturnValue(false);
     pageShortcutsMocks.useEventListener.mockImplementation(
         (
-            target: {addEventListener?: (...args: unknown[]) => void} | null,
+            target: { addEventListener?: (...args: unknown[]) => void } | null,
             event: string,
             listener: EventListener,
             options?: AddEventListenerOptions,

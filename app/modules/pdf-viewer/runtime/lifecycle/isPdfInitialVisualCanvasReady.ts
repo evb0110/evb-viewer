@@ -1,4 +1,4 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 export const isPdfInitialVisualCanvasReady = (container: HTMLElement | null, pageNumber: TPageNumber, currentPage: number): boolean => {
     if (!container || pageNumber !== currentPage) {

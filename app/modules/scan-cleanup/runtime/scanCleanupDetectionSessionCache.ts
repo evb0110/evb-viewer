@@ -1,5 +1,5 @@
-import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {isScanCleanupSourceSha256} from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { TScanCleanupDetectionJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { isScanCleanupSourceSha256 } from '@contracts/scan-cleanup/scanCleanupSettings';
 
 export interface IScanCleanupDetectionSessionCacheEntry {
     ownerId: string;
@@ -193,7 +193,7 @@ export function promoteScanCleanupDetectionState(options: {
     sourceSha256: string | null | undefined;
     documentRevision: string | null | undefined;
 }) {
-    const {authoritativeLifecycleKey, documentRevision, provisionalLifecycleKey, sourcePath, sourceSha256} = options;
+    const { authoritativeLifecycleKey, documentRevision, provisionalLifecycleKey, sourcePath, sourceSha256 } = options;
     if (
         !isScanCleanupLifecycleIdentityPromotion(
             provisionalLifecycleKey,

@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {ensureTouchContextMenuTracking, isTouchContextMenuEvent, resetTouchContextMenuTrackingForTests} from '@app/utils/touchContextMenu';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+    ensureTouchContextMenuTracking,
+    isTouchContextMenuEvent,
+    resetTouchContextMenuTrackingForTests,
+} from '@app/utils/touchContextMenu';
 
 function createContextMenuEvent(extras: Record<string, unknown> = {}) {
     const event = new MouseEvent('contextmenu', {
@@ -23,9 +27,9 @@ describe('touchContextMenu', () => {
     });
 
     it('detects touch contextmenu events via pointerType and sourceCapabilities', () => {
-        expect(isTouchContextMenuEvent(createContextMenuEvent({pointerType: 'touch'}))).toBe(true);
-        expect(isTouchContextMenuEvent(createContextMenuEvent({pointerType: 'mouse'}))).toBe(false);
-        expect(isTouchContextMenuEvent(createContextMenuEvent({sourceCapabilities: {firesTouchEvents: true}}))).toBe(true);
+        expect(isTouchContextMenuEvent(createContextMenuEvent({ pointerType: 'touch' }))).toBe(true);
+        expect(isTouchContextMenuEvent(createContextMenuEvent({ pointerType: 'mouse' }))).toBe(false);
+        expect(isTouchContextMenuEvent(createContextMenuEvent({ sourceCapabilities: { firesTouchEvents: true } }))).toBe(true);
         expect(isTouchContextMenuEvent(createContextMenuEvent())).toBe(false);
     });
 
@@ -34,15 +38,15 @@ describe('touchContextMenu', () => {
 
         document.dispatchEvent(new Event('touchstart'));
         expect(isTouchContextMenuEvent(createContextMenuEvent())).toBe(true);
-        expect(isTouchContextMenuEvent(createContextMenuEvent({pointerType: 'mouse'}))).toBe(false);
+        expect(isTouchContextMenuEvent(createContextMenuEvent({ pointerType: 'mouse' }))).toBe(false);
 
-        document.dispatchEvent(new KeyboardEvent('keydown', {key: 'ContextMenu'}));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu' }));
         expect(isTouchContextMenuEvent(createContextMenuEvent())).toBe(false);
 
-        document.dispatchEvent(new PointerEvent('pointerdown', {pointerType: 'touch'}));
+        document.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }));
         expect(isTouchContextMenuEvent(createContextMenuEvent())).toBe(true);
 
-        document.dispatchEvent(new PointerEvent('pointerdown', {pointerType: 'mouse'}));
+        document.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse' }));
         expect(isTouchContextMenuEvent(createContextMenuEvent())).toBe(false);
     });
 });

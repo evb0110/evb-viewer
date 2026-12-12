@@ -1,7 +1,7 @@
-import {rm} from 'fs/promises';
-import {dirname, isAbsolute, join, normalize, resolve} from 'path';
-import type {WebContents} from 'electron';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { rm } from 'fs/promises';
+import { dirname, isAbsolute, join, normalize, resolve } from 'path';
+import type { WebContents } from 'electron';
+import type { TDocumentRef } from '@contracts/documentRef';
 import type {
     IScanCleanupStartRequest,
     IScanCleanupOwnerContext,
@@ -12,23 +12,23 @@ import type {
     TScanCleanupJobClosure,
     IScanCleanupErrorEnvelope,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {resolveHostImageCombineWasmPath} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {getErrorMessage} from '@electron/utils/error';
-import {createLogger} from '@electron/utils/createLogger';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {getWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runScanCleanupWorkerTask} from '@electron/features/scan-cleanup/runScanCleanupWorkerTask';
-import {runWithScanCleanupConversionPhaseBroker} from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { createStableJobBrokerOwnerId, mainJobBroker } from '@electron/resources/jobBroker';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { createPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { resolveHostImageCombineWasmPath } from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { getErrorMessage } from '@electron/utils/error';
+import { createLogger } from '@electron/utils/createLogger';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { getWorkerTaskFailureReceipt } from '@electron/utils/workerTask';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { resolveDesktopQpdfPath } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runScanCleanupWorkerTask } from '@electron/features/scan-cleanup/runScanCleanupWorkerTask';
+import { runWithScanCleanupConversionPhaseBroker } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
 import {
     acknowledgeScanCleanupCompletedOutputs,
     createScanCleanupGeneratedOutputPath,
@@ -36,26 +36,26 @@ import {
     pruneScanCleanupGeneratedOutputs,
     recordScanCleanupCompletedOutput,
 } from '@electron/features/scan-cleanup/public/generatedOutputs';
-import {allowOpenPath, MAX_ALLOWED_OPEN_PATHS, OPEN_PATH_CAPABILITY_TTL_MS} from '@electron/file-access/openPathCapabilities';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {createMainJobRegistry, type IMainJobRegistry, type TMainJobSnapshot} from '@electron/operation-lifecycle/createMainJobRegistry';
+import { allowOpenPath, MAX_ALLOWED_OPEN_PATHS, OPEN_PATH_CAPABILITY_TTL_MS } from '@electron/file-access/openPathCapabilities';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { createMainJobRegistry, type IMainJobRegistry, type TMainJobSnapshot } from '@electron/operation-lifecycle/createMainJobRegistry';
 import {
     ensureWorkingCopyMaterialized,
     getWorkingCopyBackingEntry,
     isWorkingCopyOriginalPathRegistered,
 } from '@electron/file-access/documentStore';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import {
     SCAN_CLEANUP_PDF_VALIDATION_ERROR_CODE,
     SCAN_CLEANUP_STREAMING_EVIDENCE_ERROR_CODE,
     ScanCleanupNativeToolUnavailableError,
 } from '@evb/scan-cleanup/core/errors';
-import {createScanCleanupScratchDir} from '@evb/scan-cleanup/core/scratchCleanup';
-import {reclaimScanCleanupCheckpoint} from '@evb/scan-cleanup/core/conversionCheckpoint';
-import {registerScanCleanupRetainedAnalysisRasterClaimer} from '@evb/scan-cleanup/core/runScanCleanupConversion';
-import {claimRetainedAnalysisRasterFromRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import type {IScanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
+import { createScanCleanupScratchDir } from '@evb/scan-cleanup/core/scratchCleanup';
+import { reclaimScanCleanupCheckpoint } from '@evb/scan-cleanup/core/conversionCheckpoint';
+import { registerScanCleanupRetainedAnalysisRasterClaimer } from '@evb/scan-cleanup/core/runScanCleanupConversion';
+import { claimRetainedAnalysisRasterFromRetention } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import type { IScanCleanupRasterRetention } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
     classifyScanCleanupNativeError as classifyPreviewError,
@@ -74,19 +74,19 @@ import {
     resolveScanCleanupThreadsWasmPath,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 
-export {recoverAndSweepAbandonedScanCleanupScratchDirs};
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {createEpochMs} from '@contracts/timestamps';
-import {createJobId, requireJobId, type TJobId} from '@contracts/shared';
-import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+export { recoverAndSweepAbandonedScanCleanupScratchDirs };
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
+import { createEpochMs } from '@contracts/timestamps';
+import { createJobId, requireJobId, type TJobId } from '@contracts/shared';
+import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {
     resolveScanCleanupDocumentGuardrail,
     resolveScanCleanupPipelineMaxPixels,
     resolveScanCleanupPlannedDpi,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {resolveScanCleanupPageRasterPixels} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {normalizeScanCleanupUserUnit, SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
+import { resolveScanCleanupPageRasterPixels } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { normalizeScanCleanupUserUnit, SCAN_CLEANUP_HOST_RASTER_SENTINEL } from '@evb/scan-cleanup/core/types';
 import {
     claimScanCleanupDetectionResultStore,
     isScanCleanupDetectionResultStoreRegistered,
@@ -95,8 +95,8 @@ import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {isScanCleanupOutputMode, isScanCleanupOutputModeRecommendationReason} from '@contracts/scan-cleanup/outputModeGuards';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { isScanCleanupOutputMode, isScanCleanupOutputModeRecommendationReason } from '@contracts/scan-cleanup/outputModeGuards';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 interface IScanCleanupJobResult {
     completedPageNumbers: number[];
@@ -106,7 +106,7 @@ interface IScanCleanupJobResult {
     summary: TScanCleanupSummary;
 }
 
-type TScanCleanupJobError = IScanCleanupErrorEnvelope & {failure?: FailureReceipt};
+type TScanCleanupJobError = IScanCleanupErrorEnvelope & { failure?: FailureReceipt };
 type TScanCleanupJobRegistry = IMainJobRegistry<TScanCleanupJobState, IScanCleanupJobResult, TScanCleanupJobError>;
 const scanCleanupJobLogger = createLogger('scan-cleanup-job');
 
@@ -148,7 +148,7 @@ function createOutputAccessRegistration(sender: WebContents) {
     const registration: IScanCleanupOutputAccessRegistration = {
         paths: new Map(),
         sender,
-        stop: onSenderLifetimeEnd(sender, () => removeOutputAccessRegistration(senderId, registration), {navigation: true}),
+        stop: onSenderLifetimeEnd(sender, () => removeOutputAccessRegistration(senderId, registration), { navigation: true }),
     };
     outputAccessRegistrations.set(senderId, registration);
     return registration;
@@ -221,7 +221,7 @@ function ownerActor(sender: WebContents, owner: IScanCleanupOwnerContext) {
 }
 
 function omitStageMetadata(progress: TScanCleanupProgress): TScanCleanupProgress {
-    const {stageIndex: _stageIndex, stageCount: _stageCount, ...rest} = progress;
+    const { stageIndex: _stageIndex, stageCount: _stageCount, ...rest } = progress;
     return rest;
 }
 
@@ -238,7 +238,7 @@ function omitCompletedPageMetadata(progress: TScanCleanupProgress): TScanCleanup
 
 function resolveCompletedPageMetadata(request: IScanCleanupStartRequest, inputPages: number) {
     if (request.sourcePageNumbers !== undefined) {
-        return {completedPageNumbers: [...request.sourcePageNumbers]};
+        return { completedPageNumbers: [...request.sourcePageNumbers] };
     }
     const firstPageNumber = request.sourcePageRange?.startPageNumber ?? 1;
     const completedPageNumbers = [] as number[];
@@ -248,7 +248,7 @@ function resolveCompletedPageMetadata(request: IScanCleanupStartRequest, inputPa
     }
     return {
         completedPageNumbers,
-        ...(inputPages > retainedCount ? {completedPageNumbersTruncated: true} : {}),
+        ...(inputPages > retainedCount ? { completedPageNumbersTruncated: true } : {}),
     };
 }
 
@@ -263,7 +263,7 @@ function scanCleanupStorePageNumbers(request: IScanCleanupStartRequest) {
 }
 
 function validateScanCleanupDetectionRecord(result: unknown, expectedPageNumber: number) {
-    if (typeof result !== 'object' || result === null || (result as {pageNumber?: unknown}).pageNumber !== expectedPageNumber) {
+    if (typeof result !== 'object' || result === null || (result as { pageNumber?: unknown }).pageNumber !== expectedPageNumber) {
         throw new Error(`Scan cleanup detection store is missing page ${String(expectedPageNumber)}`);
     }
     const record = result as {
@@ -357,7 +357,7 @@ async function admitScanCleanupDetectionStore(
                 request.options.preserveOriginalQuality !== true &&
                 !override.excluded &&
                 (override.outputModeOverride ?? request.options.outputMode) === 'auto';
-            if (automatic && (result as {recommendedOutputMode?: unknown}).recommendedOutputMode === undefined) {
+            if (automatic && (result as { recommendedOutputMode?: unknown }).recommendedOutputMode === undefined) {
                 throw new Error(`Scan cleanup detection store has no automatic recommendation for page ${String(expectedPageNumber)}`);
             }
             expectedPageNumber += 1;
@@ -375,7 +375,7 @@ function completedProgress(latest: TScanCleanupJobState, result: IScanCleanupJob
                   completedPageNumbers: result.completedPageNumbers,
                   completedPageNumbersTruncated: true as const,
               }
-            : {completedPageNumbers: result.completedPageNumbers};
+            : { completedPageNumbers: result.completedPageNumbers };
     return {
         jobId: latest.jobId,
         status: 'completed',
@@ -416,8 +416,8 @@ function terminalProgress(latest: TScanCleanupJobState, status: 'canceled' | 'fa
               status,
               error: error.message,
               errorCode: error.code,
-              ...(error.details?.scratchShortfall === undefined ? {} : {scratchShortfall: error.details.scratchShortfall}),
-              ...(error.failure === undefined ? {} : {failure: error.failure}),
+              ...(error.details?.scratchShortfall === undefined ? {} : { scratchShortfall: error.details.scratchShortfall }),
+              ...(error.failure === undefined ? {} : { failure: error.failure }),
           };
 }
 
@@ -442,13 +442,13 @@ function createScanCleanupJobRegistry(): TScanCleanupJobRegistry {
                         code: 'MAIN_SCAN_CLEANUP_FAILED',
                         cause,
                     },
-                    {message},
+                    { message },
                 );
             return {
                 code: classifyPreviewError(cause, false),
                 message,
                 ...scanCleanupScratchShortfall(cause),
-                ...(failure === undefined ? {} : {failure}),
+                ...(failure === undefined ? {} : { failure }),
             };
         },
         terminalProgress: {
@@ -466,7 +466,7 @@ export async function materializeScanCleanupSourcePath(sourcePdfPath: string, se
     const materialized = await ensureWorkingCopyMaterialized(sourcePdfPath, {
         ownerWebContentsId: senderWebContentsId,
         reason: 'scan-cleanup',
-        ...(signal ? {signal} : {}),
+        ...(signal ? { signal } : {}),
     });
     return materialized.physicalWorkingCopyPath;
 }
@@ -515,7 +515,7 @@ export async function estimateScanCleanupConversionPlanMetrics(input: {
     sourcePdfPath: string;
     options: IScanCleanupStartRequest['options'];
     sourcePageNumbers?: readonly number[];
-    sourcePageRange?: {startPageNumber: number; endPageNumber: number};
+    sourcePageRange?: { startPageNumber: number; endPageNumber: number };
     fallbackMaxPixels: number;
     pdfPageOpsBinary: string | null;
     tempDir: string;
@@ -523,7 +523,7 @@ export async function estimateScanCleanupConversionPlanMetrics(input: {
 }): Promise<IScanCleanupConversionPlanMetrics> {
     const fallback = Math.max(1, Math.floor(input.fallbackMaxPixels));
     if (!input.pdfPageOpsBinary) {
-        return {peakPixels: fallback, inspectedPages: 0};
+        return { peakPixels: fallback, inspectedPages: 0 };
     }
     const selectedSet = input.sourcePageNumbers !== undefined ? new Set(input.sourcePageNumbers) : null;
     const range = input.sourcePageRange;
@@ -536,7 +536,7 @@ export async function estimateScanCleanupConversionPlanMetrics(input: {
     const store = createPdfPageSizeStore(input.sourcePdfPath, {
         pdfPageOpsBinary: input.pdfPageOpsBinary,
         tempDir: input.tempDir,
-        ...(input.signal === undefined ? {} : {signal: input.signal}),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
     try {
         await store.forEachChunk((chunk) => {
@@ -622,7 +622,7 @@ export async function estimateScanCleanupConversionPlanMetrics(input: {
         if (input.signal?.aborted || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        return {peakPixels: fallback, inspectedPages: 0};
+        return { peakPixels: fallback, inspectedPages: 0 };
     } finally {
         await store.close().catch(() => undefined);
     }
@@ -688,7 +688,9 @@ export function createScanCleanupService(
         })
             .then(() => undefined)
             .catch((error) => {
-                scanCleanupJobLogger.warn('Could not recover abandoned scan-cleanup scratch directories', {error: getErrorMessage(error)});
+                scanCleanupJobLogger.warn('Could not recover abandoned scan-cleanup scratch directories', {
+                    error: getErrorMessage(error),
+                });
             });
         return abandonedScratchRecoveryPromise;
     };
@@ -850,7 +852,7 @@ export function createScanCleanupService(
                 await ensureAbandonedScratchRecovered();
                 const scratchPath = await createScanCleanupScratchDir(getAppTempDir());
                 runScratchPath = scratchPath;
-                const {detectionResultStoreId: _detectionResultStoreId, ...requestWithoutDetectionStoreId} = request;
+                const { detectionResultStoreId: _detectionResultStoreId, ...requestWithoutDetectionStoreId } = request;
                 const workerRequest = {
                     ...requestWithoutDetectionStoreId,
                     outputPdfPath,
@@ -929,8 +931,8 @@ export function createScanCleanupService(
                             const planMetrics = await estimateScanCleanupConversionPlanMetrics({
                                 sourcePdfPath: materializedSourcePdfPath,
                                 options: request.options,
-                                ...(request.sourcePageNumbers === undefined ? {} : {sourcePageNumbers: request.sourcePageNumbers}),
-                                ...(request.sourcePageRange === undefined ? {} : {sourcePageRange: request.sourcePageRange}),
+                                ...(request.sourcePageNumbers === undefined ? {} : { sourcePageNumbers: request.sourcePageNumbers }),
+                                ...(request.sourcePageRange === undefined ? {} : { sourcePageRange: request.sourcePageRange }),
                                 fallbackMaxPixels,
                                 pdfPageOpsBinary: resolveNativePageOpsPath(),
                                 tempDir: scratchPath,
@@ -943,7 +945,7 @@ export function createScanCleanupService(
                                     ? Math.min(Math.max(1, Math.floor(runtimePolicy.rasterConcurrency)), effectivePageCount)
                                     : Math.max(1, Math.floor(runtimePolicy.rasterConcurrency));
                             // Streaming batches share this policy. Refresh it only between phases, with no running workers.
-                            const conversionRuntimePolicy = {...runtimePolicy};
+                            const conversionRuntimePolicy = { ...runtimePolicy };
                             const conversionCapacity = mainJobBroker.getSnapshot().capacity;
                             const plannedHostRasterSlotResidentBytes = resolveScanCleanupHostLeaseResidentBytes({
                                 capacityBytes: conversionCapacity.estimatedResidentBytes,
@@ -955,7 +957,7 @@ export function createScanCleanupService(
                                     broker: mainJobBroker,
                                     ownerId: brokerOwnerId,
                                     resolveConversionResources: (liveMemoryHeadroomBytes) => {
-                                        const {estimatedResidentBytes, ...execution} = resolveScanCleanupConversionPlan({
+                                        const { estimatedResidentBytes, ...execution } = resolveScanCleanupConversionPlan({
                                             capacity: conversionCapacity,
                                             rasterConcurrency: effectiveRasterConcurrency,
                                             rasterSlotResidentBytes: plannedHostRasterSlotResidentBytes,
@@ -963,8 +965,8 @@ export function createScanCleanupService(
                                             wasmLanes: runtimePolicy.sidecarThreads ?? 1,
                                             mayProduceLayeredFinalOutput: mayScanCleanupOptionsProduceLayeredFinalOutput(request.options),
                                             serializeStages: runtimePolicy.serializeStages === true,
-                                            ...(effectivePageCount === undefined ? {} : {pageCount: effectivePageCount}),
-                                            ...(liveMemoryHeadroomBytes === undefined ? {} : {liveMemoryHeadroomBytes}),
+                                            ...(effectivePageCount === undefined ? {} : { pageCount: effectivePageCount }),
+                                            ...(liveMemoryHeadroomBytes === undefined ? {} : { liveMemoryHeadroomBytes }),
                                         });
                                         Object.assign(conversionRuntimePolicy, execution);
                                         return {
@@ -1012,16 +1014,16 @@ export function createScanCleanupService(
                                                 ...workerRequest,
                                                 ...(detectionResultStoreLease === null
                                                     ? {}
-                                                    : {detectionResultStore: detectionResultStoreLease.resultStore}),
+                                                    : { detectionResultStore: detectionResultStoreLease.resultStore }),
                                                 sourcePdfPath: materializedSourcePdfPath,
                                                 sourceRevision: request.documentRevision,
-                                                ...(sourceWitness === null ? {} : {sourceWitness}),
+                                                ...(sourceWitness === null ? {} : { sourceWitness }),
                                             },
                                             {
                                                 qpdfBinary: resolveDesktopQpdfPath(),
                                                 pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
                                                 scanCleanupBinary,
-                                                ...(scanCleanupThreadsBinary ? {scanCleanupThreadsBinary} : {}),
+                                                ...(scanCleanupThreadsBinary ? { scanCleanupThreadsBinary } : {}),
                                                 pdfImageCombineBinary,
                                                 pdfPageOpsBinary,
                                                 tempDir: getAppTempDir(),
@@ -1098,13 +1100,13 @@ export function createScanCleanupService(
                             // Core keeps an invalid staged PDF in the scratch it
                             // was given and names it in the error; this service
                             // owns that scratch, so it keeps it too.
-                            const errorCode = (error as {code?: unknown} | null)?.code;
+                            const errorCode = (error as { code?: unknown } | null)?.code;
                             if (
                                 errorCode === SCAN_CLEANUP_PDF_VALIDATION_ERROR_CODE ||
                                 errorCode === SCAN_CLEANUP_STREAMING_EVIDENCE_ERROR_CODE
                             ) {
                                 retainRunArtifacts = true;
-                                scanCleanupJobLogger.warn('Retaining invalid scan-cleanup output for diagnostics', {scratchPath});
+                                scanCleanupJobLogger.warn('Retaining invalid scan-cleanup output for diagnostics', { scratchPath });
                             }
                             if (!retainRunArtifacts) {
                                 await rm(dirname(outputPdfPath), {
@@ -1112,7 +1114,7 @@ export function createScanCleanupService(
                                     force: true,
                                 }).catch(() => undefined);
                             } else {
-                                scanCleanupJobLogger.warn('Retaining scan-cleanup output artifacts', {outputDir: dirname(outputPdfPath)});
+                                scanCleanupJobLogger.warn('Retaining scan-cleanup output artifacts', { outputDir: dirname(outputPdfPath) });
                             }
                             throw error;
                         } finally {
@@ -1121,7 +1123,9 @@ export function createScanCleanupService(
                                     recursive: true,
                                     force: true,
                                 }).catch((error) => {
-                                    scanCleanupJobLogger.warn('Could not remove scan-cleanup run scratch', {error: getErrorMessage(error)});
+                                    scanCleanupJobLogger.warn('Could not remove scan-cleanup run scratch', {
+                                        error: getErrorMessage(error),
+                                    });
                                 });
                             }
                             await detectionResultStoreLease?.release();
@@ -1185,7 +1189,7 @@ export function createScanCleanupService(
                 releaseProgressSubscription(sender.id, jobId, previous);
             }
             progressSubscriptions.set(sender.id, subscriptions);
-            const subscription: IScanCleanupProgressSubscription = {unsubscribe: null};
+            const subscription: IScanCleanupProgressSubscription = { unsubscribe: null };
             subscriptions.set(jobId, subscription);
             const unsubscribe = jobs.subscribe(
                 jobId,
@@ -1200,7 +1204,7 @@ export function createScanCleanupService(
                     forgetProgressSubscription(sender.id, jobId, subscription);
                     // A replacement subscription closes its predecessor silently.
                     if (closure) {
-                        sendScanCleanupState(sender, {jobId: requireJobId(jobId), status: closure});
+                        sendScanCleanupState(sender, { jobId: requireJobId(jobId), status: closure });
                     }
                 },
             );
@@ -1221,7 +1225,7 @@ export function createScanCleanupService(
                 return Promise.resolve(0);
             }
             pruneOutputsStartedAt = now;
-            pruneOutputsInFlight = pruneScanCleanupGeneratedOutputs({isOutputLive: isWorkingCopyOriginalPathRegistered}).finally(() => {
+            pruneOutputsInFlight = pruneScanCleanupGeneratedOutputs({ isOutputLive: isWorkingCopyOriginalPathRegistered }).finally(() => {
                 pruneOutputsInFlight = null;
             });
             return pruneOutputsInFlight;

@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { Ref } from 'vue';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 
 interface IUseDocumentOpenVisualSettleOptions {
     isLoading: Ref<boolean>;

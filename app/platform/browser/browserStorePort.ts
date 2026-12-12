@@ -1,6 +1,6 @@
-import {contentWitness} from '@document-store/contentWitness';
-import type {IStoreFile, IStorePort} from '@document-store/storePort';
-import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
+import { contentWitness } from '@document-store/contentWitness';
+import type { IStoreFile, IStorePort } from '@document-store/storePort';
+import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import {
     appendPdfMutations,
     PDF_PAGE_OPS_WASM_PATH,
@@ -9,17 +9,17 @@ import {
     type IPdfAppendRequest,
     type IPdfAppendResult,
 } from '@app/platform/browser/pdfPageEngine';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import type {IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError} from '@app/platform/browser/opfsStore.worker';
-import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
+import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 
 type TPdfAppendRequest = IPdfAppendRequest | IOcrTextLayerAppendRequest;
 type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
-type TMemoryFile = {buffer: Uint8Array; length: number; blob?: Blob};
+type TMemoryFile = { buffer: Uint8Array; length: number; blob?: Blob };
 
-const storeError = (error: TOpfsSerializedError) => Object.assign(new Error(error.message), {name: error.name});
-const transportError = (message: string) => storeError({name: 'StoreTransportError', message});
+const storeError = (error: TOpfsSerializedError) => Object.assign(new Error(error.message), { name: error.name });
+const transportError = (message: string) => storeError({ name: 'StoreTransportError', message });
 const opfsPorts = new WeakSet<IStorePort>();
 const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
 const openFileBlobs = new WeakMap<IStoreFile, () => Promise<Blob>>();
@@ -37,7 +37,7 @@ async function pruneCombineScratch(port: TWorkerStorePort) {
     for (const name of await port.list(COMBINE_SCRATCH_DIR)) {
         const path = `${COMBINE_SCRATCH_DIR}/${name}`;
         await navigator.locks
-            .request(path, {ifAvailable: true}, async (lock) => {
+            .request(path, { ifAvailable: true }, async (lock) => {
                 if (lock) {
                     await port.finishCombineScratch(path, undefined, true);
                 }
@@ -51,7 +51,7 @@ export async function writeWithCombineScratch(port: TWorkerStorePort, output: st
     void pruneCombineScratch(port).catch(() => undefined);
     const path = `${COMBINE_SCRATCH_DIR}/${crypto.randomUUID()}`;
     await navigator.locks.request(path, async () => {
-        await (await navigator.storage.getDirectory()).getDirectoryHandle(COMBINE_SCRATCH_DIR, {create: true});
+        await (await navigator.storage.getDirectory()).getDirectoryHandle(COMBINE_SCRATCH_DIR, { create: true });
         const finish = async (target?: string) => {
             try {
                 await port.finishCombineScratch(path, target);
@@ -98,7 +98,7 @@ export function blobContentWitness(blob: Blob) {
 
 /** Storage port backed by `opfsStore.worker.ts`. */
 export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) => void): TWorkerStorePort {
-    const pending = new Map<number, {resolve(value: unknown): void; reject(error: Error): void}>();
+    const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
     let nextId = 1;
     let broken: Error | null = null;
     postPrecompiledWasmModules(worker, [PDF_PAGE_OPS_WASM_PATH]);
@@ -140,9 +140,9 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
             ? Promise.reject(broken)
             : new Promise<Awaited<ReturnType<TOpfsOperations[K]>>>((resolve, reject) => {
                   const id = nextId++;
-                  pending.set(id, {resolve: resolve as (value: unknown) => void, reject});
+                  pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
                   try {
-                      worker.postMessage({id, op, args} satisfies TOpfsRequest<K>);
+                      worker.postMessage({ id, op, args } satisfies TOpfsRequest<K>);
                   } catch (error) {
                       pending.delete(id);
                       reject(error);
@@ -187,14 +187,14 @@ export function createMemoryStorePort(): IStorePort {
     const entryOf = (path: string) => {
         const file = files.get(path);
         if (!file) {
-            throw Object.assign(new Error(`Missing store file: ${path}`), {name: 'NotFoundError'});
+            throw Object.assign(new Error(`Missing store file: ${path}`), { name: 'NotFoundError' });
         }
         return file;
     };
     const contents = (file: TMemoryFile) => file.buffer.subarray(0, file.length);
     const bytesOf = (path: string) => contents(entryOf(path));
     const blobFor = async (file: TMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
-    const putOwned = (path: string, bytes: Uint8Array) => void files.set(path, {buffer: bytes, length: bytes.byteLength});
+    const putOwned = (path: string, bytes: Uint8Array) => void files.set(path, { buffer: bytes, length: bytes.byteLength });
     const put = (path: string, bytes: Uint8Array) => putOwned(path, bytes.slice());
     // Hashes nothing: the bytes stay in memory, so the caller's witness reads cost no I/O.
     // Avoid a second full-file copy when `source` is a Blob because `arrayBuffer()` already allocates fresh owned bytes.
@@ -268,7 +268,7 @@ export function createMemoryStorePort(): IStorePort {
 }
 
 export async function openBrowserStorePort(
-    createWorker = () => new Worker(new URL('./opfsStore.worker.ts', import.meta.url), {type: 'module'}),
+    createWorker = () => new Worker(new URL('./opfsStore.worker.ts', import.meta.url), { type: 'module' }),
     onFault?: (error: Error) => void,
 ) {
     try {
@@ -284,8 +284,8 @@ export async function openBrowserStorePort(
         await port.probe();
         storeWorkerPort = port;
         void pruneCombineScratch(port).catch(() => undefined);
-        return {port, durable: true};
+        return { port, durable: true };
     } catch {
-        return {port: createMemoryStorePort(), durable: false};
+        return { port: createMemoryStorePort(), durable: false };
     }
 }

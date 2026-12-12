@@ -1,5 +1,5 @@
-import {EventEmitter} from 'node:events';
-import {describe, expect, it} from 'vitest';
+import { EventEmitter } from 'node:events';
+import { describe, expect, it } from 'vitest';
 import {
     buildTargetEnv,
     parsePublishWebAndExtensionArgs,
@@ -37,7 +37,7 @@ describe('publish-web-and-extension', () => {
                     label: target.label,
                 };
             },
-            stdout: {write: (chunk: string) => logs.push(chunk)},
+            stdout: { write: (chunk: string) => logs.push(chunk) },
         });
 
         await new Promise((resolve) => setImmediate(resolve));
@@ -66,8 +66,8 @@ describe('publish-web-and-extension', () => {
         };
         expect(vercelMutatesProjectRoot({})).toBe(false);
         expect(vercelMutatesProjectRoot(sentryEnv)).toBe(true);
-        expect(buildTargetEnv('vercel', sentryEnv)).toMatchObject({SENTRY_AUTH_TOKEN: 'sntrys_secret'});
-        expect(buildTargetEnv('extension', sentryEnv)).toEqual({PATH: '/usr/bin'});
+        expect(buildTargetEnv('vercel', sentryEnv)).toMatchObject({ SENTRY_AUTH_TOKEN: 'sntrys_secret' });
+        expect(buildTargetEnv('extension', sentryEnv)).toEqual({ PATH: '/usr/bin' });
 
         const events: string[] = [];
         const receivedEnvs: Record<string, NodeJS.ProcessEnv> = {};
@@ -80,7 +80,7 @@ describe('publish-web-and-extension', () => {
         const run = runPublishWebAndExtension({
             argv: [],
             env: sentryEnv,
-            runTarget: async (target: IStubTarget, options: {env: NodeJS.ProcessEnv}) => {
+            runTarget: async (target: IStubTarget, options: { env: NodeJS.ProcessEnv }) => {
                 events.push(`start:${target.id}`);
                 receivedEnvs[target.id] = options.env;
                 await gates[target.id].promise;
@@ -93,7 +93,7 @@ describe('publish-web-and-extension', () => {
                     label: target.label,
                 };
             },
-            stdout: {write: () => {}},
+            stdout: { write: () => {} },
         });
 
         await new Promise((resolve) => setImmediate(resolve));
@@ -145,7 +145,7 @@ describe('publish-web-and-extension', () => {
                     label: target.label,
                 };
             },
-            stdout: {write: () => {}},
+            stdout: { write: () => {} },
         });
 
         await new Promise((resolve) => setImmediate(resolve));
@@ -164,7 +164,7 @@ describe('publish-web-and-extension', () => {
         const run = runPublishWebAndExtension({
             argv: [],
             env: {},
-            runTarget: async (target: IStubTarget, options: {signal: AbortSignal}) => {
+            runTarget: async (target: IStubTarget, options: { signal: AbortSignal }) => {
                 events.push(`start:${target.id}`);
                 await new Promise<void>((resolve) => {
                     if (options.signal.aborted) {
@@ -185,8 +185,8 @@ describe('publish-web-and-extension', () => {
                 };
             },
             signalTarget: fakeProcess,
-            stderr: {write: () => {}},
-            stdout: {write: () => {}},
+            stderr: { write: () => {} },
+            stdout: { write: () => {} },
         });
 
         await new Promise((resolve) => setImmediate(resolve));

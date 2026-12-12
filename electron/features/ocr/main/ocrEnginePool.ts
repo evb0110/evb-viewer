@@ -1,11 +1,11 @@
-import {WasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { WasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as electron from 'electron';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {createOcrEngineHost, OcrEngineHostDisplacedError, type IOcrEngineLane} from '@electron/features/ocr/main/ocrEngineHostClient';
-import {getRuntimeTessdataDir} from '@electron/features/ocr/languageModels';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { resolveTesseractRequestModels, type IOcrEngineResult } from '@ocr-core/tesseractEngine';
+import { createOcrEngineHost, OcrEngineHostDisplacedError, type IOcrEngineLane } from '@electron/features/ocr/main/ocrEngineHostClient';
+import { getRuntimeTessdataDir } from '@electron/features/ocr/languageModels';
 import {
     createOcrModelBytesReader,
     getOcrRuntimePolicy,
@@ -13,15 +13,15 @@ import {
     resolveOcrLaneResources,
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
-import {resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
-import {createAbortError} from '@contracts/isAbortError';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrEngineLaneReply, TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {onHostMemoryPressureChange} from '@electron/resources/hostMemoryPressureMonitor';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {mainJobBroker, type IJobBrokerLease, type IJobBrokerRequest, type JobBroker} from '@electron/resources/jobBroker';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import { resolveConstrainedIdleStatefulLaneTtlMs } from '@contracts/hostResourceProfile';
+import { createAbortError } from '@contracts/isAbortError';
+import type { TOcrModelCode } from '@contracts/ocrLanguages';
+import type { IOcrEngineLaneReply, TDesktopOcrEngineRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { onHostMemoryPressureChange } from '@electron/resources/hostMemoryPressureMonitor';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { mainJobBroker, type IJobBrokerLease, type IJobBrokerRequest, type JobBroker } from '@electron/resources/jobBroker';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { resolveUnpackedWorkerPath } from '@electron/utils/workerTask';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // A worker keeps its engine and models loaded between pages for a while.
@@ -121,7 +121,7 @@ export interface IOcrEnginePoolOptions {
  * was ended that way starts again on a fresh one.
  */
 export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
-    const {broker} = options;
+    const { broker } = options;
     const maxRetainedWasmBytes = options.maxRetainedWasmBytes ?? OCR_ENGINE_WASM_HEAP_RECYCLE_BYTES;
     const exitProofTimeoutMs = options.exitProofTimeoutMs ?? LANE_EXIT_PROOF_TIMEOUT_MS;
     const workers = new Set<IEngineWorker>();
@@ -179,7 +179,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
     // recycling after a failed top-up), the pool also blocks new admissions
     // until exit, bounded by `exitProofTimeoutMs`, after which the gate
     // reopens while the lane's leases stay charged until exit.
-    const end = (entry: IEngineWorker, endOptions?: {keepSlotUntilExit?: boolean}): Promise<void> => {
+    const end = (entry: IEngineWorker, endOptions?: { keepSlotUntilExit?: boolean }): Promise<void> => {
         if (!entry.ending) {
             entry.ending = true;
             clearTimeout(entry.idleTimer);
@@ -326,7 +326,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     resolve();
                 };
                 waiters.push(wake);
-                signal.addEventListener('abort', wake, {once: true});
+                signal.addEventListener('abort', wake, { once: true });
             });
         }
     };
@@ -503,10 +503,10 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
     };
 
     const runPass = async (request: TDesktopOcrEngineRequest, signal: AbortSignal, ownerId: string): Promise<IOcrEngineResult> => {
-        const {capacity} = broker.getSnapshot();
+        const { capacity } = broker.getSnapshot();
         const modelSizes = await readModelBytes(resolveTesseractRequestModels(request));
         const workingBytes = resolveOcrLaneResources(sumOcrModelBytes(modelSizes), request.image, capacity).estimatedResidentBytes;
-        const {entry, growth, passLease} = await admitPass(signal, ownerId, modelSizes, workingBytes, request.passes[0]?.initKey);
+        const { entry, growth, passLease } = await admitPass(signal, ownerId, modelSizes, workingBytes, request.passes[0]?.initKey);
         entry.residentBytes += growth;
         // The worker keeps what the pass added and the models it read; the
         // core goes back. Actual retained WASM linear memory is charged to
@@ -551,7 +551,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     if (entry.exited) {
                         releaseMemory(entry);
                     } else if (!entry.ending) {
-                        void end(entry, {keepSlotUntilExit: topUpFailed});
+                        void end(entry, { keepSlotUntilExit: topUpFailed });
                     } else {
                         wakeWaiter();
                     }
@@ -618,7 +618,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     if (!exitedCleanly) {
                         // Always wrap into a fresh lane-owned error so a shared
                         // AbortSignal.reason is never mutated with one lane's exit proof.
-                        const unprovenError = new Error(error.message, {cause: error});
+                        const unprovenError = new Error(error.message, { cause: error });
                         markUnprovenNativeTermination(
                             unprovenError,
                             `OCR engine lane did not confirm exit within ${exitProofTimeoutMs}ms; its raster input may still be open`,
@@ -661,7 +661,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                 });
             };
             const onError = (error: Error) => {
-                failAndAwaitLaneExit(new Error(`The OCR engine stopped: ${error.message}`, {cause: error}));
+                failAndAwaitLaneExit(new Error(`The OCR engine stopped: ${error.message}`, { cause: error }));
             };
             const onExit = (code: number) => {
                 if (settling) {
@@ -680,7 +680,7 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             worker.on('message', onMessage);
             worker.on('error', onError);
             worker.on('exit', onExit);
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             if (signal.aborted) {
                 onAbort();
                 return;
@@ -742,7 +742,7 @@ let appHost: ReturnType<typeof createOcrEngineHost> | null = null;
 
 /** The engine bundled with the renderer: unpacked beside the app archive, or the repository's public files. */
 function resolveOcrEngineDir() {
-    return (electron as {app?: {isPackaged?: boolean}}).app?.isPackaged === true
+    return (electron as { app?: { isPackaged?: boolean } }).app?.isPackaged === true
         ? join(process.resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm')
         : join(__dirname, '..', 'public', 'wasm');
 }

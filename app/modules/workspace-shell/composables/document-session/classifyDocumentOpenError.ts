@@ -1,16 +1,16 @@
-import type {TTranslateFn, TTranslationKey} from '@i18n-app';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, type TDocumentOpenErrorEnvelope} from '@contracts/documentOpenErrors';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isRecord} from '@contracts/runtimeGuards';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
+import type { TTranslateFn, TTranslationKey } from '@i18n-app';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, type TDocumentOpenErrorEnvelope } from '@contracts/documentOpenErrors';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isRecord } from '@contracts/runtimeGuards';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import {
     isBrowserFilePickerSetupDeniedError,
     isBrowserFullReadTooLargeError,
     isBrowserQpdfEngineUnavailableError,
 } from '@app/utils/browserOpenErrors';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 /** A browser engine's limit or unavailability, told alike for opening and saving; null for any other error. */
 export function describeBrowserEngineLimit(error: unknown, t: TTranslateFn) {
@@ -85,7 +85,7 @@ export function classifyDocumentOpenError(error: unknown, path: TDocumentRef | n
     if (openError) {
         switch (openError.code) {
             case 'not-found':
-                return t('errors.file.openNotFound', {name: openError.fileName ?? fallbackFileName});
+                return t('errors.file.openNotFound', { name: openError.fileName ?? fallbackFileName });
             case 'not-djvu':
                 return t(NOT_DJVU_MESSAGE_KEYS[openError.detectedFormat ?? 'unknown']);
             case 'invalid-djvu':
@@ -115,7 +115,7 @@ export function classifyDocumentOpenError(error: unknown, path: TDocumentRef | n
         case 'invalid':
             return t('errors.file.invalid');
         case 'not-found':
-            return t('errors.file.openNotFound', {name: fallbackFileName});
+            return t('errors.file.openNotFound', { name: fallbackFileName });
         case null:
             return t('errors.file.openDescription');
     }
@@ -133,8 +133,8 @@ export function describeRefusedDocumentOpen(error: unknown, t: TTranslateFn) {
         failure: BrowserLogger.error(
             'recent-open',
             'Document open failed',
-            {error},
-            getFailureReceipt(error) ?? {code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'},
+            { error },
+            getFailureReceipt(error) ?? { code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' },
         ),
     };
 }

@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupOptions,
     IScanCleanupPageOverride,
@@ -8,7 +8,7 @@ import type {
     TScanCleanupLayoutByPage,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {scanCleanupMatchedCanvasOverridesSignature} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { scanCleanupMatchedCanvasOverridesSignature } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {
     resolveScanCleanupProvisionalDocumentCanvas,
     scanCleanupDocumentCanvasSignature,
@@ -139,7 +139,7 @@ describe('scan cleanup renderer preview cache', () => {
         const key = (targetOffsetPoints: number) =>
             createScanCleanupPreviewCacheKey(
                 1,
-                {...previewOptions, pageAlignment: 'ink'},
+                { ...previewOptions, pageAlignment: 'ink' },
                 SOURCE_PATH,
                 'revision',
                 null,
@@ -154,7 +154,7 @@ describe('scan cleanup renderer preview cache', () => {
                     left: {
                         yNormalized: 0.02,
                         x: {
-                            source: {xNormalized: 0.17, yNormalized: 0.3},
+                            source: { xNormalized: 0.17, yNormalized: 0.3 },
                             landmark: 'body-left',
                             targetOffsetPoints,
                         },
@@ -184,15 +184,15 @@ describe('scan cleanup renderer preview cache', () => {
             }),
         ).toBe(
             createScanCleanupDetailTileCacheKey('page-1:bw', {
-                right: {...secondPan},
-                left: {...firstPan},
+                right: { ...secondPan },
+                left: { ...firstPan },
             }),
         );
-        expect(createScanCleanupDetailTileCacheKey('page-1:bw', {left: firstPan})).not.toBe(
-            createScanCleanupDetailTileCacheKey('page-1:bw', {left: secondPan}),
+        expect(createScanCleanupDetailTileCacheKey('page-1:bw', { left: firstPan })).not.toBe(
+            createScanCleanupDetailTileCacheKey('page-1:bw', { left: secondPan }),
         );
-        expect(createScanCleanupDetailTileCacheKey('page-1:bw', {full: firstPan})).not.toBe(
-            createScanCleanupDetailTileCacheKey('page-1:bw', {left: firstPan}),
+        expect(createScanCleanupDetailTileCacheKey('page-1:bw', { full: firstPan })).not.toBe(
+            createScanCleanupDetailTileCacheKey('page-1:bw', { left: firstPan }),
         );
     });
 
@@ -224,7 +224,7 @@ describe('scan cleanup renderer preview cache', () => {
                         layoutOverride: 'auto',
                         excluded: false,
                         manualSplit: null,
-                        placementOverrides: {left: 'center-left'},
+                        placementOverrides: { left: 'center-left' },
                     },
                 },
             },
@@ -430,7 +430,7 @@ describe('scan cleanup renderer preview cache', () => {
     });
 
     it('keeps the dominant provisional canvas stable through an interim layout outlier', () => {
-        const pages = Array.from({length: 4}, (_, index) => ({
+        const pages = Array.from({ length: 4 }, (_, index) => ({
             pageNumber: index + 1,
             xPoints: 0,
             yPoints: 0,
@@ -459,7 +459,7 @@ describe('scan cleanup renderer preview cache', () => {
                 'two-page-spread',
             );
 
-        const provisional = keyFor({'1': 'two-page-spread'});
+        const provisional = keyFor({ '1': 'two-page-spread' });
         expect(
             keyFor({
                 '1': 'two-page-spread',
@@ -538,7 +538,7 @@ describe('scan cleanup renderer preview cache', () => {
 
         // Excluding another page takes it off the sheet, so the largest
         // rectangle the document produces can be a different one.
-        const excludedElsewhere = keyFor({'40': override({excluded: true})});
+        const excludedElsewhere = keyFor({ '40': override({ excluded: true }) });
         expect(excludedElsewhere).not.toBe(untouched);
         // Still page 1, so its entry is revalidated rather than orphaned.
         expect(excludedElsewhere.split(separator)[0]).toBe(untouched.split(separator)[0]);
@@ -546,24 +546,26 @@ describe('scan cleanup renderer preview cache', () => {
         // The other inputs the canvas reads on another page: how many outputs
         // its sheet is cut into, and whether it can leave the bilevel budget.
         for (const canvasInput of [
-            {layoutOverride: 'spread' as const},
-            {layoutOverride: 'keep-left' as const},
-            {layoutOverride: 'keep-right' as const},
-            {layoutOverride: 'single' as const},
+            { layoutOverride: 'spread' as const },
+            { layoutOverride: 'keep-left' as const },
+            { layoutOverride: 'keep-right' as const },
+            { layoutOverride: 'single' as const },
             {
                 manualSplit: {
                     xNormalized: 0.5,
                     rotationDegrees: 0 as const,
                 },
             },
-            {outputModeOverride: 'color' as const},
+            { outputModeOverride: 'color' as const },
         ]) {
-            expect(keyFor({'40': override(canvasInput)})).not.toBe(untouched);
+            expect(keyFor({ '40': override(canvasInput) })).not.toBe(untouched);
         }
         // Every distinct layout choice is a distinct canvas: keeping the left
         // half and forcing a spread cut the same sheet, but declaring the sheet
         // a single page does not.
-        expect(keyFor({'40': override({layoutOverride: 'keep-left'})})).not.toBe(keyFor({'40': override({layoutOverride: 'single'})}));
+        expect(keyFor({ '40': override({ layoutOverride: 'keep-left' }) })).not.toBe(
+            keyFor({ '40': override({ layoutOverride: 'single' }) }),
+        );
 
         // What the canvas cannot read stays cached: where a split falls, an
         // output mode that is still bilevel, and everything that is not a
@@ -587,9 +589,11 @@ describe('scan cleanup renderer preview cache', () => {
                 }),
             }),
         );
-        expect(keyFor({'40': override({outputModeOverride: 'bw'})})).not.toBe(untouched);
-        expect(keyFor({'40': override({outputModeOverride: 'color'})})).toBe(keyFor({'40': override({outputModeOverride: 'grayscale'})}));
-        expect(keyFor({'40': override({rotationDegrees: 90})})).not.toBe(untouched);
+        expect(keyFor({ '40': override({ outputModeOverride: 'bw' }) })).not.toBe(untouched);
+        expect(keyFor({ '40': override({ outputModeOverride: 'color' }) })).toBe(
+            keyFor({ '40': override({ outputModeOverride: 'grayscale' }) }),
+        );
+        expect(keyFor({ '40': override({ rotationDegrees: 90 }) })).not.toBe(untouched);
         expect(
             keyFor({
                 '40': override({
@@ -605,19 +609,19 @@ describe('scan cleanup renderer preview cache', () => {
                 }),
             }),
         ).not.toBe(untouched);
-        expect(keyFor({'40': override({manualSkewDegrees: 1.5})})).toBe(untouched);
+        expect(keyFor({ '40': override({ manualSkewDegrees: 1.5 }) })).toBe(untouched);
 
         // The same document answers the same key whatever order its overrides
         // were recorded in.
         expect(
             keyFor({
-                '40': override({excluded: true}),
-                '7': override({layoutOverride: 'spread'}),
+                '40': override({ excluded: true }),
+                '7': override({ layoutOverride: 'spread' }),
             }),
         ).toBe(
             keyFor({
-                '7': override({layoutOverride: 'spread'}),
-                '40': override({excluded: true}),
+                '7': override({ layoutOverride: 'spread' }),
+                '40': override({ excluded: true }),
             }),
         );
 
@@ -635,7 +639,7 @@ describe('scan cleanup renderer preview cache', () => {
                 null,
                 '',
                 scanCleanupMatchedCanvasOverridesSignature(
-                    {'40': override({excluded: true})},
+                    { '40': override({ excluded: true }) },
                     unmatched.pageOverrideDefaults,
                     unmatched.marginsMm,
                 ),
@@ -651,13 +655,13 @@ describe('scan cleanup renderer preview cache', () => {
         // identically — and throw away every cached page of it.
         expect(
             scanCleanupMatchedCanvasOverridesSignature(
-                {'40': sparse({excluded: true})},
+                { '40': sparse({ excluded: true }) },
                 previewOptions.pageOverrideDefaults,
                 previewOptions.marginsMm,
             ),
         ).toBe(
             scanCleanupMatchedCanvasOverridesSignature(
-                {'40': override({excluded: true})},
+                { '40': override({ excluded: true }) },
                 previewOptions.pageOverrideDefaults,
                 previewOptions.marginsMm,
             ),
@@ -666,13 +670,13 @@ describe('scan cleanup renderer preview cache', () => {
         // whether it is written whole or not at all.
         expect(
             scanCleanupMatchedCanvasOverridesSignature(
-                {'40': sparse({manualSkewDegrees: 1.5})},
+                { '40': sparse({ manualSkewDegrees: 1.5 }) },
                 previewOptions.pageOverrideDefaults,
                 previewOptions.marginsMm,
             ),
         ).toBe('');
         expect(
-            scanCleanupMatchedCanvasOverridesSignature({'40': sparse({})}, previewOptions.pageOverrideDefaults, previewOptions.marginsMm),
+            scanCleanupMatchedCanvasOverridesSignature({ '40': sparse({}) }, previewOptions.pageOverrideDefaults, previewOptions.marginsMm),
         ).toBe('');
     });
 });

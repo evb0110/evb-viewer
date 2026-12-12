@@ -11,7 +11,7 @@ export function isSuppressedErrorLike(value: unknown): value is ISuppressedError
     if (!isRecord(value)) {
         return false;
     }
-    const SuppressedErrorCtor = (globalThis as {SuppressedError?: unknown}).SuppressedError;
+    const SuppressedErrorCtor = (globalThis as { SuppressedError?: unknown }).SuppressedError;
     return (typeof SuppressedErrorCtor === 'function' && value instanceof SuppressedErrorCtor) || value.name === 'SuppressedError';
 }
 

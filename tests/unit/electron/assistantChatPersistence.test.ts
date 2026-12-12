@@ -1,13 +1,13 @@
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {expect, it, vi} from 'vitest';
-import {AssistantChatPersistence} from '@electron/features/agent/assistantChatPersistence';
-import {CodexInstanceRuntime} from '@electron/features/agent/codexInstanceRuntime';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { AssistantChatPersistence } from '@electron/features/agent/assistantChatPersistence';
+import { CodexInstanceRuntime } from '@electron/features/agent/codexInstanceRuntime';
 
 vi.mock('electron', () => ({
-    app: {getVersion: () => 'unit-test'},
-    shell: {openExternal: vi.fn()},
+    app: { getVersion: () => 'unit-test' },
+    shell: { openExternal: vi.fn() },
 }));
 
 vi.mock('@electron/features/agent/codexProcessLaunch', () => ({
@@ -48,8 +48,8 @@ it('continues the adopted legacy conversation on its saved Codex thread after re
         }),
     });
     try {
-        const persistence = new AssistantChatPersistence({rootDir});
-        await mkdir(persistence.sessionsDir, {recursive: true});
+        const persistence = new AssistantChatPersistence({ rootDir });
+        await mkdir(persistence.sessionsDir, { recursive: true });
         await writeFile(
             persistence.sessionPath(oldKey),
             `${JSON.stringify({
@@ -72,21 +72,21 @@ it('continues the adopted legacy conversation on its saved Codex thread after re
                     effort: 'medium',
                     speedMode: 'standard',
                     providerThreadId: threadId,
-                    turnOwner: {phase: 'idle', generation: 0, turnId: null, localTurnId: null},
-                    messages: [{id: 'legacy-prompt', role: 'user', text: 'Saved before the upgrade', createdAt}],
+                    turnOwner: { phase: 'idle', generation: 0, turnId: null, localTurnId: null },
+                    messages: [{ id: 'legacy-prompt', role: 'user', text: 'Saved before the upgrade', createdAt }],
                     lastAccessedAtMs: 20,
                 },
             })}\n`,
         );
         await persistence.recoverSession(canonicalKey);
         await persistence.flush();
-        const reopened = new AssistantChatPersistence({rootDir});
+        const reopened = new AssistantChatPersistence({ rootDir });
         const recovered = await reopened.recoverSession(canonicalKey);
         expect(recovered?.session).toMatchObject({
-            messages: [{text: 'Saved before the upgrade'}],
+            messages: [{ text: 'Saved before the upgrade' }],
             providerThreadId: threadId,
         });
-        const {session} = recovered!;
+        const { session } = recovered!;
 
         const reply = Promise.withResolvers<Record<string, unknown>>();
         const continued = await runtime.openThread(session.providerThreadId, session.model, {
@@ -97,7 +97,7 @@ it('continues the adopted legacy conversation on its saved Codex thread after re
             },
             onExit: () => undefined,
         });
-        expect(continued).toEqual({resumed: true, threadId});
+        expect(continued).toEqual({ resumed: true, threadId });
         const turnId = await runtime.startTurn({
             threadId: continued.threadId,
             text: 'Continue with the AP-B01 fenced table',
@@ -113,6 +113,6 @@ it('continues the adopted legacy conversation on its saved Codex thread after re
         });
     } finally {
         await runtime.shutdown();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     }
 });

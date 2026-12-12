@@ -1,39 +1,39 @@
-import {app, BrowserWindow, powerMonitor} from 'electron';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {isRecord} from '@contracts/runtimeGuards';
-import {dirname, join} from 'path';
-import {fileURLToPath} from 'url';
-import {createExternalOpenManager, createMacOpenFileRouter} from '@electron/bootstrap/externalOpen';
-import {runInitSequence} from '@electron/bootstrap/runInitSequence';
+import { app, BrowserWindow, powerMonitor } from 'electron';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { isRecord } from '@contracts/runtimeGuards';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { createExternalOpenManager, createMacOpenFileRouter } from '@electron/bootstrap/externalOpen';
+import { runInitSequence } from '@electron/bootstrap/runInitSequence';
 import {
     abortStartupBackgroundWork,
     getStartupBackgroundAbortSignal,
     getStartupWorkProfile,
     waitForStartupBackgroundSlot,
 } from '@electron/bootstrap/startupWorkProfile';
-import {resolveExternalOpenDispatchWindow, shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
-import {createShutdownCoordinator} from '@electron/bootstrap/shutdown';
-import {createShutdownPhaseRunners} from '@electron/bootstrap/createShutdownPhaseRunners';
+import { resolveExternalOpenDispatchWindow, shouldResetRendererReadyOnNavigation } from '@electron/bootstrap/rendererReady';
+import { createShutdownCoordinator } from '@electron/bootstrap/shutdown';
+import { createShutdownPhaseRunners } from '@electron/bootstrap/createShutdownPhaseRunners';
 import {
     requestShutdownSaveFlush,
     shutdownSaveFlushRequiresRecoveryPreservation,
     shutdownSaveFlushRequiresRetryableQuit,
 } from '@electron/bootstrap/requestShutdownSaveFlush';
-import {createStartupTrace} from '@electron/bootstrap/createStartupTrace';
-import {config} from '@electron/config';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {registerIpcHandlers} from '@electron/platform-ipc/registerIpcHandlers';
-import {prewarmDocumentsRuntime, type TLazyMainSubsystem} from '@electron/platform-ipc/featureRegistrationDescriptors';
-import {isTrustedWebContentsSender} from '@electron/platform-ipc/trustedIpcSender';
-import {CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
-import {clearAllWorkingCopies, collectStaleDocuments, settleOpenDocuments} from '@electron/file-access/documentStore';
-import {allowOpenPaths} from '@electron/file-access/openPathCapabilities';
-import {attachHostEnvironmentToWindow, installHostEnvironmentDisplayWatcher} from '@electron/hostEnvironment';
-import {sendToWindow, setupMenu, updateRecentFilesMenu} from '@electron/menu';
-import {initRecentFilesCache, refreshRecentFilesMetadata} from '@electron/recentFiles';
+import { createStartupTrace } from '@electron/bootstrap/createStartupTrace';
+import { config } from '@electron/config';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { registerIpcHandlers } from '@electron/platform-ipc/registerIpcHandlers';
+import { prewarmDocumentsRuntime, type TLazyMainSubsystem } from '@electron/platform-ipc/featureRegistrationDescriptors';
+import { isTrustedWebContentsSender } from '@electron/platform-ipc/trustedIpcSender';
+import { CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
+import { createRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
+import { clearAllWorkingCopies, collectStaleDocuments, settleOpenDocuments } from '@electron/file-access/documentStore';
+import { allowOpenPaths } from '@electron/file-access/openPathCapabilities';
+import { attachHostEnvironmentToWindow, installHostEnvironmentDisplayWatcher } from '@electron/hostEnvironment';
+import { sendToWindow, setupMenu, updateRecentFilesMenu } from '@electron/menu';
+import { initRecentFilesCache, refreshRecentFilesMetadata } from '@electron/recentFiles';
 import {
     captureMainFailure,
     consumeStartupCrashMarker,
@@ -43,32 +43,32 @@ import {
     readStartupSettingsSnapshotSync,
     setMainDiagnosticsPreference,
 } from '@electron/features/diagnostics/public';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {createAppWindow, createWindow, configureNativeWindowCloseHandshake, hasWindows} from '@electron/window';
-import {getAllRegisteredAppWindows, getRegisteredMainWindow} from '@electron/window/registry';
-import {getWindowStartupPhase, publishWindowStartupPhase, requestInitialReveal} from '@electron/window/rendererReady';
-import {focusWindowForUser} from '@electron/window/focusWindowForUser';
-import {markWindowTabTransferNotReady, markWindowTabTransferReady, markWindowTabTransferWindowClosed} from '@electron/windowTabTransfer';
-import {configureLogDirectory, createLogger, flushPendingLogWrites, type ILogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {registerAppProtocolScheme, setupAppProtocolHandler} from '@electron/protocol';
-import {loadSettings, resetSettingsCacheAfterUserDataPathChange, seedSettingsCache} from '@electron/settings';
-import {configureMacKeychainAccess} from '@electron/security/macKeychainAccess';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { createAppWindow, createWindow, configureNativeWindowCloseHandshake, hasWindows } from '@electron/window';
+import { getAllRegisteredAppWindows, getRegisteredMainWindow } from '@electron/window/registry';
+import { getWindowStartupPhase, publishWindowStartupPhase, requestInitialReveal } from '@electron/window/rendererReady';
+import { focusWindowForUser } from '@electron/window/focusWindowForUser';
+import { markWindowTabTransferNotReady, markWindowTabTransferReady, markWindowTabTransferWindowClosed } from '@electron/windowTabTransfer';
+import { configureLogDirectory, createLogger, flushPendingLogWrites, type ILogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { registerAppProtocolScheme, setupAppProtocolHandler } from '@electron/protocol';
+import { loadSettings, resetSettingsCacheAfterUserDataPathChange, seedSettingsCache } from '@electron/settings';
+import { configureMacKeychainAccess } from '@electron/security/macKeychainAccess';
 import {
     beginMainOperationShutdown,
     cancelAllMainOperations,
     drainCriticalMainOperations,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IMainOperationSnapshot} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {getAppTempDir, initializeAppTempNamespace} from '@electron/utils/appTempDir';
-import {configureProcessSafeMode, createProcessDeathRecovery} from '@electron/processDeathRecovery';
-import {runDetached} from '@electron/utils/runDetached';
-import {resolveApplicationVersion} from '@electron/appVersion';
-import {createUnhandledRejectionRecovery, decideUnhandledRejection} from '@electron/unhandledRejectionRecovery';
-import {clearWorkspaceCheckpoint, flushPendingWorkspaceCheckpointSave} from '@electron/workspaceCheckpointStore';
-import {awaitInitialHostGpuStatus, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
-import {configureMainJobBroker} from '@electron/resources/jobBroker';
-import {initializeElectronTranslations} from '@electron/te';
+import type { IMainOperationSnapshot } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { getAppTempDir, initializeAppTempNamespace } from '@electron/utils/appTempDir';
+import { configureProcessSafeMode, createProcessDeathRecovery } from '@electron/processDeathRecovery';
+import { runDetached } from '@electron/utils/runDetached';
+import { resolveApplicationVersion } from '@electron/appVersion';
+import { createUnhandledRejectionRecovery, decideUnhandledRejection } from '@electron/unhandledRejectionRecovery';
+import { clearWorkspaceCheckpoint, flushPendingWorkspaceCheckpointSave } from '@electron/workspaceCheckpointStore';
+import { awaitInitialHostGpuStatus, initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
+import { configureMainJobBroker } from '@electron/resources/jobBroker';
+import { initializeElectronTranslations } from '@electron/te';
 
 app.setName(app.isPackaged ? 'EVB Viewer' : 'EVB Viewer Dev');
 configureProcessSafeMode(app, process.argv);
@@ -140,7 +140,7 @@ function requestSafeModeRelaunch(args: string[]) {
     }
     shutdownCoordinator.requestGracefulQuit({
         afterCleanup: () => {
-            app.relaunch({args});
+            app.relaunch({ args });
             app.quit();
         },
         preserveRecoveryState: true,
@@ -157,12 +157,12 @@ const processDeathRecovery = createProcessDeathRecovery({
 app.on('child-process-gone', (_event, details) => {
     processDeathRecovery.handleChildProcessGone(details);
 });
-const macOpenFileRouter = createMacOpenFileRouter({logger});
+const macOpenFileRouter = createMacOpenFileRouter({ logger });
 const startupTrace = createStartupTrace(logger);
 
 function requestFatalShutdown(reason: string, receipt?: FailureReceipt) {
     if (!shutdownCoordinator) {
-        logger.error(reason, receipt ?? {code: 'MAIN_SHUTDOWN_FAILED'});
+        logger.error(reason, receipt ?? { code: 'MAIN_SHUTDOWN_FAILED' });
         app.exit(1);
         return;
     }
@@ -218,7 +218,7 @@ function loadUpdatesModule(): Promise<TUpdatesModule> {
     updatesModulePromise ??= import('@electron/updates')
         .then((module) => {
             module.configureUpdateInstallShutdown((install, onHeld) => {
-                shutdownCoordinator?.requestGracefulQuit({afterCleanup: install, onHeld});
+                shutdownCoordinator?.requestGracefulQuit({ afterCleanup: install, onHeld });
             });
             loadedUpdatesModule = module;
             return module;
@@ -241,16 +241,16 @@ const recoverUnhandledRejectionSubsystem = createUnhandledRejectionRecovery({
             unhandledRecoveryReceipts.set(subsystem, receipt);
         }
         if (subsystem === 'ocr' && loadedSubsystems.has('ocr')) {
-            const {recoverOcrJobManager} = await import('@electron/features/ocr/public');
+            const { recoverOcrJobManager } = await import('@electron/features/ocr/public');
             await recoverOcrJobManager();
         } else if (subsystem === 'search' && loadedSubsystems.has('search')) {
-            const {searchService} = await import('@electron/features/search/public');
+            const { searchService } = await import('@electron/features/search/public');
             searchService.cancelAll('unhandled rejection threshold');
         } else if (subsystem === 'agent' && loadedSubsystems.has('agent')) {
-            const {shutdownAgentAssistantIfLoaded} = await loadAgentModule();
+            const { shutdownAgentAssistantIfLoaded } = await loadAgentModule();
             await shutdownAgentAssistantIfLoaded();
         } else if (subsystem === 'djvu' && loadedSubsystems.has('djvu')) {
-            const {performDjvuViewingShutdownCleanup, shutdownDjvuConversions} = await import('@electron/features/djvu/public');
+            const { performDjvuViewingShutdownCleanup, shutdownDjvuConversions } = await import('@electron/features/djvu/public');
             await shutdownDjvuConversions();
             performDjvuViewingShutdownCleanup();
         }
@@ -267,7 +267,7 @@ if (process.platform === 'darwin' && config.automation.noFocus) {
         // Keep automation sessions from becoming the active foreground app on macOS.
         app.setActivationPolicy('accessory');
     } catch (error) {
-        logger.warn('Failed to switch activation policy for automation mode', {errorMessage: getErrorMessage(error)});
+        logger.warn('Failed to switch activation policy for automation mode', { errorMessage: getErrorMessage(error) });
     }
 }
 
@@ -317,7 +317,7 @@ const externalOpenManager = createExternalOpenManager({
         for (const path of paths) {
             const documentRef = parseDocumentRef(path);
             if (documentRef === null) {
-                logger.warn('Ignoring unparseable external open path during dispatch', {path});
+                logger.warn('Ignoring unparseable external open path during dispatch', { path });
                 continue;
             }
             validPaths.push(path);
@@ -363,12 +363,12 @@ function maybePromptForDefaultViewer() {
         // the installed app only.
         runDetached(
             async () => {
-                const {unregisterOtherMacAppCopies} = await import('@electron/unregisterOtherMacAppCopies');
+                const { unregisterOtherMacAppCopies } = await import('@electron/unregisterOtherMacAppCopies');
                 await unregisterOtherMacAppCopies();
                 if (isShutdownActive() || window.isDestroyed()) {
                     return;
                 }
-                const {promptSetDefaultViewer} = await import('@electron/promptSetDefaultViewer');
+                const { promptSetDefaultViewer } = await import('@electron/promptSetDefaultViewer');
                 if (isShutdownActive() || window.isDestroyed()) {
                     return;
                 }
@@ -399,7 +399,7 @@ function preserveCriticalWriteWorkingCopies(operations: readonly IMainOperationS
                 {
                     code: 'MAIN_SHUTDOWN_FAILED',
                 },
-                {description, workingCopyPath: operation.workingCopyPath},
+                { description, workingCopyPath: operation.workingCopyPath },
             );
         } else {
             logger.error(
@@ -407,7 +407,7 @@ function preserveCriticalWriteWorkingCopies(operations: readonly IMainOperationS
                 {
                     code: 'MAIN_SHUTDOWN_FAILED',
                 },
-                {description, operationId: operation.id},
+                { description, operationId: operation.id },
             );
         }
     }
@@ -446,10 +446,12 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                     }
                     for (const workingCopyPath of result.dirtyWorkingCopyPaths) {
                         workingCopyCleanupSkipPaths.add(workingCopyPath);
-                        logger.warn('Renderer reported dirty working copy during shutdown; skipping deletion', {workingCopyPath});
+                        logger.warn('Renderer reported dirty working copy during shutdown; skipping deletion', { workingCopyPath });
                     }
                     if (result.flushedWorkingCopyPaths.length > 0) {
-                        logger.info('Renderer flushed working copies before shutdown', {pathCount: result.flushedWorkingCopyPaths.length});
+                        logger.info('Renderer flushed working copies before shutdown', {
+                            pathCount: result.flushedWorkingCopyPaths.length,
+                        });
                     }
                 },
             },
@@ -462,7 +464,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                     if (!loadedSubsystems.has('agent')) {
                         return;
                     }
-                    const {preserveAssistantStateForShutdownIfLoaded} = await import('@electron/features/agent/public');
+                    const { preserveAssistantStateForShutdownIfLoaded } = await import('@electron/features/agent/public');
                     await preserveAssistantStateForShutdownIfLoaded();
                 },
             },
@@ -489,7 +491,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                     if (!loadedSubsystems.has('documents')) {
                         return;
                     }
-                    const {shutdownSerializedPdfPersistence} = await import('@electron/features/documents/public');
+                    const { shutdownSerializedPdfPersistence } = await import('@electron/features/documents/public');
                     await shutdownSerializedPdfPersistence();
                 },
             },
@@ -499,14 +501,14 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 // the drain itself while leaving time for its pending-path result.
                 timeoutMs: MAIN_OPERATION_CRITICAL_DRAIN_TIMEOUT_MS + SHUTDOWN_STEP_WATCHDOG_SLACK_MS,
                 run: async () => {
-                    const result = await drainCriticalMainOperations({timeoutMs: MAIN_OPERATION_CRITICAL_DRAIN_TIMEOUT_MS});
+                    const result = await drainCriticalMainOperations({ timeoutMs: MAIN_OPERATION_CRITICAL_DRAIN_TIMEOUT_MS });
                     if (!result.completed) {
                         logger.error(
                             'Timed out waiting for critical main operations during shutdown',
                             {
                                 code: 'MAIN_SHUTDOWN_FAILED',
                             },
-                            {pendingCount: result.pending.length},
+                            { pendingCount: result.pending.length },
                         );
                         preserveCriticalWriteWorkingCopies(result.pending, 'pending');
                     }
@@ -532,7 +534,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('agent')) {
                     return;
                 }
-                const {shutdownAgentAssistantIfLoaded} = await import('@electron/features/agent/public');
+                const { shutdownAgentAssistantIfLoaded } = await import('@electron/features/agent/public');
                 await shutdownAgentAssistantIfLoaded();
             },
         },
@@ -542,14 +544,14 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('search')) {
                     return;
                 }
-                const {searchService} = await import('@electron/features/search/public');
+                const { searchService } = await import('@electron/features/search/public');
                 await searchService.shutdown();
             },
         },
         {
             label: 'pdf-page-ops-workers',
             run: async () => {
-                const [{shutdownPdfPageOpsWorkers}, {shutdownQpdfWasmWorkers}] = await Promise.all([
+                const [{ shutdownPdfPageOpsWorkers }, { shutdownQpdfWasmWorkers }] = await Promise.all([
                     import('@electron/native-tools/pdfPageOpsWorkerClient'),
                     import('@electron/native-tools/qpdfWasmWorkerClient'),
                 ]);
@@ -562,7 +564,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('agent')) {
                     return;
                 }
-                const {shutdownLocalMcpServer} = await import('@electron/features/agent/public');
+                const { shutdownLocalMcpServer } = await import('@electron/features/agent/public');
                 await shutdownLocalMcpServer();
             },
         },
@@ -586,7 +588,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('djvu')) {
                     return;
                 }
-                const {shutdownDjvuConversions} = await import('@electron/features/djvu/public');
+                const { shutdownDjvuConversions } = await import('@electron/features/djvu/public');
                 await shutdownDjvuConversions();
             },
         },
@@ -596,7 +598,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('djvu')) {
                     return;
                 }
-                const {performDjvuViewingShutdownCleanup} = await import('@electron/features/djvu/public');
+                const { performDjvuViewingShutdownCleanup } = await import('@electron/features/djvu/public');
                 performDjvuViewingShutdownCleanup();
             },
         },
@@ -606,16 +608,16 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 if (!loadedSubsystems.has('ocr')) {
                     return;
                 }
-                const {shutdownOcrJobManager} = await import('@electron/features/ocr/public');
+                const { shutdownOcrJobManager } = await import('@electron/features/ocr/public');
                 await shutdownOcrJobManager();
             },
         },
         {
             label: 'desktop-engine-hosts',
             run: async () => {
-                const {stopHostMemoryPressureMonitor} = await import('@electron/resources/hostMemoryPressureMonitor');
+                const { stopHostMemoryPressureMonitor } = await import('@electron/resources/hostMemoryPressureMonitor');
                 stopHostMemoryPressureMonitor();
-                const {shutdownDesktopEngineHosts} = await import('@electron/utils/desktopEngineHostClient');
+                const { shutdownDesktopEngineHosts } = await import('@electron/utils/desktopEngineHostClient');
                 await shutdownDesktopEngineHosts();
             },
         },
@@ -625,7 +627,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
         },
         {
             label: 'working-copies',
-            run: () => (context.preserveRecoveryState ? undefined : clearAllWorkingCopies({skipPaths: workingCopyCleanupSkipPaths})),
+            run: () => (context.preserveRecoveryState ? undefined : clearAllWorkingCopies({ skipPaths: workingCopyCleanupSkipPaths })),
         },
         // Last, so lines emitted by every earlier shutdown step reach disk.
         {
@@ -664,7 +666,7 @@ configureNativeWindowCloseHandshake({
 process.on('unhandledRejection', (reason) => {
     const decision = decideUnhandledRejection(reason);
     if (decision.action === 'ignore') {
-        logger.info('Ignoring expected unhandled rejection in main process', {errorMessage: getErrorMessage(reason)});
+        logger.info('Ignoring expected unhandled rejection in main process', { errorMessage: getErrorMessage(reason) });
         return;
     }
     const rejectionMessage = `Unhandled promise rejection in main process: ${reason instanceof Error ? (reason.stack ?? getErrorMessage(reason)) : getErrorMessage(reason)}`;
@@ -678,7 +680,7 @@ process.on('unhandledRejection', (reason) => {
     const recoveryLoggerError: ILogger['error'] = (message, _failure, data) => {
         const recoveryReceipt = unhandledRecoveryReceipts.get(decision.subsystem);
         if (!recoveryReceipt) {
-            return logger.error(message, {code: 'MAIN_UNHANDLED_REJECTION_RECOVERY'}, data);
+            return logger.error(message, { code: 'MAIN_UNHANDLED_REJECTION_RECOVERY' }, data);
         }
         const projectedReceipt = logger.error(message, recoveryReceipt, data);
         unhandledRecoveryReceipts.delete(decision.subsystem);
@@ -694,7 +696,7 @@ process.on('unhandledRejection', (reason) => {
             }),
         {
             label: 'recover subsystem after unhandled rejection threshold',
-            logger: {error: recoveryLoggerError},
+            logger: { error: recoveryLoggerError },
             onError: (error) => {
                 const recoveryReceipt = unhandledRecoveryReceipts.get(decision.subsystem);
                 requestFatalShutdown(
@@ -723,7 +725,7 @@ process.on('uncaughtException', (error) => {
     });
     requestFatalShutdown(`Uncaught exception in main process: ${error.stack ?? error.message}`, receipt);
 });
-function requestSystemShutdown(event?: {preventDefault(): void}) {
+function requestSystemShutdown(event?: { preventDefault(): void }) {
     if (shutdownCoordinator?.isQuittingAfterCleanup()) {
         return;
     }
@@ -794,12 +796,12 @@ void runInitSequence({
         }
     },
     cleanupStaleAppTempNamespaces: async () => {
-        const {cleanupStaleAppTempNamespaces} = await import('@electron/utils/cleanupStaleAppTempNamespaces');
+        const { cleanupStaleAppTempNamespaces } = await import('@electron/utils/cleanupStaleAppTempNamespaces');
         return cleanupStaleAppTempNamespaces();
     },
     cleanupStaleWorkingCopyDirectories: async () => {
         await flushPendingWorkspaceCheckpointSave();
-        return {removedDirectories: await collectStaleDocuments()};
+        return { removedDirectories: await collectStaleDocuments() };
     },
     createAdditionalWindow: () => createAppWindow(),
     createWindow,
@@ -865,7 +867,7 @@ void runInitSequence({
         }
         if (!documentsRuntimePrewarmScheduled && !isShutdownActive()) {
             documentsRuntimePrewarmScheduled = true;
-            const {prewarmDocumentsRuntimeDelayMs} = getStartupWorkProfile();
+            const { prewarmDocumentsRuntimeDelayMs } = getStartupWorkProfile();
             setImmediate(() => {
                 if (isShutdownActive()) {
                     return;
@@ -890,7 +892,7 @@ void runInitSequence({
         }
         runDetached(
             async () => {
-                const {markPendingUpdateHealthy} = await import('@electron/updateHealthMarker');
+                const { markPendingUpdateHealthy } = await import('@electron/updateHealthMarker');
                 const currentVersion = resolveApplicationVersion(app);
                 if (await markPendingUpdateHealthy(currentVersion)) {
                     (await loadUpdatesModule()).reportAppliedUpdate(currentVersion);
@@ -922,27 +924,27 @@ void runInitSequence({
     shouldResetRendererReadyOnNavigation,
     shutdownCoordinator,
     reapOrphanedManagedNativeProcesses: async () => {
-        const {reapOrphanedManagedProcesses} = await import('@electron/native-tools/managedProcessRegistry');
-        return reapOrphanedManagedProcesses(getAppTempDir(), {log: (level, message) => logger[level](message)});
+        const { reapOrphanedManagedProcesses } = await import('@electron/native-tools/managedProcessRegistry');
+        return reapOrphanedManagedProcesses(getAppTempDir(), { log: (level, message) => logger[level](message) });
     },
     sweepStaleDefaultAppTempPdfs: async () => {
-        const {sweepStaleDefaultAppTempPdfs} = await import('@electron/features/documents/public');
+        const { sweepStaleDefaultAppTempPdfs } = await import('@electron/features/documents/public');
         return sweepStaleDefaultAppTempPdfs();
     },
     sweepStalePdfAnnotationParseArtifacts: async () => {
-        const {sweepStalePdfAnnotationParseArtifacts} = await import('@electron/features/documents/public');
+        const { sweepStalePdfAnnotationParseArtifacts } = await import('@electron/features/documents/public');
         return sweepStalePdfAnnotationParseArtifacts();
     },
     sweepStaleScanCleanupScratchDirs: async () => {
-        const {recoverAndSweepAbandonedScanCleanupScratchDirs} = await import('@electron/features/scan-cleanup/public/scanCleanupEngine');
-        return recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)});
+        const { recoverAndSweepAbandonedScanCleanupScratchDirs } = await import('@electron/features/scan-cleanup/public/scanCleanupEngine');
+        return recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), { log: (level, message) => logger[level](message) });
     },
     sweepStaleOcrTempArtifacts: async () => {
-        const {sweepStaleOcrTempArtifacts} = await import('@electron/features/documents/public');
+        const { sweepStaleOcrTempArtifacts } = await import('@electron/features/documents/public');
         return sweepStaleOcrTempArtifacts();
     },
     pruneStaleDjvuArtifactJobs: async () => {
-        const {pruneStaleDjvuArtifactJobs} = await import('@electron/features/djvu/public');
+        const { pruneStaleDjvuArtifactJobs } = await import('@electron/features/djvu/public');
         return pruneStaleDjvuArtifactJobs();
     },
     refreshRecentFilesMetadata: async () => {
@@ -964,7 +966,7 @@ void runInitSequence({
                     if (!settings.agentMcpEnabled || isShutdownActive()) {
                         return;
                     }
-                    const {shutdownLocalMcpServer, syncAgentMcpServerWithSettings} = await loadAgentModule();
+                    const { shutdownLocalMcpServer, syncAgentMcpServerWithSettings } = await loadAgentModule();
                     if (isShutdownActive()) {
                         return;
                     }
@@ -973,7 +975,7 @@ void runInitSequence({
                         await shutdownLocalMcpServer();
                     }
                 } catch (error: unknown) {
-                    logger.warn('External MCP startup sync unavailable; continuing without it', {errorMessage: getErrorMessage(error)});
+                    logger.warn('External MCP startup sync unavailable; continuing without it', { errorMessage: getErrorMessage(error) });
                 }
             },
             {

@@ -57,7 +57,7 @@ import {
     type INativeScanCleanupPageArtifactMetadataV3,
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {
     decodeOcrOrientationPrediction,
     decodeOcrPageLayoutAnalysis,
@@ -449,11 +449,11 @@ function renderPage(request: Omit<IScanCleanupWasmRenderPageRequest, 'planes'>):
     const plane = request.analysisPlane;
     return {
         ...request.page,
-        ...(plane === undefined ? {} : {analysisDpi: plane.dpi}),
-        ...(plane?.source === 'input' ? {analysisIsInput: true} : {}),
-        ...(request.trustedMrc?.selectionEncoding === 'jbig2' ? {trustedForegroundJbig2: true} : {}),
-        ...(request.detail === undefined ? {} : {detailRenderPlan: request.detail.geometry}),
-        ...(request.page.inkConsistency === undefined ? {} : {inkConsistency: request.page.inkConsistency}),
+        ...(plane === undefined ? {} : { analysisDpi: plane.dpi }),
+        ...(plane?.source === 'input' ? { analysisIsInput: true } : {}),
+        ...(request.trustedMrc?.selectionEncoding === 'jbig2' ? { trustedForegroundJbig2: true } : {}),
+        ...(request.detail === undefined ? {} : { detailRenderPlan: request.detail.geometry }),
+        ...(request.page.inkConsistency === undefined ? {} : { inkConsistency: request.page.inkConsistency }),
     };
 }
 
@@ -514,7 +514,7 @@ export function encodeScanCleanupWasmPlanAnalysisRequest(request: TScanCleanupWa
 export function prepareScanCleanupWasmSampleInkRequest(request: IScanCleanupWasmSampleInkRequest): IScanCleanupWasmPreparedRequestFrame {
     const payload: WasmSampleInkRequestV3 = {
         ...request.page,
-        ...(request.trustedMrc.selectionEncoding === 'jbig2' ? {trustedForegroundJbig2: true} : {}),
+        ...(request.trustedMrc.selectionEncoding === 'jbig2' ? { trustedForegroundJbig2: true } : {}),
     };
     return prepareFrame(SCAN_CLEANUP_WASM_OP_SAMPLE_INK, SCAN_CLEANUP_WASM_PLANES_RAW, payload, [
         [SCAN_CLEANUP_WASM_ATTACHMENT_TRUSTED_FOREGROUND_SELECTION, request.trustedMrc.selection],
@@ -545,7 +545,7 @@ export function prepareScanCleanupWasmAnalyzeOcrLayoutRequest(
     return prepareFrame(
         SCAN_CLEANUP_WASM_OP_ANALYZE_OCR_LAYOUT,
         SCAN_CLEANUP_WASM_PLANES_RAW,
-        request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
+        request.sourcePageIndex === undefined ? {} : { sourcePageIndex: request.sourcePageIndex },
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
 }
@@ -561,9 +561,9 @@ export function prepareScanCleanupWasmAnalyzeTableGridRequest(
         SCAN_CLEANUP_WASM_OP_ANALYZE_TABLE_GRID,
         SCAN_CLEANUP_WASM_PLANES_RAW,
         {
-            ...(request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex}),
+            ...(request.sourcePageIndex === undefined ? {} : { sourcePageIndex: request.sourcePageIndex }),
             tableBbox: request.tableBbox,
-            ...(request.words === undefined ? {} : {words: request.words}),
+            ...(request.words === undefined ? {} : { words: request.words }),
         },
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
@@ -579,7 +579,7 @@ export function prepareScanCleanupWasmDetectOrientationRequest(
     return prepareFrame(
         SCAN_CLEANUP_WASM_OP_DETECT_ORIENTATION,
         SCAN_CLEANUP_WASM_PLANES_RAW,
-        request.sourcePageIndex === undefined ? {} : {sourcePageIndex: request.sourcePageIndex},
+        request.sourcePageIndex === undefined ? {} : { sourcePageIndex: request.sourcePageIndex },
         [[SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, request.input]],
     );
 }
@@ -620,7 +620,7 @@ class FrameReader {
     }
 
     text(length: number) {
-        return new TextDecoder('utf-8', {fatal: true}).decode(this.take(length));
+        return new TextDecoder('utf-8', { fatal: true }).decode(this.take(length));
     }
 
     end() {
@@ -683,7 +683,7 @@ function decodeFrame(output: Uint8Array) {
         outputs.push({
             metadataJson,
             metadata: decodeNativeScanCleanupOutputMetadataJson(metadataJson),
-            planes: Array.from({length: planeCount}, () => readPlane(reader)),
+            planes: Array.from({ length: planeCount }, () => readPlane(reader)),
         });
     }
     reader.end();
@@ -738,7 +738,7 @@ export function decodeScanCleanupRenderPageOrientationDetails(detailsJson: strin
     if (typeof parsed !== 'object' || parsed === null || !('orientation' in parsed)) {
         return undefined;
     }
-    const orientation = (parsed as {orientation: unknown}).orientation;
+    const orientation = (parsed as { orientation: unknown }).orientation;
     if (orientation === null || orientation === undefined) {
         return undefined;
     }
@@ -746,20 +746,20 @@ export function decodeScanCleanupRenderPageOrientationDetails(detailsJson: strin
 }
 
 export function decodeScanCleanupWasmRenderPageResult(output: Uint8Array): IScanCleanupWasmRenderPageResult {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     const orientation = decodeScanCleanupRenderPageOrientationDetails(detailsJson);
     return {
         ...decodeNativeScanCleanupPageResult(pageMetadataJson),
         outputs,
-        ...(orientation === undefined ? {} : {orientation}),
+        ...(orientation === undefined ? {} : { orientation }),
     };
 }
 
 export function decodeScanCleanupWasmRenderPreviewResult(output: Uint8Array): IScanCleanupWasmRenderPreviewResult {
-    const {outputs, ...page} = decodeScanCleanupWasmRenderPageResult(output);
+    const { outputs, ...page } = decodeScanCleanupWasmRenderPageResult(output);
     return {
         ...page,
-        outputs: outputs.map(({planes, ...rendered}) => {
+        outputs: outputs.map(({ planes, ...rendered }) => {
             const [plane] = planes;
             if (planes.length !== 1 || plane?.role !== 'composite') {
                 throw new InvalidScanCleanupWasmResultError('a preview output carries its composite only');
@@ -773,7 +773,7 @@ export function decodeScanCleanupWasmRenderPreviewResult(output: Uint8Array): IS
 }
 
 export function decodeScanCleanupWasmAnalyzeResult(output: Uint8Array): IScanCleanupWasmAnalyzeResult {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an analysis carries no outputs');
     }
@@ -784,7 +784,7 @@ export function decodeScanCleanupWasmAnalyzeResult(output: Uint8Array): IScanCle
 }
 
 export function decodeScanCleanupWasmPlanAnalysisResult(output: Uint8Array): TScanCleanupWasmPlanAnalysisResult {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an analysis plan carries no page');
     }
@@ -803,33 +803,33 @@ const documentInkSampleSchema = v.strictObject({
 });
 
 export function decodeScanCleanupWasmSampleInkResult(output: Uint8Array): IScanCleanupWasmSampleInkResult {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an ink sample carries no page or outputs');
     }
     const sample = decodeDetails(
         detailsJson,
         'sample',
-        (value) => value === null || v.safeParse(documentInkSampleSchema, value, {abortEarly: true}).success,
+        (value) => value === null || v.safeParse(documentInkSampleSchema, value, { abortEarly: true }).success,
     ) as DocumentInkSample | null;
-    return {sample};
+    return { sample };
 }
 
 export function decodeScanCleanupWasmReduceInkPriorResult(output: Uint8Array): IScanCleanupWasmReduceInkPriorResult {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an ink prior reduction carries no page or outputs');
     }
     const documentInkPrior = decodeDetails(
         detailsJson,
         'documentInkPrior',
-        (value) => v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, value, {abortEarly: true}).success,
+        (value) => v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, value, { abortEarly: true }).success,
     ) as ResolvedDocumentInkPrior;
-    return {documentInkPrior};
+    return { documentInkPrior };
 }
 
 export function decodeScanCleanupWasmAnalyzeOcrLayoutResult(output: Uint8Array): IOcrPageLayoutAnalysis {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an OCR layout analysis carries no page or outputs');
     }
@@ -841,7 +841,7 @@ export function decodeScanCleanupWasmAnalyzeOcrLayoutResult(output: Uint8Array):
 }
 
 export function decodeScanCleanupWasmAnalyzeTableGridResult(output: Uint8Array): IOcrTableGridAnalysis {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('a table grid analysis carries no page or outputs');
     }
@@ -853,7 +853,7 @@ export function decodeScanCleanupWasmAnalyzeTableGridResult(output: Uint8Array):
 }
 
 export function decodeScanCleanupWasmDetectOrientationResult(output: Uint8Array): IOcrOrientationPrediction {
-    const {pageMetadataJson, detailsJson, outputs} = decodeFrame(output);
+    const { pageMetadataJson, detailsJson, outputs } = decodeFrame(output);
     if (pageMetadataJson !== '' || outputs.length !== 0) {
         throw new InvalidScanCleanupWasmResultError('an orientation prediction carries no page or outputs');
     }

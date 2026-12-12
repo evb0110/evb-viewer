@@ -1,4 +1,4 @@
-import type {IEditorLayoutLeafNode, IEditorLayoutSplitNode, TEditorLayoutNode, TPaneId} from '@contracts/editorPanes';
+import type { IEditorLayoutLeafNode, IEditorLayoutSplitNode, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
 
 export function collectLayoutPaneIds(node: TEditorLayoutNode, target: Set<string>) {
     if (node.type === 'leaf') {

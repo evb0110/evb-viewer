@@ -1,6 +1,6 @@
-import type {IScanCleanupCapability} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import type {TRequestId} from '@contracts/shared';
+import type { IScanCleanupCapability } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { TRequestId } from '@contracts/shared';
 import {
     createDefaultScanCleanupSettingsFile,
     isScanCleanupSourceSha256,
@@ -12,19 +12,19 @@ import {
     canUseBrowserScanCleanupWorker,
     resetDrainingBrowserScanCleanupWorkers,
 } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import {canUseBrowserPdfCombineWorker} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {createBrowserScanCleanupConversionOwner} from '@app/platform/browser-api/createBrowserScanCleanupConversionOwner';
+import { canUseBrowserPdfCombineWorker } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
+import { createBrowserScanCleanupConversionOwner } from '@app/platform/browser-api/createBrowserScanCleanupConversionOwner';
 import {
     borrowBrowserScanCleanupSource,
     scanCleanupSourceKey,
     type TBrowserScanCleanupSourceBorrow,
 } from '@app/platform/browser-api/browserScanCleanupSources';
-import {resolveBrowserPreviewPageInput} from '@app/platform/browser-api/browserScanCleanupJob';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
-import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
-import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
-import {createScanCleanupRendererPreview} from '@app/platform/browser-api/createScanCleanupRendererPreview';
+import { resolveBrowserPreviewPageInput } from '@app/platform/browser-api/browserScanCleanupJob';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { createBrowserScanCleanupDetectionOwner } from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
+import { browserScanCleanupRasterCache } from '@app/platform/browser-api/browserScanCleanupRasterCache';
+import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
+import { createScanCleanupRendererPreview } from '@app/platform/browser-api/createScanCleanupRendererPreview';
 import {
     adoptScanCleanupDocumentKey,
     loadScanCleanupDocumentEntry,
@@ -61,7 +61,7 @@ const rendererPreview = createScanCleanupRendererPreview({
     prepareRequest: (request) => detection.resolvePreviewPagePlan(request),
     async openPage(request, signal) {
         signal.throwIfAborted();
-        const {sourcePdfPath: ref, documentRevision: revision} = request;
+        const { sourcePdfPath: ref, documentRevision: revision } = request;
         if (previewSource?.key !== scanCleanupSourceKey(ref, revision) || previewSource.stale) {
             previewSource?.release();
             previewSource = borrowBrowserScanCleanupSource(ref, revision);
@@ -120,7 +120,7 @@ function announceSettings(settings: IScanCleanupGlobalPreferences, requestId: TR
     for (const listener of [...settingsListeners]) {
         listener({
             settings,
-            ...(requestId === undefined ? {} : {requestId}),
+            ...(requestId === undefined ? {} : { requestId }),
         });
     }
 }

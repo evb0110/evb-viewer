@@ -1,5 +1,5 @@
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-import {RECENT_FILES_LIMIT} from '@app/utils/recentFilesPersistence';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
+import { RECENT_FILES_LIMIT } from '@app/utils/recentFilesPersistence';
 
 /**
  * The prerendered Start page cannot know the browser's recent files, so this

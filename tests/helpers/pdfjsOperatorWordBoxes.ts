@@ -1,5 +1,5 @@
-import type {IOcrWord} from '@contracts/shared';
-import type {IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
+import type { IOcrWord } from '@contracts/shared';
+import type { IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
 
 // Independent reference for the operator list emitted by the pinned test-only PDF.js build.
 type TPdfjsTextOps = Partial<
@@ -405,7 +405,7 @@ export function extractPdfjsWordBoxesFromOperatorList(
     // q saves the text parameters with the CTM; the text matrices are not
     // part of the graphics state.
     const graphicsStack: Array<
-        {ctm: TMatrix} & Pick<ITextState, 'fontSize' | 'hScale' | 'charSpacing' | 'wordSpacing' | 'leading' | 'textRise'>
+        { ctm: TMatrix } & Pick<ITextState, 'fontSize' | 'hScale' | 'charSpacing' | 'wordSpacing' | 'leading' | 'textRise'>
     > = [];
     let activeWord: IActiveWord | null = null;
 

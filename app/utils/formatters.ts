@@ -1,5 +1,5 @@
-import type {MaybeRefOrGetter} from 'vue';
-import type {TTranslateFn} from '@i18n-app';
+import type { MaybeRefOrGetter } from 'vue';
+import type { TTranslateFn } from '@i18n-app';
 
 export interface IByteSizeFormat {
     t: TTranslateFn;
@@ -9,7 +9,7 @@ export interface IByteSizeFormat {
 const BYTE_SIZE_UNITS = ['common.unitKilobyte', 'common.unitMegabyte', 'common.unitGigabyte', 'common.unitTerabyte'] as const;
 
 /** A byte count in the app's language: its units and its decimal separator. */
-export function formatBytes(bytes: number, {t, locale}: IByteSizeFormat) {
+export function formatBytes(bytes: number, { t, locale }: IByteSizeFormat) {
     if (!Number.isFinite(bytes) || bytes < 0) {
         return '-';
     }

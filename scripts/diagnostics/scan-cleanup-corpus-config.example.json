@@ -14,7 +14,7 @@
       "id": "linguae-optional",
       "pdfPath": "/absolute/path/to/an/optional/Linguae/fixture.pdf",
       "pages": [1, 2, 3, 4, 5, 6, 7, 8],
-      "expectedModeDistribution": {"bw": 7, "grayscale": 1},
+      "expectedModeDistribution": { "bw": 7, "grayscale": 1 },
       "expectedOutputBytes": 1042067,
       "optional": true
     }

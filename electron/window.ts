@@ -1,13 +1,13 @@
-import {BrowserWindow, app, dialog, ipcMain, nativeTheme, screen} from 'electron';
-import {dirname, join} from 'path';
-import {fileURLToPath} from 'url';
-import {config} from '@electron/config';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {createWindowSecurity} from '@electron/window/createWindowSecurity';
-import {setupContentSecurityPolicy} from '@electron/security/csp';
-import {getErrorMessage} from '@electron/utils/error';
+import { BrowserWindow, app, dialog, ipcMain, nativeTheme, screen } from 'electron';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { config } from '@electron/config';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { createWindowSecurity } from '@electron/window/createWindowSecurity';
+import { setupContentSecurityPolicy } from '@electron/security/csp';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     getWindowStartupPhase,
     hasPendingInitialRendererReady,
@@ -17,22 +17,22 @@ import {
     resolveWindowRendererReadyTimeoutMs,
     waitForInitialRendererReady,
 } from '@electron/window/rendererReady';
-import {loadStartupPlaceholder, STARTUP_WINDOW_BACKGROUNDS} from '@electron/window/loadStartupPlaceholder';
-import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
-import {attachShowLifecycle} from '@electron/window/attachShowLifecycle';
-import {attachNativeWindowCloseHandshake} from '@electron/window/windowCloseHandshake';
-import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
-import {captureMainFailure} from '@electron/features/diagnostics/public';
-import {createWindowStartupOptions} from '@electron/window/createWindowStartupOptions';
-import {loadSettings} from '@electron/settings';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {deferCleanCheckpointDocumentsForOomRecovery} from '@electron/workspaceCheckpointStore';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
-import {STARTUP_THEME_ARGUMENT_PREFIX, UI_SCALE_PREFERENCE_ARGUMENT_PREFIX} from '@contracts/settings';
-import type {TUiScalePreference} from '@contracts/shared';
-import type {TRendererStartupFailure} from '@contracts/windowTabsPlatformFeature';
+import { loadStartupPlaceholder, STARTUP_WINDOW_BACKGROUNDS } from '@electron/window/loadStartupPlaceholder';
+import { getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow } from '@electron/window/registry';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
+import { attachShowLifecycle } from '@electron/window/attachShowLifecycle';
+import { attachNativeWindowCloseHandshake } from '@electron/window/windowCloseHandshake';
+import type { IRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
+import { captureMainFailure } from '@electron/features/diagnostics/public';
+import { createWindowStartupOptions } from '@electron/window/createWindowStartupOptions';
+import { loadSettings } from '@electron/settings';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { deferCleanCheckpointDocumentsForOomRecovery } from '@electron/workspaceCheckpointStore';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
+import { STARTUP_THEME_ARGUMENT_PREFIX, UI_SCALE_PREFERENCE_ARGUMENT_PREFIX } from '@contracts/settings';
+import type { TUiScalePreference } from '@contracts/shared';
+import type { TRendererStartupFailure } from '@contracts/windowTabsPlatformFeature';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -76,7 +76,7 @@ function resolveStartupUiScale(preference: TUiScalePreference, bounds: Electron.
     if (process.platform !== 'win32') {
         return 1;
     }
-    const {scaleFactor} = screen.getDisplayMatching(bounds);
+    const { scaleFactor } = screen.getDisplayMatching(bounds);
     return Math.max(0.85, Math.min(1, 1 + (1 / scaleFactor - 1) * 0.4));
 }
 
@@ -88,7 +88,7 @@ function reportWindowFailure(code: string, message: string, cause?: unknown) {
             message,
             cause,
         }),
-        {message},
+        { message },
     );
 }
 
@@ -148,7 +148,7 @@ interface IWindowLoadFailureOwner {
 }
 
 function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
-    const initialAttempt: IWindowLoadAttempt = {reported: false};
+    const initialAttempt: IWindowLoadAttempt = { reported: false };
     let currentAttempt = initialAttempt;
     let observedInitialNavigation = false;
 
@@ -163,7 +163,7 @@ function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
                 observedInitialNavigation = true;
                 return;
             }
-            currentAttempt = {reported: false};
+            currentAttempt = { reported: false };
         },
         adopt: (attempt, receipt) => {
             if (attempt.reported) {
@@ -188,7 +188,7 @@ function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
                     code: 'MAIN_WINDOW_OPERATION_FAILED',
                     cause: error,
                 },
-                {message: error.message},
+                { message: error.message },
             );
             if (receipt) {
                 attempt.receipt = receipt;
@@ -254,7 +254,7 @@ function showAndFocusMaximizedWindow(window: BrowserWindow) {
     }
 
     if (process.platform === 'darwin') {
-        app.focus({steal: true});
+        app.focus({ steal: true });
     }
     window.focus();
     window.webContents.focus();
@@ -266,7 +266,7 @@ async function lockRendererZoom(window: BrowserWindow) {
         window.webContents.setZoomFactor(1);
         window.webContents.setZoomLevel(0);
     } catch (error) {
-        logger.warn('Failed to lock renderer zoom', {error: getErrorMessage(error)});
+        logger.warn('Failed to lock renderer zoom', { error: getErrorMessage(error) });
     }
 }
 
@@ -289,7 +289,7 @@ async function promptUnresponsiveRendererRecovery(
     const BUTTON_RELOAD = 1;
 
     try {
-        const {response} = await dialog.showMessageBox(window, {
+        const { response } = await dialog.showMessageBox(window, {
             type: 'warning',
             title: te('dialogs.unresponsiveRenderer.title'),
             message: te('dialogs.unresponsiveRenderer.message'),
@@ -328,11 +328,11 @@ async function promptUnresponsiveRendererRecovery(
 async function promptFailedRendererRecovery(
     window: BrowserWindow,
     windowId: number,
-    failure: Exclude<TRendererStartupFailure, {reason: 'renderer-error'}>,
+    failure: Exclude<TRendererStartupFailure, { reason: 'renderer-error' }>,
     isCurrentGeneration: () => boolean,
     reloadRenderer: () => void,
 ) {
-    const {reason} = failure;
+    const { reason } = failure;
     if (window.isDestroyed() || !isCurrentGeneration()) {
         return;
     }
@@ -460,7 +460,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         return receipt;
     };
 
-    const recoverRenderer = (reason: string, recoverOptions: {isOom?: boolean; supersedeInFlight?: boolean} = {}): boolean => {
+    const recoverRenderer = (reason: string, recoverOptions: { isOom?: boolean; supersedeInFlight?: boolean } = {}): boolean => {
         if (config.isDev || isRecoveryUnavailable(false, recoverOptions.supersedeInFlight === true)) {
             if (recoverOptions.supersedeInFlight) {
                 // Fence any superseded in-flight attempt so late completions cannot mutate state.
@@ -595,7 +595,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
     });
 
     window.on('unresponsive', () => {
-        logger.warn('Renderer window unresponsive', {windowId});
+        logger.warn('Renderer window unresponsive', { windowId });
         const unresponsiveDelayMs = resolveUnresponsiveRecoveryDelayMs();
         if (config.isDev || isRecoveryUnavailable(true) || unresponsiveDelayMs <= 0) {
             return;
@@ -612,7 +612,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
             const myPromptToken = ++unresponsivePromptToken;
             const message = `[renderer] window remained unresponsive after ${unresponsiveDelayMs}ms ` + `(windowId=${windowId})`;
             reportWindowFailure('MAIN_UNRESPONSIVE_RENDERER', message);
-            logger.warn('Prompting recovery for unresponsive renderer', {windowId});
+            logger.warn('Prompting recovery for unresponsive renderer', { windowId });
             void promptUnresponsiveRendererRecovery(
                 window,
                 windowId,
@@ -630,7 +630,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
     });
 
     window.on('responsive', () => {
-        logger.debug('Renderer window responsive', {windowId});
+        logger.debug('Renderer window responsive', { windowId });
         clearUnresponsiveRecoveryTimer();
         unresponsivePromptToken += 1;
         unresponsivePromptInFlight = false;
@@ -712,10 +712,10 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     const window = new BrowserWindow({
         ...startupOptions.bounds,
         title: config.window.title,
-        ...(windowIconPath ? {icon: windowIconPath} : {}),
+        ...(windowIconPath ? { icon: windowIconPath } : {}),
         autoHideMenuBar: false,
         show: false,
-        ...(keepAutomationRendererActive ? {paintWhenInitiallyHidden: true} : {}),
+        ...(keepAutomationRendererActive ? { paintWhenInitiallyHidden: true } : {}),
         backgroundColor: useDarkBackground ? STARTUP_WINDOW_BACKGROUNDS.dark : config.window.backgroundColor,
         webPreferences: {
             nodeIntegration: false,
@@ -723,7 +723,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
             sandbox: true,
             preload: preloadPath,
             additionalArguments: [...startupOptions.additionalArguments, `${STARTUP_THEME_ARGUMENT_PREFIX}${encodedStartupTheme}`],
-            ...(keepAutomationRendererActive ? {backgroundThrottling: false} : {}),
+            ...(keepAutomationRendererActive ? { backgroundThrottling: false } : {}),
         },
     });
     const windowWebContents = window.webContents;
@@ -753,13 +753,13 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         window.on('close', () => logPaintState('window:close'));
     }
 
-    registerAppWindow(window, {...(options.setAsMain === undefined ? {} : {setAsMain: options.setAsMain})});
+    registerAppWindow(window, { ...(options.setAsMain === undefined ? {} : { setAsMain: options.setAsMain }) });
     attachNativeWindowCloseHandshake(window, {
         ipcMain,
         logger,
         onCancel: () => onNativeWindowCloseCancel(),
         shouldBypass: () => shouldBypassNativeWindowClose(),
-        ...(rawIpcRegistrationAudit ? {rawIpcRegistrationAudit} : {}),
+        ...(rawIpcRegistrationAudit ? { rawIpcRegistrationAudit } : {}),
     });
 
     const shouldWaitForInitialRendererReady = options.waitForInitialRendererReady ?? false;
@@ -819,7 +819,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
     };
     // A failure the reload meets is published as a startup phase and presented again.
     const reloadAfterFailure = () => {
-        const {readyPromise, loadPromise} = loadRenderer(ensureWindowRuntimeReady());
+        const { readyPromise, loadPromise } = loadRenderer(ensureWindowRuntimeReady());
         void readyPromise.catch(() => {});
         void loadPromise.catch(() => {});
     };
@@ -905,7 +905,7 @@ export async function createAppWindow(options: ICreateAppWindowOptions = {}) {
         );
     });
 
-    const {readyPromise: initialRendererReadyPromise, loadPromise: initialLoadPromise} = loadRenderer(
+    const { readyPromise: initialRendererReadyPromise, loadPromise: initialLoadPromise } = loadRenderer(
         runtimeReadyPromise.then(() => startupPlaceholderPromise.catch(() => {})),
     );
     void initialLoadPromise.catch((error) => {
@@ -968,8 +968,8 @@ export async function createWindow(
 
     createMainWindowPromise = createAppWindow({
         setAsMain: true,
-        ...(options.waitForInitialRendererReady === undefined ? {} : {waitForInitialRendererReady: options.waitForInitialRendererReady}),
-        ...(options.showStartupPlaceholder === undefined ? {} : {showStartupPlaceholder: options.showStartupPlaceholder}),
+        ...(options.waitForInitialRendererReady === undefined ? {} : { waitForInitialRendererReady: options.waitForInitialRendererReady }),
+        ...(options.showStartupPlaceholder === undefined ? {} : { showStartupPlaceholder: options.showStartupPlaceholder }),
     });
     try {
         return await createMainWindowPromise;

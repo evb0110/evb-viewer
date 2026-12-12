@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {collectMarkupSubtypeHints} from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/collectMarkupSubtypeHints';
+import { describe, expect, it } from 'vitest';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { collectMarkupSubtypeHints } from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/collectMarkupSubtypeHints';
 
 function createComment(overrides: Partial<IAnnotationCommentSummary>): IAnnotationCommentSummary {
     return {

@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     getBrowserDjvuInfo,
@@ -7,12 +7,12 @@ import {
     cancelBrowserDjvuConversion,
     onBrowserDjvuConversionProgress,
 } from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {runJob} from '@app/utils/jobs/runJob';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createRequestId, requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
+import { runJob } from '@app/utils/jobs/runJob';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createRequestId, requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -39,9 +39,9 @@ vi.mock('@app/utils/browserLogger', () => ({
         warn: mocks.loggerWarn,
     },
 }));
-vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({runBrowserPdfCombineWorkerRequest: mocks.combineWorker}));
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({runBrowserPageOpsWorkerRequest: mocks.pageOps}));
-vi.mock('@app/platform/browser-api/buildBrowserDjvuCompactPage', () => ({buildBrowserDjvuCompactPage: mocks.buildCompactPage}));
+vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({ runBrowserPdfCombineWorkerRequest: mocks.combineWorker }));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({ runBrowserPageOpsWorkerRequest: mocks.pageOps }));
+vi.mock('@app/platform/browser-api/buildBrowserDjvuCompactPage', () => ({ buildBrowserDjvuCompactPage: mocks.buildCompactPage }));
 vi.mock('@app/platform/browser-api/browserDjvuRasterizer', () => ({
     DjvuCanceledError: class DjvuCanceledError extends Error {
         public constructor() {
@@ -66,7 +66,7 @@ const browserFailure: FailureReceipt = {
 
 describe('browserDjvuConversionPipeline', () => {
     it('caps browser DjVu page rendering concurrency by cores and page size', () => {
-        const ordinaryPages = Array.from({length: 10}, () => ({
+        const ordinaryPages = Array.from({ length: 10 }, () => ({
             width: 2_400,
             height: 3_200,
         }));
@@ -138,7 +138,7 @@ describe('browserDjvuConversionPipeline', () => {
                 },
             },
         });
-        mocks.combineWorker.mockResolvedValueOnce({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.combineWorker.mockResolvedValueOnce({ data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) });
 
         try {
             await expect(
@@ -208,14 +208,14 @@ describe('browserDjvuConversionPipeline', () => {
         };
         const sourceRef = requireDocumentRef('browser://documents/notice.djvu');
         mocks.getWorkerSource.mockImplementation((openedWorker: unknown) => (openedWorker === worker ? workerSource : undefined));
-        mocks.getPageSizes.mockResolvedValue(pageTexts.map(() => ({width: 100, height: 100, dpi: 300})));
+        mocks.getPageSizes.mockResolvedValue(pageTexts.map(() => ({ width: 100, height: 100, dpi: 300 })));
         mocks.createWorker.mockResolvedValue(worker);
         mocks.buildCompactPage.mockResolvedValue({
             route: 'photo',
             spec: {
                 kind: 'image',
-                pageSize: {widthPoints: 72, heightPoints: 72},
-                image: {fileName: 'page.ppm', data: new Uint8Array([1])},
+                pageSize: { widthPoints: 72, heightPoints: 72 },
+                image: { fileName: 'page.ppm', data: new Uint8Array([1]) },
             },
         });
         mocks.renderDjvuPage.mockResolvedValue({
@@ -224,8 +224,8 @@ describe('browserDjvuConversionPipeline', () => {
             height: 100,
             dpi: 300,
         });
-        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.combineWorker.mockResolvedValue({ data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) });
+        mocks.pageOps.mockResolvedValue({ status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) });
         let exportCount = 0;
         const exportPages = async (
             pdfStrategy: 'direct' | 'compact-djvu-aware',
@@ -249,9 +249,9 @@ describe('browserDjvuConversionPipeline', () => {
                         preserveBookmarks: false,
                     },
                     pageNumbers,
-                    {reportSourceText},
+                    { reportSourceText },
                 );
-                expect(result).toMatchObject({success: true});
+                expect(result).toMatchObject({ success: true });
                 return result;
             } finally {
                 await browserDocumentStore.remove(outputRef).catch(() => undefined);
@@ -261,8 +261,8 @@ describe('browserDjvuConversionPipeline', () => {
 
         try {
             for (const pdfStrategy of ['direct', 'compact-djvu-aware'] as const) {
-                expect(await exportPages(pdfStrategy, undefined, true)).toMatchObject({notice: 'source-text-not-preserved'});
-                expect(await exportPages(pdfStrategy, [2], true)).toMatchObject({notice: 'source-text-not-preserved'});
+                expect(await exportPages(pdfStrategy, undefined, true)).toMatchObject({ notice: 'source-text-not-preserved' });
+                expect(await exportPages(pdfStrategy, [2], true)).toMatchObject({ notice: 'source-text-not-preserved' });
                 expect(await exportPages(pdfStrategy, [1, 3], true)).not.toHaveProperty('notice');
             }
             // The full scan stops at the first page with text; each page set of
@@ -283,7 +283,7 @@ describe('browserDjvuConversionPipeline', () => {
             expect(pageHasText).not.toHaveBeenCalled();
 
             // The changed version is scanned when an export reports the notice.
-            expect(await exportPages('direct', undefined, true)).toMatchObject({notice: 'source-text-not-preserved'});
+            expect(await exportPages('direct', undefined, true)).toMatchObject({ notice: 'source-text-not-preserved' });
             expect(scannedPages()).toEqual([1, 2]);
         } finally {
             mocks.getWorkerSource.mockReset();
@@ -310,7 +310,7 @@ describe('browserDjvuConversionPipeline', () => {
                 runBrowserDjvuConversion(
                     requireDocumentRef('browser://documents/book.djvu'),
                     requireDocumentRef('browser://documents/output.pdf'),
-                    {jobId: requireJobId('djvu-convert-abort-wording-failure')},
+                    { jobId: requireJobId('djvu-convert-abort-wording-failure') },
                 ),
             ).resolves.toMatchObject({
                 success: false,
@@ -343,7 +343,7 @@ describe('browserDjvuConversionPipeline', () => {
             },
             terminate: vi.fn(),
         };
-        const admission = Promise.withResolvers<{data: Uint8Array}>();
+        const admission = Promise.withResolvers<{ data: Uint8Array }>();
         mocks.createWorker.mockResolvedValueOnce(worker);
         mocks.getPageSizes.mockResolvedValueOnce([
             {
@@ -367,7 +367,7 @@ describe('browserDjvuConversionPipeline', () => {
             },
         });
         mocks.combineWorker.mockImplementationOnce((_inputs, _options, signal?: AbortSignal) => {
-            signal?.addEventListener('abort', () => admission.resolve({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])}), {once: true});
+            signal?.addEventListener('abort', () => admission.resolve({ data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) }), { once: true });
             return admission.promise;
         });
 
@@ -384,7 +384,7 @@ describe('browserDjvuConversionPipeline', () => {
             );
             await vi.waitFor(() => expect(mocks.combineWorker).toHaveBeenCalledOnce());
 
-            expect(cancelBrowserDjvuConversion(jobId)).toEqual({canceled: true});
+            expect(cancelBrowserDjvuConversion(jobId)).toEqual({ canceled: true });
             await expect(conversion).resolves.toMatchObject({
                 success: false,
                 expected: {
@@ -426,7 +426,7 @@ describe('browserDjvuConversionPipeline', () => {
             height: 100,
             dpi: 300,
         };
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
+        mocks.createWorker.mockResolvedValue({ terminate: vi.fn() });
         mocks.getPageSizes.mockResolvedValueOnce([page, page]);
         mocks.buildCompactPage.mockImplementation(async (_worker: unknown, pageNumber: number) => ({
             route: 'photo',
@@ -443,20 +443,20 @@ describe('browserDjvuConversionPipeline', () => {
             },
         }));
         // Page 1 encodes only after page 2 has finished, on a device with lanes for both.
-        vi.stubGlobal('navigator', {hardwareConcurrency: 8});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 8 });
         const pageTwoEncoded = Promise.withResolvers<void>();
         mocks.combineWorker.mockImplementation(
-            async (_type: string, payload: {wasmImagePreprocessing: {pageSpecs: Array<{image: {fileName: string}}>}}) => {
+            async (_type: string, payload: { wasmImagePreprocessing: { pageSpecs: Array<{ image: { fileName: string } }> } }) => {
                 const fileName = payload.wasmImagePreprocessing.pageSpecs[0]!.image.fileName;
                 if (fileName === 'page-1.ppm') {
                     await pageTwoEncoded.promise;
                 } else {
                     pageTwoEncoded.resolve();
                 }
-                return {data: new TextEncoder().encode(`[${fileName}]`)};
+                return { data: new TextEncoder().encode(`[${fileName}]`) };
             },
         );
-        mocks.pageOps.mockImplementation(async (_type: string, payload: {sources: Blob[]}) => ({
+        mocks.pageOps.mockImplementation(async (_type: string, payload: { sources: Blob[] }) => ({
             status: 'written',
             data: new TextEncoder().encode((await Promise.all(payload.sources.map((source) => source.text()))).join('')),
         }));
@@ -488,7 +488,7 @@ describe('browserDjvuConversionPipeline', () => {
         );
 
         try {
-            await expect(conversion.promise).resolves.toMatchObject({success: true});
+            await expect(conversion.promise).resolves.toMatchObject({ success: true });
             expect(new TextDecoder().decode(Uint8Array.from(written.flatMap((chunk) => [...chunk])))).toBe('[page-1.ppm][page-2.ppm]');
             expect(shown).toEqual(['loading 0%', 'converting 0%', 'converting 45%', 'converting 90%', 'assembling 90%', 'bookmarks 100%']);
         } finally {
@@ -540,7 +540,7 @@ describe('browserDjvuConversionPipeline', () => {
                     },
                 ],
             },
-            ...Array.from({length: bookmarkCount - 1}, (_, index) => ({
+            ...Array.from({ length: bookmarkCount - 1 }, (_, index) => ({
                 title: `Chapter ${index + 1}`,
                 url: `#${10 + ((index * 2) % 4_990)}`,
                 children: [],
@@ -553,7 +553,7 @@ describe('browserDjvuConversionPipeline', () => {
             terminate: vi.fn(),
         });
         mocks.getPageSizes.mockResolvedValueOnce(
-            Array.from({length: totalPages}, () => ({
+            Array.from({ length: totalPages }, () => ({
                 width: 100,
                 height: 100,
                 dpi: 300,
@@ -573,7 +573,7 @@ describe('browserDjvuConversionPipeline', () => {
                 },
             },
         }));
-        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([1])});
+        mocks.combineWorker.mockResolvedValue({ data: new Uint8Array([1]) });
         mocks.pageOps.mockResolvedValue({
             status: 'written',
             data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
@@ -601,7 +601,7 @@ describe('browserDjvuConversionPipeline', () => {
         });
 
         try {
-            const includedPages = Array.from({length: totalPages - 9}, (_, index) => index + 10);
+            const includedPages = Array.from({ length: totalPages - 9 }, (_, index) => index + 10);
             const result = await runBrowserDjvuConversion(
                 requireDocumentRef('browser://documents/book.djvu'),
                 requireDocumentRef('browser://documents/output.pdf'),
@@ -613,7 +613,7 @@ describe('browserDjvuConversionPipeline', () => {
                 includedPages,
             );
 
-            expect(result).toMatchObject({success: true});
+            expect(result).toMatchObject({ success: true });
             expect(capturedBookmarks).toHaveLength(bookmarkCount);
             expect(capturedBookmarks[0]?.title).toBe('Omitted Front Matter');
             expect(capturedBookmarks[0]?.pageIndex).toBeNull();
@@ -636,9 +636,9 @@ describe('browserDjvuConversionPipeline', () => {
     });
 
     it('persists the picked output file handle durably during conversion finalization before opening', async () => {
-        const {fileHandleStore} = await import('@app/platform/browser/browserFileHandleStore');
-        const {browserDocumentRefId} = await import('@app/platform/browser/browserDocumentRefs');
-        const persisted = new Map<string, {handle: FileSystemFileHandle; name: string}>();
+        const { fileHandleStore } = await import('@app/platform/browser/browserFileHandleStore');
+        const { browserDocumentRefId } = await import('@app/platform/browser/browserDocumentRefs');
+        const persisted = new Map<string, { handle: FileSystemFileHandle; name: string }>();
         const putSpy = vi.spyOn(fileHandleStore, 'put').mockImplementation(async (key, value) => {
             persisted.set(key, value);
         });
@@ -667,18 +667,18 @@ describe('browserDjvuConversionPipeline', () => {
             size: 1,
             modifiedAt: 1,
         });
-        mocks.createWorker.mockResolvedValue({terminate: vi.fn()});
-        mocks.getPageSizes.mockResolvedValueOnce([{width: 100, height: 100, dpi: 300}]);
+        mocks.createWorker.mockResolvedValue({ terminate: vi.fn() });
+        mocks.getPageSizes.mockResolvedValueOnce([{ width: 100, height: 100, dpi: 300 }]);
         mocks.buildCompactPage.mockResolvedValueOnce({
             route: 'photo',
             spec: {
                 kind: 'image',
-                pageSize: {widthPoints: 72, heightPoints: 72},
-                image: {fileName: 'page-1.ppm', data: new Uint8Array([1])},
+                pageSize: { widthPoints: 72, heightPoints: 72 },
+                image: { fileName: 'page-1.ppm', data: new Uint8Array([1]) },
             },
         });
-        mocks.combineWorker.mockResolvedValue({data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
-        mocks.pageOps.mockResolvedValue({status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46])});
+        mocks.combineWorker.mockResolvedValue({ data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) });
+        mocks.pageOps.mockResolvedValue({ status: 'written', data: new Uint8Array([0x25, 0x50, 0x44, 0x46]) });
 
         try {
             const result = await runBrowserDjvuConversion(
@@ -692,7 +692,7 @@ describe('browserDjvuConversionPipeline', () => {
                 [1],
             );
 
-            expect(result).toMatchObject({success: true});
+            expect(result).toMatchObject({ success: true });
             expect((await browserDocumentStore.requireEntry(outputRef)).retention).toBe('durable');
             expect(persisted.get(browserDocumentRefId(outputRef))?.handle).toBe(saveHandle);
         } finally {

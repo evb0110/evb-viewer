@@ -1,20 +1,20 @@
-import {readFile, stat, unlink, writeFile} from 'fs/promises';
-import {join, basename, dirname, win32} from 'path';
-import {app} from 'electron';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
-import {uniq, uniqBy} from 'es-toolkit/array';
-import {isEqual} from 'es-toolkit/predicate';
-import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
-import {STORED_RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {inferDocumentRefBackend, isNativeLegacyDocumentRef, parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {createEpochMs, isEpochMs, parseEpochMs, type TEpochMs} from '@contracts/timestamps';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
+import { readFile, stat, unlink, writeFile } from 'fs/promises';
+import { join, basename, dirname, win32 } from 'path';
+import { app } from 'electron';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
+import { uniq, uniqBy } from 'es-toolkit/array';
+import { isEqual } from 'es-toolkit/predicate';
+import { RECENT_FILES_LIMIT, type IRecentFile } from '@contracts/shared';
+import { STORED_RECENT_READING_VIEW_SCHEMA } from '@contracts/recentReadingView';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { inferDocumentRefBackend, isNativeLegacyDocumentRef, parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { createEpochMs, isEpochMs, parseEpochMs, type TEpochMs } from '@contracts/timestamps';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { quarantineCorruptFile } from '@electron/utils/quarantineCorruptFile';
 import {
     getStartupBackgroundAbortSignal,
     getStartupWorkProfile,
@@ -113,12 +113,12 @@ const recentFilesDataSchema = v.pipe(
         },
     ),
     // Keep the existing partial-read behavior: invalid entries are logged and dropped individually.
-    v.transform(({version, files}) => ({
+    v.transform(({ version, files }) => ({
         version,
         files: files.flatMap((candidate, index) => {
-            const parsed = v.safeParse(recentFileSchema, candidate, {abortEarly: true});
+            const parsed = v.safeParse(recentFileSchema, candidate, { abortEarly: true });
             if (!parsed.success) {
-                logger.warn('Dropped invalid recent file entry', {index});
+                logger.warn('Dropped invalid recent file entry', { index });
                 return [];
             }
             return [parsed.output];
@@ -157,7 +157,7 @@ async function inspectPath(filePath: string): Promise<IPathInspectionResult> {
             return {
                 status: 'exists',
                 size: fileStat.size,
-                ...(modifiedAt === null ? {} : {modifiedAt}),
+                ...(modifiedAt === null ? {} : { modifiedAt }),
             };
         } catch (error) {
             const code = isErrnoException(error) ? error.code : undefined;
@@ -180,11 +180,11 @@ async function inspectPath(filePath: string): Promise<IPathInspectionResult> {
                       ? `Recent file path temporarily unavailable; preserving entry (${filePath})`
                       : `Recent file path unreadable; preserving entry (${filePath}): ${getErrorMessage(error)}`,
             );
-            return {status: unavailable ? 'unavailable' : 'unreadable', ...(timedOut ? {timedOut: true} : {})};
+            return { status: unavailable ? 'unavailable' : 'unreadable', ...(timedOut ? { timedOut: true } : {}) };
         }
     }
 
-    return {status: 'missing'};
+    return { status: 'missing' };
 }
 
 async function mapWithBoundedConcurrency<TItem, TResult>(
@@ -207,13 +207,13 @@ async function mapWithBoundedConcurrency<TItem, TResult>(
         }
     }
 
-    await Promise.all(Array.from({length: limit}, () => runWorker()));
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
     return results;
 }
 
 async function filterExistingFiles<TFile extends IRecentFile>(
     files: TFile[],
-    options: {yieldToForegroundOpens?: boolean; stopOnTimeout?: boolean; signal?: AbortSignal} = {},
+    options: { yieldToForegroundOpens?: boolean; stopOnTimeout?: boolean; signal?: AbortSignal } = {},
 ): Promise<IFilteredRecentFiles<TFile>> {
     let removedMissingCount = 0;
     let unreadableCount = 0;
@@ -221,13 +221,13 @@ async function filterExistingFiles<TFile extends IRecentFile>(
     const nativeFiles = files.filter((file) => isNativeLegacyDocumentRef(file.originalPath));
     removedMissingCount += files.length - nativeFiles.length;
     const uniqueFiles = uniqBy(nativeFiles, (item) => item.originalPath);
-    const {recentFilesStatConcurrency} = getStartupWorkProfile();
+    const { recentFilesStatConcurrency } = getStartupWorkProfile();
     let stopSubmitting = false;
     const inspections = await mapWithBoundedConcurrency(uniqueFiles, recentFilesStatConcurrency, async (file) => {
         if (stopSubmitting || options.signal?.aborted) {
             return {
                 file,
-                inspection: {status: 'unavailable' as const},
+                inspection: { status: 'unavailable' as const },
             };
         }
         if (options.yieldToForegroundOpens) {
@@ -235,7 +235,7 @@ async function filterExistingFiles<TFile extends IRecentFile>(
             if (stopSubmitting || options.signal?.aborted) {
                 return {
                     file,
-                    inspection: {status: 'unavailable' as const},
+                    inspection: { status: 'unavailable' as const },
                 };
             }
         }
@@ -251,7 +251,7 @@ async function filterExistingFiles<TFile extends IRecentFile>(
         };
     });
 
-    for (const {file, inspection} of inspections) {
+    for (const { file, inspection } of inspections) {
         if (inspection.status === 'missing') {
             // ENOENT can mean a temporarily unmounted volume. Keep the entry
             // until the user explicitly removes it.
@@ -265,8 +265,8 @@ async function filterExistingFiles<TFile extends IRecentFile>(
             inspection.status === 'exists'
                 ? {
                       ...file,
-                      ...(inspection.size === undefined ? {} : {fileSize: inspection.size}),
-                      ...(inspection.modifiedAt === undefined ? {} : {modifiedAt: inspection.modifiedAt}),
+                      ...(inspection.size === undefined ? {} : { fileSize: inspection.size }),
+                      ...(inspection.modifiedAt === undefined ? {} : { modifiedAt: inspection.modifiedAt }),
                   }
                 : file,
         );
@@ -290,7 +290,7 @@ async function tryBootstrapRecentFiles(bootstrapPath: string): Promise<TRecentFi
     try {
         const content = await readFile(bootstrapPath, 'utf-8');
         const parsed: unknown = JSON.parse(content);
-        const bootstrapData = v.parse(recentFilesDataSchema, parsed, {abortEarly: true});
+        const bootstrapData = v.parse(recentFilesDataSchema, parsed, { abortEarly: true });
         const canonicalized = await canonicalizePersistedRecentFiles(bootstrapData.files);
         bootstrapData.files = canonicalized.files;
         const filtered = await filterExistingFiles(bootstrapData.files);
@@ -314,7 +314,7 @@ async function tryBootstrapRecentFiles(bootstrapPath: string): Promise<TRecentFi
         return migratedData;
     } catch (bootstrapError) {
         if (!isErrnoException(bootstrapError) || bootstrapError.code !== 'ENOENT') {
-            logger.warn('Failed to bootstrap recent files', {bootstrapPath, error: getErrorMessage(bootstrapError)});
+            logger.warn('Failed to bootstrap recent files', { bootstrapPath, error: getErrorMessage(bootstrapError) });
         }
         return null;
     }
@@ -364,7 +364,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
                         code: 'MAIN_RECENT_FILES_LOAD_FAILED',
                         cause: recoveryErr,
                     },
-                    {error: getErrorMessage(recoveryErr)},
+                    { error: getErrorMessage(recoveryErr) },
                 );
                 throw attachFailureReceipt(recoveryErr, receipt);
             }
@@ -375,7 +375,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
                     code: 'MAIN_RECENT_FILES_LOAD_FAILED',
                     cause: err,
                 },
-                {error: getErrorMessage(err)},
+                { error: getErrorMessage(err) },
             );
             throw attachFailureReceipt(err, receipt);
         }
@@ -384,7 +384,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
     let normalizedData: TRecentFilesData;
     try {
         const parsed: unknown = JSON.parse(content);
-        normalizedData = v.parse(recentFilesDataSchema, parsed, {abortEarly: true});
+        normalizedData = v.parse(recentFilesDataSchema, parsed, { abortEarly: true });
     } catch (err) {
         const receipt = logger.error(
             'Failed to load recent files',
@@ -392,13 +392,13 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
                 code: 'MAIN_RECENT_FILES_LOAD_FAILED',
                 cause: err,
             },
-            {error: getErrorMessage(err)},
+            { error: getErrorMessage(err) },
         );
         const emptyData = emptyRecentFilesData();
         try {
             const quarantinePath = await quarantineCorruptFile(storagePath);
             await saveRecentFilesData(emptyData);
-            logger.warn('Quarantined corrupt recent-files state', {path: quarantinePath ?? storagePath});
+            logger.warn('Quarantined corrupt recent-files state', { path: quarantinePath ?? storagePath });
         } catch (recoveryError) {
             logger.error(
                 'Failed to recover corrupt recent files',
@@ -406,7 +406,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
                     code: 'MAIN_RECENT_FILES_RECOVERY_FAILED',
                     cause: recoveryError,
                 },
-                {error: getErrorMessage(recoveryError)},
+                { error: getErrorMessage(recoveryError) },
             );
         }
         attachFailureReceipt(err, receipt);
@@ -422,7 +422,7 @@ async function loadRecentFilesData(): Promise<TRecentFilesData> {
         try {
             await saveRecentFilesData(normalizedData);
         } catch (rewriteError) {
-            logger.warn('Failed to persist canonicalized recent files', {error: getErrorMessage(rewriteError)});
+            logger.warn('Failed to persist canonicalized recent files', { error: getErrorMessage(rewriteError) });
         }
     }
     return normalizedData;
@@ -441,7 +441,7 @@ async function saveRecentFilesData(data: TRecentFilesData) {
                 code: 'MAIN_RECENT_FILES_SAVE_FAILED',
                 cause: err,
             },
-            {error: getErrorMessage(err)},
+            { error: getErrorMessage(err) },
         );
         try {
             await unlink(tempPath);
@@ -453,8 +453,8 @@ async function saveRecentFilesData(data: TRecentFilesData) {
 }
 
 // Reading views stay on disk; the list and the menu show files only.
-function cloneRecentFiles(files: ReadonlyArray<IRecentFile & {readingView?: unknown}>): IRecentFile[] {
-    return files.map(({readingView: _readingView, ...file}) => file);
+function cloneRecentFiles(files: ReadonlyArray<IRecentFile & { readingView?: unknown }>): IRecentFile[] {
+    return files.map(({ readingView: _readingView, ...file }) => file);
 }
 
 function enqueueRecentFilesOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -538,7 +538,7 @@ export function refreshRecentFilesMetadata(): Promise<boolean> {
         if (signal.aborted) {
             return false;
         }
-        const updatesByPath = new Map<TDocumentRef, {fileSize: number; modifiedAt?: TEpochMs}>();
+        const updatesByPath = new Map<TDocumentRef, { fileSize: number; modifiedAt?: TEpochMs }>();
         const baselineByPath = new Map(snapshot.files.map((file) => [file.originalPath, file]));
         for (const refreshed of filtered.files) {
             const baseline = baselineByPath.get(refreshed.originalPath);
@@ -548,7 +548,7 @@ export function refreshRecentFilesMetadata(): Promise<boolean> {
             if (baseline.fileSize !== refreshed.fileSize || baseline.modifiedAt !== refreshed.modifiedAt) {
                 updatesByPath.set(refreshed.originalPath, {
                     fileSize: refreshed.fileSize,
-                    ...(refreshed.modifiedAt === undefined ? {} : {modifiedAt: refreshed.modifiedAt}),
+                    ...(refreshed.modifiedAt === undefined ? {} : { modifiedAt: refreshed.modifiedAt }),
                 });
             }
         }
@@ -568,7 +568,7 @@ export function refreshRecentFilesMetadata(): Promise<boolean> {
                 const nextEntry = {
                     ...file,
                     fileSize: patch.fileSize,
-                    ...(patch.modifiedAt === undefined ? {} : {modifiedAt: patch.modifiedAt}),
+                    ...(patch.modifiedAt === undefined ? {} : { modifiedAt: patch.modifiedAt }),
                 };
                 if (!isEqual(file, nextEntry)) {
                     changed = true;
@@ -623,7 +623,7 @@ function resolveRecentOriginalPathWithStore(
     // no longer maps to a file, dropping the entry is safer than leaking a
     // volatile store path into persistent Recent Files state.
     if (store.isWorkingCopyDocumentPath(filePath)) {
-        logger.warn('Refusing to persist unmapped managed working-copy path as recent', {filePath});
+        logger.warn('Refusing to persist unmapped managed working-copy path as recent', { filePath });
         return null;
     }
 
@@ -693,8 +693,8 @@ export async function addRecentFile(filePath: string, senderWebContentsId?: numb
                 fileName: basename(originalPath),
                 timestamp: createEpochMs(),
                 fileSize: inspection.size,
-                ...(inspection.modifiedAt === undefined ? {} : {modifiedAt: inspection.modifiedAt}),
-                ...(previous?.readingView ? {readingView: previous.readingView} : {}),
+                ...(inspection.modifiedAt === undefined ? {} : { modifiedAt: inspection.modifiedAt }),
+                ...(previous?.readingView ? { readingView: previous.readingView } : {}),
             },
             ...data.files.filter((f) => f.originalPath !== originalPath),
         ].slice(0, RECENT_FILES_LIMIT);

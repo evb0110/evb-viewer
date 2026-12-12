@@ -1,15 +1,18 @@
-import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
-import type {IPdfPage} from '@app/types/pdfDocument';
-import {isAbortError} from '@contracts/isAbortError';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
-import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
-import {isPageRenderTimeoutError, withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import { readPdfPageDocumentTeardownSignal } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type { IPdfPage } from '@app/types/pdfDocument';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { resolvePdfPageTextLayerTimeoutMs } from '@app/constants/timeouts';
+import {
+    isPageRenderTimeoutError,
+    withPageStageTimeout,
+} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export function isRenderCancellation(error: unknown) {
-    const name = error && typeof error === 'object' ? (error as {name?: unknown}).name : undefined;
+    const name = error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
     return isAbortError(error) || name === 'RenderingCancelledException';
 }
 
@@ -37,7 +40,7 @@ interface IUsePdfRendererTextLayerControllerOptions {
  * nothing.
  */
 export const usePdfRendererTextLayerController = (options: IUsePdfRendererTextLayerControllerOptions) => {
-    const {textLayerRenderer, logNonCriticalStageError} = options;
+    const { textLayerRenderer, logNonCriticalStageError } = options;
 
     return async function renderTextLayerForPage(
         pageNumber: TPageNumber,
@@ -46,7 +49,7 @@ export const usePdfRendererTextLayerController = (options: IUsePdfRendererTextLa
         shouldContinue: () => boolean,
         publish: () => boolean = () => true,
     ): Promise<boolean | IPdfLayerStageFailure> {
-        const {pdfPage, renderResult, textLayerDiv, eagerTextLayer} = context;
+        const { pdfPage, renderResult, textLayerDiv, eagerTextLayer } = context;
         if (!textLayerDiv) {
             return publish();
         }
@@ -66,7 +69,7 @@ export const usePdfRendererTextLayerController = (options: IUsePdfRendererTextLa
                     textLayerDiv,
                     renderResult.viewport,
                     signal,
-                    eagerTextLayer ? {eagerTextLayer: true} : undefined,
+                    eagerTextLayer ? { eagerTextLayer: true } : undefined,
                 ),
                 {
                     pageNumber,

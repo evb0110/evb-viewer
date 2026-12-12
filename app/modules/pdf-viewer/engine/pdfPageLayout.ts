@@ -1,5 +1,5 @@
-import {pageNumberToPageIndex, requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
+import { pageNumberToPageIndex, requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
 import {
     getLayoutContentHeight,
     getLayoutPageHeight,

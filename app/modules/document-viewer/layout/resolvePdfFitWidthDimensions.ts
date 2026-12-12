@@ -1,9 +1,9 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
-import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
-import {iterateCandidateFitRows, resolveFitAvailableWidth} from '@app/modules/document-viewer/layout/resolveFitLayout';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import { resolveCurrentSpreadBaseWidth } from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
+import { iterateCandidateFitRows, resolveFitAvailableWidth } from '@app/modules/document-viewer/layout/resolveFitLayout';
 
 export interface IPdfFitWidthDimensions {
     readonly availableSize: number;

@@ -1,18 +1,18 @@
-import {dirname, join} from 'node:path';
-import type {TScanCleanupProgress, TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import { dirname, join } from 'node:path';
+import type { TScanCleanupProgress, TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 import {
     createPdfJobDecryptScope,
     detectSourceDpiDetails,
     runWithOwnedDecryptScope,
     type IPdfJobDecryptScope,
 } from '@electron/pdf/sourceDpiDetection';
-import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import type {TWorkerLog} from '@electron/features/ocr/publicNative';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {runScanCleanupQpdf} from '@electron/features/scan-cleanup/runScanCleanupQpdf';
+import { extractPdfMrcLayers, extractPdfMrcLayersBatch } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import type { TWorkerLog } from '@electron/features/ocr/publicNative';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runNativeToolCommand } from '@electron/native-tools/runNativeToolCommand';
+import { runScanCleanupQpdf } from '@electron/features/scan-cleanup/runScanCleanupQpdf';
 import {
     resolvePdfImageCombineLeaseResources,
     resolvePdfImageCombineResidentBytes,
@@ -32,11 +32,11 @@ import {
     type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
-import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { runPdfImageCombineHostInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
+import { getPdfImageCombineHostWasmIdentity } from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import {
     resolveScanCleanupLiveBulkHeadroomBytes,
     resolveScanCleanupRasterSlotResidentBytes as resolveScanCleanupPreviewRasterSlotResidentBytes,
@@ -51,12 +51,12 @@ import {
     resolveScanCleanupThreadsWasmPath,
     runScanCleanupEngineManifest,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {requirePublishedRaster} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
-import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {createPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {isScanCleanupRunReportFile} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
+import { requirePublishedRaster } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import { readAvailableScratchBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { createPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { isScanCleanupRunReportFile } from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
 import {
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     type TScanCleanupRunCommand,
@@ -138,7 +138,7 @@ export function resolveScanCleanupCombineLeaseResources(
         logicalCpus,
         reserveCpuTokens: MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES.cpuTokens,
         reserveResidentBytes: resolveScanCleanupPreviewRasterSlotResidentBytes(),
-        ...(liveMemoryHeadroomBytes === undefined ? {} : {liveMemoryHeadroomBytes}),
+        ...(liveMemoryHeadroomBytes === undefined ? {} : { liveMemoryHeadroomBytes }),
         ioWeight: ioCap,
     }).resources;
 }
@@ -200,7 +200,7 @@ export async function runWithScanCleanupConversionPhaseBroker<T>(
     },
     work: (phaseBroker: IScanCleanupConversionPhaseBroker) => Promise<T>,
 ): Promise<T> {
-    const {broker, ownerId, resolveConversionResources, logicalCpus, signal} = input;
+    const { broker, ownerId, resolveConversionResources, logicalCpus, signal } = input;
     const brokerCapacityBytes = broker.getSnapshot().capacity.estimatedResidentBytes;
     // A long combine may outlive the memory sample used to start conversion.
     const acquireConversionPhase = () => {
@@ -298,53 +298,53 @@ interface IPortScope {
 }
 
 /** The phase lease a production port call runs under, with the job's and the caller's proof sinks chained. */
-function scopeBrokerRun({getBrokerRun, onTerminationProof}: IPortScope, innerProof: TTerminationProofSink | undefined) {
+function scopeBrokerRun({ getBrokerRun, onTerminationProof }: IPortScope, innerProof: TTerminationProofSink | undefined) {
     return chainJobBrokerRunContext(chainJobBrokerRunContext(getBrokerRun(), onTerminationProof), innerProof);
 }
 
 /** The proof sink an injected port gets in place of the lease. */
-function scopeProof({getBrokerRun, onTerminationProof}: IPortScope, innerProof: TTerminationProofSink | undefined) {
+function scopeProof({ getBrokerRun, onTerminationProof }: IPortScope, innerProof: TTerminationProofSink | undefined) {
     const mergedProof = mergeTerminationProofSinks(
         mergeTerminationProofSinks(getBrokerRun()?.onTerminationProof, onTerminationProof),
         innerProof,
     );
-    return mergedProof === undefined ? {} : {onTerminationProof: mergedProof};
+    return mergedProof === undefined ? {} : { onTerminationProof: mergedProof };
 }
 
 function createScopedRunCommand(base: TScanCleanupRunCommand, scope: IPortScope): TScanCleanupRunCommand {
     return (command, args, commandOptions) => {
-        const {onTerminationProof: innerProof, ...restOptions} = commandOptions ?? {};
+        const { onTerminationProof: innerProof, ...restOptions } = commandOptions ?? {};
         const brokerRun = scopeBrokerRun(scope, innerProof);
         if (brokerRun !== undefined && base === runNativeToolCommand) {
-            return runNativeToolCommand(command, args, {...restOptions, brokerRun});
+            return runNativeToolCommand(command, args, { ...restOptions, brokerRun });
         }
-        return base(command, args, {...restOptions, ...scopeProof(scope, innerProof)});
+        return base(command, args, { ...restOptions, ...scopeProof(scope, innerProof) });
     };
 }
 
 function createScopedRunPageOps(base: TScanCleanupRunPageOps, scope: IPortScope): TScanCleanupRunPageOps {
     return (wasmPath, request, commandOptions) => {
-        const {onTerminationProof: innerProof, ...restOptions} = commandOptions ?? {};
+        const { onTerminationProof: innerProof, ...restOptions } = commandOptions ?? {};
         const brokerRun = scopeBrokerRun(scope, innerProof);
         if (brokerRun !== undefined && base === runDesktopPageOpsWasm) {
-            return runDesktopPageOpsWasm(wasmPath, request, {...restOptions, brokerRun});
+            return runDesktopPageOpsWasm(wasmPath, request, { ...restOptions, brokerRun });
         }
-        return base(wasmPath, request, {...restOptions, ...scopeProof(scope, innerProof)});
+        return base(wasmPath, request, { ...restOptions, ...scopeProof(scope, innerProof) });
     };
 }
 
 function createScopedRunQpdf(base: TScanCleanupRunQpdf, scope: IPortScope): TScanCleanupRunQpdf {
     return (qpdfBinary, command, commandOptions) => {
-        const {onTerminationProof: innerProof, ...restOptions} = commandOptions ?? {};
+        const { onTerminationProof: innerProof, ...restOptions } = commandOptions ?? {};
         const brokerRun = scopeBrokerRun(scope, innerProof);
         if (brokerRun !== undefined && base === runScanCleanupQpdf) {
-            return runScanCleanupQpdf(qpdfBinary, command, {...restOptions, brokerRun});
+            return runScanCleanupQpdf(qpdfBinary, command, { ...restOptions, brokerRun });
         }
-        return base(qpdfBinary, command, {...restOptions, ...scopeProof(scope, innerProof)});
+        return base(qpdfBinary, command, { ...restOptions, ...scopeProof(scope, innerProof) });
     };
 }
 
-function withTrackedProof<TOptions extends {onTerminationProof?: TTerminationProofSink}>(
+function withTrackedProof<TOptions extends { onTerminationProof?: TTerminationProofSink }>(
     options: TOptions | undefined,
     trackProof: TTerminationProofSink,
 ) {
@@ -376,7 +376,7 @@ function scopeDependenciesToLease(
         (base: TScanCleanupRunPageOps, trackProof: TTerminationProofSink): TScanCleanupRunPageOps =>
         (wasmPath, request, commandOptions) =>
             base(wasmPath, request, withTrackedProof(commandOptions, trackProof));
-    const scope: IPortScope = {getBrokerRun, onTerminationProof};
+    const scope: IPortScope = { getBrokerRun, onTerminationProof };
     const scoped = hasBrokerContext || onTerminationProof !== undefined;
     const runCommand = scoped ? createScopedRunCommand(dependencies.runCommand, scope) : dependencies.runCommand;
     const runPageOps = scoped ? createScopedRunPageOps(dependencies.runPageOps, scope) : dependencies.runPageOps;
@@ -389,7 +389,7 @@ function scopeDependenciesToLease(
     const scopedRenderers = usesDefaultHostRenderers
         ? createScanCleanupHostRenderers({
               getBrokerRun,
-              ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+              ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
           })
         : null;
     const runWithCombineLease: IRunScanCleanupPipelineDependencies['runWithCombineLease'] =
@@ -401,7 +401,7 @@ function scopeDependenciesToLease(
                       onCombineBrokerRunChange?.(combineBrokerRun);
                       try {
                           return await work(
-                              createScopedRunCommand(dependencies.runCommand, {getBrokerRun: () => combineBrokerRun, onTerminationProof}),
+                              createScopedRunCommand(dependencies.runCommand, { getBrokerRun: () => combineBrokerRun, onTerminationProof }),
                           );
                       } finally {
                           onCombineBrokerRunChange?.(undefined);
@@ -412,14 +412,14 @@ function scopeDependenciesToLease(
         runCommand,
         runPageOps,
         runQpdf,
-        ...(runWithCombineLease === undefined ? {} : {runWithCombineLease}),
+        ...(runWithCombineLease === undefined ? {} : { runWithCombineLease }),
         getPageCount:
             (hasBrokerContext || onTerminationProof !== undefined) && dependencies.getPageCount === getPdfPageCount
                 ? (pdfPath, pageCountOptions) => {
                       const proofSink = mergeTerminationProofSinks(getBrokerRun()?.onTerminationProof, onTerminationProof);
                       return getPdfPageCount(pdfPath, {
                           ...pageCountOptions,
-                          ...(proofSink === undefined ? {} : {onTerminationProof: proofSink}),
+                          ...(proofSink === undefined ? {} : { onTerminationProof: proofSink }),
                       });
                   }
                 : dependencies.getPageCount,
@@ -428,7 +428,7 @@ function scopeDependenciesToLease(
                 ? (pdfPath, log, signal, pages, onProgress, _runPageOps, detectOptions) =>
                       detectSourceDpiDetails(pdfPath, log, signal, pages, onProgress, runPageOps, undefined, {
                           ...detectOptions,
-                          ...(pdfPath === decryptScope.sourcePath ? {decryptScope} : {}),
+                          ...(pdfPath === decryptScope.sourcePath ? { decryptScope } : {}),
                       })
                 : dependencies.detectSourceDpi,
         ...(dependencies.extractMrcLayersBatch === extractPdfMrcLayersBatch
@@ -446,8 +446,8 @@ function scopeDependenciesToLease(
                                   runCommand: wrapRunCommandWithProof(input.runCommand, trackProof),
                               }),
                           {
-                              ...(input.signal === undefined ? {} : {signal: input.signal}),
-                              ...(getBrokerRun() === undefined ? {} : {brokerRun: getBrokerRun()}),
+                              ...(input.signal === undefined ? {} : { signal: input.signal }),
+                              ...(getBrokerRun() === undefined ? {} : { brokerRun: getBrokerRun() }),
                           },
                       );
                       return outcome.ok ? outcome.value : new Map();
@@ -468,8 +468,8 @@ function scopeDependenciesToLease(
                                   runPageOps: wrapRunPageOpsWithProof(input.runPageOps, trackProof),
                               }),
                           {
-                              ...(input.signal === undefined ? {} : {signal: input.signal}),
-                              ...(getBrokerRun() === undefined ? {} : {brokerRun: getBrokerRun()}),
+                              ...(input.signal === undefined ? {} : { signal: input.signal }),
+                              ...(getBrokerRun() === undefined ? {} : { brokerRun: getBrokerRun() }),
                           },
                       );
                       return outcome.ok ? outcome.value : null;
@@ -485,24 +485,24 @@ function scopeDependenciesToLease(
                 ? scopedRenderers.renderPagePpm
                 : dependencies.renderPagePpm,
         ...(dependencies.renderScanPage === defaultHostRenderers.renderScanPage && scopedRenderers
-            ? {renderScanPage: scopedRenderers.renderScanPage}
+            ? { renderScanPage: scopedRenderers.renderScanPage }
             : dependencies.renderScanPage === undefined
               ? {}
-              : {renderScanPage: dependencies.renderScanPage}),
+              : { renderScanPage: dependencies.renderScanPage }),
         ...(dependencies.probeScanPageGeometry === defaultHostRenderers.probePageGeometry && scopedRenderers
-            ? {probeScanPageGeometry: scopedRenderers.probePageGeometry}
+            ? { probeScanPageGeometry: scopedRenderers.probePageGeometry }
             : dependencies.probeScanPageGeometry === undefined
               ? {}
-              : {probeScanPageGeometry: dependencies.probeScanPageGeometry}),
+              : { probeScanPageGeometry: dependencies.probeScanPageGeometry }),
         ...(dependencies.resolveExpectedRasterBackend === defaultHostRenderers.resolveExpectedRasterBackend && scopedRenderers
-            ? {resolveExpectedRasterBackend: scopedRenderers.resolveExpectedRasterBackend}
+            ? { resolveExpectedRasterBackend: scopedRenderers.resolveExpectedRasterBackend }
             : dependencies.resolveExpectedRasterBackend === undefined
               ? {}
-              : {resolveExpectedRasterBackend: dependencies.resolveExpectedRasterBackend}),
+              : { resolveExpectedRasterBackend: dependencies.resolveExpectedRasterBackend }),
         runSidecar:
             (hasBrokerContext || onTerminationProof !== undefined) && dependencies.runSidecar === runScanCleanupEngineManifest
                 ? (binary, manifestPath, sidecarSignal, log, onProgress, sidecarOptions) => {
-                      const {onTerminationProof: innerProof, ...restSidecarOptions} = sidecarOptions ?? {};
+                      const { onTerminationProof: innerProof, ...restSidecarOptions } = sidecarOptions ?? {};
                       const currentBrokerRun = getBrokerRun();
                       const outerProofSink = mergeTerminationProofSinks(currentBrokerRun?.onTerminationProof, onTerminationProof);
                       const baseBrokerRun = chainJobBrokerRunContext(currentBrokerRun, onTerminationProof);
@@ -512,10 +512,10 @@ function scopeDependenciesToLease(
                       return runScanCleanupEngineManifest(binary, manifestPath, sidecarSignal, log, onProgress, {
                           ...restSidecarOptions,
                           ...(scopedBrokerRun !== undefined
-                              ? {brokerRun: scopedBrokerRun}
+                              ? { brokerRun: scopedBrokerRun }
                               : mergedProof === undefined
                                 ? {}
-                                : {onTerminationProof: mergedProof}),
+                                : { onTerminationProof: mergedProof }),
                       });
                   }
                 : dependencies.runSidecar,
@@ -548,7 +548,7 @@ function createHostWasmCombineCompactManifest(
                         maxWorkers,
                         onProgress: (progress) => input.onProgress(progress.processed, progress.total),
                         signal: executionSignal,
-                        ...(proofSink === undefined ? {} : {onTerminationProof: proofSink}),
+                        ...(proofSink === undefined ? {} : { onTerminationProof: proofSink }),
                     });
                 },
             );
@@ -604,7 +604,7 @@ function createHostWasmCombineImagesToPdf(
                         allowLargeOutput: true,
                         maxWorkers: 1,
                         signal: executionSignal,
-                        ...(proofSink === undefined ? {} : {onTerminationProof: proofSink}),
+                        ...(proofSink === undefined ? {} : { onTerminationProof: proofSink }),
                     });
                 },
             );
@@ -623,7 +623,7 @@ function createHostWasmCombineImagesToPdf(
                         nativeProcesses: 1,
                         ioWeight: 1,
                     },
-                    ...(input.signal === undefined ? {} : {signal: input.signal}),
+                    ...(input.signal === undefined ? {} : { signal: input.signal }),
                 },
                 (leafBrokerRun) => executeWrap(mergeTerminationProofSinks(leafBrokerRun.onTerminationProof, onTerminationProof)),
             );
@@ -634,7 +634,7 @@ function createHostWasmCombineImagesToPdf(
 function createHostWasmAwareHashNativeBinary(hostWasmPath: string): (filePath: string) => Promise<string> {
     return async (filePath) => {
         if (filePath === hostWasmPath) {
-            const identity = getPdfImageCombineHostWasmIdentity({overridePath: filePath});
+            const identity = getPdfImageCombineHostWasmIdentity({ overridePath: filePath });
             if (identity !== null) {
                 return identity;
             }
@@ -665,11 +665,11 @@ export async function runScanCleanupPipeline(
     const isHostWasmCombine = paths.pdfImageCombineBinary.toLowerCase().endsWith('.wasm');
     const decryptScope = createPdfJobDecryptScope({
         sourcePath: request.sourcePdfPath,
-        ...(request.sourceWitness === undefined ? {} : {sourceWitness: request.sourceWitness}),
+        ...(request.sourceWitness === undefined ? {} : { sourceWitness: request.sourceWitness }),
         scratchRoot: paths.scratchDir ?? paths.tempDir,
         ownerId: `scan-cleanup-conversion:${request.outputPdfPath}`,
         getBrokerRun,
-        ...(paths.pdfPageOpsBinary === undefined ? {} : {pageOpsBinaryPath: paths.pdfPageOpsBinary}),
+        ...(paths.pdfPageOpsBinary === undefined ? {} : { pageOpsBinaryPath: paths.pdfPageOpsBinary }),
         log,
     });
     const scopedDependencies = scopeDependenciesToLease(
@@ -693,7 +693,7 @@ export async function runScanCleanupPipeline(
     const effectivePaths: IScanCleanupWorkerPaths = {
         ...paths,
         allowSameVolumeOutputHandoff: paths.allowSameVolumeOutputHandoff ?? true,
-        ...(resolvedThreadsWasmPath === undefined ? {} : {scanCleanupThreadsBinary: resolvedThreadsWasmPath}),
+        ...(resolvedThreadsWasmPath === undefined ? {} : { scanCleanupThreadsBinary: resolvedThreadsWasmPath }),
         ...(usesHostRaster
             ? {
                   rasterBackend: 'host' as const,
@@ -707,18 +707,24 @@ export async function runScanCleanupPipeline(
             ? {
                   resolveRasterProducerIdentity: () =>
                       resolveScanCleanupHostRasterProducerIdentity({
-                          ...(effectivePaths.pdfPageOpsBinary === undefined ? {} : {pageOpsWasmPath: effectivePaths.pdfPageOpsBinary}),
+                          ...(effectivePaths.pdfPageOpsBinary === undefined ? {} : { pageOpsWasmPath: effectivePaths.pdfPageOpsBinary }),
                       }),
               }
             : {}),
         ...(isHostWasmCombine && scopedDependencies.combineCompactManifest === undefined
-            ? {combineCompactManifest: createHostWasmCombineCompactManifest(getBrokerRun, options?.onTerminationProof)}
+            ? { combineCompactManifest: createHostWasmCombineCompactManifest(getBrokerRun, options?.onTerminationProof) }
             : {}),
         ...(isHostWasmCombine && scopedDependencies.combineImagesToPdf === undefined
-            ? {combineImagesToPdf: createHostWasmCombineImagesToPdf(getBrokerRun, options?.onTerminationProof, paths.pdfImageCombineBinary)}
+            ? {
+                  combineImagesToPdf: createHostWasmCombineImagesToPdf(
+                      getBrokerRun,
+                      options?.onTerminationProof,
+                      paths.pdfImageCombineBinary,
+                  ),
+              }
             : {}),
         ...(isHostWasmCombine && scopedDependencies.hashNativeBinary === undefined
-            ? {hashNativeBinary: createHostWasmAwareHashNativeBinary(paths.pdfImageCombineBinary)}
+            ? { hashNativeBinary: createHostWasmAwareHashNativeBinary(paths.pdfImageCombineBinary) }
             : {}),
         ...(scopedDependencies.evidenceDirectory === undefined
             ? {
@@ -726,7 +732,7 @@ export async function runScanCleanupPipeline(
                   evidenceFileFilter: isScanCleanupRunReportFile,
               }
             : {}),
-        ...(options?.onCheckpointReadyForCleanup === undefined ? {} : {onCheckpointReadyForCleanup: options.onCheckpointReadyForCleanup}),
+        ...(options?.onCheckpointReadyForCleanup === undefined ? {} : { onCheckpointReadyForCleanup: options.onCheckpointReadyForCleanup }),
     };
     // Without the developer evidence directory, the run's compact report stays
     // beside its generated PDF and shares that output's lifetime, so a support

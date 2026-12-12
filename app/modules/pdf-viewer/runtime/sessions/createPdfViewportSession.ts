@@ -1,10 +1,10 @@
-import {clampPageNumber, clampPageRange, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {ComputedRef, Ref} from 'vue';
-import type {TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import {useResizeObserver} from '@vueuse/core';
-import type {IPageRange} from '@app/types/pdfUi';
-import {resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
+import { clampPageNumber, clampPageRange, requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { ComputedRef, Ref } from 'vue';
+import type { TPdfZoomState, TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
+import { useResizeObserver } from '@vueuse/core';
+import type { IPageRange } from '@app/types/pdfUi';
+import { resolvePdfRasterSourceMaxPixels, type TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import {
     consumeDocumentViewportPaneRelocationScrollFence,
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
@@ -25,32 +25,32 @@ import {
     type TDocumentNavigationTarget,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {applyPagePlaceholderStyles} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
-import {getViewportVisibility} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
-import {resolvePdfProtectedVisibleRange} from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
-import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {createDocumentPageSlotRegistry as createPdfPageSlotRegistry} from '@app/modules/document-viewer/public';
-import {resolvePdfRasterResidencyPlan} from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
-import type {IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
-import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
-import {usePdfScroll} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import {usePdfSkeletonInsets} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
-import {usePdfViewerReloadTransition} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
-import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
-import {usePdfViewportViewModel} from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
-import {usePdfOpenVirtualSurfaceGeometry} from '@app/modules/pdf-viewer/runtime/viewport/usePdfOpenVirtualSurfaceGeometry';
-import {usePdfSinglePageNavigationController} from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
-import type {IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
-import {createPdfOpenSurfaceViewportCallbacks} from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
-import {getRequestAnchor} from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
-import {rotateAnnotationPoint} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {resolvePdfPreparedOpeningFitScale} from '@app/modules/pdf-viewer/runtime/lifecycle/resolvePdfPreparedOpeningFitScale';
-import {resolveCustomReloadZoomMultiplier} from '@app/modules/pdf-viewer/runtime/resolveCustomReloadZoomMultiplier';
-import {resolvePdfFlingBackdrop} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import type {IPdfDocumentTransition, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {IPdfReloadAdmission, TPdfReloadOutcome} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { applyPagePlaceholderStyles } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
+import { getViewportVisibility } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
+import { resolvePdfProtectedVisibleRange } from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
+import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { createDocumentPageSlotRegistry as createPdfPageSlotRegistry } from '@app/modules/document-viewer/public';
+import { resolvePdfRasterResidencyPlan } from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
+import type { IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
+import { usePdfScale } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
+import { usePdfScroll } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
+import { usePdfSkeletonInsets } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
+import { usePdfViewerReloadTransition } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerReloadTransition';
+import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
+import { usePdfViewportViewModel } from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
+import { usePdfOpenVirtualSurfaceGeometry } from '@app/modules/pdf-viewer/runtime/viewport/usePdfOpenVirtualSurfaceGeometry';
+import { usePdfSinglePageNavigationController } from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
+import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
+import { createPdfOpenSurfaceViewportCallbacks } from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
+import { getRequestAnchor } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
+import { rotateAnnotationPoint } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { resolvePdfPreparedOpeningFitScale } from '@app/modules/pdf-viewer/runtime/lifecycle/resolvePdfPreparedOpeningFitScale';
+import { resolveCustomReloadZoomMultiplier } from '@app/modules/pdf-viewer/runtime/resolveCustomReloadZoomMultiplier';
+import { resolvePdfFlingBackdrop } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
+import type { IPdfDocumentTransition, TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { IPdfReloadAdmission, TPdfReloadOutcome } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
 export interface IPdfViewportDemand {
     readonly revision: number;
     readonly visibleRange: IPageRange;
@@ -141,7 +141,7 @@ function areNumberArraysEqual(left: readonly number[], right: readonly number[])
 
 export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptions) => {
     const documentSession = options.document;
-    const {pdfDocument, numPages, isLoading, basePageWidth, basePageHeight, pageMetrics, pageMetricsVersion} = documentSession;
+    const { pdfDocument, numPages, isLoading, basePageWidth, basePageHeight, pageMetrics, pageMetricsVersion } = documentSession;
     const viewRotation = options.viewRotation ?? computed<TPdfViewRotation>(() => 0);
     const equalizePageWidths = options.equalizePageWidths ?? computed(() => false);
     const chassisAuthority = options.chassisAuthority;
@@ -190,7 +190,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             lastObservedScrollTop = null;
             preferredScrollDirection = 0;
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // Document offset of the page track's top. Its only writers are the
     // placements below; every physical position derives from it.
@@ -220,7 +220,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         options.continuousScroll,
         equalizePageWidths,
     );
-    const reloadTransition = usePdfViewerReloadTransition({summarizeViewerStateForLog: options.summarizeViewerStateForLog});
+    const reloadTransition = usePdfViewerReloadTransition({ summarizeViewerStateForLog: options.summarizeViewerStateForLog });
     const skeletonInsets = usePdfSkeletonInsets(
         basePageWidth,
         basePageHeight,
@@ -334,7 +334,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
         if (!scale.isPerRowFitHeight.value || scale.perRowFitHeightTarget.value === null) {
             scale.invalidateScaleCache();
-            scale.computeFitWidthScale(options.viewerContainer.value, {page: pageNumber});
+            scale.computeFitWidthScale(options.viewerContainer.value, { page: pageNumber });
         }
         setupPagePlaceholders();
         await nextTick();
@@ -448,7 +448,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         bindCurrentPageProjection: scroll.bindCurrentPageProjection,
         getDocumentRevision: () => documentSession.captureFence().loadToken,
         getGeometryRevision: () => pageMetricsVersion.value + 1,
-        onViewportWorkCancelled: ({cancelRasters}) => {
+        onViewportWorkCancelled: ({ cancelRasters }) => {
             if (cancelRasters) {
                 options.cancelSupersededRasters?.();
             }
@@ -540,7 +540,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
      * toolbar/keyboard/readout, pointer for wheel/pinch) so starting scale and
      * placement never disagree in gutters or during visual handoffs.
      */
-    function resolveReferenceZoomScale(point?: {x: number; y: number}) {
+    function resolveReferenceZoomScale(point?: { x: number; y: number }) {
         if (!scale.isPerRowFitHeight.value) {
             return scale.effectiveScale.value;
         }
@@ -584,7 +584,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             width: estimated.width * outputScaleValue,
             height: estimated.height * outputScaleValue,
             maxPixels,
-            ...(options.settledMaxCanvasDimension === undefined ? {} : {maxDimension: options.settledMaxCanvasDimension}),
+            ...(options.settledMaxCanvasDimension === undefined ? {} : { maxDimension: options.settledMaxCanvasDimension }),
         }).pixels;
     }
     const demand = shallowRef<IPdfViewportDemand>({
@@ -845,7 +845,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // Document operations run one at a time, so a newer admission supersedes an older one.
     function admitReload(mapPage: (page: number) => number): IPdfReloadAdmission {
         admittedReload?.settle('superseded');
-        const {promise, resolve} = Promise.withResolvers<TPdfReloadOutcome>();
+        const { promise, resolve } = Promise.withResolvers<TPdfReloadOutcome>();
         const record = (admittedReload = {
             mapPage,
             settle: resolve,
@@ -1098,7 +1098,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             }
             void nextTick(viewModel.syncHorizontalScrollForZoomMode);
         },
-        {immediate: true},
+        { immediate: true },
     );
     // Apart from a rebase under the reader's scroll, the origin moves only
     // with the layout or a navigation target, before Vue lays the track out.
@@ -1174,7 +1174,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 rebasePhysicalScroll(container, layout, nextOrigin, documentTop, ++physicalScrollTransitionSequence);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     watch(
         singlePageScroll.navigationAnchorPage,
@@ -1184,7 +1184,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 placePhysicalScrollOrigin(layout, page, physicalScrollOrigin.value);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     watchEffect(() => {
         const layout = viewModel.pageLayout.value;
@@ -1209,9 +1209,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     // them to the write port, which counts the interaction.
     function markUserViewportInteraction() {
         cancelSupersededRaster();
-        singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, {observeWritePort: false});
+        singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, { observeWritePort: false });
     }
-    function handleLinkDestination(dest: Extract<TDocumentNavigationTarget, {kind: 'named-dest'}>['destination']) {
+    function handleLinkDestination(dest: Extract<TDocumentNavigationTarget, { kind: 'named-dest' }>['destination']) {
         const request = createPageNavigationRequest(currentPage.value, 'bookmark');
         request.target = {
             kind: 'named-dest',
@@ -1276,10 +1276,10 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 viewportAuthority.observeSettledAnchor(anchor);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     function fitToViewport() {
-        scale.computeFitWidthScale(options.viewerContainer.value, {page: currentPage.value});
+        scale.computeFitWidthScale(options.viewerContainer.value, { page: currentPage.value });
     }
     function pageTopAnchor() {
         return getRequestAnchor(undefined, clampPageNumber(currentPage.value, numPages.value));
@@ -1319,7 +1319,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             acceptingZoomGestureStep = false;
             return relayoutRotation(fitToViewport, rotation - previousRotation);
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // No reading-point rule changes view/scroll mode's page-top placement.
     watch(
@@ -1328,7 +1328,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             endZoomGesture();
             singlePageScroll.relayout(fitToViewport, pageTopAnchor());
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     watch(
         viewportAuthority.activeWorkKind,
@@ -1337,7 +1337,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 endZoomGesture();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // A resize keeps the point that was under the old viewport centre at the
     // new centre (contract R3). A pane drag or split keeps the point it
@@ -1360,7 +1360,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             // A navigation the inactive view suspended runs again now.
             singlePageScroll.resumeNavigation();
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     let observedViewportSize: {
         width: number;
@@ -1460,7 +1460,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             }
             if (!plan.isSelectiveReload || options.zoomMode.value === 'fit-width' || options.zoomMode.value === 'fit-height') {
                 scale.invalidateScaleCache();
-                scale.computeFitWidthScale(options.viewerContainer.value, {page: currentPage.value});
+                scale.computeFitWidthScale(options.viewerContainer.value, { page: currentPage.value });
             }
             // The scale reads the restored zoom at once. The relayout it asks
             // for settles in the flush awaited below, superseded while this
@@ -1499,7 +1499,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                       bufferOverride: 0,
                       forceRerender: !plan.isSelectiveReload || (plan.pagesToInvalidate?.includes(currentPage.value) ?? false),
                   }
-                : {bufferOverride: 0},
+                : { bufferOverride: 0 },
         );
         if (!transition.isCurrent()) {
             return;
@@ -1546,7 +1546,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             const transactionId = activeReloadTransactionId;
             activeReloadTransactionId = null;
             if (transactionId !== null && viewportAuthority.isWorkCurrent(transactionId)) {
-                viewportAuthority.cancelWork({cancelRasters: true}, transactionId);
+                viewportAuthority.cancelWork({ cancelRasters: true }, transactionId);
             }
             return;
         }
@@ -1559,7 +1559,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                         'pdf-viewer',
                         'Failed to place PDF viewport after source load',
                         error,
-                        Object.assign({code: 'RENDERER_PDF_VIEWPORT_PLACEMENT_FAILED' as const}, {context: {}}),
+                        Object.assign({ code: 'RENDERER_PDF_VIEWPORT_PLACEMENT_FAILED' as const }, { context: {} }),
                     );
                 }
             }

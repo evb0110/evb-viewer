@@ -1,6 +1,6 @@
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {pathToFileURL} from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import {
     existsSync,
     lstatSync,
@@ -16,10 +16,10 @@ import {
     symlinkSync,
     writeFileSync,
 } from 'node:fs';
-import {basename, dirname, join} from 'node:path';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {getCurrentSessionName, sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
-import type {PackageJson} from 'type-fest';
+import { basename, dirname, join } from 'node:path';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { getCurrentSessionName, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
+import type { PackageJson } from 'type-fest';
 
 const TRUTHY_ENV_VALUES = new Set(['1', 'true', 'yes', 'on']);
 
@@ -150,7 +150,7 @@ export function buildElectronAutomationArgs(options: {
 }
 
 export function sanitizeElectronLaunchEnv(env: NodeJS.ProcessEnv) {
-    const launchEnv = {...env};
+    const launchEnv = { ...env };
     delete launchEnv.ELECTRON_RUN_AS_NODE;
     // Main-process output is NDJSON for the launcher. An inherited FORCE_COLOR
     // next to NO_COLOR only makes Node warn on every start.
@@ -166,7 +166,7 @@ const SHORT_TEMP_ALIAS_ROOT = '/tmp';
 // named after the directory so every launch from it reuses one link. Files
 // created through it land in the caller's directory.
 function aliasShortTempDir(tempDir: string) {
-    mkdirSync(tempDir, {recursive: true});
+    mkdirSync(tempDir, { recursive: true });
     const target = realpathSync(tempDir);
     const uid = process.getuid?.();
     const alias = join(
@@ -174,7 +174,7 @@ function aliasShortTempDir(tempDir: string) {
         `evb-viewer-tmp-${String(uid)}-${createHash('sha256').update(target).digest('hex').slice(0, 12)}`,
     );
     const reuseExisting = () => {
-        const existing = lstatSync(alias, {throwIfNoEntry: false});
+        const existing = lstatSync(alias, { throwIfNoEntry: false });
         if (!existing) {
             return false;
         }
@@ -248,7 +248,7 @@ export function buildNuxtDevServerEnv(
     };
 }
 
-export function resolveAutomationWindowEnv(env: NodeJS.ProcessEnv = process.env, options?: {isTTY?: boolean}) {
+export function resolveAutomationWindowEnv(env: NodeJS.ProcessEnv = process.env, options?: { isTTY?: boolean }) {
     const isTTY = options?.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
     const defaultFlag = isTTY ? '0' : '1';
     const noFocus = env.EVB_AUTOMATION_NO_FOCUS ?? defaultFlag;
@@ -348,7 +348,8 @@ export function shouldBootstrapInteractiveDevProfile(options: {
     const env = options.env ?? process.env;
     const sessionName = options.sessionName ?? getCurrentSessionName();
     const automationWindowEnv =
-        options.automationWindowEnv ?? resolveAutomationWindowEnv(env, {...(options.isTTY === undefined ? {} : {isTTY: options.isTTY})});
+        options.automationWindowEnv ??
+        resolveAutomationWindowEnv(env, { ...(options.isTTY === undefined ? {} : { isTTY: options.isTTY }) });
 
     return (
         env.CI !== 'true' &&
@@ -358,7 +359,7 @@ export function shouldBootstrapInteractiveDevProfile(options: {
     );
 }
 
-export function buildMacOSHiddenAppBundlePaths(options: {sourceAppPath: string; destinationRoot: string}) {
+export function buildMacOSHiddenAppBundlePaths(options: { sourceAppPath: string; destinationRoot: string }) {
     const appPath = join(options.destinationRoot, basename(options.sourceAppPath));
     return {
         appPath,
@@ -367,7 +368,7 @@ export function buildMacOSHiddenAppBundlePaths(options: {sourceAppPath: string; 
     };
 }
 
-export function buildElectronExecutablePath(options?: {platform?: NodeJS.Platform; rootDir?: string}) {
+export function buildElectronExecutablePath(options?: { platform?: NodeJS.Platform; rootDir?: string }) {
     const platform = options?.platform ?? process.platform;
     const rootDir = options?.rootDir ?? projectRoot;
     const distDir = join(rootDir, 'node_modules', 'electron', 'dist');
@@ -393,14 +394,14 @@ function setMacOSAutomationAgentMode(infoPlistPath: string) {
     const insertArgs = ['-insert', 'LSUIElement', '-bool', 'YES', infoPlistPath];
 
     try {
-        execFileSync('/usr/bin/plutil', replaceArgs, {stdio: 'ignore'});
+        execFileSync('/usr/bin/plutil', replaceArgs, { stdio: 'ignore' });
     } catch {
-        execFileSync('/usr/bin/plutil', insertArgs, {stdio: 'ignore'});
+        execFileSync('/usr/bin/plutil', insertArgs, { stdio: 'ignore' });
     }
 }
 
 function setMacOSBundleIdentifier(infoPlistPath: string, bundleIdentifier: string) {
-    execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleIdentifier, infoPlistPath], {stdio: 'ignore'});
+    execFileSync('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleIdentifier, infoPlistPath], { stdio: 'ignore' });
 }
 
 const HIDDEN_APP_BUNDLES_ROOT_SEGMENTS = ['.devkit', 'tmp', 'electron-e2e-hidden-app'] as const;
@@ -429,7 +430,7 @@ export function buildMacOSHiddenAppBundleDirName(electronVersion: string) {
     return `electron-${electronVersion.trim().replace(/[^a-zA-Z0-9._-]+/gu, '-')}`;
 }
 
-export function resolveMacOSHiddenAppBundleDestinationRoot(options: {electronVersion: string; rootDir?: string}) {
+export function resolveMacOSHiddenAppBundleDestinationRoot(options: { electronVersion: string; rootDir?: string }) {
     return join(resolveMacOSHiddenAppBundlesRoot(options.rootDir), buildMacOSHiddenAppBundleDirName(options.electronVersion));
 }
 
@@ -454,10 +455,10 @@ export function selectStaleMacOSHiddenAppBundleDirs(
         .map((candidate) => candidate.name);
 }
 
-export function pruneStaleMacOSHiddenAppBundles(options: {bundlesRootDir: string; keepDirName: string; nowMs?: number}) {
+export function pruneStaleMacOSHiddenAppBundles(options: { bundlesRootDir: string; keepDirName: string; nowMs?: number }) {
     let entryNames: string[];
     try {
-        entryNames = readdirSync(options.bundlesRootDir, {withFileTypes: true})
+        entryNames = readdirSync(options.bundlesRootDir, { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => entry.name);
     } catch {
@@ -499,8 +500,8 @@ function resealMacOSAutomationAppBundle(appPath: string) {
     // hardened-runtime app whose Info.plist no longer matches its signature about
     // two seconds after launch. An ad-hoc seal without the hardened runtime keeps
     // the copy launchable and still loads the team-signed Electron frameworks.
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', appPath], {stdio: 'ignore'});
-    execFileSync('/usr/bin/codesign', ['--verify', '--strict', appPath], {stdio: 'ignore'});
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', appPath], { stdio: 'ignore' });
+    execFileSync('/usr/bin/codesign', ['--verify', '--strict', appPath], { stdio: 'ignore' });
 }
 
 function assertMacOSAutomationAgentMode(infoPlistPath: string) {
@@ -524,7 +525,7 @@ export function listMacOSNestedHelperApps(appPath: string) {
     if (!existsSync(frameworksPath)) {
         return [];
     }
-    return readdirSync(frameworksPath, {withFileTypes: true})
+    return readdirSync(frameworksPath, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && entry.name.endsWith('.app'))
         .map((entry) => join(frameworksPath, entry.name))
         .sort();
@@ -565,8 +566,8 @@ function rewriteMacOSCopyIdentifiers(appPath: string, bundleIdentifier: string) 
             );
         }
         setMacOSBundleIdentifier(helperPlistPath, `${bundleIdentifier}${helperIdentifier.slice(installedIdentifier.length)}`);
-        execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', helperPath], {stdio: 'ignore'});
-        execFileSync('/usr/bin/codesign', ['--verify', '--strict', helperPath], {stdio: 'ignore'});
+        execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', helperPath], { stdio: 'ignore' });
+        execFileSync('/usr/bin/codesign', ['--verify', '--strict', helperPath], { stdio: 'ignore' });
     }
 }
 
@@ -595,13 +596,13 @@ function cloneMacOSAppBundle(sourceAppPath: string, destinationAppPath: string) 
     // cp -c clones through APFS clonefile(2): the bundle shares its blocks with
     // node_modules until a file changes, so a 280 MiB app costs kilobytes.
     try {
-        execFileSync('/bin/cp', ['-Rc', sourceAppPath, destinationAppPath], {stdio: 'ignore'});
+        execFileSync('/bin/cp', ['-Rc', sourceAppPath, destinationAppPath], { stdio: 'ignore' });
     } catch {
         rmSync(destinationAppPath, {
             recursive: true,
             force: true,
         });
-        execFileSync('/usr/bin/ditto', [sourceAppPath, destinationAppPath], {stdio: 'ignore'});
+        execFileSync('/usr/bin/ditto', [sourceAppPath, destinationAppPath], { stdio: 'ignore' });
     }
 }
 
@@ -645,7 +646,7 @@ export function prepareMacOSHiddenAppBundle(options: {
     }
 
     const bundlesRootDir = dirname(options.destinationRoot);
-    mkdirSync(bundlesRootDir, {recursive: true});
+    mkdirSync(bundlesRootDir, { recursive: true });
     const stagingRoot = mkdtempSync(join(bundlesRootDir, HIDDEN_APP_BUNDLE_STAGING_PREFIX));
     const stagingPaths = buildMacOSHiddenAppBundlePaths({
         sourceAppPath: options.sourceAppPath,
@@ -672,7 +673,7 @@ export function prepareMacOSHiddenAppBundle(options: {
     return bundlePaths;
 }
 
-export function prepareSharedMacOSHiddenAppBundle(options: {sourceAppPath: string; rootDir?: string}) {
+export function prepareSharedMacOSHiddenAppBundle(options: { sourceAppPath: string; rootDir?: string }) {
     const rootDir = options.rootDir ?? projectRoot;
     const destinationRoot = resolveMacOSHiddenAppBundleDestinationRoot({
         electronVersion: readElectronDistVersion(rootDir),
@@ -722,13 +723,13 @@ function readCanonicalApplicationVersion() {
     return packageJson.version;
 }
 
-export function prepareAutomationAppEntry(options: {destinationRoot: string; mainJs: string; appVersion?: string}) {
+export function prepareAutomationAppEntry(options: { destinationRoot: string; mainJs: string; appVersion?: string }) {
     const entryPaths = buildAutomationAppEntryPaths(options.destinationRoot);
     rmSync(entryPaths.appPath, {
         recursive: true,
         force: true,
     });
-    mkdirSync(entryPaths.appPath, {recursive: true});
+    mkdirSync(entryPaths.appPath, { recursive: true });
     const packageJson = buildAutomationAppEntryPackage(options.appVersion ?? readCanonicalApplicationVersion());
     writeFileSync(entryPaths.packageJsonPath, JSON.stringify(packageJson, null, 2));
     writeFileSync(

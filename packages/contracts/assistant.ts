@@ -11,7 +11,7 @@ import {
     AGENT_ASSISTANT_TURN_PHASE_SCHEMA,
     AGENT_ISO_TIMESTAMP_SCHEMA,
 } from '@contracts/agent';
-import {parseTabId, type TTabId} from '@contracts/windowTabs';
+import { parseTabId, type TTabId } from '@contracts/windowTabs';
 
 /**
  * The in-app assistant runs one of several configured provider instances.
@@ -349,7 +349,7 @@ function humanizeAssistantSlug(slug: string) {
 }
 
 /** Adapted from T3 Code packages/client-runtime/src/state/providerInstanceDisplay.ts (1feecb3713), MIT. */
-export function resolveAssistantInstanceDisplayName(instance: {id: string; driver: TAssistantDriver; displayName?: string | undefined}) {
+export function resolveAssistantInstanceDisplayName(instance: { id: string; driver: TAssistantDriver; displayName?: string | undefined }) {
     const trimmed = instance.displayName?.trim();
     const kindLabel = ASSISTANT_DRIVER_LABELS[instance.driver];
     if (trimmed && trimmed !== kindLabel) {

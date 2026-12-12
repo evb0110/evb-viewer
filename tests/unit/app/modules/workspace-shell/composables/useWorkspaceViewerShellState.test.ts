@@ -1,17 +1,17 @@
-import {describe, expect, it} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import type {ISettingsData} from '@contracts/shared';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
-import {resolveDocumentPageDisplayLayoutsBounded} from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
-import {createExplicitPageSelection} from '@contracts/pageNumbers';
-import {pageSelectionCount} from '@app/utils/pdfPageSelection';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {createDocumentOpenSurfaceSession, type IDocumentPageSource} from '@app/modules/document-viewer/public';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {cast} from '@tests/helpers/cast';
+import { describe, expect, it } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import type { ISettingsData } from '@contracts/shared';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { useWorkspaceViewerDefaults } from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
+import { resolveDocumentPageDisplayLayoutsBounded } from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
+import { createExplicitPageSelection } from '@contracts/pageNumbers';
+import { pageSelectionCount } from '@app/utils/pdfPageSelection';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { createDocumentOpenSurfaceSession, type IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { cast } from '@tests/helpers/cast';
 
 // The chassis a view mounts, reporting the page count of what it shows.
 function mountViewerWithPageCount(state: ReturnType<typeof useWorkspaceViewerShellState>, pageCount: number) {
@@ -72,7 +72,7 @@ describe('workspace viewer shell state', () => {
                         ...DEFAULT_SETTINGS,
                         defaultZoomPreset: 'fit-width',
                     }),
-                    annotationSettings: ref({...DEFAULT_ANNOTATION_SETTINGS}),
+                    annotationSettings: ref({ ...DEFAULT_ANNOTATION_SETTINGS }),
                     viewMode: state.viewMode,
                     viewRotation: state.viewRotation,
                     continuousScroll: state.continuousScroll,
@@ -111,12 +111,12 @@ describe('workspace viewer shell state', () => {
         const state = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
         const pageCount = mountViewerWithPageCount(state, 5);
         state.setSelectedThumbnailPages([2, 4]);
-        state.setSelectedPageSelection({kind: 'explicit', pageCount: 5, pages: [2, 4]});
+        state.setSelectedPageSelection({ kind: 'explicit', pageCount: 5, pages: [2, 4] });
 
         pageCount.value = 3;
 
         expect(state.selectedThumbnailPages.value).toEqual([2]);
-        expect(state.selectedPageSelection.value).toEqual({kind: 'explicit', pageCount: 3, pages: [2]});
+        expect(state.selectedPageSelection.value).toEqual({ kind: 'explicit', pageCount: 3, pages: [2] });
         expect(pageSelectionCount(state.selectedPageSelection.value!)).toBe(1);
     });
 
@@ -129,8 +129,8 @@ describe('workspace viewer shell state', () => {
             previousPageCount: 6,
             nextPageCount: 5,
             ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 5},
+                { kind: 'delete', fromPageNumber: 1, count: 1 },
+                { kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 5 },
             ],
         };
         state.remapSelectedPages(deleteFirst);
@@ -183,9 +183,9 @@ describe('workspace viewer shell state', () => {
         surface.markReady(fence);
 
         const state = useWorkspaceViewerShellState(null, surface);
-        const pageSource = ref<IDocumentPageSource | null>(cast<IDocumentPageSource>({kind: 'pdf', pageCount: 6}));
-        const doc1 = cast<IPdfDocument>({numPages: 6});
-        const doc2 = cast<IPdfDocument>({numPages: 6});
+        const pageSource = ref<IDocumentPageSource | null>(cast<IDocumentPageSource>({ kind: 'pdf', pageCount: 6 }));
+        const doc1 = cast<IPdfDocument>({ numPages: 6 });
+        const doc2 = cast<IPdfDocument>({ numPages: 6 });
         state.pdfDocument.value = doc1;
         state.djvuViewerRef.value = {
             getViewerContainer: () => null,
@@ -195,7 +195,7 @@ describe('workspace viewer shell state', () => {
         };
 
         // Preparation starts before history commits; a gesture made before commit still participates in the remap.
-        expect(surface.prepareRevisionSwap({documentId: 'split.pdf', documentRevision: 'rev-2'}, 1, [2, 3])).toBe(true);
+        expect(surface.prepareRevisionSwap({ documentId: 'split.pdf', documentRevision: 'rev-2' }, 1, [2, 3])).toBe(true);
         expect(state.isSelectionRevisionPending.value).toBe(false);
         state.setSelectedPageSelection(createExplicitPageSelection(6, [2]));
         expect(state.selectedThumbnailPages.value).toEqual([2]);
@@ -204,12 +204,12 @@ describe('workspace viewer shell state', () => {
         state.remapSelectedPages({
             previousPageCount: 6,
             pages: [
-                {fromPageNumber: 1},
-                {fromPageNumber: 3},
-                {fromPageNumber: 2},
-                {fromPageNumber: 4},
-                {fromPageNumber: 5},
-                {fromPageNumber: 6},
+                { fromPageNumber: 1 },
+                { fromPageNumber: 3 },
+                { fromPageNumber: 2 },
+                { fromPageNumber: 4 },
+                { fromPageNumber: 5 },
+                { fromPageNumber: 6 },
             ],
         });
         expect(state.isSelectionRevisionPending.value).toBe(true);
@@ -228,7 +228,7 @@ describe('workspace viewer shell state', () => {
         expect(state.selectedPageSelection.value).toEqual(createExplicitPageSelection(6, [3]));
 
         // Once the new pageSource binds and the revision swap completes, the rail catches up and accepts gestures.
-        pageSource.value = cast<IDocumentPageSource>({kind: 'pdf', pageCount: 6});
+        pageSource.value = cast<IDocumentPageSource>({ kind: 'pdf', pageCount: 6 });
         surface.completeRevisionSwap(generation, 'rev-2');
         expect(state.isSelectionRevisionPending.value).toBe(false);
         expect(state.selectedThumbnailPages.value).toEqual([3]);

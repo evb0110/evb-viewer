@@ -1,13 +1,13 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {promisify} from 'node:util';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {chmod, copyFile, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {decode as decodePng} from 'fast-png';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {existsSync, mkdirSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { decode as decodePng } from 'fast-png';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import {
     createAnnotatedLinkFixturePdf,
     createFixturePath,
@@ -21,9 +21,9 @@ import {
     selectFixtureDescribe,
     copyProjectFixture,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     clickVisibleToolbarButton,
     ensureSidebarOpen,
@@ -35,15 +35,19 @@ import {
     waitForToolbarCurrentPage,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {isToolbarPageVisible, readViewportPageObservation, waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import {
+    isToolbarPageVisible,
+    readViewportPageObservation,
+    waitForViewportQuiet,
+} from '@tests/e2e/electron/helpers/viewportPageObservation';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import {
     callWorkspaceCommand,
     getWorkspaceToolbarSnapshot,
     waitForWorkspaceToolbarSnapshot,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 
 interface IViewerSmokeSnapshot {
     hostHeight: number;
@@ -107,7 +111,7 @@ async function clickActiveTabCloseWithPointer(session: IElectronE2ESession) {
                 Number(style.opacity || '1') > 0
             );
         },
-        {timeout: 15_000},
+        { timeout: 15_000 },
     );
 
     const point = await session.page.evaluate(() => {
@@ -162,7 +166,7 @@ async function waitForCloseTabState(session: IElectronE2ESession): Promise<IClos
                 visibleWorkspaceFailure,
             };
         },
-        {timeout: 15_000},
+        { timeout: 15_000 },
     );
     const state = (await stateHandle.jsonValue()) as ICloseTabState;
     await stateHandle.dispose();
@@ -247,7 +251,7 @@ async function waitForViewerSmokeSnapshot(
                 Boolean(canvas && canvas.width > 0 && canvas.height > 0)
             );
         },
-        {timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS},
+        { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
         minimums,
     );
 
@@ -267,7 +271,7 @@ async function scrollToBottomOfPageOne(session: IElectronE2ESession) {
 
         const maxScrollTop = Math.max(0, firstPage.offsetTop + firstPage.offsetHeight - viewer.clientHeight);
         viewer.scrollTop = maxScrollTop;
-        viewer.dispatchEvent(new Event('scroll', {bubbles: true}));
+        viewer.dispatchEvent(new Event('scroll', { bubbles: true }));
         return {
             maxScrollTop: Math.round(maxScrollTop),
             scrollTop: Math.round(viewer.scrollTop),
@@ -279,7 +283,7 @@ async function scrollToBottomOfPageOne(session: IElectronE2ESession) {
             const viewer = document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host #pdf-viewer');
             return Boolean(viewer && viewer.scrollTop > 20);
         },
-        {timeout: 5_000},
+        { timeout: 5_000 },
     );
     return attempt;
 }
@@ -291,8 +295,8 @@ async function zoomInUntilScrollable(session: IElectronE2ESession, start: IViewe
         await clickVisibleToolbarButton(session.page, 'Zoom In');
         await waitForWorkspaceToolbarSnapshot(
             session.page,
-            {minEffectiveZoom: (toolbarBefore?.effectiveZoom ?? 0) + 0.005},
-            {timeoutMs: 10_000},
+            { minEffectiveZoom: (toolbarBefore?.effectiveZoom ?? 0) + 0.005 },
+            { timeoutMs: 10_000 },
         );
         await waitForFunctionInPage(
             session.page,
@@ -302,7 +306,7 @@ async function zoomInUntilScrollable(session: IElectronE2ESession, start: IViewe
                 );
                 return Boolean(pageElement && pageElement.getBoundingClientRect().width > previousWidth + 5);
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
             previous.firstPageWidth,
         );
 
@@ -317,7 +321,7 @@ async function zoomInUntilScrollable(session: IElectronE2ESession, start: IViewe
 }
 
 describe('Electron E2E - Viewer Smoke', () => {
-    const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-viewer-smoke-${Date.now()}`});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-viewer-smoke-${Date.now()}` });
 
     it('closes and reopens an annotated PDF without crashing its workspace host', async () => {
         const session = sessionFixture.getSession();
@@ -345,7 +349,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     ),
                 );
             },
-            {timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS},
+            { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
         );
 
         const rendererFailures: string[] = [];
@@ -353,7 +357,7 @@ describe('Electron E2E - Viewer Smoke', () => {
             /RangeError|requirePageNumber|pageCount.?0|workspace-host|Document tab crashed|RENDERER_WORKSPACE_OPERATION_FAILED/iu.test(
                 message,
             );
-        const onConsole = (message: {type: () => string; text: () => string}) => {
+        const onConsole = (message: { type: () => string; text: () => string }) => {
             if (message.type() === 'error' && isCloseCrash(message.text())) {
                 rendererFailures.push(`console:${message.text()}`);
             }
@@ -377,7 +381,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 () =>
                     !document.querySelector('.app-toast-failure') &&
                     !document.body.innerText.match(/RangeError|requirePageNumber|pageCount.?0|Internal Server Error/iu),
-                {timeout: 5_000},
+                { timeout: 5_000 },
             );
             expect(rendererFailures).toEqual([]);
 
@@ -396,7 +400,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                         ),
                     );
                 },
-                {timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS},
+                { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
             );
             expect(rendererFailures).toEqual([]);
         } finally {
@@ -431,7 +435,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         expect(await session.page.$eval('[data-settings-tab="document"]', (tab) => tab.getAttribute('aria-checked'))).toBe('true');
         expect(await session.page.$('[role="combobox"][aria-label="Output mode"]')).toBeNull();
         await clickAsUser(session.page, '[data-settings-tab="pages"]');
-        await session.page.waitForSelector('[role="combobox"][aria-label="Output mode"]', {visible: true});
+        await session.page.waitForSelector('[role="combobox"][aria-label="Output mode"]', { visible: true });
         await clickAsUser(session.page, '[data-settings-tab="document"]');
         expect(await session.page.$('[role="combobox"][aria-label="Output mode"]')).toBeNull();
         const headerBottomEdges = await session.page.$$eval(
@@ -454,7 +458,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     !document.querySelector('.preview-result-layer'),
                 );
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
         );
         const initialPreviewState = await session.page.evaluate(() => {
             const skeleton = document.querySelector<HTMLElement>('.preview-skeleton-page');
@@ -471,7 +475,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         expect(initialPreviewState.skeletonWidth).toBeGreaterThan(0);
         expect(initialPreviewState.skeletonHeight).toBeGreaterThan(0);
 
-        const readPreviewGeometry = (minimumMarginInsets?: {left: number; top: number; right: number; bottom: number}) => {
+        const readPreviewGeometry = (minimumMarginInsets?: { left: number; top: number; right: number; bottom: number }) => {
             const paper = document.querySelector<HTMLElement>('.preview-result-layer .uniform-canvas');
             const raster = paper?.querySelector<HTMLElement>('.placed-image');
             const content = paper?.querySelector<HTMLElement>('.content-overlay');
@@ -538,7 +542,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         // A pixel can be visible while the previous preview frame is pinned.
         // Capture the first complete visible geometry in the same page task that
         // waits for it, so detection cannot expose a replacement gap to baseline.
-        const baselineGeometryHandle = await waitForFunctionInPage(session.page, readPreviewGeometry, {timeout: 60_000});
+        const baselineGeometryHandle = await waitForFunctionInPage(session.page, readPreviewGeometry, { timeout: 60_000 });
         const baselineGeometry = (await baselineGeometryHandle.jsonValue()) as NonNullable<ReturnType<typeof readPreviewGeometry>>;
         await baselineGeometryHandle.dispose();
         expect(baselineGeometry).not.toBeNull();
@@ -565,13 +569,13 @@ describe('Electron E2E - Viewer Smoke', () => {
         }
         const marginsAfterClicks = await session.page.evaluate(readAllMargins);
         expect(marginsAfterClicks).toEqual(marginsBefore.map((value) => value + 3));
-        await clickAsUser(session.page, 'input[data-margin-side="all"]', {count: 3});
+        await clickAsUser(session.page, 'input[data-margin-side="all"]', { count: 3 });
         await session.page.type('input[data-margin-side="all"]', '25');
         await session.page.keyboard.press('Enter');
         const sweptGeometryHandle = await waitForFunctionInPage(
             session.page,
             readPreviewGeometry,
-            {timeout: 60_000},
+            { timeout: 60_000 },
             baselineGeometry.marginInsets,
         );
         const sweptGeometry = (await sweptGeometryHandle.jsonValue()) as NonNullable<ReturnType<typeof readPreviewGeometry>>;
@@ -586,7 +590,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         });
         expect(railGutter).toBe('stable both-edges');
         await clickAsUser(session.page, '[data-margins-link][role="switch"]');
-        await session.page.waitForSelector('input[data-margin-side="topMm"]', {visible: true});
+        await session.page.waitForSelector('input[data-margin-side="topMm"]', { visible: true });
         expect(await session.page.$eval('[data-margins-link]', (button) => button.getAttribute('aria-checked'))).toBe('false');
         expect(await session.page.$$eval('input[data-margin-side]', (inputs) => inputs.length)).toBe(4);
 
@@ -594,10 +598,10 @@ describe('Electron E2E - Viewer Smoke', () => {
             Number((input as HTMLInputElement).value),
         );
         await clickAsUser(session.page, '[data-settings-tab="pages"]');
-        await clickAsUser(session.page, 'input[data-margin-side="topMm"]', {count: 3});
+        await clickAsUser(session.page, 'input[data-margin-side="topMm"]', { count: 3 });
         await session.page.type('input[data-margin-side="topMm"]', String(Math.max(0, documentTopMargin - 7)));
         await session.page.keyboard.press('Enter');
-        await session.page.waitForSelector('[data-override-marker="margins"]', {visible: true});
+        await session.page.waitForSelector('[data-override-marker="margins"]', { visible: true });
         const marginResetLabel = await session.page.$eval('[data-reset-override="margins"]', (button) => button.getAttribute('aria-label'));
         expect(marginResetLabel).toBe('Reset to document');
         await clickAsUser(session.page, '[data-reset-override="margins"]');
@@ -633,7 +637,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     )
                 );
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         const classifiedRows = await session.page.$$eval(
             '.scan-thumbnail-rail .document-thumbnail-list__item',
@@ -673,7 +677,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 Array.from(document.querySelectorAll<HTMLElement>('.editor-global-toolbar-shell[data-collapse-tier]')).some(
                     (toolbar) => toolbar.getBoundingClientRect().width > 0 && Number(toolbar.dataset.collapseTier ?? 0) >= 1,
                 ),
-            {timeout: 10_000},
+            { timeout: 10_000 },
         );
         await clickVisibleToolbarButton(session.page, 'More tools');
         await waitForFunctionInPage(
@@ -682,7 +686,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).some((item) =>
                     (item.textContent ?? '').includes('Scan cleanup'),
                 ),
-            {timeout: 10_000},
+            { timeout: 10_000 },
         );
         expect(
             await session.page.evaluate(
@@ -700,14 +704,14 @@ describe('Electron E2E - Viewer Smoke', () => {
                     (candidate.textContent ?? '').includes('Scan cleanup'),
                 ),
             null,
-            {description: 'Scan cleanup overflow entry'},
+            { description: 'Scan cleanup overflow entry' },
         );
         await session.page.waitForSelector('.scan-cleanup-surface', {
             timeout: 10_000,
             visible: true,
         });
 
-        const reentryState = await session.page.evaluate(() => ({hasResult: document.querySelector('.preview-result-layer') !== null}));
+        const reentryState = await session.page.evaluate(() => ({ hasResult: document.querySelector('.preview-result-layer') !== null }));
         expect(reentryState.hasResult).toBe(false);
         await waitForFunctionInPage(
             session.page,
@@ -720,7 +724,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     )
                 );
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         const reentryClassifications = await session.page.$$eval('.scan-thumbnail-overlay[data-classification]', (overlays) =>
             overlays.map((overlay) => overlay.getAttribute('data-classification')),
@@ -798,7 +802,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 );
                 return Boolean(pageElement && Math.abs(pageElement.getBoundingClientRect().height - previousHeight) > 5);
             },
-            {timeout: 5_000},
+            { timeout: 5_000 },
             zoomed.firstPageHeight,
         );
 
@@ -821,14 +825,14 @@ describe('Electron E2E - Viewer Smoke', () => {
                 const pageRect = pageTwo.getBoundingClientRect();
                 return Math.min(pageRect.bottom, viewerRect.bottom) - Math.max(pageRect.top, viewerRect.top) > 100;
             },
-            {timeout: 5_000},
+            { timeout: 5_000 },
         );
     });
 
     it('reaches later search matches through bounded next and previous windows', async () => {
-        const session = await sessionFixture.restart({clean: true});
+        const session = await sessionFixture.restart({ clean: true });
         const evidence = resolve('.devkit/lane-a-1020', session.name);
-        await mkdir(evidence, {recursive: true});
+        await mkdir(evidence, { recursive: true });
         const problems: string[] = [];
         session.page.on('pageerror', (error) => problems.push(String(error)));
         session.page.on('console', (message) => {
@@ -844,7 +848,7 @@ describe('Electron E2E - Viewer Smoke', () => {
             const page = pdf.addPage([612, 792]);
             const lines =
                 number === 1
-                    ? Array.from({length: 70}, (_, row) => `Inspection ${row + 1}: valve valve valve valve valve valve valve valve`)
+                    ? Array.from({ length: 70 }, (_, row) => `Inspection ${row + 1}: valve valve valve valve valve valve valve valve`)
                     : [`PLANT MANUAL PAGE ${number}${number === 64 || number === 80 ? ` valve LATER_DISTINCTIVE_${number}` : ''}`];
             lines.forEach((line, row) =>
                 page.drawText(line, {
@@ -875,7 +879,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     !panel.querySelector('.document-search-results-spinner')
                 );
             },
-            {timeout: 15_000},
+            { timeout: 15_000 },
             sidebar,
         );
         const samples: unknown[] = [];
@@ -892,7 +896,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                         !panel?.querySelector('.document-search-results-spinner')
                     );
                 },
-                {timeout: 15_000},
+                { timeout: 15_000 },
                 sidebar,
                 pageNumber,
                 pageOrdinal,
@@ -917,7 +921,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                         bounds.top < viewport.bottom
                     );
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 pageNumber,
                 text,
             );
@@ -950,7 +954,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     retained,
                 ),
             });
-            await waitForFunctionInPage(session.page, (row: string) => Boolean(document.querySelector(row)), {timeout: 10_000}, row);
+            await waitForFunctionInPage(session.page, (row: string) => Boolean(document.querySelector(row)), { timeout: 10_000 }, row);
             await clickAsUser(session.page, row);
         };
         await inspect(0, 1, 'Inspection 1');
@@ -974,7 +978,7 @@ describe('Electron E2E - Viewer Smoke', () => {
         await inspect(560, 64, 'LATER_DISTINCTIVE_64');
         await clickAsUser(session.page, `${sidebar} button[aria-label="Next match"]`);
         await inspect(561, 80, 'LATER_DISTINCTIVE_80');
-        await session.page.screenshot({path: join(evidence, 'later-match.png')});
+        await session.page.screenshot({ path: join(evidence, 'later-match.png') });
         await session.page.keyboard.press('Space');
         await inspect(0, 1, 'Inspection 1');
         await clickAsUser(session.page, `${sidebar} button[aria-label="Previous match"]`);
@@ -1019,7 +1023,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                 );
                 return Boolean(input && input.getBoundingClientRect().width > 0);
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
         );
         const searchInput = await session.page.$('.editor-pane.is-active [data-testid="document-sidebar"] .document-search-bar input');
         expect(searchInput).not.toBeNull();
@@ -1043,7 +1047,7 @@ describe('Electron E2E - Viewer Smoke', () => {
                     ((summary?.textContent?.trim().length ?? 0) > 0 || !results.querySelector('.document-search-results-list-shell')),
                 );
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         const searchOutcome = await session.page.evaluate(() => {
             const results = document.querySelector<HTMLElement>(
@@ -1070,7 +1074,7 @@ describe('Electron E2E - Viewer Smoke', () => {
 // Each case restarts the app with a test-mode destination for a native save or
 // print dialog, so these run under their own session instead of the shared one.
 describe('Electron E2E - Document Output', () => {
-    const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-document-output-${Date.now()}`});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-document-output-${Date.now()}` });
 
     it('hands off the first dirty path-backed print without saving the original', async () => {
         const fixturePath = await createLargeScannedFixturePdf(`viewer-smoke-dirty-print-${Date.now()}.pdf`, 1, 17 * 1024 * 1024);
@@ -1079,7 +1083,7 @@ describe('Electron E2E - Document Output', () => {
             .digest('hex');
         const printDirectory = resolve(process.cwd(), '.devkit', 'tmp', `viewer-smoke-dirty-print-${Date.now()}`);
         const printedPath = join(printDirectory, 'printed.pdf');
-        await mkdir(printDirectory, {recursive: true});
+        await mkdir(printDirectory, { recursive: true });
         onTestFinished(() =>
             rm(printDirectory, {
                 force: true,
@@ -1104,7 +1108,7 @@ describe('Electron E2E - Document Output', () => {
             x: 0.4,
             y: 0.31,
         });
-        await session.page.waitForSelector('.tab.is-dirty', {visible: true});
+        await session.page.waitForSelector('.tab.is-dirty', { visible: true });
         await clickVisibleToolbarButton(session.page, 'Print');
         const submit = await session.page.waitForSelector(
             '::-p-xpath(//*[@role="dialog"]//button[normalize-space(.)="Print..."][not(@disabled)])',
@@ -1122,22 +1126,22 @@ describe('Electron E2E - Document Output', () => {
                     }
                     return readPdfTextAnnotationRecords(printedPath);
                 },
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
-            .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
+            .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         expect(
             createHash('sha256')
                 .update(await readFile(fixturePath))
                 .digest('hex'),
         ).toBe(sourceChecksum);
-        await session.page.waitForSelector('.tab.is-dirty', {visible: true});
+        await session.page.waitForSelector('.tab.is-dirty', { visible: true });
     });
 
     it('prints a typed page range of a PDF through the print dialog', async () => {
         const fixturePath = await createMultiPageTextFixturePdf(`viewer-smoke-print-range-${Date.now()}.pdf`, 4);
         const printDirectory = resolve(process.cwd(), '.devkit', 'tmp', `viewer-smoke-print-range-${Date.now()}`);
         const printedPath = join(printDirectory, 'printed.pdf');
-        await mkdir(printDirectory, {recursive: true});
+        await mkdir(printDirectory, { recursive: true });
         onTestFinished(() =>
             rm(printDirectory, {
                 force: true,
@@ -1165,7 +1169,7 @@ describe('Electron E2E - Document Output', () => {
                 Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Print"]')).some(
                     (button) => !button.disabled && button.checkVisibility(),
                 ),
-            {timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS},
+            { timeout: VIEWER_SMOKE_OPEN_TIMEOUT_MS },
         );
         let printButton: Awaited<ReturnType<typeof session.page.$>> = null;
         for (const candidate of await session.page.$$('button[aria-label="Print"]')) {
@@ -1194,15 +1198,15 @@ describe('Electron E2E - Document Output', () => {
             .poll(
                 async () => {
                     try {
-                        return (await PDFDocument.load(await readFile(printedPath), {updateMetadata: false})).getPageCount();
+                        return (await PDFDocument.load(await readFile(printedPath), { updateMetadata: false })).getPageCount();
                     } catch {
                         return null;
                     }
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toBe(2);
-        const {stdout: printedText} = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [printedPath, '-'], {timeout: 30_000});
+        const { stdout: printedText } = await execFileAsync(resolveExternalPdfOracle('pdftotext'), [printedPath, '-'], { timeout: 30_000 });
         const printedPages = printedText.split('\f').filter((pageText) => pageText.trim().length > 0);
         expect(printedPages).toHaveLength(2);
         expect(printedPages[0]).toContain('Page 1 sample text');
@@ -1216,7 +1220,7 @@ describe('Electron E2E - Document Output', () => {
         await writeFile(fixturePath, fixtureBytes.toString('latin1').replace(/startxref\s+\d+/u, 'startxref\n0'), 'latin1');
         const sourceBytes = await readFile(fixturePath);
         const exportDirectory = resolve(process.cwd(), '.devkit', 'tmp', `viewer-smoke-export-image-${Date.now()}`);
-        await mkdir(exportDirectory, {recursive: true});
+        await mkdir(exportDirectory, { recursive: true });
         onTestFinished(() =>
             rm(exportDirectory, {
                 force: true,
@@ -1226,7 +1230,7 @@ describe('Electron E2E - Document Output', () => {
         let session = await sessionFixture.restart({
             clean: true,
             sessionName: () => `e2e-viewer-smoke-export-image-${Date.now()}`,
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: join(exportDirectory, 'exported.png')},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: join(exportDirectory, 'exported.png') },
         });
         await openPdfInApp(session.page, fixturePath, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
         await waitForPdfLoaded(session.page, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
@@ -1240,7 +1244,7 @@ describe('Electron E2E - Document Output', () => {
                 visible: true,
             });
             const thumbnail = await session.page.$(thumbnailSelector);
-            await clickAsUser(session.page, thumbnail!, {button: 'right'});
+            await clickAsUser(session.page, thumbnail!, { button: 'right' });
             const exportItem = await session.page.waitForSelector(
                 '::-p-xpath(//*[@role="menuitem"][contains(normalize-space(.), "Export Pages")])',
                 {
@@ -1261,7 +1265,7 @@ describe('Electron E2E - Document Output', () => {
         await exportFirstPage();
 
         await expect
-            .poll(async () => (await readdir(exportDirectory)).filter((name) => name.endsWith('.png')), {timeout: 60_000})
+            .poll(async () => (await readdir(exportDirectory)).filter((name) => name.endsWith('.png')), { timeout: 60_000 })
             .not.toEqual([]);
         const [exportedName] = (await readdir(exportDirectory)).filter((name) => name.endsWith('.png'));
         const image = decodePng(await readFile(join(exportDirectory, exportedName!)));
@@ -1285,7 +1289,7 @@ describe('Electron E2E - Document Output', () => {
                 session = await sessionFixture.restart({
                     clean: true,
                     sessionName: () => `e2e-searchpaint-export-refused-${Date.now()}`,
-                    extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: join(readOnlyDirectory, 'refused.png')},
+                    extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: join(readOnlyDirectory, 'refused.png') },
                 });
                 await openPdfInApp(session.page, fixturePath, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
                 await waitForPdfLoaded(session.page, VIEWER_SMOKE_OPEN_TIMEOUT_MS);
@@ -1297,7 +1301,7 @@ describe('Electron E2E - Document Output', () => {
                 });
                 const description = await session.page.$eval('.app-toast-failure', (toast) => toast.textContent ?? '');
                 const evidenceDirectory = resolve('.devkit/evidence/searchpaint');
-                await mkdir(evidenceDirectory, {recursive: true});
+                await mkdir(evidenceDirectory, { recursive: true });
                 await session.page.screenshot({
                     path: join(evidenceDirectory, `export-refusal-${process.env.SEARCHPAINT_PHASE ?? 'after'}.png`),
                 });
@@ -1312,7 +1316,7 @@ describe('Electron E2E - Document Output', () => {
 });
 
 runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
-    const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-djvu-viewer-smoke-${Date.now()}`});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-djvu-viewer-smoke-${Date.now()}` });
 
     it('contains and cancels the native DjVu conversion progress modal with Escape', async () => {
         let session = sessionFixture.getSession();
@@ -1321,13 +1325,13 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         }
 
         const destinationPath = resolve(process.cwd(), '.devkit', 'tmp', `djvu-conversion-modal-${Date.now()}.pdf`);
-        mkdirSync(dirname(destinationPath), {recursive: true});
-        onTestFinished(() => rm(destinationPath, {force: true}));
+        mkdirSync(dirname(destinationPath), { recursive: true });
+        onTestFinished(() => rm(destinationPath, { force: true }));
 
         session = await sessionFixture.restart({
             clean: true,
             sessionName: () => `e2e-djvu-conversion-modal-${Date.now()}`,
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: destinationPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destinationPath },
         });
 
         await session.page.setViewport(DJVU_VIDEO_LIKE_VIEWPORT);
@@ -1338,14 +1342,14 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
                 document.querySelector<HTMLElement>('.editor-pane.is-active .djvu-banner') !== null &&
                 document.querySelector<HTMLElement>('.editor-pane.is-active [data-open-surface-phase]')?.dataset.openSurfacePhase ===
                     'ready',
-            {timeout: DJVU_VIEWER_SMOKE_OPEN_TIMEOUT_MS},
+            { timeout: DJVU_VIEWER_SMOKE_OPEN_TIMEOUT_MS },
         );
 
         const cancelInitiator = await session.page.$('.djvu-banner button');
         expect(cancelInitiator).not.toBeNull();
         // A closing dialog's backdrop can still cover the banner.
         await clickAsUser(session.page, cancelInitiator!);
-        await session.page.waitForSelector('[role="dialog"]', {visible: true});
+        await session.page.waitForSelector('[role="dialog"]', { visible: true });
         await clickEnabledDialogButton(session.page, 'Convert');
 
         const progressSelector = '.app-progress-overlay[role="dialog"]';
@@ -1384,7 +1388,7 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         await waitForFunctionInPage(
             session.page,
             () => document.querySelector('.editor-pane.is-active .djvu-banner')?.getClientRects().length === 0,
-            {timeout: 5_000},
+            { timeout: 5_000 },
         );
         expect(await session.page.$(progressSelector)).not.toBeNull();
         await session.page.keyboard.press('Tab');
@@ -1414,7 +1418,7 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         expect(successfulInitiator).not.toBeNull();
         // A closing dialog's backdrop can still cover the banner.
         await clickAsUser(session.page, successfulInitiator!);
-        await session.page.waitForSelector('[role="dialog"]', {visible: true});
+        await session.page.waitForSelector('[role="dialog"]', { visible: true });
         await clickEnabledDialogButton(session.page, 'Convert');
         await session.page.waitForSelector(progressSelector, {
             visible: true,
@@ -1424,7 +1428,7 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         await waitForFunctionInPage(
             session.page,
             (selector) => document.querySelector(selector) === null,
-            {timeout: 30_000},
+            { timeout: 30_000 },
             progressSelector,
         );
         // The PDF opens in a new tab; the DjVu tab behind it keeps converting
@@ -1433,7 +1437,7 @@ runDjvuSmokeOrSkip('Electron E2E - DjVu Viewer Smoke', () => {
         await waitForFunctionInPage(
             session.page,
             (selector) => document.querySelector(selector) === null,
-            {timeout: 30_000},
+            { timeout: 30_000 },
             shownBannerSelector,
         );
         const switchedDocument = await callWorkspaceCommand<Record<string, unknown>>(session.page, 'getAutomationStateSnapshot');

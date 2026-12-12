@@ -1,6 +1,6 @@
-import {access, constants} from 'node:fs/promises';
-import {dirname} from 'node:path';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { access, constants } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 const writable = (path: string) =>
     access(path, constants.W_OK).then(

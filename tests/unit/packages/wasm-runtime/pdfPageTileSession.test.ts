@@ -1,9 +1,9 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFName} from 'pdf-lib';
-import {describe, expect, it, vi} from 'vitest';
-import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFName } from 'pdf-lib';
+import { describe, expect, it, vi } from 'vitest';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
+import type { TPdfPageTileRequest } from '@contracts/pdfPageImage';
 import {
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
@@ -64,15 +64,15 @@ describe('pdfPageTile reusable session', () => {
             ColorSpace: 'DeviceGray',
             BitsPerComponent: 1,
             Filter: 'CCITTFaxDecode',
-            DecodeParms: {K: -1, Columns: width, Rows: height, EndOfBlock: false, BlackIs1: true},
+            DecodeParms: { K: -1, Columns: width, Rows: height, EndOfBlock: false, BlackIs1: true },
         });
         const sheet = pdf.addPage([width, height]);
-        sheet.node.set(PDFName.of('Resources'), pdf.context.obj({XObject: {Im: pdf.context.register(image)}}));
+        sheet.node.set(PDFName.of('Resources'), pdf.context.obj({ XObject: { Im: pdf.context.register(image) } }));
         sheet.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.stream(`q ${width} 0 0 ${height} 0 0 cm /Im Do Q`)));
         const session = openPdfPageTileSession(TILE_MODULE, await pdf.save());
         try {
             const sizes = [0, 1500, 3000].map((x) => {
-                const pixels = session.render(makeTileRequest({width: 2000, height: 2000, matrix: [1, 0, 0, -1, -x, height]}));
+                const pixels = session.render(makeTileRequest({ width: 2000, height: 2000, matrix: [1, 0, 0, -1, -x, height] }));
                 expect(Array.from(pixels.subarray(0, 4))).toEqual([0, 0, 0, 255]);
                 return session.memory!.buffer.byteLength;
             });
@@ -102,17 +102,17 @@ describe('pdfPageTile reusable session', () => {
         expect(encodePdfViewerSliceOptions(base)).toEqual(encodePdfViewerSliceOptions(sameSliceDifferentRender));
 
         const variants: TPdfPageTileRequest[] = [
-            {...base, intent: 'print'},
-            {...base, box: 'media'},
-            {...base, layerPolicy: 'pdf-default'},
-            {...base, layerIntent: 'display'},
-            {...base, hiddenAnnotationIds: ['a1']},
-            {...base, annotationId: 'a4'},
-            makeTileRequest({intent: 'none', stamp: {num: 7, gen: 0}}),
+            { ...base, intent: 'print' },
+            { ...base, box: 'media' },
+            { ...base, layerPolicy: 'pdf-default' },
+            { ...base, layerIntent: 'display' },
+            { ...base, hiddenAnnotationIds: ['a1'] },
+            { ...base, annotationId: 'a4' },
+            makeTileRequest({ intent: 'none', stamp: { num: 7, gen: 0 } }),
             makeTileRequest({
                 edits: {
                     documents: ['JVBERi0xLjQK'],
-                    entries: [{action: 'delete', id: 'a1'}],
+                    entries: [{ action: 'delete', id: 'a1' }],
                 },
             }),
         ];
@@ -132,12 +132,12 @@ describe('pdfPageTile reusable session', () => {
             expect(session.memory).toBeInstanceOf(WebAssembly.Memory);
 
             const requests: TPdfPageTileRequest[] = [
-                makeTileRequest({width: 50, height: 50, matrix: [1, 0, 0, -1, 0, 100], opaque: true}),
-                makeTileRequest({width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 100], opaque: true}),
-                makeTileRequest({width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 50], opaque: false}),
-                makeTileRequest({width: 128, height: 96, matrix: [4, 0, 0, -4, -120, 360], opaque: true}),
+                makeTileRequest({ width: 50, height: 50, matrix: [1, 0, 0, -1, 0, 100], opaque: true }),
+                makeTileRequest({ width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 100], opaque: true }),
+                makeTileRequest({ width: 50, height: 50, matrix: [1, 0, 0, -1, -50, 50], opaque: false }),
+                makeTileRequest({ width: 128, height: 96, matrix: [4, 0, 0, -4, -120, 360], opaque: true }),
                 // Exceeds EDGE * EDGE (4,000,000 px) to verify bounded overlap subtile division on an open session.
-                makeTileRequest({width: 2048, height: 2048, matrix: [20.48, 0, 0, -20.48, 0, 2048], opaque: true}),
+                makeTileRequest({ width: 2048, height: 2048, matrix: [20.48, 0, 0, -20.48, 0, 2048], opaque: true }),
             ];
 
             for (const req of requests) {
@@ -156,7 +156,7 @@ describe('pdfPageTile reusable session', () => {
     });
 
     it('uses balanced pixel-budget subtiles for >4MP renders with exact seam pixels and fewer OP_RENDER invocations', () => {
-        const memory = new WebAssembly.Memory({initial: 256});
+        const memory = new WebAssembly.Memory({ initial: 256 });
         const renderSizes: Array<[number, number]> = [];
         let lastOutputLength = 0;
         const fakeExports: WebAssembly.Exports = {
@@ -185,7 +185,7 @@ describe('pdfPageTile reusable session', () => {
         };
 
         const instanceSpy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function () {
-            return {exports: fakeExports} as unknown as WebAssembly.Instance;
+            return { exports: fakeExports } as unknown as WebAssembly.Instance;
         } as unknown as typeof WebAssembly.Instance);
         try {
             const session = openPdfPageTileSession(TILE_MODULE, new Uint8Array([1, 2, 3, 4]));
@@ -198,7 +198,7 @@ describe('pdfPageTile reusable session', () => {
                     [32_768, 512, 5],
                 ] as const) {
                     renderSizes.length = 0;
-                    const pixels = session.render(makeTileRequest({width, height}));
+                    const pixels = session.render(makeTileRequest({ width, height }));
                     expect(pixels.byteLength).toBe(width * height * 4);
                     expect(renderSizes.length).toBe(expectedSubtiles);
                 }
@@ -213,10 +213,12 @@ describe('pdfPageTile reusable session', () => {
         const slice = buildSinglePageColoredPdf();
         const session = openPdfPageTileSession(TILE_MODULE, slice);
         try {
-            const full = session.render(makeTileRequest({width: 2048, height: 2048, matrix: [20.48, 0, 0, -20.48, 0, 2048], opaque: true}));
+            const full = session.render(
+                makeTileRequest({ width: 2048, height: 2048, matrix: [20.48, 0, 0, -20.48, 0, 2048], opaque: true }),
+            );
             const seamY = 1024 - 16;
             const seamRef = session.render(
-                makeTileRequest({width: 64, height: 32, matrix: [20.48, 0, 0, -20.48, -512, 2048 - seamY], opaque: true}),
+                makeTileRequest({ width: 64, height: 32, matrix: [20.48, 0, 0, -20.48, -512, 2048 - seamY], opaque: true }),
             );
             for (let row = 0; row < 32; row += 1) {
                 const fullStart = ((seamY + row) * 2048 + 512) * 4;
@@ -233,20 +235,20 @@ describe('pdfPageTile reusable session', () => {
         const slice = buildSinglePageColoredPdf();
         const session = openPdfPageTileSession(TILE_MODULE, slice);
         // Singular matrix rejected by Rust validation must poison/close the session.
-        expect(() => session.render(makeTileRequest({matrix: [0, 0, 0, 0, 0, 0]}))).toThrow();
+        expect(() => session.render(makeTileRequest({ matrix: [0, 0, 0, 0, 0, 0] }))).toThrow();
         expect(session.closed).toBe(true);
         expect(session.memory).toBeNull();
         expect(() => session.render(makeTileRequest())).toThrow('PDF tile session is closed');
 
         const sessionInvalidDims = openPdfPageTileSession(TILE_MODULE, slice);
-        expect(() => sessionInvalidDims.render(makeTileRequest({width: 0, height: 10}))).toThrow('Invalid PDF tile dimensions');
+        expect(() => sessionInvalidDims.render(makeTileRequest({ width: 0, height: 10 }))).toThrow('Invalid PDF tile dimensions');
         expect(sessionInvalidDims.closed).toBe(true);
 
         expect(() => decodePdfViewerSliceResponse(new Uint8Array(4))).toThrow();
     });
 
     it('drops a trapped instance without calling OP_CLOSE or free and propagates WebAssembly.RuntimeError', () => {
-        const memory = new WebAssembly.Memory({initial: 2});
+        const memory = new WebAssembly.Memory({ initial: 2 });
         const opsSeen: number[] = [];
         let freeCalls = 0;
         const fakeExports: WebAssembly.Exports = {
@@ -272,14 +274,14 @@ describe('pdfPageTile reusable session', () => {
         };
 
         const instanceSpy = vi.spyOn(WebAssembly, 'Instance').mockImplementation(function () {
-            return {exports: fakeExports} as unknown as WebAssembly.Instance;
+            return { exports: fakeExports } as unknown as WebAssembly.Instance;
         } as unknown as typeof WebAssembly.Instance);
         try {
             const session = openPdfPageTileSession(TILE_MODULE, new Uint8Array([1, 2, 3, 4]));
             expect(opsSeen).toEqual([1]);
             expect(freeCalls).toBe(1);
 
-            expect(() => session.render(makeTileRequest({width: 8, height: 8}))).toThrow(WebAssembly.RuntimeError);
+            expect(() => session.render(makeTileRequest({ width: 8, height: 8 }))).toThrow(WebAssembly.RuntimeError);
             expect(session.closed).toBe(true);
             expect(session.memory).toBeNull();
             // Trap must skip free and must never invoke OP_CLOSE (op 3) even on subsequent close().

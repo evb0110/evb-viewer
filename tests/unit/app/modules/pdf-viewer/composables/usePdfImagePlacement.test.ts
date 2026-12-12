@@ -1,9 +1,9 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {usePdfImagePlacement} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfImagePlacement';
-import {getInitialImagePlacementRect} from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
-import type {IPdfPlacedImageFinalizePayload} from '@app/types/pdfImagePlacement';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { usePdfImagePlacement } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfImagePlacement';
+import { getInitialImagePlacementRect } from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
+import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
 
 function toElement<T extends object>(value: T) {
     return value as HTMLElement;
@@ -82,12 +82,12 @@ describe('usePdfImagePlacement', () => {
         }
     }
 
-    const createPreviewForTest = async () => new Blob(['preview'], {type: 'image/png'});
+    const createPreviewForTest = async () => new Blob(['preview'], { type: 'image/png' });
 
     it('#1608 explains an image probe failure instead of silently losing placement', async () => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
-            add: (notice: {title: string; description?: string}) => {
+            add: (notice: { title: string; description?: string }) => {
                 messages.push([notice.title, notice.description].filter(Boolean).join(' '));
             },
         }));
@@ -106,7 +106,7 @@ describe('usePdfImagePlacement', () => {
             }),
         )!;
         try {
-            expect(await placement.startImagePlacement(new File(['bad image'], 'broken.png', {type: 'image/png'}))).toBe(false);
+            expect(await placement.startImagePlacement(new File(['bad image'], 'broken.png', { type: 'image/png' }))).toBe(false);
             expect(placement.pendingImagePlacement.value).toBeNull();
             expect(messages.join(' ')).toMatch(/image/i);
         } finally {
@@ -171,8 +171,8 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            const slowStart = imagePlacement.startImagePlacement(new File([new Uint8Array([1])], 'slow.png', {type: 'image/png'}));
-            const fastStart = imagePlacement.startImagePlacement(new File([new Uint8Array([2])], 'fast.png', {type: 'image/png'}));
+            const slowStart = imagePlacement.startImagePlacement(new File([new Uint8Array([1])], 'slow.png', { type: 'image/png' }));
+            const fastStart = imagePlacement.startImagePlacement(new File([new Uint8Array([2])], 'fast.png', { type: 'image/png' }));
 
             fastBitmap.resolve({
                 width: 200,
@@ -225,7 +225,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.png', {type: 'image/png'}), {
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.png', { type: 'image/png' }), {
                 stableKey: 'placed-image-app-1',
                 annotationId: '44R',
             });
@@ -294,7 +294,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', {type: 'image/jpeg'}));
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', { type: 'image/jpeg' }));
             imagePlacement.requestPendingImagePlacementFinalize();
 
             expect(imagePlacement.isPendingImagePlacementFinalizing.value).toBe(true);
@@ -333,8 +333,8 @@ describe('usePdfImagePlacement', () => {
             }),
         )!;
         try {
-            await placement.startImagePlacement(new File([Uint8Array.of(1)], 'image.png', {type: 'image/png'}));
-            const original = {...placement.pendingImagePlacement.value!};
+            await placement.startImagePlacement(new File([Uint8Array.of(1)], 'image.png', { type: 'image/png' }));
+            const original = { ...placement.pendingImagePlacement.value! };
             viewRotation.value = 90;
             expect(placement.pendingImagePlacement.value?.rotationDegrees).toBe(90);
             expect(placement.pendingImagePlacement.value!.width * 800).toBeCloseTo(original.width * 600);
@@ -371,10 +371,10 @@ describe('usePdfImagePlacement', () => {
             }),
         )!;
         try {
-            const file = new File([Uint8Array.of(1)], 'image.png', {type: 'image/png'});
-            await placement.startImagePlacement(file, {stableKey: 'same-annotation'});
+            const file = new File([Uint8Array.of(1)], 'image.png', { type: 'image/png' });
+            await placement.startImagePlacement(file, { stableKey: 'same-annotation' });
             placement.requestPendingImagePlacementFinalize();
-            await placement.startImagePlacement(file, {stableKey: 'same-annotation'});
+            await placement.startImagePlacement(file, { stableKey: 'same-annotation' });
             const nextDraft = placement.pendingImagePlacement.value;
             first.resolve(true);
             await first.promise;
@@ -415,7 +415,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', {type: 'image/jpeg'}));
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', { type: 'image/jpeg' }));
             imagePlacement.requestPendingImagePlacementFinalize();
             await vi.waitFor(() => expect(finalized).toHaveBeenCalledOnce());
             await vi.waitFor(() => expect(imagePlacement.isPendingImagePlacementFinalizing.value).toBe(false));
@@ -462,7 +462,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', {type: 'image/jpeg'}));
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'image.jpg', { type: 'image/jpeg' }));
             const draftBytes = imagePlacement.pendingImagePlacement.value?.bytes.slice();
             imagePlacement.requestPendingImagePlacementFinalize();
 
@@ -505,7 +505,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'tiny.png', {type: 'image/png'}));
+            await imagePlacement.startImagePlacement(new File([new Uint8Array([1, 2, 3])], 'tiny.png', { type: 'image/png' }));
             imagePlacement.updatePendingImagePlacementRect({
                 x: 0.15,
                 y: 0.2,
@@ -558,7 +558,7 @@ describe('usePdfImagePlacement', () => {
         }
 
         try {
-            await imagePlacement.startImagePlacement(new File([Uint8Array.of(1, 2, 3)], 'image.png', {type: 'image/png'}));
+            await imagePlacement.startImagePlacement(new File([Uint8Array.of(1, 2, 3)], 'image.png', { type: 'image/png' }));
 
             imagePlacement.clearPendingImagePlacement();
 
@@ -571,5 +571,5 @@ describe('usePdfImagePlacement', () => {
 });
 
 beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

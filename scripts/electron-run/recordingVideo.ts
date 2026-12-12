@@ -1,9 +1,9 @@
-import {startRendererFrameStream} from '@scripts/diagnostics/startRendererFrameStream';
-import {spawn, execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {statSync} from 'node:fs';
-import {setTimeout as wait} from 'node:timers/promises';
-import type {Page} from 'puppeteer-core';
+import { startRendererFrameStream } from '@scripts/diagnostics/startRendererFrameStream';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { statSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import type { Page } from 'puppeteer-core';
 
 const run = promisify(execFile);
 const FPS = 15;
@@ -59,7 +59,7 @@ export async function assertRecordingTools() {
 }
 
 export async function inspectRecordingVideo(path: string) {
-    const {stdout} = await run(
+    const { stdout } = await run(
         process.env.FFPROBE_PATH ?? 'ffprobe',
         [
             '-v',
@@ -87,7 +87,7 @@ export async function inspectRecordingVideo(path: string) {
             nb_read_frames: string;
             avg_frame_rate?: string;
         }>;
-        format?: {duration: string};
+        format?: { duration: string };
     };
     const stream = result.streams?.[0];
     const frames = Number(stream?.nb_read_frames);
@@ -237,7 +237,7 @@ export async function startRendererVideo(page: Page, path: string, onError: (err
                             quality: 85,
                             captureBeyondViewport: false,
                         },
-                        {timeout: 5_000},
+                        { timeout: 5_000 },
                     );
                     latest = Buffer.from(finalFrame.data, 'base64');
                 } catch (error) {

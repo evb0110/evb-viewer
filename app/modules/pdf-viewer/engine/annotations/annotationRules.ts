@@ -1,5 +1,10 @@
-import {DRAWABLE_SHAPE_TOOLS, type IAnnotationCommentSummary, type TAnnotationTool, type TDrawableShapeType} from '@app/types/annotations';
-import {isOneOf} from '@contracts/runtimeGuards';
+import {
+    DRAWABLE_SHAPE_TOOLS,
+    type IAnnotationCommentSummary,
+    type TAnnotationTool,
+    type TDrawableShapeType,
+} from '@app/types/annotations';
+import { isOneOf } from '@contracts/runtimeGuards';
 
 export function isAuthoringAnnotationTool(tool: TAnnotationTool) {
     return tool !== 'none' && tool !== 'select';

@@ -1,4 +1,4 @@
-import type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 export type TRegisterAnnotationHistoryFailureRollback = (rollback: () => void) => void;
 
@@ -28,7 +28,7 @@ export class AnnotationHistoryCompensationError extends Error {
     readonly rollbackErrors: readonly unknown[];
 
     constructor(originalError: unknown, rollbackErrors: readonly unknown[]) {
-        super(`Annotation history rollback failed ${rollbackErrors.length} time(s); history was cleared`, {cause: originalError});
+        super(`Annotation history rollback failed ${rollbackErrors.length} time(s); history was cleared`, { cause: originalError });
         this.name = 'AnnotationHistoryCompensationError';
         this.rollbackErrors = rollbackErrors;
     }
@@ -36,7 +36,7 @@ export class AnnotationHistoryCompensationError extends Error {
 
 export class AnnotationHistoryIndeterminateError extends Error {
     constructor(originalError: unknown) {
-        super('Annotation history command state is indeterminate; history was cleared', {cause: originalError});
+        super('Annotation history command state is indeterminate; history was cleared', { cause: originalError });
         this.name = 'AnnotationHistoryIndeterminateError';
     }
 }

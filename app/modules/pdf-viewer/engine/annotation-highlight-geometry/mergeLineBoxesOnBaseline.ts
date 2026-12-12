@@ -1,4 +1,4 @@
-import type {ITextLineBox} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
+import type { ITextLineBox } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
 
 export const BASELINE_TOLERANCE = 0.002;
 export const ADJACENT_RUN_GAP = 0.04;

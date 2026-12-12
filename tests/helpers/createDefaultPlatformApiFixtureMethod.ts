@@ -1,8 +1,8 @@
-import {vi} from 'vitest';
-import type {IPlatformMethodDescriptor} from '@contracts/platformApiDescriptor';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {cast} from '@tests/helpers/cast';
-import {createBrowserAgentMcpStatus, createBrowserAssistantState} from '@app/platform/browser-api/browserAgentCapability';
+import { vi } from 'vitest';
+import type { IPlatformMethodDescriptor } from '@contracts/platformApiDescriptor';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { cast } from '@tests/helpers/cast';
+import { createBrowserAgentMcpStatus, createBrowserAssistantState } from '@app/platform/browser-api/browserAgentCapability';
 
 export interface IPlatformApiFixtureEventMethod<TPayload = unknown> {
     /** Deliver a live event to the subscribers that are currently attached. */
@@ -36,7 +36,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
     },
     'agent.interruptAssistant': createBrowserAssistantState(),
     'agent.resetAssistantChat': createBrowserAssistantState(),
-    'agent.disposeAssistantTab': {ok: true},
+    'agent.disposeAssistantTab': { ok: true },
     'agent.getAssistantInstances': {
         ok: true,
         instances: [],
@@ -45,10 +45,10 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         ok: true,
         instances: [],
     },
-    'agent.submitWorkspaceSnapshot': {accepted: true},
-    'agent.submitCommandResponse': {accepted: true},
+    'agent.submitWorkspaceSnapshot': { accepted: true },
+    'agent.submitCommandResponse': { accepted: true },
     // The contract's shapes, so a consumer reading them gets a list and a boolean.
-    'documentFiles.beginDocxFileStream': {sessionId: 'docx-stream-fixture'},
+    'documentFiles.beginDocxFileStream': { sessionId: 'docx-stream-fixture' },
     'documentFiles.writeDocxFileStreamChunk': true,
     'documentFiles.commitDocxFileStream': true,
     'documentFiles.cancelDocxFileStream': true,
@@ -60,7 +60,7 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         truncated: false,
     },
     'search.warmIndex': true,
-    'search.cancel': {canceled: false},
+    'search.cancel': { canceled: false },
     'search.resetCache': true,
     'imageExport.exportPdfToImages': {
         success: true,
@@ -128,15 +128,15 @@ const FEATURE_RESULTS: Readonly<Record<string, unknown>> = {
         jobId: 'djvu-convert-fixture',
         requestId: 'djvu-request-fixture',
     },
-    'djvu.printDjvuPath': {success: true},
-    'djvu.cancel': {canceled: false},
+    'djvu.printDjvuPath': { success: true },
+    'djvu.cancel': { canceled: false },
     'djvu.getJobState': null,
-    'djvu.cancelPagePreview': {canceled: false},
+    'djvu.cancelPagePreview': { canceled: false },
     'djvu.searchText': {
         results: [],
         truncated: false,
     },
-    'djvu.cancelTextSearch': {canceled: false},
+    'djvu.cancelTextSearch': { canceled: false },
     'djvu.getInfo': {
         pageCount: 1,
         sourceDpi: 300,
@@ -192,7 +192,7 @@ function createAsyncDefault(path: string) {
         }));
     }
     if (path === 'updates.check' || path === 'updates.download' || path === 'updates.install') {
-        return vi.fn(async () => ({started: true}));
+        return vi.fn(async () => ({ started: true }));
     }
     if (path === 'updates.defer' || path === 'updates.skipVersion') {
         return vi.fn(async () => undefined);
@@ -201,7 +201,7 @@ function createAsyncDefault(path: string) {
         return vi.fn(async () => ({}));
     }
     if (path === 'system.acquireRendererHeavyWork') {
-        return vi.fn(async (request?: {cycleId?: string}) => ({
+        return vi.fn(async (request?: { cycleId?: string }) => ({
             cycleId: request?.cycleId ?? 'cycle-fixture',
             leaseId: 'rhw-fixture-1',
             generation: 1,

@@ -1,5 +1,5 @@
-import {readFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import stylelint from 'stylelint';
 
@@ -222,12 +222,12 @@ function hasRawShorthandColor(nodes) {
 
 const chromeValuesRule = () => (root, result) => {
     root.walkDecls((declaration) => {
-        const {prop, value} = declaration;
+        const { prop, value } = declaration;
         const isDimension = DIMENSION_PROPERTY_PATTERN.test(prop);
         if (!isDimension && !PAINT_SHORTHAND_PATTERN.test(prop)) {
             return;
         }
-        const {nodes} = parseValue(value);
+        const { nodes } = parseValue(value);
         if (isDimension ? hasRawDimension(nodes) : hasRawShorthandColor(nodes)) {
             stylelint.utils.report({
                 message: `Use a token for the ${isDimension ? 'dimension' : 'color'} in ${prop}: ${value}.`,

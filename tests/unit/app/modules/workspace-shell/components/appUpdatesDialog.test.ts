@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 
-import {readFileSync} from 'node:fs';
-import {createApp, defineComponent, effectScope, h, nextTick, ref} from 'vue';
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
+import { readFileSync } from 'node:fs';
+import { createApp, defineComponent, effectScope, h, nextTick, ref } from 'vue';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import type { IUpdateDialogState } from '@app/composables/useAppUpdates';
 import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
-import {useAppShellUpdatesDialog} from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
+import { useAppShellUpdatesDialog } from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
 
 afterEach(() => {
     vi.unstubAllGlobals();
@@ -18,14 +18,14 @@ const AppTooltip = defineComponent({
         delayDuration: Number,
         usefulness: String,
     },
-    setup(props, {slots}) {
-        return () => h('span', {'data-tooltip': props.text, 'data-tooltip-usefulness': props.usefulness}, slots.default?.());
+    setup(props, { slots }) {
+        return () => h('span', { 'data-tooltip': props.text, 'data-tooltip-usefulness': props.usefulness }, slots.default?.());
     },
 });
 const UIcon = defineComponent({
-    props: {name: String},
+    props: { name: String },
     setup(props) {
-        return () => h('span', {'data-icon': props.name});
+        return () => h('span', { 'data-icon': props.name });
     },
 });
 
@@ -43,7 +43,7 @@ describe('AppUpdateStatusItem', () => {
             message: null,
             ...status,
         });
-        const app = createApp({render: () => h(AppUpdateStatusItem, {status: current.value, appVersion, onCheck})});
+        const app = createApp({ render: () => h(AppUpdateStatusItem, { status: current.value, appVersion, onCheck }) });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
         app.mount(host);
@@ -59,14 +59,14 @@ describe('AppUpdateStatusItem', () => {
     }
 
     it('shows a spinner status for manual update checks and stays hidden for automatic checks', () => {
-        const manualChecking = mountStatusItem({phase: 'checking', origin: 'manual', version: null});
+        const manualChecking = mountStatusItem({ phase: 'checking', origin: 'manual', version: null });
         expect(manualChecking.host.querySelector('.update-status--checking')).not.toBeNull();
         expect(manualChecking.host.querySelector('.update-status-spinner')).not.toBeNull();
         expect(manualChecking.host.querySelector('button')).toBeNull();
         expect(manualChecking.label()).toBe('updates.checkingStatus');
         expect(manualChecking.announcement()).toBe('updates.checkingStatus');
 
-        const autoChecking = mountStatusItem({phase: 'checking', origin: 'auto', version: null});
+        const autoChecking = mountStatusItem({ phase: 'checking', origin: 'auto', version: null });
         expect(autoChecking.label()).toBeNull();
         expect(autoChecking.version()).toBe('v1.2.3');
         expect(autoChecking.checkButton()).not.toBeNull();
@@ -75,8 +75,8 @@ describe('AppUpdateStatusItem', () => {
 
     it('makes the version and refresh icon one check action and swaps it out during active phases', async () => {
         const check = vi.fn();
-        const {host, current, label, version, checkButton, announcement} = mountStatusItem(
-            {phase: 'idle', origin: 'auto', version: null},
+        const { host, current, label, version, checkButton, announcement } = mountStatusItem(
+            { phase: 'idle', origin: 'auto', version: null },
             '0.1.459',
             check,
         );
@@ -99,7 +99,7 @@ describe('AppUpdateStatusItem', () => {
         versionEl?.click();
         expect(check).toHaveBeenCalledOnce();
 
-        current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
+        current.value = { phase: 'checking', origin: 'manual', version: null, percent: null, message: null };
         await nextTick();
         expect(host.querySelector('.update-status')).toBe(slot);
         expect(slot?.classList.contains('is-visible')).toBe(true);
@@ -107,7 +107,7 @@ describe('AppUpdateStatusItem', () => {
         expect(checkButton()).toBeNull();
         expect(label()).toBe('updates.checkingStatus');
 
-        current.value = {phase: 'no-update', origin: 'manual', version: '0.1.459', percent: null, message: null};
+        current.value = { phase: 'no-update', origin: 'manual', version: '0.1.459', percent: null, message: null };
         await nextTick();
         expect(host.querySelector('.update-status')).toBe(slot);
         expect(slot?.classList.contains('is-visible')).toBe(false);
@@ -115,7 +115,7 @@ describe('AppUpdateStatusItem', () => {
         expect(checkButton()).not.toBeNull();
         expect(announcement()).toBe('');
 
-        const blankVersion = mountStatusItem({phase: 'idle', origin: 'auto', version: null}, '   ');
+        const blankVersion = mountStatusItem({ phase: 'idle', origin: 'auto', version: null }, '   ');
         expect(blankVersion.version()).toBeNull();
         expect(blankVersion.checkButton()?.hasAttribute('aria-description')).toBe(false);
 
@@ -127,7 +127,7 @@ describe('AppUpdateStatusItem', () => {
     });
 
     it('keeps the status slot and a tabular percentage through the digit boundaries and ready phase', async () => {
-        const {host, current, announcement} = mountStatusItem({phase: 'downloading', percent: 9});
+        const { host, current, announcement } = mountStatusItem({ phase: 'downloading', percent: 9 });
         const slot = host.querySelector('.update-status');
         const percentLabel = host.querySelector('.update-status-percent');
         const source = readFileSync('app/modules/workspace-shell/components/AppUpdateStatusItem.vue', 'utf8');
@@ -162,7 +162,7 @@ describe('AppUpdateStatusItem', () => {
         const openReady = vi.fn();
         const app = createApp({
             render: () =>
-                h(AppUpdateStatusItem, {status: current.value, appVersion: '1.2.3', onDownload: download, onOpenReady: openReady}),
+                h(AppUpdateStatusItem, { status: current.value, appVersion: '1.2.3', onDownload: download, onOpenReady: openReady }),
         });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
@@ -179,13 +179,13 @@ describe('AppUpdateStatusItem', () => {
         availableButton?.click();
         expect(download).toHaveBeenCalledOnce();
 
-        current.value = {...current.value, phase: 'downloaded', percent: 100};
+        current.value = { ...current.value, phase: 'downloaded', percent: 100 };
         await nextTick();
         expect(host.querySelector('.update-status')).toBe(slot);
         host.querySelector<HTMLButtonElement>('button.update-status-control')?.click();
         expect(openReady).toHaveBeenCalledOnce();
 
-        current.value = {...current.value, phase: 'error', reason: 'download-failed', percent: null};
+        current.value = { ...current.value, phase: 'error', reason: 'download-failed', percent: null };
         await nextTick();
         host.querySelector<HTMLButtonElement>('button.update-status-control')?.click();
         expect(download).toHaveBeenCalledTimes(2);
@@ -207,7 +207,7 @@ describe('AppUpdateStatusItem', () => {
             message: null,
         });
         const app = createApp({
-            render: () => h(AppUpdateStatusItem, {status: current.value, appVersion: '1.2.3'}),
+            render: () => h(AppUpdateStatusItem, { status: current.value, appVersion: '1.2.3' }),
         });
         app.component('AppTooltip', AppTooltip);
         app.component('UIcon', UIcon);
@@ -223,49 +223,49 @@ describe('AppUpdateStatusItem', () => {
         checkButton?.focus();
         expect(document.activeElement).toBe(checkButton);
 
-        current.value = {phase: 'checking', origin: 'manual', version: null, percent: null, message: null};
+        current.value = { phase: 'checking', origin: 'manual', version: null, percent: null, message: null };
         await nextTick();
         await nextTick();
         const checkingControl = host.querySelector<HTMLElement>('span.update-status-control');
         expect(checkingControl).not.toBeNull();
         expect(document.activeElement).toBe(checkingControl);
 
-        current.value = {phase: 'available', origin: 'manual', version: '2.0.0', percent: null, message: null};
+        current.value = { phase: 'available', origin: 'manual', version: '2.0.0', percent: null, message: null };
         await nextTick();
         await nextTick();
         const availableButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
         expect(availableButton).not.toBeNull();
         expect(document.activeElement).toBe(availableButton);
 
-        current.value = {...current.value, phase: 'downloading', percent: 42};
+        current.value = { ...current.value, phase: 'downloading', percent: 42 };
         await nextTick();
         await nextTick();
         const initialProgressControl = host.querySelector<HTMLElement>('span.update-status-control');
         expect(initialProgressControl).not.toBeNull();
         expect(document.activeElement).toBe(initialProgressControl);
 
-        current.value = {...current.value, phase: 'downloaded', percent: 100};
+        current.value = { ...current.value, phase: 'downloaded', percent: 100 };
         await nextTick();
         await nextTick();
         const readyButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
         expect(readyButton).not.toBeNull();
         expect(document.activeElement).toBe(readyButton);
 
-        current.value = {...current.value, phase: 'error', reason: 'download-failed', percent: null};
+        current.value = { ...current.value, phase: 'error', reason: 'download-failed', percent: null };
         await nextTick();
         await nextTick();
         const retryButton = host.querySelector<HTMLButtonElement>('button.update-status-control');
         expect(retryButton).not.toBeNull();
         expect(document.activeElement).toBe(retryButton);
 
-        current.value = {...current.value, phase: 'downloading', reason: undefined, percent: 5};
+        current.value = { ...current.value, phase: 'downloading', reason: undefined, percent: 5 };
         await nextTick();
         await nextTick();
         const progressControl = host.querySelector<HTMLElement>('span.update-status-control');
         expect(progressControl).not.toBeNull();
         expect(document.activeElement).toBe(progressControl);
 
-        current.value = {phase: 'no-update', origin: 'manual', version: '1.2.3', percent: null, message: null};
+        current.value = { phase: 'no-update', origin: 'manual', version: '1.2.3', percent: null, message: null };
         await nextTick();
         await nextTick();
         const restoredCheckButton = host.querySelector<HTMLButtonElement>('button.update-status-check-button');
@@ -275,14 +275,14 @@ describe('AppUpdateStatusItem', () => {
         // When focus is elsewhere, a phase swap must not steal focus.
         externalButton.focus();
         expect(document.activeElement).toBe(externalButton);
-        current.value = {phase: 'downloaded', origin: 'auto', version: '2.0.0', percent: 100, message: null};
+        current.value = { phase: 'downloaded', origin: 'auto', version: '2.0.0', percent: 100, message: null };
         await nextTick();
         await nextTick();
         expect(document.activeElement).toBe(externalButton);
     });
 
     it('omits the fixed-width status slot when updates are unsupported', () => {
-        const unsupported = mountStatusItem({phase: 'unsupported', origin: 'auto', version: null});
+        const unsupported = mountStatusItem({ phase: 'unsupported', origin: 'auto', version: null });
         expect(unsupported.host.querySelector('.update-status')).toBeNull();
 
         const shellSource = readFileSync('app/modules/workspace-shell/components/AppShellRoot.vue', 'utf8');
@@ -312,7 +312,7 @@ describe('useAppShellUpdatesDialog toasts', () => {
                     ...toast,
                     id,
                 });
-                return {id};
+                return { id };
             },
             remove: (id: number) => {
                 activeToasts.delete(id);
@@ -406,7 +406,7 @@ describe('useAppShellUpdatesDialog toasts', () => {
         };
         await nextTick();
         expect(activeToasts.size).toBe(0);
-        updatesStatus.value = {...updatesStatus.value, requestedHere: true};
+        updatesStatus.value = { ...updatesStatus.value, requestedHere: true };
         await nextTick();
         expect([...activeToasts.values()].map((toast) => [toast.title, toast.color])).toEqual([['updates.restartHeldTitle', 'warning']]);
 

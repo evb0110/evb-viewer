@@ -15,7 +15,7 @@
             class="shrink-0"
             @update:model-value="handleTabUpdate"
         >
-            <template #leading="{item}">
+            <template #leading="{ item }">
                 <AppTooltip
                     v-if="isCompact"
                     :text="item.title"
@@ -51,7 +51,7 @@
         </div>
         <div
             class="app-sidebar-shell__content app-scrollbar app-scroll-region--balanced app-panel-scroll"
-            :class="{'app-sidebar-shell__content--no-outer-scroll': !outerScroll}"
+            :class="{ 'app-sidebar-shell__content--no-outer-scroll': !outerScroll }"
         >
             <slot />
         </div>
@@ -59,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import {useResizeObserver} from '@vueuse/core';
+import { useResizeObserver } from '@vueuse/core';
 
 interface IAppSidebarShellTab {
     value: string;
@@ -79,11 +79,11 @@ const {
     outerScroll?: boolean | undefined;
     widthPx?: number | undefined;
 }>();
-const emit = defineEmits<{'update:model-value': [value: string]}>();
+const emit = defineEmits<{ 'update:model-value': [value: string] }>();
 const shellRef = useTemplateRef<HTMLElement>('shellRef');
 const tabFitProbeRef = useTemplateRef<HTMLElement>('tabFitProbeRef');
 const isCompact = ref(true);
-const shellStyle = computed(() => (widthPx === undefined ? undefined : {width: `${widthPx}px`}));
+const shellStyle = computed(() => (widthPx === undefined ? undefined : { width: `${widthPx}px` }));
 const displayTabs = computed(() =>
     tabs.map((item) => ({
         ...item,
@@ -123,7 +123,7 @@ watch(
         await nextTick();
         updateTabFitMode();
     },
-    {immediate: true},
+    { immediate: true },
 );
 </script>
 

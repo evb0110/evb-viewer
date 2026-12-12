@@ -1,14 +1,14 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     compileWasmModuleOnce,
     exceedsWasmMemoryHighWater,
     loadWasmWithDeadline,
     resolveWasmUrl,
 } from '@app/platform/browser/loadWasmWithDeadline';
-import {readNativeWasmTool, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
+import { readNativeWasmTool, type INativeWasmTool } from '@app/platform/browser/nativeWasmTool';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import {
     RASTER_IO_OP_ENCODE_RGB_PNG_FAST,
     RASTER_IO_OP_ENCODE_RGBA_TIFF_STRIP_DEFLATE,
@@ -20,8 +20,8 @@ import {
     RASTER_IO_REQUEST_HEADER_WIDTH_OFFSET,
     RASTER_IO_REQUEST_VERSION,
 } from '@contracts/rasterIoWasm.generated';
-import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {getErrorMessage} from '@app/utils/error';
+import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { getErrorMessage } from '@app/utils/error';
 
 export const BROWSER_RASTER_IO_WASM_PATH = browserWasmPath('evb-raster-io.wasm');
 
@@ -55,7 +55,7 @@ function readToolErrorMessage(tool: INativeWasmTool, resultCode: number): string
             : new TextDecoder().decode(
                   getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, RASTER_IO_WASM_DESCRIPTOR.label).slice(),
               );
-    const envelope = decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true});
+    const envelope = decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, { allowBareJsonString: true });
     return envelope?.message ?? encoded ?? `${RASTER_IO_WASM_DESCRIPTOR.label} failed with result code ${resultCode}`;
 }
 
@@ -206,7 +206,7 @@ export async function loadBrowserRasterIoWasmTool(): Promise<INativeWasmTool> {
         if (pendingLoad === current) {
             pendingLoad = null;
         }
-        throw new Error(`The ${RASTER_IO_WASM_DESCRIPTOR.label} could not be loaded: ${getErrorMessage(error)}`, {cause: error});
+        throw new Error(`The ${RASTER_IO_WASM_DESCRIPTOR.label} could not be loaded: ${getErrorMessage(error)}`, { cause: error });
     }
 }
 
@@ -229,7 +229,7 @@ export function encodeTiffRgbaStripDeflateWithWasm(
 }
 
 /** Starts compiling `evb-raster-io.wasm` in the background; resolves to the compiled module or `null` on failure. */
-export function compileBrowserRasterIoWasmOnce(): Promise<{module: WebAssembly.Module; digest: string} | null> {
+export function compileBrowserRasterIoWasmOnce(): Promise<{ module: WebAssembly.Module; digest: string } | null> {
     if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
         return Promise.resolve(null);
     }

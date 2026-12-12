@@ -62,7 +62,7 @@ const {
     usefulness = 'auto',
 } = defineProps<IAppTooltipProps>();
 
-const emit = defineEmits<{'update:open': [value: boolean]}>();
+const emit = defineEmits<{ 'update:open': [value: boolean] }>();
 const slots = useSlots();
 
 const triggerRef = useTemplateRef<HTMLElement>('triggerRef');
@@ -74,7 +74,7 @@ let measuredElement: HTMLElement | undefined;
 const reference = shallowRef(createReference());
 const isUseful = ref(usefulness === 'always' || usefulness === 'auto' || usefulness === 'no-text');
 const tooltipProps = computed(() => {
-    const props: Record<string, unknown> = {disabled: disabled || !isUseful.value};
+    const props: Record<string, unknown> = { disabled: disabled || !isUseful.value };
     if (text !== undefined) {
         props.text = text;
     }

@@ -1,10 +1,10 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     ANNOTATION_COMMENT_REPLY_CHARS_PER_LINE,
     ANNOTATION_COMMENT_REPLY_TEXT_LINE_HEIGHT_REM,
     resolveAnnotationCommentRowMetrics,
 } from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
-import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
+import { BASE_ROOT_FONT_SIZE_PX } from '@app/utils/rootFontSize';
 
 function rootFontSizeFor(scale: number) {
     return BASE_ROOT_FONT_SIZE_PX * scale;
@@ -20,10 +20,10 @@ describe('annotation comment row metrics', () => {
     });
 
     it('reserves additional lines for wrapped and multiline replies', () => {
-        const oneLine = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{contents: 'reply'}]);
+        const oneLine = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{ contents: 'reply' }]);
         const longReply = 'x'.repeat(ANNOTATION_COMMENT_REPLY_CHARS_PER_LINE + 1);
-        const wrapped = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{contents: longReply}]);
-        const multiline = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{contents: 'first\nsecond'}]);
+        const wrapped = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{ contents: longReply }]);
+        const multiline = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{ contents: 'first\nsecond' }]);
         const extraLinePx = Math.round(ANNOTATION_COMMENT_REPLY_TEXT_LINE_HEIGHT_REM * BASE_ROOT_FONT_SIZE_PX);
 
         expect(wrapped.rowStridePx).toBe(oneLine.rowStridePx + extraLinePx);

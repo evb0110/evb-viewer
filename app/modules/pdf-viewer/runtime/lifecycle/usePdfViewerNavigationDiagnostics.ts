@@ -1,10 +1,10 @@
-import type {TPdfViewMode} from '@contracts/shared';
-import type {ComputedRef, Ref} from 'vue';
-import type {IPageRange} from '@app/types/pdfUi';
-import type {IPdfRasterSchedulerSnapshot} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { ComputedRef, Ref } from 'vue';
+import type { IPageRange } from '@app/types/pdfUi';
+import type { IPdfRasterSchedulerSnapshot } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IUsePdfViewerNavigationDiagnosticsOptions {
     currentPage: Ref<number>;
@@ -126,6 +126,6 @@ export const usePdfViewerNavigationDiagnostics = (options: IUsePdfViewerNavigati
                 scheduler: options.getRasterSchedulerSnapshot(),
             }));
         },
-        {immediate: true},
+        { immediate: true },
     );
 };

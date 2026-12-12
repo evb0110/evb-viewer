@@ -1,5 +1,5 @@
-import type {LiteralUnion} from 'type-fest';
-import type {TIsoTimestamp} from '@contracts/timestamps';
+import type { LiteralUnion } from 'type-fest';
+import type { TIsoTimestamp } from '@contracts/timestamps';
 
 export const RELEASE_PLATFORMS = ['macos', 'windows', 'linux', 'unknown'] as const;
 export const RELEASE_ARCHES = ['arm64', 'x64', 'universal', 'unknown'] as const;

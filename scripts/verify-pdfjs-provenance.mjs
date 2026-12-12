@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
-import {mkdtemp, readFile, readdir, rm, stat} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, dirname, join, relative, resolve, sep} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 const archiveName = 'pdfjs-dist-6.3.323-f9756ac9.tgz';
@@ -148,7 +148,7 @@ export function parseManifest(text) {
     return rows;
 }
 
-export {absoluteSourceMapPath};
+export { absoluteSourceMapPath };
 
 export function inspectArchive(candidateArchivePath) {
     const listing = execFileSync('tar', ['-tvzf', basename(candidateArchivePath)], {
@@ -285,7 +285,7 @@ export async function verify(options = {}) {
         const packageRoot = join(tempRoot, 'package');
         const actual = [];
         async function walk(directory) {
-            for (const entry of await readdir(directory, {withFileTypes: true})) {
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
                 const entryPath = join(directory, entry.name);
                 if (entry.isDirectory()) {
                     await walk(entryPath);

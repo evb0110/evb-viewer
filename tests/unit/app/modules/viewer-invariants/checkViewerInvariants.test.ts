@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {VIEWER_INVARIANT_IDS} from '@contracts/diagnostics/viewerBugReport';
-import {evaluateViewerSurfaceInvariants, resetViewerInvariantMemory} from '@app/modules/viewer-invariants/checkViewerInvariants';
-import {ensureViewerDiagnosticLog} from '@app/modules/viewer-invariants/viewerDiagnosticLog';
-import {notifyRendererDiagnosticNotice} from '@app/utils/rendererDiagnosticNotices';
-import {disposeViewerActionLog, installViewerActionLog, readViewerUserActions} from '@app/modules/viewer-invariants/viewerActionLog';
-import type {IViewerSurface} from '@app/modules/viewer-invariants/viewerInvariantTypes';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { VIEWER_INVARIANT_IDS } from '@contracts/diagnostics/viewerBugReport';
+import { evaluateViewerSurfaceInvariants, resetViewerInvariantMemory } from '@app/modules/viewer-invariants/checkViewerInvariants';
+import { ensureViewerDiagnosticLog } from '@app/modules/viewer-invariants/viewerDiagnosticLog';
+import { notifyRendererDiagnosticNotice } from '@app/utils/rendererDiagnosticNotices';
+import { disposeViewerActionLog, installViewerActionLog, readViewerUserActions } from '@app/modules/viewer-invariants/viewerActionLog';
+import type { IViewerSurface } from '@app/modules/viewer-invariants/viewerInvariantTypes';
 
 function createBaseSurface(overrides: Partial<IViewerSurface> = {}): IViewerSurface {
     return {
-        chrome: [{name: '#editor-global-toolbar-host', rect: {left: 0, top: 0, width: 1000, height: 48}}],
+        chrome: [{ name: '#editor-global-toolbar-host', rect: { left: 0, top: 0, width: 1000, height: 48 } }],
         continuousScroll: true,
         horizontalScrollRangePx: 0,
         noteWindows: [],
@@ -18,7 +18,7 @@ function createBaseSurface(overrides: Partial<IViewerSurface> = {}): IViewerSurf
         pages: [
             {
                 pageNumber: 1,
-                rect: {left: 100, top: 60, width: 600, height: 700},
+                rect: { left: 100, top: 60, width: 600, height: 700 },
                 rendered: true,
                 rowRect: null,
                 viewRotation: 0,
@@ -29,7 +29,7 @@ function createBaseSurface(overrides: Partial<IViewerSurface> = {}): IViewerSurf
         toolbarTotalPages: 3,
         verticalScrollRangePx: 1_200,
         viewMode: 'single',
-        viewportRect: {left: 0, top: 48, width: 1000, height: 752},
+        viewportRect: { left: 0, top: 48, width: 1000, height: 752 },
         workspaceTabId: 'tab-1',
         zoomMode: 'fit-width',
         ...overrides,
@@ -83,7 +83,7 @@ describe('viewer-invariants evaluator', () => {
 
     it('reports S0-viewer-settled as violated when settle fails and not-applicable when unrequested', () => {
         const surface = createBaseSurface();
-        const failed = evaluateViewerSurfaceInvariants(surface, null, {settleFailure: 'timed out after 10000ms'});
+        const failed = evaluateViewerSurfaceInvariants(surface, null, { settleFailure: 'timed out after 10000ms' });
         expect(failed.violations.map((entry) => entry.id)).toEqual(['S0-viewer-settled']);
         expect(failed.passed).not.toContain('S0-viewer-settled');
 
@@ -104,11 +104,11 @@ describe('viewer-invariants evaluator', () => {
                 noteWindows: [
                     {
                         anchorPageNumber: 1,
-                        anchorRect: {left: 100, top: 60, width: 600, height: 700},
+                        anchorRect: { left: 100, top: 60, width: 600, height: 700 },
                         annotationId: 'note-over-toolbar',
                         hidden: false,
-                        paintedRect: {left: 200, top: 20, width: 220, height: 140},
-                        rect: {left: 200, top: 48, width: 220, height: 140},
+                        paintedRect: { left: 200, top: 20, width: 220, height: 140 },
+                        rect: { left: 200, top: 48, width: 220, height: 140 },
                         userPlacementSequence: 0,
                     },
                 ],
@@ -127,11 +127,11 @@ describe('viewer-invariants evaluator', () => {
                 noteWindows: [
                     {
                         anchorPageNumber: 1,
-                        anchorRect: {left: 100, top: 60, width: 600, height: 700},
+                        anchorRect: { left: 100, top: 60, width: 600, height: 700 },
                         annotationId: 'note-clipped',
                         hidden: false,
-                        paintedRect: {left: 200, top: 52, width: 220, height: 140},
-                        rect: {left: 200, top: 52, width: 220, height: 140},
+                        paintedRect: { left: 200, top: 52, width: 220, height: 140 },
+                        rect: { left: 200, top: 52, width: 220, height: 140 },
                         userPlacementSequence: 0,
                     },
                 ],
@@ -150,7 +150,7 @@ describe('viewer-invariants evaluator', () => {
                     kind: 'shape',
                     outsidePage: false,
                     pageNumber: 1,
-                    rect: {left: 150, top: 120, width: 100, height: 80},
+                    rect: { left: 150, top: 120, width: 100, height: 80 },
                     screenSized: false,
                     selected: false,
                     subtype: null,
@@ -167,7 +167,7 @@ describe('viewer-invariants evaluator', () => {
                     kind: 'shape',
                     outsidePage: false,
                     pageNumber: 1,
-                    rect: {left: 260, top: 220, width: 100, height: 80},
+                    rect: { left: 260, top: 220, width: 100, height: 80 },
                     screenSized: false,
                     selected: false,
                     subtype: null,
@@ -181,10 +181,10 @@ describe('viewer-invariants evaluator', () => {
             stateless: true,
         });
         expect(stateless.violations).toEqual([]);
-        expect(stateless.skipped).toContainEqual(expect.objectContaining({id: 'A1-annotation-normalized-drift', kind: 'not-applicable'}));
+        expect(stateless.skipped).toContainEqual(expect.objectContaining({ id: 'A1-annotation-normalized-drift', kind: 'not-applicable' }));
 
         // A subsequent stateful check still sees the original memory and reports the drift.
-        const stateful = evaluateViewerSurfaceInvariants(movedSurface, null, {remember: false});
+        const stateful = evaluateViewerSurfaceInvariants(movedSurface, null, { remember: false });
         expect(stateful.violations.map((entry) => entry.id)).toEqual(['A1-annotation-normalized-drift']);
     });
 
@@ -202,9 +202,9 @@ describe('viewer-invariants evaluator', () => {
             stateless: true,
         });
         expect(stateless.violations).toEqual([]);
-        expect(stateless.skipped).toContainEqual(expect.objectContaining({id: 'C2-renderer-diagnostics-clean', kind: 'not-applicable'}));
+        expect(stateless.skipped).toContainEqual(expect.objectContaining({ id: 'C2-renderer-diagnostics-clean', kind: 'not-applicable' }));
 
-        const stateful = evaluateViewerSurfaceInvariants(surface, null, {documentWellFormed: true});
+        const stateful = evaluateViewerSurfaceInvariants(surface, null, { documentWellFormed: true });
         expect(stateful.violations.map((entry) => entry.id)).toEqual(['C2-renderer-diagnostics-clean']);
     });
 });
@@ -243,8 +243,8 @@ describe('viewerActionLog multi-pane scoping', () => {
         installViewerActionLog();
 
         const secondPaneButton = document.querySelector<HTMLButtonElement>('[data-testid="pane-two-button"]')!;
-        secondPaneButton.dispatchEvent(new MouseEvent('pointerdown', {bubbles: true, clientX: 50, clientY: 60}));
-        window.dispatchEvent(new KeyboardEvent('keydown', {bubbles: true, code: 'PageDown'}));
+        secondPaneButton.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 60 }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, code: 'PageDown' }));
 
         const recorded = readViewerUserActions();
         expect(recorded).toHaveLength(2);
@@ -294,22 +294,22 @@ describe('viewerActionLog multi-pane scoping', () => {
 
         const paneOne = document.querySelector<HTMLElement>('[data-testid="pane-one-surface"]')!;
         const paneTwo = document.querySelector<HTMLElement>('[data-testid="pane-two-surface"]')!;
-        paneOne.dispatchEvent(new WheelEvent('wheel', {bubbles: true, deltaY: 120}));
-        paneTwo.dispatchEvent(new WheelEvent('wheel', {bubbles: true, deltaY: 80}));
+        paneOne.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 }));
+        paneTwo.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 80 }));
 
         const recorded = readViewerUserActions();
         expect(recorded).toHaveLength(2);
         expect(recorded[0]).toMatchObject({
-            summedDelta: {x: 0, y: 120},
+            summedDelta: { x: 0, y: 120 },
             target: 'pane-one-surface',
             type: 'wheel-gesture',
-            viewerState: {viewMode: 'single', zoomMode: 'fit-width'},
+            viewerState: { viewMode: 'single', zoomMode: 'fit-width' },
         });
         expect(recorded[1]).toMatchObject({
-            summedDelta: {x: 0, y: 80},
+            summedDelta: { x: 0, y: 80 },
             target: 'pane-two-surface',
             type: 'wheel-gesture',
-            viewerState: {viewMode: 'facing', zoomMode: 'fit-height'},
+            viewerState: { viewMode: 'facing', zoomMode: 'fit-height' },
         });
     });
 });

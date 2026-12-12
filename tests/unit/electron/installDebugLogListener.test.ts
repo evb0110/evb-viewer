@@ -1,9 +1,9 @@
 import type * as TViMockOriginalModule from '@electron/preload/debugLogBuffer';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {CORE_IPC_EVENT_CHANNELS} from '@electron/platform-ipc/coreContract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CORE_IPC_EVENT_CHANNELS } from '@electron/platform-ipc/coreContract';
 
-const mocks = vi.hoisted(() => ({pushDebugLogMessage: vi.fn()}));
+const mocks = vi.hoisted(() => ({ pushDebugLogMessage: vi.fn() }));
 
 vi.mock('@electron/preload/debugLogBuffer', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -24,9 +24,9 @@ describe('installDebugLogListener', () => {
     it('prints a main-owned ERROR as a projection with its Error ID and does not report it', async () => {
         const on = vi.fn();
         const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const {installDebugLogListener} = await import('@electron/preload/installDebugLogListener');
+        const { installDebugLogListener } = await import('@electron/preload/installDebugLogListener');
 
-        installDebugLogListener({on});
+        installDebugLogListener({ on });
         const listener = getDebugLogListener(on);
         listener(
             {},
@@ -44,7 +44,7 @@ describe('installDebugLogListener', () => {
         );
 
         expect(mocks.pushDebugLogMessage).toHaveBeenCalledWith(
-            expect.objectContaining({failureRef: expect.objectContaining({eventId: 'a'.repeat(32)})}),
+            expect.objectContaining({ failureRef: expect.objectContaining({ eventId: 'a'.repeat(32) }) }),
         );
         expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(`Error ID: ${'a'.repeat(32)}`));
         expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('capture'));
@@ -52,9 +52,9 @@ describe('installDebugLogListener', () => {
 
     it('drops malformed debug log payloads', async () => {
         const on = vi.fn();
-        const {installDebugLogListener} = await import('@electron/preload/installDebugLogListener');
+        const { installDebugLogListener } = await import('@electron/preload/installDebugLogListener');
 
-        installDebugLogListener({on});
+        installDebugLogListener({ on });
         const listener = getDebugLogListener(on);
         listener(
             {},

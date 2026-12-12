@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import {activateMenuItemAsUser, clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {mkdirSync, readFileSync} from 'node:fs';
-import {dirname} from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import { activateMenuItemAsUser, clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
     createFixturePath,
     createMultiPageTextFixturePdf,
@@ -12,11 +12,11 @@ import {
     resolveDjvuFixturePath,
     selectFixtureDescribe,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAnnotationTool, waitForNoOpenNoteWindows} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAnnotationTool, waitForNoOpenNoteWindows } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     clickVisibleToolbarButton,
     goToPageViaToolbar,
@@ -30,9 +30,9 @@ import {
     waitForViewerInteractive,
     setRememberPlaceAsUser,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {callWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { waitForViewportQuiet } from '@tests/e2e/electron/helpers/viewportPageObservation';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const RECENT_ROW_TIMEOUT_MS = 15_000;
 const RECENT_OPEN_TIMEOUT_MS = 12_000;
@@ -53,7 +53,7 @@ async function waitForOpenCheckpoint(session: IElectronE2ESession, sourcePath: s
     await expect
         .poll(
             () => {
-                const tab = readWorkspaceRecoveryRecords<{checkpoint: IWorkspaceCheckpoint}>(session.name)
+                const tab = readWorkspaceRecoveryRecords<{ checkpoint: IWorkspaceCheckpoint }>(session.name)
                     .flatMap((record) => record.checkpoint.tabs)
                     .find((candidate) => candidate.sourceRef === sourcePath);
                 return (
@@ -63,7 +63,7 @@ async function waitForOpenCheckpoint(session: IElectronE2ESession, sourcePath: s
                     }
                 );
             },
-            {timeout: RECENT_ROW_TIMEOUT_MS},
+            { timeout: RECENT_ROW_TIMEOUT_MS },
         )
         .toEqual({
             page,
@@ -140,7 +140,7 @@ async function expectReadingPlace(session: IElectronE2ESession, pageNumber: numb
     await waitForToolbarCurrentPage(session.page, pageNumber);
     await waitForFunctionInPage(
         session.page,
-        (expected: {pageNumber: number; zoomLabel: string}) => {
+        (expected: { pageNumber: number; zoomLabel: string }) => {
             const viewport = document
                 .querySelector<HTMLElement>('.editor-pane.is-active [data-document-viewer-chassis-viewport]')
                 ?.getBoundingClientRect();
@@ -160,7 +160,7 @@ async function expectReadingPlace(session: IElectronE2ESession, pageNumber: numb
                 zoom === expected.zoomLabel,
             );
         },
-        {timeout: RECENT_OPEN_TIMEOUT_MS},
+        { timeout: RECENT_OPEN_TIMEOUT_MS },
         {
             pageNumber,
             zoomLabel,
@@ -186,7 +186,7 @@ async function zoomInTwiceAsReader(session: IElectronE2ESession, before: string)
                 const zoom = document.querySelector('#editor-global-toolbar-host .zoom-controls-display-value')?.textContent?.trim();
                 return Boolean(zoom) && zoom !== previous;
             },
-            {timeout: RECENT_OPEN_TIMEOUT_MS},
+            { timeout: RECENT_OPEN_TIMEOUT_MS },
             shown,
         );
         shown = await readZoomLabel(session);
@@ -201,7 +201,7 @@ async function zoomInTwiceAsReader(session: IElectronE2ESession, before: string)
 async function recordDrawnPages(session: IElectronE2ESession) {
     await evaluateInPage(session.page, () => {
         const drawn: number[] = [];
-        (window as Window & {__drawnPagesForTest?: number[]}).__drawnPagesForTest = drawn;
+        (window as Window & { __drawnPagesForTest?: number[] }).__drawnPagesForTest = drawn;
         const record = () => {
             const viewport = document
                 .querySelector<HTMLElement>('.editor-pane.is-active [data-document-viewer-chassis-viewport]')
@@ -239,7 +239,10 @@ async function recordDrawnPages(session: IElectronE2ESession) {
 // The first page drawn is the remembered one or its neighbour, never page 1
 // painted and then replaced.
 async function expectFirstDrawnPageNear(session: IElectronE2ESession, pageNumber: number) {
-    const drawn = await evaluateInPage(session.page, () => (window as Window & {__drawnPagesForTest?: number[]}).__drawnPagesForTest ?? []);
+    const drawn = await evaluateInPage(
+        session.page,
+        () => (window as Window & { __drawnPagesForTest?: number[] }).__drawnPagesForTest ?? [],
+    );
     expect(drawn.length, JSON.stringify(drawn)).toBeGreaterThan(0);
     expect(Math.abs(drawn[0]! - pageNumber), JSON.stringify(drawn)).toBeLessThanOrEqual(1);
 }
@@ -248,7 +251,7 @@ async function expectFirstDrawnPageNear(session: IElectronE2ESession, pageNumber
 // for this window to go: the quit must pass the window's close decision.
 async function quitAsUser(session: IElectronE2ESession) {
     const windowClosed = new Promise<void>((resolve) => session.page.once('close', () => resolve()));
-    await activateMenuItemAsUser(session.page, {accelerator: 'CmdOrCtrl+Q'});
+    await activateMenuItemAsUser(session.page, { accelerator: 'CmdOrCtrl+Q' });
     await windowClosed;
 }
 
@@ -262,7 +265,7 @@ async function waitForRecentFileRow(session: IElectronE2ESession, sourcePath: st
                 ),
             ).some((row) => row.dataset.recentSource === targetSourcePath);
         },
-        {timeout: RECENT_ROW_TIMEOUT_MS},
+        { timeout: RECENT_ROW_TIMEOUT_MS },
         sourcePath,
     );
 }
@@ -281,7 +284,7 @@ async function clickRecentFile(session: IElectronE2ESession, sourcePath: string)
                 .find((candidate) => candidate.dataset.recentSource === targetSourcePath)
                 ?.querySelector<HTMLButtonElement>('button.recent-open'),
         sourcePath,
-        {description: `recent open button for ${sourcePath}`},
+        { description: `recent open button for ${sourcePath}` },
     );
 }
 
@@ -404,7 +407,7 @@ async function waitForRecentDjvuOpen(session: IElectronE2ESession, sourcePath: s
 describe('Electron E2E - Recent Files', () => {
     const sessionName = `e2e-recent-files-${Date.now()}`;
 
-    const sessionFixture = createElectronE2ESessionFixture({sessionName});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName });
 
     it('opens the exact recent source when two files share a basename', async () => {
         let session = await sessionFixture.restart({
@@ -415,8 +418,8 @@ describe('Electron E2E - Recent Files', () => {
         const sharedName = 'duplicate-recent-source.pdf';
         const firstPath = createFixturePath(`duplicate-source-a/${sharedName}`);
         const secondPath = createFixturePath(`duplicate-source-b/${sharedName}`);
-        mkdirSync(dirname(firstPath), {recursive: true});
-        mkdirSync(dirname(secondPath), {recursive: true});
+        mkdirSync(dirname(firstPath), { recursive: true });
+        mkdirSync(dirname(secondPath), { recursive: true });
         await createScannedTextFixturePdf(`duplicate-source-a/${sharedName}`, 'EVB SOURCE A');
         await createScannedTextFixturePdf(`duplicate-source-b/${sharedName}`, 'EVB SOURCE B');
         const secondBeforeSave = readFileSync(secondPath);
@@ -434,7 +437,7 @@ describe('Electron E2E - Recent Files', () => {
         expect(readFileSync(secondPath)).toEqual(secondBeforeSave);
         await openPdfInApp(session.page, secondPath);
         await waitForPdfLoaded(session.page);
-        session = await sessionFixture.restart({clean: false});
+        session = await sessionFixture.restart({ clean: false });
 
         await waitForStartupOverlayRemoved(session);
         await waitForRecentFileRow(session, firstPath);
@@ -456,7 +459,7 @@ describe('Electron E2E - Recent Files', () => {
         await clickRecentFile(session, firstPath);
         await waitForRecentPdfOpen(session, firstPath);
         await waitForActiveDocumentSource(session.page, firstPath);
-        session = await sessionFixture.restart({clean: false});
+        session = await sessionFixture.restart({ clean: false });
         await waitForStartupOverlayRemoved(session);
         await waitForRecentFileRow(session, secondPath);
         await clickRecentFile(session, secondPath);
@@ -467,7 +470,7 @@ describe('Electron E2E - Recent Files', () => {
     it('reopens a closed PDF at defaults unless remembering is enabled, and keeps an open checkpoint', async () => {
         const fixturePath = await createMultiPageTextFixturePdf(`recent-reading-view-${Date.now()}.pdf`, 40);
         // Open File answers with the fixture, as the native dialog would.
-        const extraEnv = {EVB_E2E_OPEN_DIALOG_PATH: fixturePath};
+        const extraEnv = { EVB_E2E_OPEN_DIALOG_PATH: fixturePath };
         let session = await sessionFixture.restart({
             clean: true,
             sessionName: () => `e2e-recent-reading-view-${Date.now()}`,
@@ -501,7 +504,7 @@ describe('Electron E2E - Recent Files', () => {
         await goToPageViaToolbar(session.page, 27);
         await openDocumentSidebarTab(session.page, 'Pages');
         await clickAsUser(session.page, '#editor-global-toolbar-host .zoom-controls-display');
-        await clickAsUser(session.page, '.zoom-chip-custom-input', {count: 3});
+        await clickAsUser(session.page, '.zoom-chip-custom-input', { count: 3 });
         await session.page.keyboard.type('140');
         await session.page.keyboard.press('Enter');
         const readingZoomLabel = '140%';
@@ -512,7 +515,7 @@ describe('Electron E2E - Recent Files', () => {
             element.getBoundingClientRect().toJSON(),
         );
         await session.page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
-        await session.page.mouse.wheel({deltaY: 230});
+        await session.page.mouse.wheel({ deltaY: 230 });
         await waitForViewportQuiet(session.page);
         const readPoint = () =>
             evaluateInPage(session.page, () => {
@@ -600,12 +603,12 @@ describe('Electron E2E - Recent Files', () => {
                     (button) => button.textContent?.trim() === 'Clear History',
                 ),
             undefined,
-            {description: 'Clear History confirmation'},
+            { description: 'Clear History confirmation' },
         );
         await waitForFunctionInPage(
             session.page,
             () => document.querySelectorAll('.recent-row--data:not(.recent-row--skeleton)').length === 0,
-            {timeout: RECENT_ROW_TIMEOUT_MS},
+            { timeout: RECENT_ROW_TIMEOUT_MS },
         );
         await clickAsUser(session.page, '.editor-pane.is-active .start-open-panel .open-panel-cta');
         await waitForPdfLoaded(session.page);
@@ -623,9 +626,9 @@ describe('Electron E2E - Recent Files', () => {
         const session = await sessionFixture.restart({
             clean: true,
             sessionName: () => `e2e-recent-close-outline-${stamp}`,
-            extraEnv: {EVB_E2E_OPEN_DIALOG_PATH: second},
+            extraEnv: { EVB_E2E_OPEN_DIALOG_PATH: second },
         });
-        const {page} = session;
+        const { page } = session;
         const readOutline = () =>
             evaluateInPage(page, () =>
                 Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .document-bookmark-item__row'))
@@ -636,14 +639,14 @@ describe('Electron E2E - Recent Files', () => {
         await openPdfInApp(page, first);
         await waitForViewerInteractive(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
-        await expect.poll(readOutline, {timeout: RECENT_OPEN_TIMEOUT_MS}).toEqual(['Alpha part', 'Alpha appendix']);
+        await expect.poll(readOutline, { timeout: RECENT_OPEN_TIMEOUT_MS }).toEqual(['Alpha part', 'Alpha appendix']);
         await clickAnnotationTool(page, 'Note');
         const notePoint = await page.$eval('.editor-pane.is-active .page_container[data-page="1"]', (element) => {
             const rect = element.getBoundingClientRect();
-            return {x: rect.x + rect.width * 0.3, y: rect.y + rect.height * 0.35};
+            return { x: rect.x + rect.width * 0.3, y: rect.y + rect.height * 0.35 };
         });
         await page.mouse.click(notePoint.x, notePoint.y);
-        await page.waitForSelector('textarea.note-window__textarea', {visible: true});
+        await page.waitForSelector('textarea.note-window__textarea', { visible: true });
         await page.keyboard.type('Open while the tab closes');
 
         await clickAsUser(page, '.editor-pane.is-active .tab.is-active .tab-close');
@@ -654,7 +657,7 @@ describe('Electron E2E - Recent Files', () => {
                     (button) => button.textContent?.trim() === 'Discard changes',
                 ),
             undefined,
-            {description: 'Discard changes in the dirty-close dialog'},
+            { description: 'Discard changes in the dirty-close dialog' },
         );
         await waitForFunctionInPage(
             page,
@@ -662,7 +665,7 @@ describe('Electron E2E - Recent Files', () => {
                 const row = document.querySelector<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)');
                 return row?.dataset.recentSource === source && row.dataset.recentOpenActionable === 'true';
             },
-            {timeout: RECENT_ROW_TIMEOUT_MS},
+            { timeout: RECENT_ROW_TIMEOUT_MS },
             first,
         );
         // The closed document takes its note window with it.
@@ -673,15 +676,15 @@ describe('Electron E2E - Recent Files', () => {
         await waitForViewerInteractive(page);
         await waitForToolbarCurrentPage(page, 1);
         await openDocumentSidebarTab(page, 'Bookmarks');
-        await expect.poll(readOutline, {timeout: RECENT_OPEN_TIMEOUT_MS}).toEqual(['Alpha part', 'Alpha appendix']);
+        await expect.poll(readOutline, { timeout: RECENT_OPEN_TIMEOUT_MS }).toEqual(['Alpha part', 'Alpha appendix']);
         await waitForNoOpenNoteWindows(page);
 
-        await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+O'});
+        await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+O' });
         await waitForActiveDocumentSource(page, second);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
-        await expect.poll(readOutline, {timeout: RECENT_OPEN_TIMEOUT_MS}).toEqual(['Beta part']);
+        await expect.poll(readOutline, { timeout: RECENT_OPEN_TIMEOUT_MS }).toEqual(['Beta part']);
     });
 });
 
@@ -691,7 +694,7 @@ const runDjvuRecentOrSkip = selectFixtureDescribe(describe, djvuFixture);
 runDjvuRecentOrSkip('Electron E2E - Recent DjVu Files', () => {
     const sessionName = `e2e-recent-djvu-files-${Date.now()}`;
 
-    const sessionFixture = createElectronE2ESessionFixture({sessionName});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName });
 
     it('opens a persisted recent DjVu after restarting Electron', async () => {
         let session = sessionFixture.getSession();
@@ -701,7 +704,7 @@ runDjvuRecentOrSkip('Electron E2E - Recent DjVu Files', () => {
 
         await openDjvuInApp(session.page, djvuFixture.path, 90_000);
         await waitForDjvuLoaded(session.page, 90_000);
-        session = await sessionFixture.restart({clean: false});
+        session = await sessionFixture.restart({ clean: false });
 
         await assertRecentListStaysStableBeforeOpen(session, djvuFixture.path);
         await clickRecentFile(session, djvuFixture.path);

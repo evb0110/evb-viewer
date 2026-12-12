@@ -3,11 +3,11 @@ import type {
     TScanCleanupDetectionJobState,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TJobId} from '@contracts/shared';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {createEpochMs} from '@contracts/timestamps';
-import {completedPageProgress} from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
-import type {IScanCleanupDetectionOutcome} from '@evb/scan-cleanup/core/createScanCleanupDetectionRecorder';
+import type { TJobId } from '@contracts/shared';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { createEpochMs } from '@contracts/timestamps';
+import { completedPageProgress } from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
+import type { IScanCleanupDetectionOutcome } from '@evb/scan-cleanup/core/createScanCleanupDetectionRecorder';
 
 /**
  * A detection frame with completed pages but none listed has a list bounded
@@ -92,9 +92,9 @@ export function completeScanCleanupDetectionJobState(
         resultCount,
         blankPageCount: result.blankPageCount,
         reviewEvidence: result.reviewEvidence,
-        ...(result.matchedSizeReview === undefined ? {} : {matchedSizeReview: result.matchedSizeReview}),
-        ...(result.resultStoreId === undefined ? {} : {detectionResultStoreId: result.resultStoreId}),
-        ...(result.placementAnchorSummary === undefined ? {} : {placementAnchorSummary: result.placementAnchorSummary}),
+        ...(result.matchedSizeReview === undefined ? {} : { matchedSizeReview: result.matchedSizeReview }),
+        ...(result.resultStoreId === undefined ? {} : { detectionResultStoreId: result.resultStoreId }),
+        ...(result.placementAnchorSummary === undefined ? {} : { placementAnchorSummary: result.placementAnchorSummary }),
         results,
         updatedAtMs: createEpochMs(),
     };

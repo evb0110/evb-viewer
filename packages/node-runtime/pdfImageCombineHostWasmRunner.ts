@@ -18,7 +18,7 @@ import {
     readHostErrorEnvelope,
     type IFileHostInputsOptions,
 } from './pdfImageCombineHostBindings';
-import {resolveImageCombineWorkerPath} from './resolveImageCombineWorkerPath';
+import { resolveImageCombineWorkerPath } from './resolveImageCombineWorkerPath';
 import type {
     IHostStagedOnlyCombineReceipt,
     IHostStagedOnlyConvertReceipt,
@@ -31,7 +31,7 @@ import type {
     TPrepareWorkerRequest,
     TStagedHostWorkerMessage,
 } from './pdfImageCombineWorkerProtocol';
-import {randomUUID} from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
     closeSync,
     constants as fsConstants,
@@ -45,18 +45,18 @@ import {
     renameSync,
     unlinkSync,
 } from 'node:fs';
-import {open} from 'node:fs/promises';
-import {availableParallelism, totalmem} from 'node:os';
-import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker, type WorkerOptions} from 'node:worker_threads';
-import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {createImageCombineHostBinder, type IImageCombineHostSink} from '@contracts/pdfImageCombineHostImports';
-import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
-import {readRasterImageMetadataByRange} from '@pdf-core/rasterImageMetadata';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
+import { open } from 'node:fs/promises';
+import { availableParallelism, totalmem } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker, type WorkerOptions } from 'node:worker_threads';
+import type { INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { createImageCombineHostBinder, type IImageCombineHostSink } from '@contracts/pdfImageCombineHostImports';
+import { PDF_COMBINE_MAX_OUTPUT_BYTES } from '@contracts/pdfCombineOutputPolicy';
+import { readRasterImageMetadataByRange } from '@pdf-core/rasterImageMetadata';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
 import {
     decodeHostBuildPdfResponse,
     decodeHostConvertImageResponse,
@@ -87,7 +87,7 @@ const FOUR_GIB = 4 * 1024 * MIB;
 const MAX_REQUEST_BYTES = 0x7fff_ffff;
 const MAX_SAFE_OFFSET = Number.MAX_SAFE_INTEGER;
 
-export {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME, PdfImageCombineHostNativeError};
+export { PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME, PdfImageCombineHostNativeError };
 export type {
     IHostStagedOnlyCombineReceipt,
     IHostStagedOnlyConvertReceipt,
@@ -306,12 +306,12 @@ function unlinkBestEffortSync(filePath: string) {
     }
 }
 
-function unlinkOwnedStagedFileSync(filePath: string, expectedIdentity: {dev: bigint; ino: bigint; canon: string | null} | null) {
+function unlinkOwnedStagedFileSync(filePath: string, expectedIdentity: { dev: bigint; ino: bigint; canon: string | null } | null) {
     if (!expectedIdentity) {
         return;
     }
     try {
-        const currentStat = lstatSync(filePath, {bigint: true});
+        const currentStat = lstatSync(filePath, { bigint: true });
         if (!currentStat.isFile()) {
             return;
         }
@@ -523,7 +523,7 @@ export function parseCompactManifestFileSync(manifestPath: string): IParsedCompa
         .split(/\r?\n/u)
         .map((line) => line.trimEnd())
         .filter((line) => line.trim().length > 0);
-    return {lines};
+    return { lines };
 }
 
 export interface IHostResolveWasmPathOptions {
@@ -551,7 +551,7 @@ function collectHostWasmPathCandidates(options?: IHostResolveWasmPathOptions): s
     const currentDir = options?.currentDir ?? __dirname;
     const isPackaged = options?.isPackaged ?? currentDir.includes('app.asar');
     if (isPackaged) {
-        const resourcesPath = options?.resourcesPath ?? (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
+        const resourcesPath = options?.resourcesPath ?? (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
         if (resourcesPath) {
             pushUnique(join(resourcesPath, 'app.asar.unpacked', 'resources', 'wasm', PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME));
             pushUnique(join(resourcesPath, 'app.asar', 'resources', 'wasm', PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME));
@@ -594,8 +594,8 @@ export function resolvePdfImageCombineHostWasmPath(options?: IHostResolveWasmPat
     );
 }
 
-const cachedHostWasmDigests = new Map<string, {identity: string; sha256: string}>();
-const cachedSharedHostRunners = new Map<string, {sha256: string; runner: IPdfImageCombineHostWasmRunner}>();
+const cachedHostWasmDigests = new Map<string, { identity: string; sha256: string }>();
+const cachedSharedHostRunners = new Map<string, { sha256: string; runner: IPdfImageCombineHostWasmRunner }>();
 const HOST_WASM_ROLE = 'pdf-image-combine-host';
 
 export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPathOptions): string | null {
@@ -613,8 +613,8 @@ export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPat
         if (existing?.identity === identity && existing.sha256 === expected) {
             return existing.sha256;
         }
-        const {sha256} = readVerifiedWasmBytesSync({role: HOST_WASM_ROLE, filePath, expectedFileIdentity: identity});
-        cachedHostWasmDigests.set(filePath, {identity, sha256});
+        const { sha256 } = readVerifiedWasmBytesSync({ role: HOST_WASM_ROLE, filePath, expectedFileIdentity: identity });
+        cachedHostWasmDigests.set(filePath, { identity, sha256 });
         return sha256;
     } catch (error) {
         if (isWasmIntegrityError(error)) {
@@ -625,19 +625,19 @@ export function getPdfImageCombineHostWasmIdentity(options?: IHostResolveWasmPat
 }
 
 export async function getCachedPdfImageCombineHostWasmModule(wasmPath?: string, expectedSha256?: string) {
-    const filePath = resolvePdfImageCombineHostWasmPath({overridePath: wasmPath});
-    return {wasmPath: filePath, ...(await loadVerifiedWasmModule({role: HOST_WASM_ROLE, filePath, expectedSha256}))};
+    const filePath = resolvePdfImageCombineHostWasmPath({ overridePath: wasmPath });
+    return { wasmPath: filePath, ...(await loadVerifiedWasmModule({ role: HOST_WASM_ROLE, filePath, expectedSha256 })) };
 }
 
 export async function getSharedPdfImageCombineHostWasmRunner(wasmPath?: string): Promise<IPdfImageCombineHostWasmRunner> {
-    const {wasmPath: resolvedPath, module, sha256} = await getCachedPdfImageCombineHostWasmModule(wasmPath);
+    const { wasmPath: resolvedPath, module, sha256 } = await getCachedPdfImageCombineHostWasmModule(wasmPath);
     const existing = cachedSharedHostRunners.get(resolvedPath);
     if (existing && existing.sha256 === sha256) {
         return existing.runner;
     }
     existing?.runner.dispose();
     const runner = createPdfImageCombineHostWasmRunner(module);
-    cachedSharedHostRunners.set(resolvedPath, {sha256, runner});
+    cachedSharedHostRunners.set(resolvedPath, { sha256, runner });
     return runner;
 }
 
@@ -658,14 +658,14 @@ export function resolveHostWasmParallelWorkerCount(
 }
 
 interface IPreparedSingleSpecPlan {
-    spec: {kind: 'image'; item: HostImageItem & {rotationDegrees: number}} | Extract<HostSinglePageSpec, {kind: 'compact-line'}>;
+    spec: { kind: 'image'; item: HostImageItem & { rotationDegrees: number } } | Extract<HostSinglePageSpec, { kind: 'compact-line' }>;
 }
 
 interface IPreparedHostBuildPlan extends IPreparedStagedHostPlan {
     maxInFlightBytes: number;
     pageSpecCount: number;
     perPageSpecs: IPreparedSingleSpecPlan[];
-    requestPayload: {operation: Extract<HostCombineRequest['operation'], {kind: 'build-pdf'}>};
+    requestPayload: { operation: Extract<HostCombineRequest['operation'], { kind: 'build-pdf' }> };
 }
 
 interface IPreparedStagedHostPlan {
@@ -723,7 +723,7 @@ function buildHostBuildPlan(
         requestPayload: {
             operation: {
                 kind: 'build-pdf',
-                ...(buildOptions.defaultDpi === undefined ? {} : {defaultDpi: buildOptions.defaultDpi}),
+                ...(buildOptions.defaultDpi === undefined ? {} : { defaultDpi: buildOptions.defaultDpi }),
                 maxPages: buildOptions.maxPages ?? Math.max(defaultMaxPagesFloor, 500),
                 maxPixels: buildOptions.maxPixels ?? DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS,
                 maxBilevelPixels: buildOptions.maxBilevelPixels ?? DEFAULT_HOST_COMBINE_MAX_BILEVEL_PIXELS,
@@ -733,10 +733,10 @@ function buildHostBuildPlan(
                 maxTiffFrames: buildOptions.maxTiffFrames ?? DEFAULT_HOST_COMBINE_MAX_TIFF_FRAMES,
                 maxOpenInputFds,
                 maxInFlightBytes,
-                ...(maxExclusivePageBytes === null ? {} : {maxExclusivePageBytes}),
-                ...(buildOptions.provenanceStampHex === undefined ? {} : {provenanceStampHex: buildOptions.provenanceStampHex}),
-                ...(buildOptions.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: buildOptions.imagePageWidthPoints}),
-                ...(buildOptions.sparseFiller === undefined ? {} : {sparseFiller: buildOptions.sparseFiller}),
+                ...(maxExclusivePageBytes === null ? {} : { maxExclusivePageBytes }),
+                ...(buildOptions.provenanceStampHex === undefined ? {} : { provenanceStampHex: buildOptions.provenanceStampHex }),
+                ...(buildOptions.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: buildOptions.imagePageWidthPoints }),
+                ...(buildOptions.sparseFiller === undefined ? {} : { sparseFiller: buildOptions.sparseFiller }),
                 mode: modePayload,
             },
         },
@@ -786,7 +786,7 @@ function prepareCompactManifestBuildPlan(
         throw new PdfImageCombineHostNativeError('invalid-request', 'At least one compact manifest line is required');
     }
     const uniquePaths = collectCompactManifestPlanePaths(lines);
-    const sourceByPath = new Map<string, {key: string; sourceIndex: number; fileName: string}>();
+    const sourceByPath = new Map<string, { key: string; sourceIndex: number; fileName: string }>();
     const sources = uniquePaths.map((planePath, index) => {
         const entry = {
             key: planePath,
@@ -800,7 +800,7 @@ function prepareCompactManifestBuildPlan(
         const linePaths = collectCompactManifestPlanePaths([line]);
         const localSources = linePaths
             .map((p) => sourceByPath.get(p))
-            .filter((entry): entry is {key: string; sourceIndex: number; fileName: string} => entry !== undefined);
+            .filter((entry): entry is { key: string; sourceIndex: number; fileName: string } => entry !== undefined);
         return {
             spec: {
                 kind: 'compact-line',
@@ -866,12 +866,12 @@ function prepareCombineTiffPlan(options: {
                     sourceIndex: index,
                     fileName: basename(inputPath),
                 })),
-                ...(dpi === undefined ? {} : {dpi}),
+                ...(dpi === undefined ? {} : { dpi }),
                 maxPages: options.maxPages ?? Math.max(options.inputPaths.length, 10_000),
                 maxPixels: options.maxPixels ?? DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS,
                 maxOpenInputFds,
                 maxInFlightBytes: options.maxInFlightBytes ?? DEFAULT_HOST_COMBINE_MAX_IN_FLIGHT_BYTES,
-                ...(maxExclusivePageBytes === null ? {} : {maxExclusivePageBytes}),
+                ...(maxExclusivePageBytes === null ? {} : { maxExclusivePageBytes }),
             },
         },
     };
@@ -911,12 +911,12 @@ function prepareConvertImagePlan(options: {
                 format: options.format,
                 sourceIndex: 0,
                 fileName: basename(options.inputPath),
-                ...(dpi === undefined ? {} : {dpi}),
-                ...(options.jpegQuality === undefined ? {} : {jpegQuality: Math.max(1, Math.min(100, Math.round(options.jpegQuality)))}),
+                ...(dpi === undefined ? {} : { dpi }),
+                ...(options.jpegQuality === undefined ? {} : { jpegQuality: Math.max(1, Math.min(100, Math.round(options.jpegQuality))) }),
                 maxPixels: options.maxPixels ?? DEFAULT_HOST_COMBINE_MAX_IMAGE_PIXELS,
                 maxOpenInputFds,
                 maxInFlightBytes: options.maxInFlightBytes ?? DEFAULT_HOST_COMBINE_MAX_IN_FLIGHT_BYTES,
-                ...(maxExclusivePageBytes === null ? {} : {maxExclusivePageBytes}),
+                ...(maxExclusivePageBytes === null ? {} : { maxExclusivePageBytes }),
             },
         },
     };
@@ -1000,7 +1000,7 @@ export function createPdfImageCombineHostWasmRunner(
         }
         recordMemoryHighWater(session);
 
-        const {onProgress} = session;
+        const { onProgress } = session;
         let resultCode: number;
         try {
             getCheckedWasmMemoryView(active.memory, pointer, request.byteLength, 'evb-pdf-image-combine-host request').set(request);
@@ -1051,7 +1051,7 @@ export function createPdfImageCombineHostWasmRunner(
         }
     }
 
-    function executeStagedOperation<TWire extends {bytesWritten: number}, TResult>(
+    function executeStagedOperation<TWire extends { bytesWritten: number }, TResult>(
         plan: IPreparedStagedHostPlan,
         stageOptions: {
             outputPath: string;
@@ -1091,7 +1091,7 @@ export function createPdfImageCombineHostWasmRunner(
         try {
             stagedFd = openSync(stagedPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
             createdStagedFile = true;
-            const stagedStat = fstatSync(stagedFd, {bigint: true});
+            const stagedStat = fstatSync(stagedFd, { bigint: true });
 
             const session = hostSession(
                 {
@@ -1099,7 +1099,7 @@ export function createPdfImageCombineHostWasmRunner(
                     maxOpenInputFds: plan.maxOpenInputFds,
                     preflightMaxInputBytes: plan.preflightMaxInputBytes,
                     outputPath,
-                    stagedIdentity: {dev: stagedStat.dev, ino: stagedStat.ino, canon: canonicalPathBestEffort(stagedPath)},
+                    stagedIdentity: { dev: stagedStat.dev, ino: stagedStat.ino, canon: canonicalPathBestEffort(stagedPath) },
                 },
                 {
                     sink: fileHostSink(stagedFd, stageOptions.injectSinkWriteError),
@@ -1167,7 +1167,7 @@ export function createPdfImageCombineHostWasmRunner(
             decode: (raw) => parseHostBuildPdfResponseJson(textDecoder.decode(raw)),
             cancelMessage: 'PDF image combine was cancelled',
             flushPhase: 'flushing staged output',
-            buildResult: (wireResponse, stats) => ({...wireResponse, ...stats, workerCount: 1}),
+            buildResult: (wireResponse, stats) => ({ ...wireResponse, ...stats, workerCount: 1 }),
         });
     }
 
@@ -1176,7 +1176,7 @@ export function createPdfImageCombineHostWasmRunner(
             decode: (raw) => parseHostConvertImageResponseJson(textDecoder.decode(raw)),
             cancelMessage: 'Image conversion was cancelled',
             flushPhase: 'flushing staged image output',
-            buildResult: (wireResponse, stats) => ({...wireResponse, ...stats}),
+            buildResult: (wireResponse, stats) => ({ ...wireResponse, ...stats }),
         });
     }
 
@@ -1215,7 +1215,7 @@ export function createPdfImageCombineHostWasmRunner(
                 outputPath: null,
                 stagedIdentity: null,
             },
-            {isCancelled: probeOptions.isCancelled},
+            { isCancelled: probeOptions.isCancelled },
         );
         const raw = runHostCall(
             {
@@ -1267,8 +1267,8 @@ export function createPdfImageCombineHostWasmRunner(
 
     function readHostSourceRange(rangeOptions: IHostReadRangeOptions): Uint8Array {
         const session = hostSession(
-            {sourcePaths: [rangeOptions.path], maxOpenInputFds: 2, preflightMaxInputBytes: null, outputPath: null, stagedIdentity: null},
-            {isCancelled: rangeOptions.isCancelled},
+            { sourcePaths: [rangeOptions.path], maxOpenInputFds: 2, preflightMaxInputBytes: null, outputPath: null, stagedIdentity: null },
+            { isCancelled: rangeOptions.isCancelled },
         );
         return runHostCall(
             {
@@ -1436,22 +1436,30 @@ function inspectHostSourceMeta(filePath: string, fileName: string): IInspectedSo
         };
         const header = read(0, Math.min(4, fileSize));
         if (isTiffHeaderMagic(header, header.length) || extIsTiff) {
-            return {fileSize, isTiff: true, format: 'tiff', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize};
+            return { fileSize, isTiff: true, format: 'tiff', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize };
         }
         const metadata = readRasterImageMetadataByRange(fileSize, read);
         if (metadata?.format === 'netpbm' || metadata?.format === 'png' || metadata?.format === 'bmp' || metadata?.format === 'jpeg') {
-            const {format, width, height} = metadata;
+            const { format, width, height } = metadata;
             const channels = format === 'bmp' ? 3 : (metadata.channels ?? 3);
             const rawDecodedBytes =
                 format === 'netpbm' && metadata.bitsPerSample === 1 ? Math.ceil(width / 8) * height : width * height * channels;
-            return {fileSize, isTiff: false, format, width, height, channels, rawDecodedBytes};
+            return { fileSize, isTiff: false, format, width, height, channels, rawDecodedBytes };
         }
         if (header[0] === 0xff && header[1] === 0xd8) {
-            return {fileSize, isTiff: false, format: 'jpeg', width: 0, height: 0, channels: 3, rawDecodedBytes: fileSize};
+            return { fileSize, isTiff: false, format: 'jpeg', width: 0, height: 0, channels: 3, rawDecodedBytes: fileSize };
         }
-        return {fileSize, isTiff: false, format: 'other', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize};
+        return { fileSize, isTiff: false, format: 'other', width: 0, height: 0, channels: 0, rawDecodedBytes: fileSize };
     } catch {
-        return {fileSize: 0, isTiff: extIsTiff, format: extIsTiff ? 'tiff' : 'other', width: 0, height: 0, channels: 0, rawDecodedBytes: 0};
+        return {
+            fileSize: 0,
+            isTiff: extIsTiff,
+            format: extIsTiff ? 'tiff' : 'other',
+            width: 0,
+            height: 0,
+            channels: 0,
+            rawDecodedBytes: 0,
+        };
     } finally {
         if (fd !== null) {
             try {
@@ -1482,7 +1490,7 @@ function estimateJpegEncodeWorkingSetBytes(width: number, height: number, channe
 
 function estimateSourcePrepareFootprintBytes(
     meta: IInspectedSourceMeta,
-    options: {rotated?: boolean; bilevelProcessing?: boolean; jpegEncoding?: boolean},
+    options: { rotated?: boolean; bilevelProcessing?: boolean; jpegEncoding?: boolean },
 ): number {
     if (meta.fileSize <= 0 && meta.rawDecodedBytes <= 0) {
         return 0;
@@ -1543,7 +1551,7 @@ function estimateSingleSpecPrepareBytes(specPlan: IPreparedSingleSpecPlan, sourc
             return 0;
         }
         const rotated = ((specPlan.spec.item.rotationDegrees % 360) + 360) % 360 !== 0;
-        return estimateSourcePrepareFootprintBytes(meta, {rotated});
+        return estimateSourcePrepareFootprintBytes(meta, { rotated });
     }
     const lineKind = specPlan.spec.line.split('\t', 1)[0] ?? '';
     const bilevelProcessing = lineKind === 'image-bw';
@@ -1557,7 +1565,7 @@ function estimateSingleSpecPrepareBytes(specPlan: IPreparedSingleSpecPlan, sourc
         seen.add(src.sourceIndex);
         const meta = sourceMetas[src.sourceIndex];
         if (meta) {
-            total += estimateSourcePrepareFootprintBytes(meta, {bilevelProcessing, jpegEncoding});
+            total += estimateSourcePrepareFootprintBytes(meta, { bilevelProcessing, jpegEncoding });
         }
     }
     return total;
@@ -1570,13 +1578,13 @@ function readPreparedBatchHeaderMetrics(payload: Uint8Array): {
 } {
     // EVBPP01\0 header layout: 8-byte magic + u32 peak_open_fds + u64 peak_in_flight_bytes + u32 exclusive_admissions + u32 page_count.
     if (payload.byteLength < 28) {
-        return {peakOpenFds: 0, peakInFlightBytes: payload.byteLength, exclusiveAdmissions: 0};
+        return { peakOpenFds: 0, peakInFlightBytes: payload.byteLength, exclusiveAdmissions: 0 };
     }
     const view = new DataView(payload.buffer, payload.byteOffset, 28);
     const peakOpenFds = view.getUint32(8, true);
     const peakInFlightBytes = Number(view.getBigUint64(12, true));
     const exclusiveAdmissions = view.getUint32(20, true);
-    return {peakOpenFds, peakInFlightBytes, exclusiveAdmissions};
+    return { peakOpenFds, peakInFlightBytes, exclusiveAdmissions };
 }
 
 const DECIMAL_UINT_PATTERN = /^\d+$/u;
@@ -1608,7 +1616,7 @@ export function sameWorkerFileIdentity(left: IWorkerFileIdentity, right: IWorker
 }
 
 function statMatchesWorkerFileIdentity(
-    stat: {isFile(): boolean; dev: bigint; ino: bigint},
+    stat: { isFile(): boolean; dev: bigint; ino: bigint },
     filePath: string,
     expectedIdentity: IWorkerFileIdentity,
 ): boolean {
@@ -1625,7 +1633,7 @@ function createStagingFileExclusively(stagedOutputPath: string): IWorkerFileIden
     let fd: number | null = null;
     try {
         fd = openSync(stagedOutputPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
-        const st = fstatSync(fd, {bigint: true});
+        const st = fstatSync(fd, { bigint: true });
         return {
             dev: st.dev,
             ino: st.ino,
@@ -1653,7 +1661,7 @@ function createStagingFileExclusively(stagedOutputPath: string): IWorkerFileIden
 export function prepareExclusiveStagedOutput(
     outputPath: string,
     stagedOutputPath?: string,
-): {stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity} {
+): { stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity } {
     inspectOutputIdentityNonBlocking(outputPath);
     const resolvedStagedPath = stagedOutputPath ?? createStagedSiblingPath(outputPath);
     const stagedIdentity = createStagingFileExclusively(resolvedStagedPath);
@@ -1675,7 +1683,7 @@ export async function validateAndPublishStagedOutput(params: {
     maxOutputBytes?: number | undefined;
     signal?: AbortSignal | undefined;
     cancelMessage?: string | undefined;
-}): Promise<{logicalOutputBytes: number; allocatedOutputDiskBytes: number}> {
+}): Promise<{ logicalOutputBytes: number; allocatedOutputDiskBytes: number }> {
     if (params.maxOutputBytes !== undefined && params.expectedBytesWritten > params.maxOutputBytes) {
         throw new PdfImageCombineHostNativeError(
             'too-large',
@@ -1685,7 +1693,7 @@ export async function validateAndPublishStagedOutput(params: {
     try {
         const stagedFile = await open(params.stagedOutputPath, fsConstants.O_RDWR);
         try {
-            const stagedStat = await stagedFile.stat({bigint: true});
+            const stagedStat = await stagedFile.stat({ bigint: true });
             if (!statMatchesWorkerFileIdentity(stagedStat, params.stagedOutputPath, params.expectedIdentity)) {
                 throw new PdfImageCombineHostNativeError('native-failure', 'Staged image-combine output identity changed');
             }
@@ -1697,7 +1705,7 @@ export async function validateAndPublishStagedOutput(params: {
         if (params.signal?.aborted) {
             throw createAbortError(params.cancelMessage ?? 'PDF image combine was cancelled');
         }
-        const finalStagedStat = lstatSync(params.stagedOutputPath, {bigint: true});
+        const finalStagedStat = lstatSync(params.stagedOutputPath, { bigint: true });
         if (!statMatchesWorkerFileIdentity(finalStagedStat, params.stagedOutputPath, params.expectedIdentity)) {
             throw new PdfImageCombineHostNativeError('native-failure', 'Staged image-combine output identity changed');
         }
@@ -1734,20 +1742,20 @@ const stagedWorkerMetricsSchema = v.strictObject({
 });
 
 function runSingleStagedHostWorkerRaw(
-    params: ISingleStagedHostWorkerParams & {responseKind: 'combine'},
+    params: ISingleStagedHostWorkerParams & { responseKind: 'combine' },
 ): Promise<IHostStagedOnlyCombineReceipt>;
 function runSingleStagedHostWorkerRaw(
-    params: ISingleStagedHostWorkerParams & {responseKind: 'convert'},
+    params: ISingleStagedHostWorkerParams & { responseKind: 'convert' },
 ): Promise<IHostStagedOnlyConvertReceipt>;
-function runSingleStagedHostWorkerRaw(params: ISingleStagedHostWorkerParams & {responseKind: 'probe'}): Promise<IHostNetpbmProbeResult>;
+function runSingleStagedHostWorkerRaw(params: ISingleStagedHostWorkerParams & { responseKind: 'probe' }): Promise<IHostNetpbmProbeResult>;
 async function runSingleStagedHostWorkerRaw(
-    params: ISingleStagedHostWorkerParams & {responseKind: 'combine' | 'convert' | 'probe'},
+    params: ISingleStagedHostWorkerParams & { responseKind: 'combine' | 'convert' | 'probe' },
 ): Promise<IHostStagedOnlyCombineReceipt | IHostStagedOnlyConvertReceipt | IHostNetpbmProbeResult> {
     if (params.signal?.aborted) {
         throw createAbortError('PDF image combine worker aborted before start');
     }
 
-    const {stagedOutputPath, stagedIdentity} = params;
+    const { stagedOutputPath, stagedIdentity } = params;
     const cancelBuffer = new SharedArrayBuffer(4);
     const cancelFlag = new Int32Array(cancelBuffer);
 
@@ -1758,8 +1766,8 @@ async function runSingleStagedHostWorkerRaw(
                   result: HostBuildPdfResponse | HostConvertImageResponse;
                   metrics: v.InferOutput<typeof stagedWorkerMetricsSchema>;
               }
-            | {kind: 'probe'; result: IHostNetpbmProbeResult}
-            | {kind: 'error'; error: Error};
+            | { kind: 'probe'; result: IHostNetpbmProbeResult }
+            | { kind: 'error'; error: Error };
 
         let settled = false;
         let abortRequested = false;
@@ -1817,7 +1825,7 @@ async function runSingleStagedHostWorkerRaw(
             terminateWorkerOnce();
         };
 
-        params.signal?.addEventListener('abort', onAbort, {once: true});
+        params.signal?.addEventListener('abort', onAbort, { once: true });
 
         const finalizeAfterExit = async (exitCode: number) => {
             if (terminatingPromise) {
@@ -1850,8 +1858,8 @@ async function runSingleStagedHostWorkerRaw(
                         `PDF image combine host worker exited unexpectedly with code ${exitCode}`,
                     );
                 }
-                const {result, metrics} = outcome;
-                const finalStagedStat = lstatSync(stagedOutputPath, {bigint: true});
+                const { result, metrics } = outcome;
+                const finalStagedStat = lstatSync(stagedOutputPath, { bigint: true });
                 if (!statMatchesWorkerFileIdentity(finalStagedStat, stagedOutputPath, stagedIdentity)) {
                     throw new PdfImageCombineHostNativeError('native-failure', 'Staged image-combine output identity changed');
                 }
@@ -1866,7 +1874,7 @@ async function runSingleStagedHostWorkerRaw(
                         stagedOutputPath,
                         stagedIdentity: serializeWorkerFileIdentity(verifiedIdentity),
                         result: result as HostBuildPdfResponse,
-                        metrics: {...metrics, workerCount: 1},
+                        metrics: { ...metrics, workerCount: 1 },
                     });
                 } else {
                     resolvePromise({
@@ -1920,9 +1928,9 @@ async function runSingleStagedHostWorkerRaw(
                     if (cancelled) {
                         error.name = 'AbortError';
                     }
-                    outcome = {kind: 'error', error};
+                    outcome = { kind: 'error', error };
                 } else if (params.responseKind === 'probe') {
-                    outcome = {kind: 'probe', result: decodeHostNetpbmProbeResponse(record.result)};
+                    outcome = { kind: 'probe', result: decodeHostNetpbmProbeResponse(record.result) };
                 } else {
                     outcome = {
                         kind: 'staged',
@@ -1957,17 +1965,17 @@ async function runSingleStagedHostWorkerRaw(
     });
 }
 
-async function withPublishedStagedOutput<TResult extends {bytesWritten: number}>(
+async function withPublishedStagedOutput<TResult extends { bytesWritten: number }>(
     params: {
         outputPath: string;
         stagedOutputPath?: string | undefined;
         signal?: AbortSignal | undefined;
     },
-    runStaged: (prepared: {stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity}) => Promise<{
+    runStaged: (prepared: { stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity }) => Promise<{
         result: TResult;
         metrics: IHostStagedOnlyMetrics;
     }>,
-): Promise<TResult & IHostStagedOnlyMetrics & {outputPath: string; logicalOutputBytes: number; allocatedOutputDiskBytes: number}> {
+): Promise<TResult & IHostStagedOnlyMetrics & { outputPath: string; logicalOutputBytes: number; allocatedOutputDiskBytes: number }> {
     if (params.signal?.aborted) {
         throw createAbortError('PDF image combine worker aborted before start');
     }
@@ -2022,7 +2030,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
     createWorker?: ((fileName: string, options: WorkerOptions) => Worker) | undefined;
 }): Promise<IHostStagedOnlyCombineReceipt> {
     const startedAtMs = Date.now();
-    const {wasmModule, plan, sourceMetas, outputPath, stagedOutputPath, workerCount} = params;
+    const { wasmModule, plan, sourceMetas, outputPath, stagedOutputPath, workerCount } = params;
     const totalSpecs = plan.pageSpecCount;
     const op = plan.requestPayload.operation;
     const spawnWorker = params.createWorker ?? ((fileName: string, workerOptions: WorkerOptions) => new Worker(fileName, workerOptions));
@@ -2057,7 +2065,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 typeof errnoCode === 'string' ? errnoCode : undefined,
             );
         }
-        const stagedStat = fstatSync(stagedFd, {bigint: true});
+        const stagedStat = fstatSync(stagedFd, { bigint: true });
         if (!statMatchesWorkerFileIdentity(stagedStat, stagedOutputPath, stagedIdentity)) {
             throw new PdfImageCombineHostNativeError('native-failure', `Staged output identity changed before write: ${stagedOutputPath}`);
         }
@@ -2084,7 +2092,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 getCheckedWasmMemoryView(coordinator.memory, pointer, requestBytes.byteLength, 'coordinator request').set(requestBytes);
                 // The coordinator writes the session's output; workers read the inputs.
                 const sink = stagedFd === null ? undefined : fileHostSink(stagedFd);
-                const {value: rc} = coordinatorHost.run(coordinator.memory, {sink, observe: recordCoordinatorMem}, () =>
+                const { value: rc } = coordinatorHost.run(coordinator.memory, { sink, observe: recordCoordinatorMem }, () =>
                     coordinator.run(pointer, requestBytes.byteLength),
                 );
                 recordCoordinatorMem();
@@ -2116,11 +2124,11 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 maxPages: op.maxPages,
                 maxOutputBytes: op.maxOutputBytes,
                 allowLargeOutput: op.allowLargeOutput,
-                ...(op.provenanceStampHex === undefined ? {} : {provenanceStampHex: op.provenanceStampHex}),
+                ...(op.provenanceStampHex === undefined ? {} : { provenanceStampHex: op.provenanceStampHex }),
                 ...(op.imagePageWidthPoints === undefined || op.imagePageWidthPoints === null
                     ? {}
-                    : {imagePageWidthPoints: op.imagePageWidthPoints}),
-                ...(op.sparseFiller === undefined ? {} : {sparseFiller: op.sparseFiller}),
+                    : { imagePageWidthPoints: op.imagePageWidthPoints }),
+                ...(op.sparseFiller === undefined ? {} : { sparseFiller: op.sparseFiller }),
             },
         });
 
@@ -2139,14 +2147,14 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 ? ordinaryPerPageCapBytes
                 : Math.max(1, Math.min(ordinaryPerPageCapBytes, callerExclusiveCapBytes));
         const prepareCommon = {
-            ...(op.defaultDpi === undefined ? {} : {defaultDpi: op.defaultDpi}),
+            ...(op.defaultDpi === undefined ? {} : { defaultDpi: op.defaultDpi }),
             maxPixels: op.maxPixels,
-            ...(op.maxBilevelPixels === undefined ? {} : {maxBilevelPixels: op.maxBilevelPixels}),
+            ...(op.maxBilevelPixels === undefined ? {} : { maxBilevelPixels: op.maxBilevelPixels }),
             maxInputBytes: op.maxInputBytes,
             maxTiffFrames: op.maxTiffFrames,
             maxOpenInputFds: perWorkerOpenFds,
             maxInFlightBytes: ordinaryDispatchCapBytes,
-            ...(callerExclusiveCapBytes === undefined ? {} : {maxExclusivePageBytes: callerExclusiveCapBytes}),
+            ...(callerExclusiveCapBytes === undefined ? {} : { maxExclusivePageBytes: callerExclusiveCapBytes }),
         } satisfies Omit<HostPreparePageRequest, 'spec'>;
 
         const specEstimates = plan.perPageSpecs.map((specPlan) => {
@@ -2161,7 +2169,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
         const exitPromises: Promise<void>[] = [];
         const idleWorkers: Worker[] = [];
         const reorderBuffer = new Map<number, Uint8Array>();
-        const activeDispatches = new Map<number, {estimatedBytes: number; isExclusive: boolean}>();
+        const activeDispatches = new Map<number, { estimatedBytes: number; isExclusive: boolean }>();
         const pendingExclusiveRetries: number[] = [];
         const pendingRedispatches: number[] = [];
         const retriedExclusiveSeqs = new Set<number>();
@@ -2204,12 +2212,12 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
             abortRequested = true;
             failWith(createAbortError('PDF image combine was cancelled'));
         };
-        params.signal?.addEventListener('abort', onAbort, {once: true});
+        params.signal?.addEventListener('abort', onAbort, { once: true });
 
         const dispatchSpecToWorker = (worker: Worker, seq: number, exclusive: boolean) => {
             const specPlan = plan.perPageSpecs[seq]!;
             const estimatedBytes = specEstimates[seq]?.estimatedBytes ?? 0;
-            activeDispatches.set(seq, {estimatedBytes, isExclusive: exclusive});
+            activeDispatches.set(seq, { estimatedBytes, isExclusive: exclusive });
             activeReservedBytes += estimatedBytes;
             if (exclusive) {
                 exclusiveDispatchActive = true;
@@ -2237,8 +2245,8 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                 ...(exclusive
                     ? callerExclusiveCapBytes === undefined
                         ? {}
-                        : {maxExclusivePageBytes: callerExclusiveCapBytes}
-                    : {maxExclusivePageBytes: ordinaryDispatchCapBytes}),
+                        : { maxExclusivePageBytes: callerExclusiveCapBytes }
+                    : { maxExclusivePageBytes: ordinaryDispatchCapBytes }),
             } satisfies TPrepareWorkerRequest);
         };
 
@@ -2360,8 +2368,8 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                     }
                     const record = message as TPrepareWorkerMessage;
                     if (record.type === 'prepared') {
-                        const {seq} = record;
-                        const {payload} = record;
+                        const { seq } = record;
+                        const { payload } = record;
                         const highWater = typeof record.wasmMemoryHighWaterBytes === 'number' ? record.wasmMemoryHighWaterBytes : 0;
                         if (highWater > workerPeakMemoryBytes) {
                             workerPeakMemoryBytes = highWater;
@@ -2419,7 +2427,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
                     }
                     if (record.type === 'error') {
                         const seq = typeof record.seq === 'number' ? record.seq : -1;
-                        const {envelope} = record;
+                        const { envelope } = record;
                         const cancelled = record.cancelled === true;
                         const dispatch = seq >= 0 ? activeDispatches.get(seq) : undefined;
                         if (
@@ -2466,7 +2474,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
 
         if (abortRequested || params.signal?.aborted) {
             try {
-                invokeCoordinatorJson({operation: {kind: 'pdf-session-abort'}});
+                invokeCoordinatorJson({ operation: { kind: 'pdf-session-abort' } });
             } catch {
                 // Best-effort session drop.
             }
@@ -2474,21 +2482,21 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
         }
         if (failureError) {
             try {
-                invokeCoordinatorJson({operation: {kind: 'pdf-session-abort'}});
+                invokeCoordinatorJson({ operation: { kind: 'pdf-session-abort' } });
             } catch {
                 // Best-effort session drop.
             }
             throw failureError;
         }
 
-        const finishRaw = invokeCoordinatorJson({operation: {kind: 'pdf-session-finish'}});
+        const finishRaw = invokeCoordinatorJson({ operation: { kind: 'pdf-session-finish' } });
         const wireResponse = parseHostBuildPdfResponseJson(textDecoder.decode(finishRaw));
 
         if (params.signal?.aborted) {
             throw createAbortError('PDF image combine was cancelled');
         }
 
-        const finalStagedStat = fstatSync(stagedFd, {bigint: true});
+        const finalStagedStat = fstatSync(stagedFd, { bigint: true });
         if (!statMatchesWorkerFileIdentity(finalStagedStat, stagedOutputPath, stagedIdentity)) {
             throw new PdfImageCombineHostNativeError('native-failure', 'Staged image-combine output identity changed');
         }
@@ -2531,9 +2539,9 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
 }
 
 async function runPreparedCombineStaged(
-    options: IHostUtilityCombineOptions & {plan: IPreparedHostBuildPlan},
+    options: IHostUtilityCombineOptions & { plan: IPreparedHostBuildPlan },
 ): Promise<IHostStagedOnlyCombineReceipt> {
-    const {plan} = options;
+    const { plan } = options;
     const requestedWorkerCount = Math.min(
         resolveHostWasmParallelWorkerCount(plan.pageSpecCount, options.maxWorkers),
         Math.max(1, Math.floor(plan.maxOpenInputFds)),
@@ -2562,7 +2570,7 @@ async function runPreparedCombineStaged(
         }
     }
 
-    return runSingleStagedHostWorkerRaw({...options, ...plan, responseKind: 'combine'});
+    return runSingleStagedHostWorkerRaw({ ...options, ...plan, responseKind: 'combine' });
 }
 
 /**
@@ -2579,12 +2587,12 @@ export async function runPdfImageCombineHostInWorker(options: IHostWasmWorkerRun
     if (options.signal?.aborted) {
         throw createAbortError('PDF image combine worker aborted before start');
     }
-    const expectedSha256 = readExpectedDesktopWasmSha256(HOST_WASM_ROLE, {stagedArtifactId: HOST_WASM_ROLE});
-    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath, expectedSha256);
+    const expectedSha256 = readExpectedDesktopWasmSha256(HOST_WASM_ROLE, { stagedArtifactId: HOST_WASM_ROLE });
+    const { module: wasmModule } = await getCachedPdfImageCombineHostWasmModule(options.wasmPath, expectedSha256);
     const plan = prepareCombineBuildPlan(options);
     return withPublishedStagedOutput(
-        {outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal},
-        (prepared) => runPreparedCombineStaged({...options, wasmModule, plan, ...prepared}),
+        { outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal },
+        (prepared) => runPreparedCombineStaged({ ...options, wasmModule, plan, ...prepared }),
     );
 }
 
@@ -2596,11 +2604,11 @@ export async function runPdfImageCombineHostTiffInWorker(options: IHostWasmTiffW
     if (options.signal?.aborted) {
         throw createAbortError('TIFF combine worker aborted before start');
     }
-    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
+    const { module: wasmModule } = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
     const plan = prepareCombineTiffPlan(options);
     return withPublishedStagedOutput(
-        {outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal},
-        (prepared) => runSingleStagedHostWorkerRaw({...options, wasmModule, ...prepared, ...plan, responseKind: 'combine'}),
+        { outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal },
+        (prepared) => runSingleStagedHostWorkerRaw({ ...options, wasmModule, ...prepared, ...plan, responseKind: 'combine' }),
     );
 }
 
@@ -2614,11 +2622,11 @@ export async function runPdfImageCombineHostConvertImageInWorker(
     if (options.signal?.aborted) {
         throw createAbortError('Image convert worker aborted before start');
     }
-    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
+    const { module: wasmModule } = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
     const plan = prepareConvertImagePlan(options);
     return withPublishedStagedOutput(
-        {outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal},
-        (prepared) => runSingleStagedHostWorkerRaw({...options, wasmModule, ...prepared, ...plan, responseKind: 'convert'}),
+        { outputPath: options.outputPath, stagedOutputPath: options.stagedOutputPath, signal: options.signal },
+        (prepared) => runSingleStagedHostWorkerRaw({ ...options, wasmModule, ...prepared, ...plan, responseKind: 'convert' }),
     );
 }
 
@@ -2632,8 +2640,8 @@ export async function runPdfImageCombineHostProbeNetpbmInWorker(
     if (options.signal?.aborted) {
         throw createAbortError('Netpbm probe worker aborted before start');
     }
-    const {module: wasmModule} = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
-    return runPdfImageCombineHostProbeNetpbmInUtility({...options, wasmModule});
+    const { module: wasmModule } = await getCachedPdfImageCombineHostWasmModule(options.wasmPath);
+    return runPdfImageCombineHostProbeNetpbmInUtility({ ...options, wasmModule });
 }
 
 export interface IHostUtilityCombineOptions extends Omit<IHostWasmWorkerRunOptions, 'wasmPath' | 'stagedOutputPath'> {
@@ -2673,7 +2681,7 @@ export async function runPdfImageCombineHostStagedOnlyInUtility(
     if (options.signal?.aborted) {
         throw createAbortError('PDF image combine worker aborted before start');
     }
-    return runPreparedCombineStaged({...options, plan: prepareCombineBuildPlan(options)});
+    return runPreparedCombineStaged({ ...options, plan: prepareCombineBuildPlan(options) });
 }
 
 /**
@@ -2685,7 +2693,7 @@ export async function runPdfImageCombineHostTiffStagedOnlyInUtility(
     if (options.signal?.aborted) {
         throw createAbortError('TIFF combine worker aborted before start');
     }
-    return runSingleStagedHostWorkerRaw({...options, ...prepareCombineTiffPlan(options), responseKind: 'combine'});
+    return runSingleStagedHostWorkerRaw({ ...options, ...prepareCombineTiffPlan(options), responseKind: 'combine' });
 }
 
 /**
@@ -2697,7 +2705,7 @@ export async function runPdfImageCombineHostConvertImageStagedOnlyInUtility(
     if (options.signal?.aborted) {
         throw createAbortError('Image convert worker aborted before start');
     }
-    return runSingleStagedHostWorkerRaw({...options, ...prepareConvertImagePlan(options), responseKind: 'convert'});
+    return runSingleStagedHostWorkerRaw({ ...options, ...prepareConvertImagePlan(options), responseKind: 'convert' });
 }
 
 /**

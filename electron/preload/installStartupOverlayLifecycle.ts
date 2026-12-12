@@ -1,4 +1,4 @@
-import type {TForwardPreloadLogToMain, TTracePreload} from '@electron/preload/preloadLog';
+import type { TForwardPreloadLogToMain, TTracePreload } from '@electron/preload/preloadLog';
 
 export type TStartupOverlayTheme = 'light' | 'dark' | null;
 
@@ -154,7 +154,7 @@ function unmountStartupOverlay(reason: string, deps: IStartupOverlayLifecycleDep
     const overlay = document.getElementById(STARTUP_OVERLAY_ID);
     if (overlay) {
         overlay.remove();
-        deps.tracePreload('startup overlay removed', {reason});
+        deps.tracePreload('startup overlay removed', { reason });
         deps.forwardPreloadLogToMain('debug', 'loader', 'Startup overlay removed', {
             variant: 'startup-overlay',
             reason,
@@ -206,7 +206,7 @@ export function installStartupOverlayLifecycle(deps: IStartupOverlayLifecycleDep
             return 0;
         }
 
-        const detail = event.detail as {pathCount?: unknown} | null;
+        const detail = event.detail as { pathCount?: unknown } | null;
         const pathCount = typeof detail?.pathCount === 'number' ? detail.pathCount : 0;
         if (!Number.isFinite(pathCount) || pathCount <= 0) {
             return 0;
@@ -262,7 +262,7 @@ export function installStartupOverlayLifecycle(deps: IStartupOverlayLifecycleDep
         try {
             const overlayAlreadyShown = window.sessionStorage.getItem(DEV_STARTUP_OVERLAY_SHOWN_KEY) === '1';
             if (overlayAlreadyShown) {
-                deps.tracePreload('startup overlay continuing across dev reload', {reason: DEV_STARTUP_OVERLAY_SHOWN_KEY});
+                deps.tracePreload('startup overlay continuing across dev reload', { reason: DEV_STARTUP_OVERLAY_SHOWN_KEY });
                 deps.forwardPreloadLogToMain('debug', 'loader', 'Startup overlay continuing across dev reload', {
                     variant: 'startup-overlay',
                 });
@@ -276,10 +276,10 @@ export function installStartupOverlayLifecycle(deps: IStartupOverlayLifecycleDep
 
     mountOverlayIfActive();
 
-    window.addEventListener(APP_READY_EVENT_NAME, handleAppReady, {once: true});
-    window.addEventListener(STARTUP_OPEN_CLAIMED_EVENT_NAME, handleStartupOpenClaimed, {once: true});
-    window.addEventListener(STARTUP_OPEN_VISUAL_READY_EVENT_NAME, handleStartupOpenVisualReady, {once: true});
-    window.addEventListener(STARTUP_FAILED_EVENT_NAME, handleStartupFailed, {once: true});
+    window.addEventListener(APP_READY_EVENT_NAME, handleAppReady, { once: true });
+    window.addEventListener(STARTUP_OPEN_CLAIMED_EVENT_NAME, handleStartupOpenClaimed, { once: true });
+    window.addEventListener(STARTUP_OPEN_VISUAL_READY_EVENT_NAME, handleStartupOpenVisualReady, { once: true });
+    window.addEventListener(STARTUP_FAILED_EVENT_NAME, handleStartupFailed, { once: true });
 
     if (document.readyState === 'loading') {
         window.addEventListener(
@@ -288,7 +288,7 @@ export function installStartupOverlayLifecycle(deps: IStartupOverlayLifecycleDep
                 deps.tracePreload('DOMContentLoaded observed');
                 mountOverlayIfActive();
             },
-            {once: true},
+            { once: true },
         );
     }
 }

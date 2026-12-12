@@ -1,13 +1,13 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IRecentFile} from '@contracts/shared';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireEpochMs} from '@contracts/timestamps';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
-import {installNuxtStateTestStubs} from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IRecentFile } from '@contracts/shared';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireEpochMs } from '@contracts/timestamps';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
+import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 
 const cookieStore = new Map<string, ReturnType<typeof ref>>();
 const stateStore = new Map<string, ReturnType<typeof ref>>();
@@ -27,12 +27,12 @@ const electronRecentFiles = {
     clear: electronRecentFilesClear,
 };
 const electronPlatformApi = createElectronPlatformApiFixture({
-    documentOpen: {openDocumentDirect: electronOpenDocumentDirect},
-    documentRecentFiles: {recentFiles: electronRecentFiles},
+    documentOpen: { openDocumentDirect: electronOpenDocumentDirect },
+    documentRecentFiles: { recentFiles: electronRecentFiles },
 });
 const browserPlatformApi = createPlatformApiFixture({
     backend: 'browser',
-    overrides: {documentRecentFiles: {recentFiles: {get: browserRecentFilesGet}}},
+    overrides: { documentRecentFiles: { recentFiles: { get: browserRecentFilesGet } } },
 });
 
 function recentFile(path: string, timestamp = 1): IRecentFile {
@@ -48,9 +48,9 @@ function recentFile(path: string, timestamp = 1): IRecentFile {
 
 function installRecentFilesStubs() {
     installNuxtStateTestStubs(cookieStore, stateStore);
-    vi.stubGlobal('useRoute', () => ({path: routePath.value}));
-    vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-    vi.stubGlobal('useToast', () => ({add: toastAdd}));
+    vi.stubGlobal('useRoute', () => ({ path: routePath.value }));
+    vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
+    vi.stubGlobal('useToast', () => ({ add: toastAdd }));
     vi.stubGlobal('onMounted', (_callback: () => void) => undefined);
 }
 
@@ -90,15 +90,15 @@ describe('useRecentFiles', () => {
         electronOpenDocumentDirect.mockResolvedValue(null);
         browserRecentFilesGet.mockResolvedValue([]);
         installRecentFilesStubs();
-        const {setBrowserPlatformApi} = await import('@app/utils/platform');
+        const { setBrowserPlatformApi } = await import('@app/utils/platform');
         setBrowserPlatformApi(browserPlatformApi);
     });
 
     it('keeps desktop recent files unresolved until Electron results load', async () => {
         electronRecentFilesGet.mockResolvedValue([recentFile('/tmp/example.pdf')]);
 
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {recentFiles, isResolved, loadRecentFiles} = useRecentFiles();
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
+        const { recentFiles, isResolved, loadRecentFiles } = useRecentFiles();
 
         expect(isResolved.value).toBe(false);
         expect(recentFiles.value).toEqual([]);
@@ -106,7 +106,7 @@ describe('useRecentFiles', () => {
         await loadRecentFiles();
 
         expect(isResolved.value).toBe(true);
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/example.pdf'})]);
+        expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: '/tmp/example.pdf' })]);
         expect(electronRecentFilesGet).toHaveBeenCalledOnce();
     });
 
@@ -114,21 +114,21 @@ describe('useRecentFiles', () => {
         const file = recentFile('/tmp/remove-me.pdf');
         electronRecentFilesGet.mockResolvedValue([recentFile('/tmp/remaining.pdf', 2)]);
 
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {recentFiles, removeRecentFile} = useRecentFiles();
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
+        const { recentFiles, removeRecentFile } = useRecentFiles();
 
         await removeRecentFile(file);
 
         expect(electronRecentFilesRemove).toHaveBeenCalledWith('/tmp/remove-me.pdf');
         expect(electronRecentFilesGet).toHaveBeenCalledOnce();
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: '/tmp/remaining.pdf'})]);
+        expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: '/tmp/remaining.pdf' })]);
     });
 
     it('drops a Recent file that is gone and tells the user, before any open starts', async () => {
         electronRecentFilesGet.mockResolvedValue([recentFile('/docs/gone.pdf', 2), recentFile('/docs/kept.pdf', 1)]);
         electronRecentFilesRemoveIfMissing.mockImplementation(async (path) => path === '/docs/gone.pdf');
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {recentFiles, loadRecentFiles, forgetRecentFileIfMissing} = useRecentFiles();
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
+        const { recentFiles, loadRecentFiles, forgetRecentFileIfMissing } = useRecentFiles();
         await loadRecentFiles();
 
         await expect(forgetRecentFileIfMissing(requireDocumentRef('/docs/kept.pdf'))).resolves.toBe(false);
@@ -146,7 +146,7 @@ describe('useRecentFiles', () => {
 
     it('lets the open go on when it cannot tell whether a Recent file is gone', async () => {
         electronRecentFilesRemoveIfMissing.mockRejectedValue(new Error('IPC sender is not trusted'));
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
 
         await expect(useRecentFiles().forgetRecentFileIfMissing(requireDocumentRef('/docs/any.pdf'))).resolves.toBe(false);
         expect(toastAdd).not.toHaveBeenCalled();
@@ -157,22 +157,22 @@ describe('useRecentFiles', () => {
         routePath.value = '/';
         browserStorage.set(BROWSER_RECENT_FILES_STORAGE_KEY, JSON.stringify([recentFile('browser://documents/local', 11)]));
 
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {hasUsableInitialSnapshot, isResolved, recentFiles} = useRecentFiles();
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
+        const { hasUsableInitialSnapshot, isResolved, recentFiles } = useRecentFiles();
 
         expect(hasUsableInitialSnapshot.value).toBe(true);
         expect(isResolved.value).toBe(true);
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: 'browser://documents/local'})]);
+        expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: 'browser://documents/local' })]);
     });
 
     it('does not treat browser local snapshots as startup-usable for Electron runtime', async () => {
         browserStorage.set(BROWSER_RECENT_FILES_STORAGE_KEY, JSON.stringify([recentFile('browser://documents/local', 13)]));
 
-        const {useRecentFiles} = await import('@app/composables/useRecentFiles');
-        const {hasUsableInitialSnapshot, isResolved, recentFiles} = useRecentFiles();
+        const { useRecentFiles } = await import('@app/composables/useRecentFiles');
+        const { hasUsableInitialSnapshot, isResolved, recentFiles } = useRecentFiles();
 
         expect(hasUsableInitialSnapshot.value).toBe(false);
         expect(isResolved.value).toBe(false);
-        expect(recentFiles.value).toEqual([expect.objectContaining({originalPath: 'browser://documents/local'})]);
+        expect(recentFiles.value).toEqual([expect.objectContaining({ originalPath: 'browser://documents/local' })]);
     });
 });

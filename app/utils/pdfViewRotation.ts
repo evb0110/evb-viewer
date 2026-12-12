@@ -1,4 +1,4 @@
-import type {TPdfViewRotation} from '@contracts/shared';
+import type { TPdfViewRotation } from '@contracts/shared';
 
 export const PDF_VIEW_ROTATIONS: readonly TPdfViewRotation[] = [0, 90, 180, 270];
 

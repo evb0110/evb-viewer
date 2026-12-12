@@ -1,15 +1,15 @@
-import type {IAnnotationTextEditPoint} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useEventListener} from '@vueuse/core';
-import type {ComputedRef, Ref} from 'vue';
-import {normalizeAnnotationText, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {hasCommandShortcutModifiers, hasNoShortcutModifiers} from '@app/utils/shortcutKey';
+import type { IAnnotationTextEditPoint } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { useEventListener } from '@vueuse/core';
+import type { ComputedRef, Ref } from 'vue';
+import { normalizeAnnotationText, type ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { hasCommandShortcutModifiers, hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 interface ITextBoxInlineEditOptions {
     entity: ComputedRef<ITextBoxEntity>;
     editing: Readonly<Ref<boolean>>;
     recoveredDraftText?: Readonly<Ref<string | null>>;
     caretPoint?: Readonly<Ref<IAnnotationTextEditPoint | null>>;
-    onCommit: (text: string, options?: {restoreFocus: boolean}) => void | Promise<void>;
+    onCommit: (text: string, options?: { restoreFocus: boolean }) => void | Promise<void>;
     onCancel: () => void | Promise<void>;
 }
 
@@ -96,7 +96,7 @@ export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextB
             draftText.value = options.recoveredDraftText?.value ?? options.entity.value.text;
             void focusEditor();
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     function handleInput(event: ITextBoxInputEvent) {
@@ -135,7 +135,7 @@ export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextB
         return pending;
     }
 
-    const commit = (restoreFocus = false) => complete(() => options.onCommit(draftText.value, {restoreFocus}));
+    const commit = (restoreFocus = false) => complete(() => options.onCommit(draftText.value, { restoreFocus }));
 
     function handleKeydown(event: ITextBoxKeydownEvent) {
         if (event.isComposing || !options.editing.value) {

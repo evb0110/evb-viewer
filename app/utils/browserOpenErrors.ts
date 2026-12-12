@@ -1,6 +1,6 @@
-import {BROWSER_QPDF_ENGINE_ERROR_CODES} from '@contracts/browserQpdfEngine';
-import {SerializableError} from '@contracts/serializableError';
-export {isBrowserFullReadTooLargeError} from '@app/platform/browser/browserDocumentReadError';
+import { BROWSER_QPDF_ENGINE_ERROR_CODES } from '@contracts/browserQpdfEngine';
+import { SerializableError } from '@contracts/serializableError';
+export { isBrowserFullReadTooLargeError } from '@app/platform/browser/browserDocumentReadError';
 
 const BROWSER_FILE_PICKER_SETUP_DENIED_CODE = 'browser-file-picker-setup-denied';
 

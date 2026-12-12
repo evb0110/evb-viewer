@@ -41,7 +41,7 @@ export function isPluralMessage(value: unknown): value is IPluralMessage {
 
 export function normalizeTranslationParams(rawParams?: number | TMessageParams): TMessageParams | undefined {
     if (typeof rawParams === 'number') {
-        return {count: rawParams};
+        return { count: rawParams };
     }
 
     return rawParams;

@@ -1,5 +1,5 @@
-import {createBrandedId, isBrandedString, parseBranded} from '@contracts/brand';
-import type {TBrand} from '@contracts/brand';
+import { createBrandedId, isBrandedString, parseBranded } from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
 
 export type TDocumentInstanceId = TBrand<string, 'DocumentInstanceId'>;
 

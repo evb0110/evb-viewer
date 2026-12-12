@@ -5,7 +5,7 @@
     long task. -->
     <div
         class="document-page-skeleton"
-        :class="{'is-deferred': isDeferred, 'is-opening': opening}"
+        :class="{ 'is-deferred': isDeferred, 'is-opening': opening }"
         :style="paddingStyle"
         aria-hidden="true"
     >
@@ -116,7 +116,7 @@ const FIXED_RESERVED_HEIGHT_PX =
     ROOT_FONT_SIZE_PX;
 const PARAGRAPH_STRIDE_PX = (SKELETON_LAYOUT_REM.innerGap + PARAGRAPH_HEIGHT_REM) * ROOT_FONT_SIZE_PX;
 
-const {padding, contentHeight, deferred = false, opening = false} = defineProps<IProps>();
+const { padding, contentHeight, deferred = false, opening = false } = defineProps<IProps>();
 
 const isDeferred = ref(deferred);
 watch(
@@ -129,7 +129,7 @@ watch(
 );
 
 const paddingStyle = computed(() =>
-    padding ? {padding: `${padding.top}px ${padding.right}px ${padding.bottom}px ${padding.left}px`} : undefined,
+    padding ? { padding: `${padding.top}px ${padding.right}px ${padding.bottom}px ${padding.left}px` } : undefined,
 );
 
 const repeatParagraphs = computed(() => {

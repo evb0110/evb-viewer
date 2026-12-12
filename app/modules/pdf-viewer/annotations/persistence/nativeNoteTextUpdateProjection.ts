@@ -1,9 +1,9 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {normalizePdfAnnotationId, parsePdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {parsePdfAnnotationStableKeyRef} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
-import type {IPdfNativeFreeTextNote, IPdfNoteTextUpdate} from '@contracts/electronApiDocuments';
-import {MAX_PDF_OBJECT_GENERATION} from '@contracts/pdfAnnotationRefs';
-import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { normalizePdfAnnotationId, parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import type { IPdfNativeFreeTextNote, IPdfNoteTextUpdate } from '@contracts/electronApiDocuments';
+import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
+import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
 const NATIVE_NOTE_TEXT_UPDATE_SUBTYPES = new Set(['text', 'popup', 'note', 'freetext', 'highlight', 'underline', 'strikeout', 'squiggly']);
 

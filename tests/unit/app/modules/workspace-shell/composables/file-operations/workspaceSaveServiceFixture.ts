@@ -1,21 +1,21 @@
-import {expect, vi} from 'vitest';
-import {ref, shallowRef, type Ref, type ShallowRef} from 'vue';
-import type {IAnnotationCommentSummary, IShapeAnnotation} from '@app/types/annotations';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IWorkspaceSaveDependencies} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import {useWorkspaceSaveService} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
+import { expect, vi } from 'vitest';
+import { ref, shallowRef, type Ref, type ShallowRef } from 'vue';
+import type { IAnnotationCommentSummary, IShapeAnnotation } from '@app/types/annotations';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IWorkspaceSaveDependencies } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import { useWorkspaceSaveService } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
 import {
     asAnnotationId,
     deriveAnnotationId,
     type AnnotationEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {cast} from '@tests/helpers/cast';
-import type {IPdfPersistResult} from '@app/types/pdfUi';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { cast } from '@tests/helpers/cast';
+import type { IPdfPersistResult } from '@app/types/pdfUi';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 export const toastAddMock = vi.fn();
 const TEST_BROWSER_SOURCE_REF = 'browser://documents/source.pdf';
@@ -79,8 +79,8 @@ type TFileOperationsSaveControllerTestDeps = IWorkspaceSaveDependencies['status'
 };
 export type TPdfNativeMutationSave = NonNullable<IWorkspaceSaveDependencies['persistence']['trySavePdfNativeMutations']>;
 
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-vi.stubGlobal('useToast', () => ({add: toastAddMock}));
+vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
+vi.stubGlobal('useToast', () => ({ add: toastAddMock }));
 
 export function createDeferred<T>() {
     let resolve!: (value: T | PromiseLike<T>) => void;
@@ -114,16 +114,16 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
             workingCopyPath: deps.workingCopyPath,
             originalPath: deps.originalPath,
             revisionToken: deps.documentRevisionToken,
-            ...(deps.wasEncrypted ? {wasEncrypted: deps.wasEncrypted} : {}),
+            ...(deps.wasEncrypted ? { wasEncrypted: deps.wasEncrypted } : {}),
         },
-        ...(unencryptedSaveNotice ? {unencryptedSaveNotice} : {}),
-        ...(deps.hasPendingUnsavedChanges ? {hasPendingUnsavedChanges: deps.hasPendingUnsavedChanges} : {}),
+        ...(unencryptedSaveNotice ? { unencryptedSaveNotice } : {}),
+        ...(deps.hasPendingUnsavedChanges ? { hasPendingUnsavedChanges: deps.hasPendingUnsavedChanges } : {}),
         annotations: {
             dirty: deps.annotationDirty,
             markSaved: deps.markAnnotationSaved,
-            ...(deps.getAnnotationSaveStateToken ? {getSaveStateToken: deps.getAnnotationSaveStateToken} : {}),
+            ...(deps.getAnnotationSaveStateToken ? { getSaveStateToken: deps.getAnnotationSaveStateToken } : {}),
             hasChanges: deps.hasAnnotationChanges,
-            ...(deps.hasPendingAnnotationDeletes ? {hasPendingDeletes: deps.hasPendingAnnotationDeletes} : {}),
+            ...(deps.hasPendingAnnotationDeletes ? { hasPendingDeletes: deps.hasPendingAnnotationDeletes } : {}),
             openNoteCount: deps.annotationNoteWindowsCount,
             persistOpenNotes: deps.persistAllAnnotationNotes,
         },
@@ -135,14 +135,14 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
             bookmarkItems: deps.bookmarkItems,
             untitledBookmarkLabel: deps.untitledBookmarkLabel,
             markPageLabelsSaved: deps.markPageLabelsSaved,
-            ...(deps.getPageLabelsSaveStateToken ? {getPageLabelsSaveStateToken: deps.getPageLabelsSaveStateToken} : {}),
+            ...(deps.getPageLabelsSaveStateToken ? { getPageLabelsSaveStateToken: deps.getPageLabelsSaveStateToken } : {}),
             markBookmarksSaved: deps.markBookmarksSaved,
-            ...(deps.getBookmarksSaveStateToken ? {getBookmarksSaveStateToken: deps.getBookmarksSaveStateToken} : {}),
+            ...(deps.getBookmarksSaveStateToken ? { getBookmarksSaveStateToken: deps.getBookmarksSaveStateToken } : {}),
         },
         pdf: {
             document: deps.pdfDocument,
-            viewer: deps.pdfViewerRef ?? ref({runSaveTransaction: deps.runSaveTransaction}),
-            ...(deps.commitPdfEditorsForSave ? {commitEditorsForSave: deps.commitPdfEditorsForSave} : {}),
+            viewer: deps.pdfViewerRef ?? ref({ runSaveTransaction: deps.runSaveTransaction }),
+            ...(deps.commitPdfEditorsForSave ? { commitEditorsForSave: deps.commitPdfEditorsForSave } : {}),
             runSaveTransaction: deps.runSaveTransaction,
             getSourceData: deps.getSourcePdfData,
         },
@@ -150,11 +150,11 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
             validatePdfPath: deps.validatePdfPath,
             saveWorkingCopy: deps.saveWorkingCopy,
             saveAs: deps.saveWorkingCopyAs,
-            ...(deps.repairWorkingCopy ? {repairWorkingCopy: deps.repairWorkingCopy} : {}),
-            ...(deps.optimizeWorkingCopy ? {optimizeWorkingCopy: deps.optimizeWorkingCopy} : {}),
-            ...(deps.optimizeWorkingCopyAsCopy ? {optimizeWorkingCopyAsCopy: deps.optimizeWorkingCopyAsCopy} : {}),
+            ...(deps.repairWorkingCopy ? { repairWorkingCopy: deps.repairWorkingCopy } : {}),
+            ...(deps.optimizeWorkingCopy ? { optimizeWorkingCopy: deps.optimizeWorkingCopy } : {}),
+            ...(deps.optimizeWorkingCopyAsCopy ? { optimizeWorkingCopyAsCopy: deps.optimizeWorkingCopyAsCopy } : {}),
             trySavePdfNativeMutations: deps.trySavePdfNativeMutations,
-            ...(deps.getWorkingCopySize ? {getWorkingCopySize: deps.getWorkingCopySize} : {}),
+            ...(deps.getWorkingCopySize ? { getWorkingCopySize: deps.getWorkingCopySize } : {}),
         },
         shapes: {
             hasChanges: () => deps.hasShapeChanges?.() ?? false,
@@ -163,11 +163,11 @@ function createSaveDependencies(deps: TFileOperationsSaveControllerTestDeps): IW
         lifecycle: {
             loadRecentFiles: deps.loadRecentFiles,
             commitDrafts: deps.commitDrafts ?? (async () => {}),
-            ...(deps.acceptAdoption ? {acceptAdoption: deps.acceptAdoption} : {}),
+            ...(deps.acceptAdoption ? { acceptAdoption: deps.acceptAdoption } : {}),
         },
         runWithDocumentOperationLease:
-            deps.runWithDocumentOperationLease ?? createWorkspaceDocumentController({tabId: 'save-tab'}).operationLease.runExclusive,
-        ...(deps.isMutationLocked ? {isMutationLocked: deps.isMutationLocked} : {}),
+            deps.runWithDocumentOperationLease ?? createWorkspaceDocumentController({ tabId: 'save-tab' }).operationLease.runExclusive,
+        ...(deps.isMutationLocked ? { isMutationLocked: deps.isMutationLocked } : {}),
     };
 }
 
@@ -189,7 +189,7 @@ function canonicalEntityFromSummary(
         : deriveAnnotationId('save-controller-fixture', summary.stableKey);
     const identity = {
         id,
-        ...(summary.annotationId ? {pdfRef: summary.annotationId} : {}),
+        ...(summary.annotationId ? { pdfRef: summary.annotationId } : {}),
     };
     const text = pendingTexts.get(summary.stableKey) ?? summary.text;
     const common = {
@@ -305,7 +305,7 @@ export function createDeps(overrides: Partial<Parameters<typeof useWorkspaceSave
         bookmarkItems: ref([]),
         totalPages: ref(1),
         untitledBookmarkLabel: 'Untitled',
-        pdfDocument: shallowRef(cast({annotationStorage: {resetModified}})),
+        pdfDocument: shallowRef(cast({ annotationStorage: { resetModified } })),
         getSourcePdfData: vi.fn(async () => new Uint8Array([1])),
         validatePdfPath: vi.fn(async () => ({
             isValid: true,

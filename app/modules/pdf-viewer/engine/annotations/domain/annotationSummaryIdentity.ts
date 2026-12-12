@@ -1,5 +1,5 @@
-import type {IAnnotationCommentSummary, TAnnotationStableKey} from '@app/types/annotations';
-import {asAnnotationId, deriveAnnotationId, type AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationCommentSummary, TAnnotationStableKey } from '@app/types/annotations';
+import { asAnnotationId, deriveAnnotationId, type AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 export interface IComputeSummaryStableKeyParams {
     pageIndex: number;

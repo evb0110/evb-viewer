@@ -1,6 +1,6 @@
-import {createHash} from 'node:crypto';
-import {mkdir, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
     AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
@@ -13,7 +13,7 @@ import {
     PutObjectCommand,
     UploadPartCommand,
 } from '@scripts/release/s3-sigv4-client.mjs';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     cleanupMirrorPrefix,
     FILE_UPLOAD_CONCURRENCY,
@@ -25,8 +25,8 @@ import {
     requireEnvironment,
     resolveMirrorPaths,
 } from '@scripts/release/publish-release-mirror.mjs';
-import {RELEASE_SHARED_ARCHIVE} from '@scripts/wasm-transfer.mjs';
-import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
+import { RELEASE_SHARED_ARCHIVE } from '@scripts/wasm-transfer.mjs';
+import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
 const environment = {
     MIRROR_S3_ENDPOINT: 'https://mirror.example.test',
@@ -88,7 +88,7 @@ describe('release mirror publisher', () => {
                     MIRROR_RELEASE_PREFIX: 'evb-viewer/drill/123/releases/',
                     MIRROR_CHANNEL_KEY: 'evb-viewer/drill/123/channels/stable.json',
                 },
-                {drill: true},
+                { drill: true },
             ),
         ).toEqual({
             channelKey: 'evb-viewer/drill/123/channels/stable.json',
@@ -101,7 +101,7 @@ describe('release mirror publisher', () => {
                     MIRROR_RELEASE_PREFIX: 'evb-viewer/releases/',
                     MIRROR_CHANNEL_KEY: 'evb-viewer/channels/stable.json',
                 },
-                {drill: true},
+                { drill: true },
             ),
         ).toThrow('evb-viewer/drill/');
     });
@@ -119,7 +119,7 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 const key =
                     command instanceof HeadObjectCommand || command instanceof GetObjectCommand || command instanceof PutObjectCommand
@@ -127,16 +127,16 @@ describe('release mirror publisher', () => {
                         : '';
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(key);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const bytes = stored.get(key);
                     if (!bytes) {
                         const missing = new Error('missing');
-                        Object.assign(missing, {$metadata: {httpStatusCode: 404}});
+                        Object.assign(missing, { $metadata: { httpStatusCode: 404 } });
                         throw missing;
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     puts.push(command);
@@ -145,7 +145,7 @@ describe('release mirror publisher', () => {
                     return {};
                 }
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 throw new Error(`Unexpected drill command: ${String(command)}`);
             }),
@@ -159,7 +159,7 @@ describe('release mirror publisher', () => {
                 releaseTag: 'v0.0.0-drill.123',
                 client,
             }),
-        ).resolves.toMatchObject({assets: [{name: 'asset.zip'}]});
+        ).resolves.toMatchObject({ assets: [{ name: 'asset.zip' }] });
 
         expect(puts.map((command) => command.input.Key)).toEqual([
             'evb-viewer/drill/123/releases/v0.0.0-drill.123/asset.zip',
@@ -175,14 +175,14 @@ describe('release mirror publisher', () => {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
                     if (!bytes) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     const bytes = await commandBodyBytes(command.input.Body);
@@ -197,7 +197,7 @@ describe('release mirror publisher', () => {
                     return {};
                 }
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 throw new Error(`Unexpected command: ${String(command)}`);
             }),
@@ -226,7 +226,9 @@ describe('release mirror publisher', () => {
     }
 
     it('does not retry an upload the mirror rejected', async () => {
-        const {publish, putBodies} = createRetryFixture(() => Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}}));
+        const { publish, putBodies } = createRetryFixture(() =>
+            Object.assign(new Error('AccessDenied'), { $metadata: { httpStatusCode: 403 } }),
+        );
 
         await expect(publish()).rejects.toThrow('AccessDenied');
 
@@ -234,13 +236,13 @@ describe('release mirror publisher', () => {
     });
 
     function createMultipartFixture() {
-        const stored = new Map<string, {bytes: Buffer; etag: string; metadata?: Record<string, string> | undefined}>();
+        const stored = new Map<string, { bytes: Buffer; etag: string; metadata?: Record<string, string> | undefined }>();
         const openUploads = new Map<
             string,
             {
                 key: string;
                 metadata?: Record<string, string> | undefined;
-                parts: Map<number, {bytes: Buffer; etag: string; md5: Buffer}>;
+                parts: Map<number, { bytes: Buffer; etag: string; md5: Buffer }>;
             }
         >();
         const commands: unknown[] = [];
@@ -259,15 +261,15 @@ describe('release mirror publisher', () => {
                 if (command instanceof HeadObjectCommand) {
                     const entry = stored.get(command.input.Key!);
                     return entry
-                        ? {ContentLength: entry.bytes.byteLength, ETag: entry.etag, Metadata: entry.metadata}
-                        : {$metadata: {httpStatusCode: 404}};
+                        ? { ContentLength: entry.bytes.byteLength, ETag: entry.etag, Metadata: entry.metadata }
+                        : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const entry = stored.get(command.input.Key!);
                     if (!entry) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(entry.bytes), ETag: entry.etag};
+                    return { Body: objectBody(entry.bytes), ETag: entry.etag };
                 }
                 if (command instanceof PutObjectCommand) {
                     const bytes = await commandBodyBytes(command.input.Body);
@@ -276,8 +278,8 @@ describe('release mirror publisher', () => {
                         expect(command.input.ContentMD5).toBe(md5.toString('base64'));
                     }
                     const etag = `"${md5.toString('hex')}"`;
-                    stored.set(command.input.Key!, {bytes, etag, metadata: command.input.Metadata});
-                    return {ETag: etag};
+                    stored.set(command.input.Key!, { bytes, etag, metadata: command.input.Metadata });
+                    return { ETag: etag };
                 }
                 if (command instanceof CreateMultipartUploadCommand) {
                     createdUploads += 1;
@@ -287,7 +289,7 @@ describe('release mirror publisher', () => {
                         metadata: command.input.Metadata,
                         parts: new Map(),
                     });
-                    return {UploadId: uploadId};
+                    return { UploadId: uploadId };
                 }
                 if (command instanceof UploadPartCommand) {
                     const upload = openUploads.get(command.input.UploadId!);
@@ -303,8 +305,8 @@ describe('release mirror publisher', () => {
                     const md5 = createHash('md5').update(bytes).digest();
                     expect(command.input.ContentMD5).toBe(md5.toString('base64'));
                     const etag = `"${md5.toString('hex')}"`;
-                    upload.parts.set(command.input.PartNumber!, {bytes, etag, md5});
-                    return {ETag: etag};
+                    upload.parts.set(command.input.PartNumber!, { bytes, etag, md5 });
+                    return { ETag: etag };
                 }
                 if (command instanceof CompleteMultipartUploadCommand) {
                     const upload = openUploads.get(command.input.UploadId!);
@@ -325,9 +327,9 @@ describe('release mirror publisher', () => {
                         return storedPart.bytes;
                     });
                     const compositeEtag = `"${createHash('md5').update(Buffer.concat(partMd5s)).digest('hex')}-${listed.length}"`;
-                    stored.set(upload.key, {bytes: Buffer.concat(assembled), etag: compositeEtag, metadata: upload.metadata});
+                    stored.set(upload.key, { bytes: Buffer.concat(assembled), etag: compositeEtag, metadata: upload.metadata });
                     openUploads.delete(command.input.UploadId!);
-                    return {ETag: compositeEtag};
+                    return { ETag: compositeEtag };
                 }
                 if (command instanceof AbortMultipartUploadCommand) {
                     openUploads.delete(command.input.UploadId!);
@@ -338,7 +340,7 @@ describe('release mirror publisher', () => {
                     return {
                         Contents: [...stored.entries()]
                             .filter(([key]) => key.startsWith(prefix))
-                            .map(([Key, entry]) => ({Key, Size: entry.bytes.byteLength, ETag: entry.etag})),
+                            .map(([Key, entry]) => ({ Key, Size: entry.bytes.byteLength, ETag: entry.etag })),
                     };
                 }
                 throw new Error(`Unexpected command: ${String(command)}`);
@@ -351,7 +353,7 @@ describe('release mirror publisher', () => {
             now: () => clock,
             openUploads,
             stored,
-            publish: async (artifact: Buffer, partBytes: number, extraOptions: {readBackThresholdBytes?: number} = {}) => {
+            publish: async (artifact: Buffer, partBytes: number, extraOptions: { readBackThresholdBytes?: number } = {}) => {
                 const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-multipart-');
                 await writeFile(join(artifactDirectory, 'asset.zip'), artifact);
                 return await publishReleaseMirror({
@@ -396,7 +398,7 @@ describe('release mirror publisher', () => {
             CacheControl: 'public, max-age=31536000, immutable',
             ContentType: 'application/zip',
             Key: multipartAssetKey,
-            Metadata: {sha256: createHash('sha256').update(artifact).digest('hex')},
+            Metadata: { sha256: createHash('sha256').update(artifact).digest('hex') },
         });
         const parts = fixture.commands
             .filter((command) => command instanceof UploadPartCommand)
@@ -425,7 +427,9 @@ describe('release mirror publisher', () => {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
                     expect(command.input.Prefix).toBe('evb-viewer/drill/123/');
-                    return {Contents: [{Key: 'evb-viewer/drill/123/releases/asset'}, {Key: 'evb-viewer/drill/123/channels/stable.json'}]};
+                    return {
+                        Contents: [{ Key: 'evb-viewer/drill/123/releases/asset' }, { Key: 'evb-viewer/drill/123/channels/stable.json' }],
+                    };
                 }
                 if (command instanceof DeleteObjectsCommand) {
                     deletions.push(command);
@@ -441,10 +445,10 @@ describe('release mirror publisher', () => {
                 prefix: 'evb-viewer/drill/123/',
                 client,
             }),
-        ).resolves.toMatchObject({deletedKeys: ['evb-viewer/drill/123/releases/asset', 'evb-viewer/drill/123/channels/stable.json']});
+        ).resolves.toMatchObject({ deletedKeys: ['evb-viewer/drill/123/releases/asset', 'evb-viewer/drill/123/channels/stable.json'] });
         expect(deletions[0]?.input.Delete?.Objects).toEqual([
-            {Key: 'evb-viewer/drill/123/releases/asset'},
-            {Key: 'evb-viewer/drill/123/channels/stable.json'},
+            { Key: 'evb-viewer/drill/123/releases/asset' },
+            { Key: 'evb-viewer/drill/123/channels/stable.json' },
         ]);
         await expect(
             cleanupMirrorPrefix({
@@ -486,34 +490,34 @@ describe('release mirror publisher', () => {
                     const object = stored.get(command.input.Key!);
                     return {
                         ContentLength: object?.bytes.byteLength,
-                        Metadata: {sha256: object?.sha256},
+                        Metadata: { sha256: object?.sha256 },
                     };
                 }
                 if (command instanceof ListObjectsV2Command) {
                     if (command.input.Prefix === 'evb-viewer/releases/v2.0.0/') {
-                        return {Contents: []};
+                        return { Contents: [] };
                     }
                     listPage += 1;
                     return listPage === 1
                         ? {
-                              Contents: ['v1.0.0', 'v1.1.0', 'v1.2.0'].map((tag) => ({Key: `evb-viewer/releases/${tag}/asset`})),
+                              Contents: ['v1.0.0', 'v1.1.0', 'v1.2.0'].map((tag) => ({ Key: `evb-viewer/releases/${tag}/asset` })),
                               NextContinuationToken: 'page-2',
                           }
                         : {
                               Contents: [
-                                  {Key: 'evb-viewer/releases/v1.3.0/asset'},
-                                  {Key: 'evb-viewer/releases/v2.0.0/asset'},
-                                  {Key: 'evb-viewer/releases/not-a-version/asset'},
+                                  { Key: 'evb-viewer/releases/v1.3.0/asset' },
+                                  { Key: 'evb-viewer/releases/v2.0.0/asset' },
+                                  { Key: 'evb-viewer/releases/not-a-version/asset' },
                               ],
                           };
                 }
                 if (command instanceof GetObjectCommand) {
                     const object = stored.get(command.input.Key!);
                     if (object) {
-                        return {Body: objectBody(object.bytes)};
+                        return { Body: objectBody(object.bytes) };
                     }
                     const missing = new Error('missing');
-                    Object.assign(missing, {$metadata: {httpStatusCode: 404}});
+                    Object.assign(missing, { $metadata: { httpStatusCode: 404 } });
                     throw missing;
                 }
                 if (command instanceof DeleteObjectsCommand) {
@@ -550,7 +554,7 @@ describe('release mirror publisher', () => {
         expect(puts.at(-1)?.input.IfNoneMatch).toBe('*');
         expect(puts.at(-1)?.input.IfMatch).toBeUndefined();
         expect(puts.at(-1)?.input.CacheControl).toBe('no-cache, no-store, must-revalidate');
-        expect(deletions[0]?.input.Delete?.Objects).toEqual([{Key: 'evb-viewer/releases/v1.0.0/asset'}]);
+        expect(deletions[0]?.input.Delete?.Objects).toEqual([{ Key: 'evb-viewer/releases/v1.0.0/asset' }]);
         // 1 upfront prefix list replaces 3 per-object HeadObject pre-checks (16 -> 14).
         expect(client.send).toHaveBeenCalledTimes(14);
     });
@@ -580,23 +584,23 @@ describe('release mirror publisher', () => {
                 if (command instanceof HeadObjectCommand) {
                     const object = stored.get(command.input.Key!);
                     if (!object) {
-                        return {$metadata: {httpStatusCode: 404}};
+                        return { $metadata: { httpStatusCode: 404 } };
                     }
                     return {
                         ContentLength: object.bytes.byteLength,
-                        Metadata: {sha256: object.sha256},
+                        Metadata: { sha256: object.sha256 },
                     };
                 }
                 if (command instanceof ListObjectsV2Command) {
                     listPrefixes.push(command.input.Prefix ?? '');
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof GetObjectCommand) {
                     const object = stored.get(command.input.Key!);
                     if (!object) {
                         throw new Error('Unexpected missing staged object');
                     }
-                    return {Body: objectBody(object.bytes)};
+                    return { Body: objectBody(object.bytes) };
                 }
                 throw new Error(`Unexpected staging command: ${String(command)}`);
             }),
@@ -646,16 +650,16 @@ describe('release mirror publisher', () => {
                     return object
                         ? {
                               ContentLength: object.bytes.byteLength,
-                              Metadata: {sha256: object.sha256},
+                              Metadata: { sha256: object.sha256 },
                           }
-                        : {$metadata: {httpStatusCode: 404}};
+                        : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof ListObjectsV2Command) {
                     const prefix = command.input.Prefix ?? '';
                     return {
                         Contents: [...stored.entries()]
                             .filter(([key]) => key.startsWith(prefix))
-                            .map(([Key, object]) => ({Key, Size: object.bytes.byteLength})),
+                            .map(([Key, object]) => ({ Key, Size: object.bytes.byteLength })),
                     };
                 }
                 if (command instanceof GetObjectCommand) {
@@ -663,7 +667,7 @@ describe('release mirror publisher', () => {
                     if (!object) {
                         throw new Error('Unexpected missing repair object');
                     }
-                    return {Body: objectBody(object.bytes)};
+                    return { Body: objectBody(object.bytes) };
                 }
                 throw new Error(`Unexpected repair command: ${String(command)}`);
             }),
@@ -729,7 +733,7 @@ describe('release mirror publisher', () => {
                     const key = command.input.Key!;
                     if (key.endsWith('EVB-Viewer-2.1.0-x64-setup.exe') && !rejectedInstaller) {
                         rejectedInstaller = true;
-                        throw Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}});
+                        throw Object.assign(new Error('AccessDenied'), { $metadata: { httpStatusCode: 403 } });
                     }
                     puts.push(key);
                     stored.set(key, {
@@ -743,16 +747,16 @@ describe('release mirror publisher', () => {
                     return object
                         ? {
                               ContentLength: object.bytes.byteLength,
-                              Metadata: {sha256: object.sha256},
+                              Metadata: { sha256: object.sha256 },
                           }
-                        : {$metadata: {httpStatusCode: 404}};
+                        : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof ListObjectsV2Command) {
                     const prefix = command.input.Prefix ?? '';
                     return {
                         Contents: [...stored.entries()]
                             .filter(([key]) => key.startsWith(prefix))
-                            .map(([Key, object]) => ({Key, Size: object.bytes.byteLength})),
+                            .map(([Key, object]) => ({ Key, Size: object.bytes.byteLength })),
                     };
                 }
                 if (command instanceof GetObjectCommand) {
@@ -760,7 +764,7 @@ describe('release mirror publisher', () => {
                     if (!object) {
                         throw new Error('Unexpected missing repair object');
                     }
-                    return {Body: objectBody(object.bytes)};
+                    return { Body: objectBody(object.bytes) };
                 }
                 throw new Error(`Unexpected resume command: ${String(command)}`);
             }),
@@ -795,7 +799,7 @@ describe('release mirror publisher', () => {
                 artifactDirectory: '',
                 releaseTag: '',
                 environment,
-                client: {send: vi.fn()},
+                client: { send: vi.fn() },
             }),
         ).rejects.toThrow('Usage:');
         await expect(
@@ -803,7 +807,7 @@ describe('release mirror publisher', () => {
                 artifactDirectory: '/tmp',
                 releaseTag: 'latest',
                 environment,
-                client: {send: vi.fn()},
+                client: { send: vi.fn() },
             }),
         ).rejects.toThrow('Invalid release tag');
         expect(() => requireEnvironment({}, 'MIRROR_S3_BUCKET')).toThrow('Missing required environment variable');
@@ -815,7 +819,7 @@ describe('release mirror publisher', () => {
                 artifactDirectory: emptyDirectory,
                 releaseTag: 'v1.0.0',
                 environment,
-                client: {send: vi.fn()},
+                client: { send: vi.fn() },
             }),
         ).rejects.toThrow('No release artifacts');
 
@@ -826,7 +830,7 @@ describe('release mirror publisher', () => {
                 artifactDirectory: directoryOnly,
                 releaseTag: 'v1.0.0',
                 environment,
-                client: {send: vi.fn()},
+                client: { send: vi.fn() },
             }),
         ).rejects.toThrow('No regular release artifact files');
 
@@ -835,16 +839,16 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: [{Key: 'evb-viewer/releases/v1.0.0/asset.zip'}]};
+                    return { Contents: [{ Key: 'evb-viewer/releases/v1.0.0/asset.zip' }] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     return {
                         ContentLength: 999,
-                        Metadata: {sha256: 'wrong'},
+                        Metadata: { sha256: 'wrong' },
                     };
                 }
                 if (command instanceof GetObjectCommand) {
-                    return {Body: objectBody(Buffer.from('wrong'))};
+                    return { Body: objectBody(Buffer.from('wrong')) };
                 }
                 return {};
             }),
@@ -868,16 +872,16 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: [{Key: 'evb-viewer/releases/v3.0.1/asset.zip', Size: artifact.byteLength}]};
+                    return { Contents: [{ Key: 'evb-viewer/releases/v3.0.1/asset.zip', Size: artifact.byteLength }] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     return {
                         ContentLength: artifact.byteLength,
-                        Metadata: {sha256},
+                        Metadata: { sha256 },
                     };
                 }
                 if (command instanceof GetObjectCommand) {
-                    return {Body: objectBody(Buffer.from('tampered bytes'))};
+                    return { Body: objectBody(Buffer.from('tampered bytes')) };
                 }
                 if (command instanceof PutObjectCommand) {
                     puts.push(command);
@@ -909,18 +913,18 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 const key =
                     command instanceof HeadObjectCommand || command instanceof GetObjectCommand || command instanceof PutObjectCommand
                         ? command.input.Key!
                         : '';
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(key);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof PutObjectCommand) {
                     puts.push(command);
@@ -928,7 +932,7 @@ describe('release mirror publisher', () => {
                     if (key.endsWith('/asset.zip')) {
                         stored.set(key, racingBytes);
                         const conflict = new Error('conditional conflict');
-                        Object.assign(conflict, {$metadata: {httpStatusCode: 412}});
+                        Object.assign(conflict, { $metadata: { httpStatusCode: 412 } });
                         throw conflict;
                     }
                     stored.set(key, await commandBodyBytes(command.input.Body));
@@ -939,7 +943,7 @@ describe('release mirror publisher', () => {
                     if (!bytes) {
                         throw new Error(`Missing object: ${key}`);
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 throw new Error(`Unexpected command: ${String(command)}`);
             }),
@@ -971,16 +975,16 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const object = stored.get(command.input.Key!);
                     return object
                         ? {
                               ContentLength: object.bytes.byteLength,
-                              Metadata: {sha256: object.sha256},
+                              Metadata: { sha256: object.sha256 },
                           }
-                        : {$metadata: {httpStatusCode: 404}};
+                        : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof PutObjectCommand) {
                     puts.push(command);
@@ -993,9 +997,9 @@ describe('release mirror publisher', () => {
                 if (command instanceof GetObjectCommand) {
                     const storedObject = stored.get(command.input.Key!);
                     if (storedObject) {
-                        return {Body: objectBody(storedObject.bytes)};
+                        return { Body: objectBody(storedObject.bytes) };
                     }
-                    return {Body: {transformToString: async () => JSON.stringify({release: {tag: 'v3.0.0'}})}};
+                    return { Body: { transformToString: async () => JSON.stringify({ release: { tag: 'v3.0.0' } }) } };
                 }
                 throw new Error(`Unexpected command: ${String(command)}`);
             }),
@@ -1020,7 +1024,7 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 const key =
                     command instanceof HeadObjectCommand || command instanceof GetObjectCommand || command instanceof PutObjectCommand
@@ -1028,14 +1032,14 @@ describe('release mirror publisher', () => {
                         : '';
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(key);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     if (key === 'evb-viewer/channels/stable.json') {
                         stableReadCount += 1;
                         const tag = stableReadCount === 1 ? 'v1.9.0' : 'v2.1.0';
                         return {
-                            Body: objectBody(Buffer.from(JSON.stringify({release: {tag}}))),
+                            Body: objectBody(Buffer.from(JSON.stringify({ release: { tag } }))),
                             ETag: stableReadCount === 1 ? '"old"' : '"new"',
                         };
                     }
@@ -1043,13 +1047,13 @@ describe('release mirror publisher', () => {
                     if (!bytes) {
                         throw new Error(`Missing object: ${key}`);
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     if (key === 'evb-viewer/channels/stable.json') {
                         expect(command.input.IfMatch).toBe('"old"');
                         const conflict = new Error('conditional conflict');
-                        Object.assign(conflict, {$metadata: {httpStatusCode: 412}});
+                        Object.assign(conflict, { $metadata: { httpStatusCode: 412 } });
                         throw conflict;
                     }
                     stored.set(key, await commandBodyBytes(command.input.Body));
@@ -1075,7 +1079,7 @@ describe('release mirror publisher', () => {
             const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-transaction-');
             await writeFile(join(artifactDirectory, 'asset.zip'), 'release');
             const stored = new Map<string, Buffer>([
-                ['evb-viewer/channels/stable.json', Buffer.from(JSON.stringify({release: {tag: 'v1.0.0'}}))],
+                ['evb-viewer/channels/stable.json', Buffer.from(JSON.stringify({ release: { tag: 'v1.0.0' } }))],
             ]);
             const etags = new Map<string, string>();
             let nextEtag = 1;
@@ -1093,12 +1097,12 @@ describe('release mirror publisher', () => {
                             : '';
                     if (command instanceof HeadObjectCommand) {
                         const bytes = stored.get(key);
-                        return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                        return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                     }
                     if (command instanceof GetObjectCommand) {
                         const bytes = stored.get(key);
                         if (!bytes) {
-                            throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                            throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                         }
                         return {
                             Body: objectBody(bytes),
@@ -1108,27 +1112,27 @@ describe('release mirror publisher', () => {
                     if (command instanceof PutObjectCommand) {
                         const existing = etags.get(key);
                         if (command.input.IfNoneMatch === '*' && existing) {
-                            throw Object.assign(new Error('conditional conflict'), {$metadata: {httpStatusCode: 412}});
+                            throw Object.assign(new Error('conditional conflict'), { $metadata: { httpStatusCode: 412 } });
                         }
                         if (command.input.IfMatch && command.input.IfMatch !== existing) {
-                            throw Object.assign(new Error('conditional conflict'), {$metadata: {httpStatusCode: 412}});
+                            throw Object.assign(new Error('conditional conflict'), { $metadata: { httpStatusCode: 412 } });
                         }
                         const bytes = await commandBodyBytes(command.input.Body);
                         stored.set(key, bytes);
                         const etag = `"${createHash('md5').update(bytes).digest('hex')}"`;
                         etags.set(key, etag);
-                        return {ETag: etag};
+                        return { ETag: etag };
                     }
                     if (command instanceof DeleteObjectCommand) {
                         if (command.input.IfMatch && command.input.IfMatch !== etags.get(key)) {
-                            throw Object.assign(new Error('conditional conflict'), {$metadata: {httpStatusCode: 412}});
+                            throw Object.assign(new Error('conditional conflict'), { $metadata: { httpStatusCode: 412 } });
                         }
                         stored.delete(key);
                         etags.delete(key);
                         return {};
                     }
                     if (command instanceof ListObjectsV2Command) {
-                        return {Contents: []};
+                        return { Contents: [] };
                     }
                     throw new Error(`Unexpected command: ${String(command)}`);
                 }),
@@ -1155,7 +1159,7 @@ describe('release mirror publisher', () => {
                 githubState: {
                     tagName: 'v2.0.0',
                     isDraft: false,
-                    assets: [{name: 'SHA256SUMS'}],
+                    assets: [{ name: 'SHA256SUMS' }],
                 },
                 client: publicFixture.client,
             }),
@@ -1177,7 +1181,7 @@ describe('release mirror publisher', () => {
                 githubState: {
                     tagName: 'v2.0.0',
                     isDraft: true,
-                    assets: [{name: 'SHA256SUMS'}],
+                    assets: [{ name: 'SHA256SUMS' }],
                 },
                 client: draftFixture.client,
             }),
@@ -1217,18 +1221,18 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
                     if (!bytes) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     puts.push(command.input.Key!);
@@ -1269,18 +1273,18 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
                     if (!bytes) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     const key = command.input.Key!;
@@ -1313,7 +1317,7 @@ describe('release mirror publisher', () => {
 
         expect(maxActiveUploads).toBeGreaterThan(1);
         expect(result.assets.map((asset) => asset.name)).toEqual(['a-slow.zip', 'b-mid.zip', 'c-fast.zip']);
-        expect(JSON.parse(result.manifest).assets.map((asset: {name: string}) => asset.name)).toEqual([
+        expect(JSON.parse(result.manifest).assets.map((asset: { name: string }) => asset.name)).toEqual([
             'a-slow.zip',
             'b-mid.zip',
             'c-fast.zip',
@@ -1332,24 +1336,24 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
-                    return bytes ? {ContentLength: bytes.byteLength} : {$metadata: {httpStatusCode: 404}};
+                    return bytes ? { ContentLength: bytes.byteLength } : { $metadata: { httpStatusCode: 404 } };
                 }
                 if (command instanceof GetObjectCommand) {
                     const bytes = stored.get(command.input.Key!);
                     if (!bytes) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(bytes)};
+                    return { Body: objectBody(bytes) };
                 }
                 if (command instanceof PutObjectCommand) {
                     const key = command.input.Key!;
                     startedKeys.push(key);
                     if (key.endsWith('/1-fail.zip')) {
-                        throw Object.assign(new Error('AccessDenied'), {$metadata: {httpStatusCode: 403}});
+                        throw Object.assign(new Error('AccessDenied'), { $metadata: { httpStatusCode: 403 } });
                     }
                     if (key.endsWith('/2-active.zip')) {
                         await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
@@ -1430,13 +1434,13 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof CreateMultipartUploadCommand) {
-                    return {UploadId: 'u-bad'};
+                    return { UploadId: 'u-bad' };
                 }
                 if (command instanceof UploadPartCommand) {
-                    return {ETag: '"00000000000000000000000000000000"'};
+                    return { ETag: '"00000000000000000000000000000000"' };
                 }
                 if (command instanceof AbortMultipartUploadCommand) {
                     abortedUploads.push(command.input.UploadId);
@@ -1471,7 +1475,7 @@ describe('release mirror publisher', () => {
         const client = {
             send: vi.fn(async (command: unknown) => {
                 if (command instanceof ListObjectsV2Command) {
-                    return {Contents: []};
+                    return { Contents: [] };
                 }
                 if (command instanceof PutObjectCommand) {
                     const key = command.input.Key!;
@@ -1480,7 +1484,7 @@ describe('release mirror publisher', () => {
                     return {};
                 }
                 if (command instanceof GetObjectCommand) {
-                    return {Body: objectBody(stored.get(command.input.Key!)!)};
+                    return { Body: objectBody(stored.get(command.input.Key!)!) };
                 }
                 throw new Error(`Unexpected command: ${String(command)}`);
             }),
@@ -1507,17 +1511,17 @@ describe('release mirror publisher', () => {
                     async next() {
                         if (!sentFirst) {
                             sentFirst = true;
-                            return {done: false, value: Buffer.from('chunk')};
+                            return { done: false, value: Buffer.from('chunk') };
                         }
                         return new Promise<IteratorResult<Buffer>>(() => {});
                     },
                     async return() {
-                        return {done: true, value: undefined};
+                        return { done: true, value: undefined };
                     },
                 };
             },
         };
-        await expect(hashObjectBody(stalledBody, {idleTimeoutMs: 30, totalTimeoutMs: 5_000})).rejects.toMatchObject({
+        await expect(hashObjectBody(stalledBody, { idleTimeoutMs: 30, totalTimeoutMs: 5_000 })).rejects.toMatchObject({
             name: 'TimeoutError',
             message: expect.stringContaining('stalled for 30ms'),
         });
@@ -1531,7 +1535,7 @@ describe('release mirror publisher', () => {
             const client = {
                 send: vi.fn(async (command: unknown) => {
                     if (command instanceof ListObjectsV2Command) {
-                        return {Contents: []};
+                        return { Contents: [] };
                     }
                     if (command instanceof PutObjectCommand) {
                         stored.set(command.input.Key!, await commandBodyBytes(command.input.Body));
@@ -1541,10 +1545,10 @@ describe('release mirror publisher', () => {
                         if (command.input.Key!.endsWith('/latest.yml')) {
                             getAttempts += 1;
                             if (getAttempts === 1) {
-                                return {Body: stalledBody};
+                                return { Body: stalledBody };
                             }
                         }
-                        return {Body: objectBody(stored.get(command.input.Key!)!)};
+                        return { Body: objectBody(stored.get(command.input.Key!)!) };
                     }
                     throw new Error(`Unexpected command: ${String(command)}`);
                 }),
@@ -1552,7 +1556,7 @@ describe('release mirror publisher', () => {
 
             await publishReleaseMirror({
                 artifactDirectory,
-                bodyReadTimeouts: {idleTimeoutMs: 25, totalTimeoutMs: 5_000},
+                bodyReadTimeouts: { idleTimeoutMs: 25, totalTimeoutMs: 5_000 },
                 client,
                 environment,
                 publishChannel: false,
@@ -1568,8 +1572,11 @@ describe('release mirror publisher', () => {
     it('supports staging followed by --activate-only with durable transaction without re-uploading assets', async () => {
         const artifactDirectory = await createTestTemporaryDirectory('evb-mirror-activate-only-');
         await writeFile(join(artifactDirectory, 'installer.zip'), 'staged-installer-bytes');
-        const stored = new Map<string, {bytes: Buffer; etag: string}>([
-            ['evb-viewer/channels/stable.json', {bytes: Buffer.from(JSON.stringify({release: {tag: 'v1.0.0'}})), etag: '"prev-channel"'}],
+        const stored = new Map<string, { bytes: Buffer; etag: string }>([
+            [
+                'evb-viewer/channels/stable.json',
+                { bytes: Buffer.from(JSON.stringify({ release: { tag: 'v1.0.0' } })), etag: '"prev-channel"' },
+            ],
         ]);
         const puts: string[] = [];
         const client = {
@@ -1579,7 +1586,7 @@ describe('release mirror publisher', () => {
                     return {
                         Contents: [...stored.entries()]
                             .filter(([key]) => key.startsWith(prefix))
-                            .map(([Key, entry]) => ({Key, Size: entry.bytes.byteLength, ETag: entry.etag})),
+                            .map(([Key, entry]) => ({ Key, Size: entry.bytes.byteLength, ETag: entry.etag })),
                     };
                 }
                 if (command instanceof PutObjectCommand) {
@@ -1587,26 +1594,26 @@ describe('release mirror publisher', () => {
                     puts.push(key);
                     const bytes = await commandBodyBytes(command.input.Body);
                     const etag = `"${createHash('md5').update(bytes).digest('hex')}"`;
-                    stored.set(key, {bytes, etag});
-                    return {ETag: etag};
+                    stored.set(key, { bytes, etag });
+                    return { ETag: etag };
                 }
                 if (command instanceof HeadObjectCommand) {
                     const entry = stored.get(command.input.Key!);
                     if (!entry) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
                     return {
                         ContentLength: entry.bytes.byteLength,
                         ETag: entry.etag,
-                        Metadata: {sha256: createHash('sha256').update(entry.bytes).digest('hex')},
+                        Metadata: { sha256: createHash('sha256').update(entry.bytes).digest('hex') },
                     };
                 }
                 if (command instanceof GetObjectCommand) {
                     const entry = stored.get(command.input.Key!);
                     if (!entry) {
-                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                        throw Object.assign(new Error('missing'), { $metadata: { httpStatusCode: 404 } });
                     }
-                    return {Body: objectBody(entry.bytes), ETag: entry.etag};
+                    return { Body: objectBody(entry.bytes), ETag: entry.etag };
                 }
                 if (command instanceof DeleteObjectsCommand) {
                     return {};

@@ -1,10 +1,10 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IDocumentOcrAvailability, IDocumentOcrPageRange, IDocumentTextCatalogPage} from '@contracts/documentTextCatalog';
-import {getOcrCapability} from '@app/utils/getOcrCapability';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IDocumentOcrAvailability, IDocumentOcrPageRange, IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
+import { getOcrCapability } from '@app/utils/getOcrCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const MAX_AVAILABILITY_SNAPSHOTS = 8;
 const MAX_PAGE_SNAPSHOTS = 64;
@@ -281,7 +281,7 @@ export function loadSharedDocumentOcrPage(
             if (pageSnapshots.get(key) === pending) {
                 pageSnapshots.delete(key);
             }
-            BrowserLogger.warn('ocr', 'Failed to resolve OCR page for PDF viewer', {pageNumber, error});
+            BrowserLogger.warn('ocr', 'Failed to resolve OCR page for PDF viewer', { pageNumber, error });
             return null;
         });
     pageSnapshots.set(key, pending);

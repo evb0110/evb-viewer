@@ -1,7 +1,7 @@
-import {createHash} from 'node:crypto';
-import {mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {BROWSER_WASM_ENGINES} from './wasm-artifacts.mjs';
+import { BROWSER_WASM_ENGINES } from './wasm-artifacts.mjs';
 
 export const BROWSER_WASM_CONTENT_DIRECTORY = 'wasm/by-content';
 export const BROWSER_WASM_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
@@ -19,7 +19,7 @@ export function browserWasmCohorts(memberHash) {
             sourcePath,
             sha256: memberHash(sourcePath),
         }));
-        const cohort = sha256(JSON.stringify(['evb-browser-wasm-v1', members.map(({name, sha256}) => [name, sha256])]));
+        const cohort = sha256(JSON.stringify(['evb-browser-wasm-v1', members.map(({ name, sha256 }) => [name, sha256])]));
         return {
             ...engine,
             members: members.map((member) => ({
@@ -38,7 +38,7 @@ export function readStagedBrowserWasmCohorts(root) {
 /** @param {ReturnType<typeof browserWasmCohorts>} cohorts */
 function serializeBrowserMap(cohorts) {
     return `${JSON.stringify(
-        Object.fromEntries(cohorts.flatMap(({members}) => members.map(({name, key, sha256}) => [name, {path: `/${key}`, sha256}]))),
+        Object.fromEntries(cohorts.flatMap(({ members }) => members.map(({ name, key, sha256 }) => [name, { path: `/${key}`, sha256 }]))),
         null,
         2,
     )}\n`;
@@ -62,24 +62,24 @@ export function stageBrowserWasmCohorts(root) {
     });
     const directory = path.join(root, 'public', BROWSER_WASM_CONTENT_DIRECTORY);
     const scratchRoot = path.join(root, '.tmp');
-    mkdirSync(scratchRoot, {recursive: true});
+    mkdirSync(scratchRoot, { recursive: true });
     const scratch = mkdtempSync(path.join(scratchRoot, 'browser-wasm-'));
     const staged = path.join(scratch, 'by-content');
     const map = path.join(scratch, 'map.json');
     try {
-        for (const {members} of cohorts) {
-            for (const {sourcePath, key} of members) {
+        for (const { members } of cohorts) {
+            for (const { sourcePath, key } of members) {
                 const destination = path.join(staged, key.slice(BROWSER_WASM_CONTENT_DIRECTORY.length + 1));
-                mkdirSync(path.dirname(destination), {recursive: true});
+                mkdirSync(path.dirname(destination), { recursive: true });
                 writeFileSync(destination, stagedBytes.get(sourcePath));
             }
         }
         writeFileSync(map, serializeBrowserMap(cohorts));
-        rmSync(directory, {recursive: true, force: true});
+        rmSync(directory, { recursive: true, force: true });
         renameSync(staged, directory);
-        mkdirSync(path.dirname(path.join(root, mapPath)), {recursive: true});
+        mkdirSync(path.dirname(path.join(root, mapPath)), { recursive: true });
         renameSync(map, path.join(root, mapPath));
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }

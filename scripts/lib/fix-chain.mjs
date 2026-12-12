@@ -9,8 +9,8 @@
 // `Fix-Chain-Override:` trailer. The pre-push hook and the CI publication-policy
 // job run this through `check-publication-policy.mjs`.
 
-import {spawnSync} from 'node:child_process';
-import {readCommitMetadata} from './added-checks.mjs';
+import { spawnSync } from 'node:child_process';
+import { readCommitMetadata } from './added-checks.mjs';
 
 const FIX_CHAIN_OVERRIDE_TRAILER = 'Fix-Chain-Override';
 const FIX_CHAIN_WINDOW_DAYS = 7;
@@ -26,7 +26,7 @@ const PRODUCT_PATH_PATTERN = /^(?:app|electron|packages|native|server|landing)\/
 const EXCLUDED_PATH_PATTERN =
     /^(?:packages\/i18n-app\/messages\/|landing\/app\/locales\/)|\/tests?\/|_tests?\.rs$|\.(?:test|spec)\.[cm]?[jt]s$|\.md$/u;
 
-const SIGNED = new Intl.NumberFormat('en-US', {signDisplay: 'exceptZero'});
+const SIGNED = new Intl.NumberFormat('en-US', { signDisplay: 'exceptZero' });
 
 /** @typedef {{matches: string[], subject: string}} IViolation */
 /** @typedef {{added: number, deleted: number, path: string}} INumstatEntry */

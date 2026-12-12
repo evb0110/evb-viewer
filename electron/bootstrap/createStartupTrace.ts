@@ -1,6 +1,6 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import {randomUUID} from 'node:crypto';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import type { ILogger } from '@electron/utils/createLogger';
+import { randomUUID } from 'node:crypto';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 export function createStartupTrace(logger: ILogger) {
     const startupStartedAt = Date.now();

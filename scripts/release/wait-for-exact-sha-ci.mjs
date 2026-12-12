@@ -14,12 +14,12 @@
 // reporting real late CI failures as timeouts. The budgets here are policy:
 // tests/unit/scripts/waitForExactShaCi.test.ts asserts the completion budget
 // stays ahead of the blocking CI job timeouts declared in ci.yml.
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {execFileSync} from 'node:child_process';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {getCommitParentSha, isVersionOnlyPackageCommit} from './shared.mjs';
+import { getCommitParentSha, isVersionOnlyPackageCommit } from './shared.mjs';
 
 /** @typedef {{conclusion?: string | null, event?: string, head_branch?: string, head_sha?: string, html_url?: string, id: number, run_number?: number, status?: string}} IWorkflowRun */
 /** @typedef {(command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => string} TCommandRunner */
@@ -135,12 +135,12 @@ function describeRun(runInfo) {
 function readVersionOnlyParent(targetSha, runCommand) {
     let parentSha;
     try {
-        parentSha = getCommitParentSha(targetSha, {runCommand});
+        parentSha = getCommitParentSha(targetSha, { runCommand });
     } catch (error) {
         throw new Error(`Could not inspect the parent of release target ${targetSha}: ${getCliErrorMessage(error)}`);
     }
 
-    return isVersionOnlyPackageCommit(parentSha, targetSha, {runCommand}) ? parentSha : null;
+    return isVersionOnlyPackageCommit(parentSha, targetSha, { runCommand }) ? parentSha : null;
 }
 
 /** @param {string} targetSha @param {string} parentSha @param {TCommandRunner} runCommand @returns {{id: number, parentSha: string, url: string, verifiedByParent: true}} */
@@ -216,7 +216,7 @@ export async function waitForExactShaCiGates(
         runCommand = defaultCommandRunner,
         // Only .write is part of the contract; keep the option narrow so test
         // harnesses can satisfy it without impersonating process.stderr.
-        stderr = {write: (chunk) => process.stderr.write(chunk)},
+        stderr = { write: (chunk) => process.stderr.write(chunk) },
         failOnLookupError = false,
     } = {},
 ) {
@@ -386,8 +386,8 @@ if (isDirectCliRun) {
             process.exit(1);
         }
     }
-    waitForExactShaCiGates(targetSha, {failOnLookupError})
-        .then(({id}) => {
+    waitForExactShaCiGates(targetSha, { failOnLookupError })
+        .then(({ id }) => {
             process.stdout.write(`::notice::Release target ${targetSha} passed exact-SHA CI run ${id}.\n`);
         })
         .catch((error) => {

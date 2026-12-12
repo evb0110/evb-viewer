@@ -26,18 +26,18 @@ import type {
     TScanCleanupLayoutClassification,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     resolveScanCleanupMarginsMm,
     resolveScanCleanupPageLayout,
     resolveScanCleanupProducedHalves,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
-import {detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {scanCleanupDetectionReportsContentBoxes} from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
+import { detectPageRasterFromPageSize, type IScanCleanupPageRasterSource, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { resolveScanCleanupMatchedCanvasMaxPixels, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { resolveScanCleanupPhysicalPageSize, SCAN_CLEANUP_PREVIEW_MAX_PIXELS } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { scanCleanupDetectionReportsContentBoxes } from '@evb/scan-cleanup/core/policy/scanCleanupDetectionResultPolicy';
 
 /**
  * Resolves the intrinsic raster's scale and origin in the logical matched
@@ -229,7 +229,7 @@ function recordScanCleanupCroppedOutputs(
     // The paper a crop is measured on is the turned sheet, so the crop and its
     // cohort vote share one orientation: a quarter-turned page votes beside
     // the pages its crop actually looks like.
-    const paper = resolveScanCleanupOutputPageRect({...pageSize, rotation: pageSize.rotation + pageOverride.rotationDegrees}, shares);
+    const paper = resolveScanCleanupOutputPageRect({ ...pageSize, rotation: pageSize.rotation + pageOverride.rotationDegrees }, shares);
     const halves = resolveScanCleanupProducedHalves(options, pageOverride, {
         layoutClassification: observedLayout ?? (evidenceCompatible ? pagePlanEvidence.layoutClassification : undefined),
         evidence: evidenceCompatible ? pagePlanEvidence : undefined,
@@ -285,7 +285,7 @@ interface IScanCleanupCroppedOutput {
 }
 
 /** A 1% logarithmic histogram of one axis: per grid cell, its count and largest value. */
-type TScanCleanupExtentHistogram = Map<number, {count: number; max: number}>;
+type TScanCleanupExtentHistogram = Map<number, { count: number; max: number }>;
 
 /**
  * The cropped outputs of one produced-paper cohort: their largest extents, a
@@ -315,7 +315,7 @@ const OVERFLOW_CROPPED_COHORT = '*';
  */
 const RETAINED_CROPPED_OUTPUTS = 128;
 const MATCHED_SIZE_REFERENCE_QUANTILE = 0.9;
-const HALF_ORDER: Readonly<Record<TScanCleanupCanvasHalf, number>> = {full: 0, left: 1, right: 2};
+const HALF_ORDER: Readonly<Record<TScanCleanupCanvasHalf, number>> = { full: 0, left: 1, right: 2 };
 
 function compareCroppedOutputs(axis: 'widthPoints' | 'heightPoints') {
     return (left: IScanCleanupCroppedOutput, right: IScanCleanupCroppedOutput) =>
@@ -341,7 +341,7 @@ function addToExtentHistogram(histogram: TScanCleanupExtentHistogram, value: num
     const cell = Math.round(Math.log(value) / EXTENT_GRID_STEP);
     const existing = histogram.get(cell);
     if (existing === undefined) {
-        histogram.set(cell, {count, max});
+        histogram.set(cell, { count, max });
     } else {
         existing.count += count;
         existing.max = Math.max(existing.max, max);
@@ -409,12 +409,15 @@ function mergeCroppedCohorts(sources: readonly TScanCleanupCroppedCohorts[]): TS
 
 /** The largest value at or below which `quantile` of the histogram lies. */
 function extentQuantile(histograms: readonly TScanCleanupExtentHistogram[], quantile: number) {
-    const bins = new Map<number, {count: number; max: number}>();
+    const bins = new Map<number, { count: number; max: number }>();
     let total = 0;
     for (const histogram of histograms) {
         for (const [cell, bin] of histogram) {
             const existing = bins.get(cell);
-            bins.set(cell, existing === undefined ? {...bin} : {count: existing.count + bin.count, max: Math.max(existing.max, bin.max)});
+            bins.set(
+                cell,
+                existing === undefined ? { ...bin } : { count: existing.count + bin.count, max: Math.max(existing.max, bin.max) },
+            );
             total += bin.count;
         }
     }
@@ -510,7 +513,7 @@ function resolveCroppedMatchedSize(
     // the dominant cohort included, is a candidate for what sets the size.
     const admitted = sizing.flatMap(retainedCroppedOutputs);
     if (dominant.length > 0) {
-        const dominantTarget = {...canvas};
+        const dominantTarget = { ...canvas };
         for (const [key, cohort] of cohorts) {
             if (dominantKeys?.has(key) === true) {
                 continue;
@@ -645,7 +648,7 @@ function serializeCanvasSummaryBucket(bucket: IScanCleanupCanvasSummaryBucket): 
     return {
         count: bucket.count,
         hasContinuousTone: bucket.hasContinuousTone,
-        largestOutputRect: bucket.largestOutputRect === null ? null : {...bucket.largestOutputRect},
+        largestOutputRect: bucket.largestOutputRect === null ? null : { ...bucket.largestOutputRect },
         paperCohorts: serializePaperCohortTally(bucket.paperCohorts),
         croppedPaperCohorts: serializePaperCohortTally(bucket.croppedPaperCohorts),
         croppedCohorts: [...bucket.croppedCohorts.entries()].map(([key, cohort]) => [
@@ -654,10 +657,10 @@ function serializeCanvasSummaryBucket(bucket: IScanCleanupCanvasSummaryBucket): 
                 count: cohort.count,
                 widthPoints: cohort.widthPoints,
                 heightPoints: cohort.heightPoints,
-                widths: [...cohort.widths.entries()].map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}]),
-                heights: [...cohort.heights.entries()].map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}]),
-                widest: cohort.widest.map((output) => ({...output})),
-                tallest: cohort.tallest.map((output) => ({...output})),
+                widths: [...cohort.widths.entries()].map(([cell, bin]) => [cell, { count: bin.count, max: bin.max }]),
+                heights: [...cohort.heights.entries()].map(([cell, bin]) => [cell, { count: bin.count, max: bin.max }]),
+                widest: cohort.widest.map((output) => ({ ...output })),
+                tallest: cohort.tallest.map((output) => ({ ...output })),
             },
         ]),
     };
@@ -667,7 +670,7 @@ function deserializeCanvasSummaryBucket(serialized: IScanCleanupSerializedCanvas
     return {
         count: serialized.count,
         hasContinuousTone: serialized.hasContinuousTone,
-        largestOutputRect: serialized.largestOutputRect === null ? null : {...serialized.largestOutputRect},
+        largestOutputRect: serialized.largestOutputRect === null ? null : { ...serialized.largestOutputRect },
         paperCohorts: deserializePaperCohortTally(serialized.paperCohorts),
         croppedPaperCohorts: deserializePaperCohortTally(serialized.croppedPaperCohorts),
         croppedCohorts: new Map(
@@ -677,10 +680,10 @@ function deserializeCanvasSummaryBucket(serialized: IScanCleanupSerializedCanvas
                     count: cohort.count,
                     widthPoints: cohort.widthPoints,
                     heightPoints: cohort.heightPoints,
-                    widths: new Map(cohort.widths.map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}])),
-                    heights: new Map(cohort.heights.map(([cell, bin]) => [cell, {count: bin.count, max: bin.max}])),
-                    widest: cohort.widest.map((output) => ({...output})),
-                    tallest: cohort.tallest.map((output) => ({...output})),
+                    widths: new Map(cohort.widths.map(([cell, bin]) => [cell, { count: bin.count, max: bin.max }])),
+                    heights: new Map(cohort.heights.map(([cell, bin]) => [cell, { count: bin.count, max: bin.max }])),
+                    widest: cohort.widest.map((output) => ({ ...output })),
+                    tallest: cohort.tallest.map((output) => ({ ...output })),
                 },
             ]),
         ),
@@ -765,7 +768,7 @@ export function addScanCleanupDocumentCanvasPage(
             accumulator.forced,
             pageSize,
             options,
-            resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout}),
+            resolveSheetShares(options, pageSize.pageNumber, { [String(pageSize.pageNumber)]: observedLayout }),
             observedLayout,
             pagePlanEvidence,
         );
@@ -807,14 +810,14 @@ export function addScanCleanupDocumentCanvasObservedPage(
             accumulator.forced,
             pageSize,
             options,
-            resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout}),
+            resolveSheetShares(options, pageSize.pageNumber, { [String(pageSize.pageNumber)]: observedLayout }),
             false,
             observedLayout,
             pagePlanEvidence,
         );
         return;
     }
-    const shares = resolveSheetShares(options, pageSize.pageNumber, {[String(pageSize.pageNumber)]: observedLayout});
+    const shares = resolveSheetShares(options, pageSize.pageNumber, { [String(pageSize.pageNumber)]: observedLayout });
     const bucket = shares === 2 ? accumulator.automaticSpread : accumulator.automaticSingle;
     accumulator.firstObservedAutomaticShare ??= shares === 2 ? 2 : 1;
     addScanCleanupCanvasSummaryPage(bucket, pageSize, options, shares, observedLayout, pagePlanEvidence);
@@ -987,7 +990,7 @@ export function resolveScanCleanupPreviewCanvasPlan(input: {
     /** A detail tile replays the canvas its base was rendered on. */
     frozenCanvas?: IScanCleanupDocumentCanvasPlan | null | undefined;
 }): IScanCleanupPreviewCanvasPlan {
-    const {accumulator, options, layoutEvidenceComplete} = input;
+    const { accumulator, options, layoutEvidenceComplete } = input;
     const rasterMaxPixels =
         input.rasterMaxPixels === undefined
             ? SCAN_CLEANUP_PREVIEW_MAX_PIXELS
@@ -1086,7 +1089,7 @@ export function resolveScanCleanupMatchedSizeReviewFromAccumulator(input: {
         targetHeightPoints: decision.plan.heightPoints,
         ...(reference === undefined || !(reference.widthPoints > 0 && reference.heightPoints > 0)
             ? {}
-            : {referenceWidthPoints: reference.widthPoints, referenceHeightPoints: reference.heightPoints}),
+            : { referenceWidthPoints: reference.widthPoints, referenceHeightPoints: reference.heightPoints }),
         entries: named,
         totalCount: new Set(entries.map((entry) => entry.pageNumber)).size,
     };
@@ -1100,7 +1103,7 @@ function resolveScanCleanupCanvasDecisionFromBuckets(
     allowUncroppedFallback: boolean,
     dominantCandidates: readonly IScanCleanupCanvasSummaryBucket[] = [],
     rasterMaxPixels?: number,
-): {plan: IScanCleanupDocumentCanvasPlan; cropped: IScanCleanupCroppedMatchedSize | undefined} | null {
+): { plan: IScanCleanupDocumentCanvasPlan; cropped: IScanCleanupCroppedMatchedSize | undefined } | null {
     const dominant = dominantCandidates.reduce<IScanCleanupCanvasSummaryBucket | null>((best, candidate) => {
         if (candidate.count === 0) {
             return best;
@@ -1112,7 +1115,7 @@ function resolveScanCleanupCanvasDecisionFromBuckets(
     }, null);
     const selectedBuckets = dominant === null ? buckets : [...buckets, dominant];
     const summary = resolveScanCleanupCanvasSummaryRect(selectedBuckets, voteOnPaper, preferCroppedExtent, allowUncroppedFallback);
-    const {canvas, hasContinuousTone} = summary;
+    const { canvas, hasContinuousTone } = summary;
     if (canvas === null) {
         return null;
     }
@@ -1127,14 +1130,14 @@ function resolveScanCleanupCanvasDecisionFromBuckets(
         ...resolveCanvasGrid(canvas, dpi, maxPixels),
     };
     return Object.values(plan).every((value) => Number.isFinite(value) && value > 0)
-        ? {plan, cropped: 'cropped' in summary ? summary.cropped : undefined}
+        ? { plan, cropped: 'cropped' in summary ? summary.cropped : undefined }
         : null;
 }
 
 export function resolveScanCleanupDroppedMatchWarningEventFromAccumulator(
     accumulator: IScanCleanupDocumentCanvasAccumulator,
 ): TScanCleanupWarningEvent | null {
-    return accumulator.producedPageCount === 0 ? null : {code: 'matched-canvas-dropped'};
+    return accumulator.producedPageCount === 0 ? null : { code: 'matched-canvas-dropped' };
 }
 
 /**

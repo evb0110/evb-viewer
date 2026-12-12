@@ -1,4 +1,4 @@
-import type {TTranslationKey} from '@i18n-app';
+import type { TTranslationKey } from '@i18n-app';
 
 type TAnnotationLabelKey = Extract<
     TTranslationKey,

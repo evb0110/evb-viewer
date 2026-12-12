@@ -99,7 +99,7 @@
                             color="success"
                             variant="subtle"
                         >
-                            {{ t('optimizePdf.ready.reduction', {percent: readySizes.percent}) }}
+                            {{ t('optimizePdf.ready.reduction', { percent: readySizes.percent }) }}
                         </UBadge>
                     </div>
                     <div
@@ -138,7 +138,7 @@
                                 size="xs"
                                 color="neutral"
                                 variant="outline"
-                                :label="t('optimizePdf.ready.tryPreset', {preset: t(`optimizePdf.presets.${nextStrongerPreset}.label`)})"
+                                :label="t('optimizePdf.ready.tryPreset', { preset: t(`optimizePdf.presets.${nextStrongerPreset}.label`) })"
                                 :disabled="isRunning || isSaving"
                                 data-testid="optimize-pdf-try-stronger"
                                 @click="switchAndRunPreset(nextStrongerPreset)"
@@ -180,7 +180,7 @@
                         v-model:open="inspectSampleOpen"
                         class="flex flex-col"
                     >
-                        <template #default="{open: isInspectOpen}">
+                        <template #default="{ open: isInspectOpen }">
                             <button
                                 type="button"
                                 class="optimize-toggle"
@@ -217,7 +217,7 @@
                         :disabled="isRunning"
                         data-testid="optimize-pdf-presets"
                     >
-                        <template #label="{item}">
+                        <template #label="{ item }">
                             <span class="optimize-preset-label">
                                 {{ item.label }}
                                 <UBadge
@@ -232,7 +232,7 @@
                                 </UBadge>
                             </span>
                         </template>
-                        <template #description="{item}">
+                        <template #description="{ item }">
                             <span class="optimize-preset-description">{{ item.description }}</span>
                         </template>
                     </URadioGroup>
@@ -251,7 +251,7 @@
                         :unmount-on-hide="false"
                         class="flex flex-col"
                     >
-                        <template #default="{open: isCustomOpen}">
+                        <template #default="{ open: isCustomOpen }">
                             <button
                                 type="button"
                                 class="optimize-toggle"
@@ -440,7 +440,7 @@
                     :label="t('optimizePdf.saveCopyAction')"
                     :loading="isSaving"
                     :disabled="isSaving"
-                    :ui="{leadingIcon: 'motion-reduce:animate-none'}"
+                    :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                     data-testid="optimize-pdf-save-copy"
                     @click="handleSaveCopy"
                 />
@@ -493,10 +493,10 @@
 
 <script setup lang="ts">
 import AppProgressBar from '@app/components/AppProgressBar.vue';
-import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
+import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
-import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
-import {formatBytes} from '@app/utils/formatters';
+import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
+import { formatBytes } from '@app/utils/formatters';
 import {
     PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     type IPdfOptimizeCandidateResult,
@@ -516,7 +516,7 @@ import {
     recommendPdfOptimizePreset,
     resolvePdfOptimizeSettings,
 } from '@pdf-core/pdfOptimization';
-import {isEqual, range} from 'es-toolkit';
+import { isEqual, range } from 'es-toolkit';
 
 type TNamedPreset = Exclude<TPdfOptimizePreset, 'custom'>;
 type TDpiChoice = 'original' | 300 | 200 | 150 | 'custom';
@@ -545,7 +545,7 @@ interface IChoiceGroup {
     options: IChoiceOption[];
 }
 
-const open = defineModel<boolean>('open', {required: true});
+const open = defineModel<boolean>('open', { required: true });
 
 const {
     session,
@@ -578,7 +578,7 @@ const {
     /** Why the last run made no copy, and what may work instead. */
     notice: IOptimizeDialogNotice | null;
     /** A ready optimized copy, waiting to be saved. */
-    candidate: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null;
+    candidate: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> | null;
     readySizes: {
         original: string;
         optimized: string;
@@ -596,7 +596,7 @@ const emit = defineEmits<{
     adjust: [];
     saveCopy: [];
 }>();
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 
 const NAMED_PRESETS = [
     'lossless',
@@ -613,7 +613,7 @@ const MAX_PREVIEW_PAGES = 500;
 
 const draftRequested = ref(false);
 const preset = ref<TPdfOptimizePreset>('lossless');
-const settings = ref<IPdfOptimizeSettings>({...PDF_OPTIMIZE_PRESET_SETTINGS.lossless});
+const settings = ref<IPdfOptimizeSettings>({ ...PDF_OPTIMIZE_PRESET_SETTINGS.lossless });
 const userSelectedPreset = ref(false);
 const customDpiChosen = ref(false);
 const customOpen = ref(false);
@@ -630,7 +630,7 @@ const radioGroupUi = {
 // One width for the whole session, clamped to the viewport by the theme's
 // `w-[calc(100vw-2rem)]`, so neither edge moves when a candidate arrives or a
 // section opens; the comparison columns share it inside the scrolling body.
-const MODAL_UI = {content: 'sm:max-w-3xl'} as const;
+const MODAL_UI = { content: 'sm:max-w-3xl' } as const;
 
 // Custom settings match no card, so none is selected.
 const presetSelection = computed({
@@ -676,7 +676,7 @@ const isQualityDisabled = computed(() => isLosslessMode.value || settings.value.
 
 function applyPreset(value: TNamedPreset) {
     preset.value = value;
-    settings.value = {...PDF_OPTIMIZE_PRESET_SETTINGS[value]};
+    settings.value = { ...PDF_OPTIMIZE_PRESET_SETTINGS[value] };
     customDpiChosen.value = false;
 }
 
@@ -686,7 +686,7 @@ function switchAndRunPreset(value: TNamedPreset) {
     }
     userSelectedPreset.value = true;
     applyPreset(value);
-    emit('submit', {preset: value});
+    emit('submit', { preset: value });
 }
 
 function presetReductionLabel(value: TNamedPreset) {
@@ -800,7 +800,7 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
             options: [
                 option('original', t('optimizePdf.custom.keepOriginal'), dpiChoice.value === 'original', () => selectDpi('original')),
                 ...DPI_PRESET_CHOICES.map((dpi) =>
-                    option(String(dpi), t('optimizePdf.custom.dpiOption', {dpi}), dpiChoice.value === dpi, () => selectDpi(dpi)),
+                    option(String(dpi), t('optimizePdf.custom.dpiOption', { dpi }), dpiChoice.value === dpi, () => selectDpi(dpi)),
                 ),
                 option('custom', t('optimizePdf.custom.customDpi'), dpiChoice.value === 'custom', () => selectDpi('custom')),
             ],
@@ -814,7 +814,7 @@ const choiceGroups = computed<IChoiceGroup[]>(() => {
                 const percent = Math.round(scale * 100);
                 return option(
                     String(percent),
-                    scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('optimizePdf.custom.scaleOption', {percent}),
+                    scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('optimizePdf.custom.scaleOption', { percent }),
                     Math.abs(current.imageScale - scale) < 0.005,
                     () => updateSetting('imageScale', scale),
                 );
@@ -876,9 +876,9 @@ const currentOptions = computed<IPdfOptimizeOptions>(() =>
     preset.value === 'custom'
         ? {
               preset: 'custom',
-              settings: {...settings.value},
+              settings: { ...settings.value },
           }
-        : {preset: preset.value},
+        : { preset: preset.value },
 );
 
 const draftSettings = computed(() => resolvePdfOptimizeSettings(currentOptions.value));
@@ -903,7 +903,7 @@ watch(
     ],
     ([enabled, jpegQuality, colorMode, maxDpi, imageScale], [wasEnabled]) => {
         if (enabled) {
-            emit('draftOptions', {jpegQuality, colorMode, maxDpi, imageScale});
+            emit('draftOptions', { jpegQuality, colorMode, maxDpi, imageScale });
         } else if (wasEnabled) {
             draftRequested.value = false;
             emit('draftOptions', null);
@@ -958,7 +958,7 @@ const documentFacts = computed(() => {
             t,
             locale: locale.value,
         }),
-        t('optimizePdf.summary.pages', {count: data.pageCount}),
+        t('optimizePdf.summary.pages', { count: data.pageCount }),
     ].join(' · ');
 });
 
@@ -978,7 +978,7 @@ const compositionSummary = computed(() => {
     if (!data) {
         return '';
     }
-    const {bytesBreakdown: bytes, imageSummary: images, pageSummary: pages} = data;
+    const { bytesBreakdown: bytes, imageSummary: images, pageSummary: pages } = data;
     if (images.imageCount === 0) {
         return t('optimizePdf.summary.noImages');
     }
@@ -986,21 +986,21 @@ const compositionSummary = computed(() => {
     const totalBytes = imageBytes + bytes.fonts + bytes.contentStreams + bytes.thumbnails + bytes.other;
     const parts: string[] = [];
     if (totalBytes > 0) {
-        parts.push(t('optimizePdf.summary.imageShare', {percent: Math.round((imageBytes / totalBytes) * 100)}));
+        parts.push(t('optimizePdf.summary.imageShare', { percent: Math.round((imageBytes / totalBytes) * 100) }));
     }
     if (images.medianDpi !== null) {
-        parts.push(t('optimizePdf.summary.dpi', {dpi: Math.round(images.medianDpi)}));
+        parts.push(t('optimizePdf.summary.dpi', { dpi: Math.round(images.medianDpi) }));
     }
     const counts = [
-        images.flateOrRawCount > 0 ? t('optimizePdf.summary.flateImages', {count: images.flateOrRawCount}) : null,
-        images.jpegCount > 0 ? t('optimizePdf.summary.jpegImages', {count: images.jpegCount}) : null,
-        images.monochromeCount > 0 ? t('optimizePdf.summary.monochromeImages', {count: images.monochromeCount}) : null,
+        images.flateOrRawCount > 0 ? t('optimizePdf.summary.flateImages', { count: images.flateOrRawCount }) : null,
+        images.jpegCount > 0 ? t('optimizePdf.summary.jpegImages', { count: images.jpegCount }) : null,
+        images.monochromeCount > 0 ? t('optimizePdf.summary.monochromeImages', { count: images.monochromeCount }) : null,
     ].filter((part) => part !== null);
     if (counts.length > 0) {
         parts.push(counts.join(', '));
     }
     if (pages.scannedEligiblePages > 0) {
-        parts.push(t('optimizePdf.summary.scannedPages', {count: pages.scannedEligiblePages}));
+        parts.push(t('optimizePdf.summary.scannedPages', { count: pages.scannedEligiblePages }));
     }
     return parts.join(' · ');
 });
@@ -1027,23 +1027,23 @@ const diagnosticChips = computed(() => {
     const diagnostics = candidate.diagnostics;
     const chips: string[] = [];
     if (candidate.optimizedPages) {
-        chips.push(t('optimizePdf.ready.pagesOptimized', {count: candidate.optimizedPages}));
+        chips.push(t('optimizePdf.ready.pagesOptimized', { count: candidate.optimizedPages }));
     }
     if (!diagnostics) {
         return chips;
     }
     const lossless = diagnostics.losslessJpegStripped + diagnostics.losslessBilevelReencoded;
     if (diagnostics.recompressedImages > 0) {
-        chips.push(t('optimizePdf.ready.imagesRecompressed', {count: diagnostics.recompressedImages}));
+        chips.push(t('optimizePdf.ready.imagesRecompressed', { count: diagnostics.recompressedImages }));
     }
     if (diagnostics.flateConvertedImages > 0) {
-        chips.push(t('optimizePdf.ready.flateConverted', {count: diagnostics.flateConvertedImages}));
+        chips.push(t('optimizePdf.ready.flateConverted', { count: diagnostics.flateConvertedImages }));
     }
     if (lossless > 0) {
-        chips.push(t('optimizePdf.ready.losslessOptimized', {count: lossless}));
+        chips.push(t('optimizePdf.ready.losslessOptimized', { count: lossless }));
     }
     if (diagnostics.thumbnailsStripped > 0) {
-        chips.push(t('optimizePdf.ready.thumbnailsRemoved', {count: diagnostics.thumbnailsStripped}));
+        chips.push(t('optimizePdf.ready.thumbnailsRemoved', { count: diagnostics.thumbnailsStripped }));
     }
     if (diagnostics.linearizeRequested) {
         chips.push(t('optimizePdf.ready.linearized'));
@@ -1079,7 +1079,7 @@ const previewPageNumbers = computed(() => {
     return basePages;
 });
 
-function syncCandidateState(next: Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}> | null) {
+function syncCandidateState(next: Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }> | null) {
     if (!next) {
         inspectSampleOpen.value = false;
         return;
@@ -1116,9 +1116,9 @@ watch(
             applyPreset(recommended);
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
-watch(() => candidate, syncCandidateState, {immediate: true});
+watch(() => candidate, syncCandidateState, { immediate: true });
 
 // Stages without a page count still show movement: their elapsed time.
 const phaseClock = useStageElapsedClock(

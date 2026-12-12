@@ -1,4 +1,4 @@
-import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 /** A single result record must stay smaller than the native sidecar line cap. */
 export const RESULT_STORE_MAX_RECORD_BYTES = 4 * 1024 * 1024;
@@ -62,7 +62,7 @@ export function toPersistedDetectionResult(result: IScanCleanupDetectionResult):
     if (result.outputModeDiagnostics === undefined) {
         return result;
     }
-    const persisted = {...result};
+    const persisted = { ...result };
     delete persisted.outputModeDiagnostics;
     return persisted;
 }

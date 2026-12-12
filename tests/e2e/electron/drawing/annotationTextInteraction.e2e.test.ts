@@ -1,12 +1,12 @@
-import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {Page} from 'puppeteer-core';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {createCanvas, loadImage} from '@napi-rs/canvas';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createBlankFixturePdf, createMultiPageTextFixturePdf, readPdfAnnotationSummary} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Page } from 'puppeteer-core';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createBlankFixturePdf, createMultiPageTextFixturePdf, readPdfAnnotationSummary } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clickAnnotationTool,
     clickVisibleAnnotationControl,
@@ -21,7 +21,7 @@ import {
     saveViaWindowHandle,
     setupScrollToPage,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {callWorkspaceCommand, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { callWorkspaceCommand, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const BOX = '.editor-pane.is-active .pdf-annotation-editor-text-box[data-annotation-kind="text-box"]';
 
@@ -115,7 +115,7 @@ async function dragMarkupSelection(
         (element) => element.getBoundingClientRect().top,
     );
     expect(topAfterPress, 'Starting text selection must not move the page under the pointer').toBeCloseTo(hit.top!, 0);
-    await page.mouse.move(points.end.x, points.end.y, {steps: 16});
+    await page.mouse.move(points.end.x, points.end.y, { steps: 16 });
     if (!captureBeforeRelease) {
         await page.mouse.up();
     }
@@ -302,7 +302,7 @@ async function startText(page: Page) {
     await clickAnnotationTool(page, 'Text');
     const point = await placementPoint(page);
     await page.mouse.click(point.x, point.y);
-    await page.waitForSelector(`${BOX} [contenteditable="true"]`, {visible: true});
+    await page.waitForSelector(`${BOX} [contenteditable="true"]`, { visible: true });
     expect((await frame(page)).focused).toBe(true);
 }
 
@@ -339,7 +339,7 @@ describe('Electron E2E - text interaction contract', () => {
                     interface IViewerVNode {
                         component?: {
                             subTree?: IViewerVNode;
-                            exposed?: {commitPdfEditorsForSave?: () => Promise<void>} | null;
+                            exposed?: { commitPdfEditorsForSave?: () => Promise<void> } | null;
                         };
                         children?: IViewerVNode[] | string;
                         ssContent?: IViewerVNode;
@@ -363,14 +363,14 @@ describe('Electron E2E - text interaction contract', () => {
                         visit(vnode.ssContent);
                         visit(vnode.ssFallback);
                     };
-                    visit(document.querySelector<HTMLElement & {_vnode?: IViewerVNode}>('#__nuxt')?._vnode);
+                    visit(document.querySelector<HTMLElement & { _vnode?: IViewerVNode }>('#__nuxt')?._vnode);
                     if (!complete) {
                         throw new Error('The loaded viewer must settle its editors before fixture cleanup');
                     }
                     await complete();
                 });
             } finally {
-                rmSync(generated, {force: true});
+                rmSync(generated, { force: true });
                 rmSync(directory, {
                     recursive: true,
                     force: true,
@@ -415,9 +415,9 @@ describe('Electron E2E - text interaction contract', () => {
 
     it('merges overlapping highlights through undo, save, and reopen', async () => {
         const textFixture = await createMultiPageTextFixturePdf(`markup-overlap-${Date.now()}.pdf`, 1);
-        onTestFinished(() => rmSync(textFixture, {force: true}));
+        onTestFinished(() => rmSync(textFixture, { force: true }));
         const zoom = process.env.EVB_TEXT_INTERACTION_FIXTURE ? 3.8 : 2.92;
-        const {page, path} = await openFixture(false, zoom, process.env.EVB_TEXT_INTERACTION_FIXTURE ?? textFixture);
+        const { page, path } = await openFixture(false, zoom, process.env.EVB_TEXT_INTERACTION_FIXTURE ?? textFixture);
         const initialAnnotations = await readPdfAnnotationSummary(path);
         await clickAnnotationTool(page, 'Highlight');
         const points = await markupSelectionPoints(page);
@@ -450,7 +450,7 @@ describe('Electron E2E - text interaction contract', () => {
         await expectMarkupGeometry(page, expandedSelection.rects, true);
         expect(await highlightPaintColor(page), 'Re-highlighting text must not make it darker').toBe(before);
         if (process.env.EVB_MARKUP_EVIDENCE_DIR) {
-            await page.screenshot({path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap-selected.png')});
+            await page.screenshot({ path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap-selected.png') });
         }
         const cards =
             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .note-item[data-annotation-kind="text-markup"] .note-item-text';
@@ -464,7 +464,7 @@ describe('Electron E2E - text interaction contract', () => {
         expect(await page.$$eval(cards, (rows) => rows.map((row) => row.textContent?.trim()))).toEqual(texts);
         expect(await highlightPaintColor(page), 'Blurring the selection must keep the highlight visible').toBe(before);
         if (process.env.EVB_MARKUP_EVIDENCE_DIR) {
-            await page.screenshot({path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap.png')});
+            await page.screenshot({ path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap.png') });
         }
         await clickVisibleAnnotationControl(page, '.toolbar-action--undo button:not(:disabled)');
         await page.waitForFunction((selector) => document.querySelectorAll(selector).length === 1, {}, MARKUP);
@@ -489,7 +489,7 @@ describe('Electron E2E - text interaction contract', () => {
                 Highlight: (initialAnnotations.bySubtype.Highlight ?? 0) + 1,
             },
         });
-        const restarted = await sessions.restart({hard: true});
+        const restarted = await sessions.restart({ hard: true });
         const reopened = restarted.page;
         await reopened.setViewport({
             width: 1920,
@@ -518,7 +518,7 @@ describe('Electron E2E - text interaction contract', () => {
         expect(await reopened.$$(MARKUP)).toHaveLength(1);
         await expectMarkupGeometry(reopened, expandedSelection.rects, true);
         if (process.env.EVB_MARKUP_EVIDENCE_DIR) {
-            await reopened.screenshot({path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap-reopened.png')});
+            await reopened.screenshot({ path: join(process.env.EVB_MARKUP_EVIDENCE_DIR, 'overlap-reopened.png') });
         }
         await expect.poll(() => highlightPaintColor(reopened)).toBe(before);
         await expect.poll(() => reopened.$$eval(cards, (rows) => rows.map((row) => row.textContent?.trim()))).toEqual(texts);
@@ -527,7 +527,7 @@ describe('Electron E2E - text interaction contract', () => {
     it('keeps a drag that starts beside a line on that line after an earlier selection', async () => {
         // An issue card: a label followed by more lines, as in the owner's report.
         const cardFixture = join(mkdtempSync(join(tmpdir(), 'evb-margin-drag-')), 'card.pdf');
-        onTestFinished(() => rmSync(cardFixture, {force: true}));
+        onTestFinished(() => rmSync(cardFixture, { force: true }));
         const pdf = await PDFDocument.create();
         const font = await pdf.embedFont(StandardFonts.Helvetica);
         const sheet = pdf.addPage([612, 792]);
@@ -546,7 +546,7 @@ describe('Electron E2E - text interaction contract', () => {
             });
         }
         writeFileSync(cardFixture, await pdf.save());
-        const {page} = await openFixture(true, 2.58, cardFixture);
+        const { page } = await openFixture(true, 2.58, cardFixture);
         await waitForViewerInteractive(page);
         const lines = await page.evaluate(() =>
             Object.fromEntries(
@@ -584,7 +584,7 @@ describe('Electron E2E - text interaction contract', () => {
         ) => {
             await page.mouse.move(from.x, from.y);
             await page.mouse.down();
-            await page.mouse.move(to.x, to.y, {steps: 16});
+            await page.mouse.move(to.x, to.y, { steps: 16 });
             await page.mouse.up();
             return page.evaluate(() => window.getSelection()?.toString() ?? '');
         };
@@ -620,8 +620,8 @@ describe('Electron E2E - text interaction contract', () => {
 
     it('annotates text inside a search result without dropping the decorated text nodes', async () => {
         const textFixture = await createMultiPageTextFixturePdf(`markup-search-${Date.now()}.pdf`, 1);
-        onTestFinished(() => rmSync(textFixture, {force: true}));
-        const {page} = await openFixture(true, 2, textFixture);
+        onTestFinished(() => rmSync(textFixture, { force: true }));
+        const { page } = await openFixture(true, 2, textFixture);
         await openDocumentSidebarTab(page, 'Search');
         await page.type('.editor-pane.is-active .workspace-host[data-workspace-active="true"] .document-search-bar input', 'sample');
         await clickVisibleAnnotationControl(
@@ -629,10 +629,10 @@ describe('Electron E2E - text interaction contract', () => {
             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .search-run-button',
         );
         const matchSelector = '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .text-layer .pdf-search-highlight';
-        await page.waitForSelector(matchSelector, {visible: true});
+        await page.waitForSelector(matchSelector, { visible: true });
         await openAnnotationsTab(page);
         await clickAnnotationTool(page, 'Highlight');
-        await page.waitForSelector(matchSelector, {visible: true});
+        await page.waitForSelector(matchSelector, { visible: true });
         await waitForViewerInteractive(page);
         const points = await page.$eval(matchSelector, (element) => {
             const node = element.firstChild;
@@ -656,7 +656,7 @@ describe('Electron E2E - text interaction contract', () => {
         });
         const expected = await dragMarkupSelection(page, points, true);
         expect(expected.text).toBe('sample');
-        await page.waitForSelector(MARKUP, {timeout: 3_000});
+        await page.waitForSelector(MARKUP, { timeout: 3_000 });
         expect(await page.evaluate(() => document.getSelection()?.rangeCount)).toBe(0);
         await expectMarkupGeometry(page, expected.rects);
         await openAnnotationsTab(page);
@@ -671,7 +671,7 @@ describe('Electron E2E - text interaction contract', () => {
     });
 
     it('commits a mouse drag when capture is lost immediately before pointerup', async () => {
-        const {page} = await openFixture(false, 2.92);
+        const { page } = await openFixture(false, 2.92);
         await startText(page);
         await page.keyboard.type('Released mouse');
         await waitForTextControlsLayout(page);
@@ -695,7 +695,7 @@ describe('Electron E2E - text interaction contract', () => {
         };
         await page.mouse.move(start.x, start.y);
         await page.mouse.down();
-        await page.mouse.move(end.x, end.y, {steps: 8});
+        await page.mouse.move(end.x, end.y, { steps: 8 });
         const preview = await frame(page);
         expect(preview.x - before.x).toBeCloseTo(-180, 0);
         expect(preview.width).toBeCloseTo(before.width, 0);
@@ -723,7 +723,7 @@ describe('Electron E2E - text interaction contract', () => {
     });
 
     it('saves after every new text box was discarded and can still undo the deletion', async () => {
-        const {page, path} = await openFixture();
+        const { page, path } = await openFixture();
         const original = readFileSync(path);
         const summary = await readPdfAnnotationSummary(path);
         for (const text of ['First discarded text', 'Second discarded text']) {
@@ -747,10 +747,10 @@ describe('Electron E2E - text interaction contract', () => {
         }
         await saveViaWindowHandle(page, 30_000);
         expect(readFileSync(path)).toEqual(original);
-        const state = await readWorkspaceStateValues<{dirtyState: {hasPendingUnsavedChanges: boolean}}>(page, ['dirtyState']);
+        const state = await readWorkspaceStateValues<{ dirtyState: { hasPendingUnsavedChanges: boolean } }>(page, ['dirtyState']);
         expect(state.dirtyState.hasPendingUnsavedChanges).toBe(false);
         await modifiedKey(page, 'KeyZ');
-        await page.waitForSelector(BOX, {visible: true});
+        await page.waitForSelector(BOX, { visible: true });
         expect((await frame(page)).text).toBe('Second discarded text');
         await saveViaWindowHandle(page, 30_000);
         expect((await readPdfAnnotationSummary(path)).bySubtype.FreeText ?? 0).toBe((summary.bySubtype.FreeText ?? 0) + 1);

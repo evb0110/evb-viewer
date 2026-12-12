@@ -1,6 +1,6 @@
-import {writeFile} from 'node:fs/promises';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {IScanCleanupRunPageOpsOptions, TScanCleanupRunPageOps, TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
+import { writeFile } from 'node:fs/promises';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { IScanCleanupRunPageOpsOptions, TScanCleanupRunPageOps, TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
 
 const MINIMAL_PDF = '%PDF-1.7\n%%EOF\n';
 
@@ -49,14 +49,14 @@ export function writingPageOps(report: Record<string, unknown> = {}) {
         if (request.kind === 'annotationNameIndex') {
             await writeFile(
                 request.outputPath,
-                `${JSON.stringify({format: 'evb-pdf-annotation-name-index', schemaVersion: 1, pageCount: 1, chunkBytes: 65536})}\n`,
+                `${JSON.stringify({ format: 'evb-pdf-annotation-name-index', schemaVersion: 1, pageCount: 1, chunkBytes: 65536 })}\n`,
             );
-            return {written: true};
+            return { written: true };
         }
         if ('outputPath' in request) {
             await writeFile(request.outputPath, MINIMAL_PDF);
         }
-        return {written: true, report: {textOmittedSourcePages: [], ...report}};
+        return { written: true, report: { textOmittedSourcePages: [], ...report } };
     });
 }
 
@@ -65,5 +65,5 @@ export const writingQpdf: TScanCleanupRunQpdf = async (_qpdfBinary, command) => 
     if ('outputPath' in command) {
         await writeFile(command.outputPath, MINIMAL_PDF);
     }
-    return {exitCode: 0, stdout: '', stderr: ''};
+    return { exitCode: 0, stdout: '', stderr: '' };
 };

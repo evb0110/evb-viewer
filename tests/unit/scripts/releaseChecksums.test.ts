@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {lstat, mkdir, readFile, symlink, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
 import {
     generateAndVerifyReleaseChecksums,
     generateReleaseChecksums,
     parseChecksumManifest,
     verifyReleaseChecksums,
 } from '@scripts/release/release-checksums.mjs';
-import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
+import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
 const sha256 = (contents: string) => createHash('sha256').update(contents).digest('hex');
 
@@ -24,7 +24,7 @@ describe('release checksum manifest', () => {
         expect(await readFile(join(directory, 'SHA256SUMS'), 'utf8')).toBe(
             [`${sha256('exe')}  EVB Viewer.exe`, `${sha256('zip')}  z archive.zip`, ''].join('\n'),
         );
-        await expect(verifyReleaseChecksums(directory)).resolves.toEqual({assetNames: ['EVB Viewer.exe', 'z archive.zip']});
+        await expect(verifyReleaseChecksums(directory)).resolves.toEqual({ assetNames: ['EVB Viewer.exe', 'z archive.zip'] });
     });
 
     it('rejects changed bytes and both missing and unlisted release assets', async () => {
@@ -89,7 +89,7 @@ describe('release checksum manifest', () => {
         const aStat = await lstat(join(directory, 'a.deb'));
         await expect(
             verifyReleaseChecksums(directory, {
-                knownHashes: new Map([['a.deb', {sha256: '0'.repeat(64), size: aStat.size, mtimeMs: aStat.mtimeMs}]]),
+                knownHashes: new Map([['a.deb', { sha256: '0'.repeat(64), size: aStat.size, mtimeMs: aStat.mtimeMs }]]),
             }),
         ).rejects.toThrow('Checksum mismatch for release asset: a.deb');
     });

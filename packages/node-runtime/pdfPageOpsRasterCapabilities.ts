@@ -5,8 +5,8 @@ import {
     REQUEST_VERSION_FILES,
     U32_BYTES,
 } from '@contracts/browserPageOpsWasm.generated';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
-import type {IHostIoContext, IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import type { IHostIoContext, IPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
 
 type TRasterCapabilityRunner = Pick<IPdfPageOpsWasmRunner, 'runFileRequest'>;
 
@@ -46,7 +46,7 @@ async function assertArgumentCheckWitness(runner: TRasterCapabilityRunner, symbo
         if (error instanceof PdfPageOpsNativeError && error.code === 'invalid-request' && error.message.includes(marker)) {
             return;
         }
-        throw new Error(`PageOps raster witness ${symbol} did not reach the ${marker} argument check`, {cause: error});
+        throw new Error(`PageOps raster witness ${symbol} did not reach the ${marker} argument check`, { cause: error });
     }
     throw new Error(`PageOps raster witness ${symbol} accepted a zero-source request`);
 }
@@ -70,7 +70,7 @@ export async function assertPdfPageOpsRasterCapabilities(runner: TRasterCapabili
             createEmptyIo(),
         );
     } catch (error) {
-        throw new Error('PageOps raster witness inspectScanCleanupPdfFile failed to close a zero-source session', {cause: error});
+        throw new Error('PageOps raster witness inspectScanCleanupPdfFile failed to close a zero-source session', { cause: error });
     }
     if (inspectOutput.byteLength < U32_BYTES) {
         throw new Error(`PageOps raster witness inspectScanCleanupPdfFile returned ${String(inspectOutput.byteLength)} bytes`);

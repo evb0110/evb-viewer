@@ -117,7 +117,7 @@ export function createNativeWasmThreadImports({
                     const pointer = data.getUint32(unsigned(iovecs) + index * 8, true);
                     const length = data.getUint32(unsigned(iovecs) + index * 8 + 4, true);
                     // Decoders reject shared views; decode a private copy.
-                    text += decoder.decode(new Uint8Array(memory.buffer, pointer, length).slice(), {stream: true});
+                    text += decoder.decode(new Uint8Array(memory.buffer, pointer, length).slice(), { stream: true });
                     written += length;
                 }
                 if (text) {
@@ -146,7 +146,7 @@ export function createNativeWasmThreadImports({
                 throw new Error(`The threaded WASM engine exited with code ${code}`);
             },
         },
-        wasi: {'thread-spawn': (startArg: number) => spawnThread(startArg)},
+        wasi: { 'thread-spawn': (startArg: number) => spawnThread(startArg) },
     };
 }
 
@@ -196,7 +196,7 @@ export interface INativeWasmThreadStart {
  * or a failed instantiation marks the engine faulted before it is rethrown,
  * so a request waiting on this thread fails instead of hanging.
  */
-export function runNativeWasmThread({module, imports, memory, faultPointer, threadId, startArg, onTrap}: INativeWasmThreadStart) {
+export function runNativeWasmThread({ module, imports, memory, faultPointer, threadId, startArg, onTrap }: INativeWasmThreadStart) {
     try {
         const instance = new WebAssembly.Instance(module, imports);
         const start = instance.exports.wasi_thread_start;

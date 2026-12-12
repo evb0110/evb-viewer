@@ -1,5 +1,5 @@
-import type {IpcRenderer, webUtils} from 'electron';
-import type {IElectronAPI} from '@contracts/electronApi';
+import type { IpcRenderer, webUtils } from 'electron';
+import type { IElectronAPI } from '@contracts/electronApi';
 import type {
     IDocumentDirectOpenRequest,
     IDocumentsFileIoCapability,
@@ -10,21 +10,21 @@ import type {
     IDocumentsWindowCapability,
     IDocumentsWorkingCopyCapability,
 } from '@contracts/electronApiDocuments';
-import type {IDocxExportFileCapability} from '@contracts/docxExport';
-import type {TRequestId, TUiScalePreference} from '@contracts/shared';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {decodeDebugLogEntry, type TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import type {IWindowCloseResponse, TWindowCloseRequestHandler} from '@contracts/systemPlatformFeature';
-import type {IHostEnvironmentSnapshot} from '@contracts/hostPlatformFeature';
-import {FULL_SCAN_CLEANUP_SUPPORT, PLATFORM_FEATURE_TRANSPORTS as TRANSPORTS} from '@contracts/platformFeatureTransport';
-import {getDebugLogMessages} from '@electron/preload/debugLogBuffer';
-import {createDocumentsPreloadStreams, type IDocumentsDirectInvokeMap} from '@electron/features/documents/createDocumentsPreloadStreams';
-import {MAX_RENDERER_FILE_OPEN_TOKENS_PER_SENDER} from '@electron/features/documents/public/maxRendererFileOpenTokensPerSender';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {createPlatformFeaturePreloadClient, createTypedIpcEventSubscriber} from '@electron/preload/ipcClient';
-import {decodeSystemMemoryInfo, readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import {getErrorMessage} from '@electron/utils/error';
+import type { IDocxExportFileCapability } from '@contracts/docxExport';
+import type { TRequestId, TUiScalePreference } from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { decodeDebugLogEntry, type TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import type { IWindowCloseResponse, TWindowCloseRequestHandler } from '@contracts/systemPlatformFeature';
+import type { IHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
+import { FULL_SCAN_CLEANUP_SUPPORT, PLATFORM_FEATURE_TRANSPORTS as TRANSPORTS } from '@contracts/platformFeatureTransport';
+import { getDebugLogMessages } from '@electron/preload/debugLogBuffer';
+import { createDocumentsPreloadStreams, type IDocumentsDirectInvokeMap } from '@electron/features/documents/createDocumentsPreloadStreams';
+import { MAX_RENDERER_FILE_OPEN_TOKENS_PER_SENDER } from '@electron/features/documents/public/maxRendererFileOpenTokensPerSender';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { createPlatformFeaturePreloadClient, createTypedIpcEventSubscriber } from '@electron/preload/ipcClient';
+import { decodeSystemMemoryInfo, readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     CORE_IPC_CHANNELS,
     CORE_IPC_EVENT_CHANNELS,
@@ -68,7 +68,7 @@ async function invokeWithStartupTrace<T>(label: string, invoke: () => Promise<T>
     tracePreloadStartup(`${label}:start`);
     try {
         const result = await invoke();
-        tracePreloadStartup(`${label}:ok`, {durationMs: Date.now() - startedAt});
+        tracePreloadStartup(`${label}:ok`, { durationMs: Date.now() - startedAt });
         return result;
     } catch (error) {
         tracePreloadStartup(`${label}:error`, {
@@ -79,7 +79,7 @@ async function invokeWithStartupTrace<T>(label: string, invoke: () => Promise<T>
     }
 }
 
-export {decodeSystemMemoryInfo};
+export { decodeSystemMemoryInfo };
 
 interface ICreateElectronApiOptions {
     diagnosticsPolicy?: IPreloadDiagnosticsApi['startupPolicy'];
@@ -93,7 +93,7 @@ export function createElectronApi(
     ipcRenderer: IpcRenderer,
     electronWebUtils: typeof webUtils,
     options: ICreateElectronApiOptions = {},
-): IElectronAPI & {diagnostics: IPreloadDiagnosticsApi} {
+): IElectronAPI & { diagnostics: IPreloadDiagnosticsApi } {
     type TDocumentsFileOpenGrantChannel =
         | typeof DOCUMENTS_CHANNELS.registerRendererFileOpenToken
         | typeof DOCUMENTS_CHANNELS.registerRendererFileOpenTokens
@@ -115,13 +115,13 @@ export function createElectronApi(
     const hostIpc = createPlatformFeaturePreloadClient(
         ipcRenderer,
         TRANSPORTS.host,
-        {getResourceProfile: () => options.resourceProfile ?? null},
+        { getResourceProfile: () => options.resourceProfile ?? null },
         sharedEventSubscriber,
     );
     const systemIpc = createPlatformFeaturePreloadClient(
         ipcRenderer,
         TRANSPORTS.system,
-        {getMemoryInfo: readSystemMemoryInfo},
+        { getMemoryInfo: readSystemMemoryInfo },
         sharedEventSubscriber,
     );
     const windowTabsIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.windowTabs, undefined, sharedEventSubscriber);
@@ -235,7 +235,7 @@ export function createElectronApi(
     const openDocumentDirectBatch = async (
         paths: TDocumentRef[],
         requestId?: TRequestId,
-        options?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+        options?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => {
         const allowed = await Promise.all(
             paths.map(async (path) => {
@@ -262,12 +262,12 @@ export function createElectronApi(
         if (filePath === null) {
             throw new Error('Selected file does not have an absolute document path');
         }
-        observeRendererFileOpenGrant(allowRendererFileOpen(filePath), {filePath});
+        observeRendererFileOpenGrant(allowRendererFileOpen(filePath), { filePath });
         return filePath;
     };
     const getPathsForFiles = (files: File[]) => {
         const filePaths = extractPathsForFiles(files);
-        observeRendererFileOpenGrant(allowRendererFileOpenBatch(filePaths), {fileCount: filePaths.length});
+        observeRendererFileOpenGrant(allowRendererFileOpenBatch(filePaths), { fileCount: filePaths.length });
         return filePaths;
     };
     const registerFilesForOpen = async (files: File[]) => {
@@ -311,9 +311,9 @@ export function createElectronApi(
                 dirtyWorkingCopyPaths: Array.from(dirtyWorkingCopyPaths),
                 flushedWorkingCopyPaths: Array.from(flushedWorkingCopyPaths),
                 ...(callbacks.length === 0
-                    ? {error: 'No shutdown save-flush handler is registered.'}
+                    ? { error: 'No shutdown save-flush handler is registered.' }
                     : errors.length > 0
-                      ? {error: errors.join('; ')}
+                      ? { error: errors.join('; ') }
                       : {}),
             };
             ipcRenderer.send(CORE_IPC_SEND_CHANNELS.shutdownSaveFlushResult, response);
@@ -401,9 +401,9 @@ export function createElectronApi(
         ...recentFilesIpc,
         get: () => invokeWithStartupTrace('recentFiles:get', recentFilesIpc.get),
     };
-    const documentRecentFiles = {recentFiles} satisfies IDocumentsRecentFilesCapability;
+    const documentRecentFiles = { recentFiles } satisfies IDocumentsRecentFilesCapability;
     let lastResolvedWindowTitle: string | null = null;
-    let pendingWindowTitle: {title: string; promise: Promise<void>} | null = null;
+    let pendingWindowTitle: { title: string; promise: Promise<void> } | null = null;
     const documentWindowIpc = createPlatformFeaturePreloadClient(ipcRenderer, TRANSPORTS.documentWindow, undefined, sharedEventSubscriber);
     const documentWindow = {
         ...documentWindowIpc,
@@ -454,7 +454,7 @@ export function createElectronApi(
         ...createPlatformFeaturePreloadClient(
             ipcRenderer,
             TRANSPORTS.documentFiles,
-            {savePdfData: documentStreams.savePdfData},
+            { savePdfData: documentStreams.savePdfData },
             sharedEventSubscriber,
         ),
         beginDocxFileStream: documentStreams.beginDocxFileStream,
@@ -484,7 +484,7 @@ export function createElectronApi(
         scanCleanup: createPlatformFeaturePreloadClient(
             ipcRenderer,
             TRANSPORTS.scanCleanup,
-            {getSupport: () => FULL_SCAN_CLEANUP_SUPPORT},
+            { getSupport: () => FULL_SCAN_CLEANUP_SUPPORT },
             sharedEventSubscriber,
         ),
 
@@ -501,7 +501,7 @@ export function createElectronApi(
             rendererLog: (entry) => ipcRenderer.send(CORE_IPC_SEND_CHANNELS.rendererLog, entry),
         },
 
-        diagnostics: {startupPolicy: options.diagnosticsPolicy ?? Object.freeze({mode: 'unknown'})},
+        diagnostics: { startupPolicy: options.diagnosticsPolicy ?? Object.freeze({ mode: 'unknown' }) },
         startupHostEnvironment: options.hostEnvironment ?? null,
         startupUiScalePreference: options.uiScalePreference ?? null,
 
@@ -536,13 +536,13 @@ export function createElectronApi(
         windowTabs: {
             ...windowTabsIpc,
             notifyRendererReady: (phase) => {
-                tracePreloadStartup('app:rendererReady dispatched', {phase: phase.phase});
+                tracePreloadStartup('app:rendererReady dispatched', { phase: phase.phase });
                 ipcRenderer.send(CORE_IPC_CHANNELS.rendererReady, phase);
             },
             claimPendingExternalOpenPaths: () =>
                 invokeWithStartupTrace('app:claimPendingExternalOpenPaths', windowTabsIpc.claimPendingExternalOpenPaths),
         },
-    } satisfies IElectronAPI & {diagnostics: IPreloadDiagnosticsApi};
+    } satisfies IElectronAPI & { diagnostics: IPreloadDiagnosticsApi };
 
     return api;
 }

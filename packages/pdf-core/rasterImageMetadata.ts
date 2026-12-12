@@ -138,7 +138,7 @@ function* walkJpeg(size: number): TImageByteWalker<IRasterImageMetadata | null> 
     let orientation: TExifOrientation = 1;
     let offset = 2;
     for (let segment = 0; segment < MAX_HEADER_SEGMENTS && offset + 4 <= size; segment += 1) {
-        const header = yield {offset, length: 4};
+        const header = yield { offset, length: 4 };
         if (header.length < 4 || header[0] !== 0xff) {
             break;
         }
@@ -159,11 +159,11 @@ function* walkJpeg(size: number): TImageByteWalker<IRasterImageMetadata | null> 
             break;
         }
         if (marker === 0xe0 && dpi === null) {
-            dpi = readJfifDpi(yield {offset: offset + 4, length: Math.min(length - 2, 14)});
+            dpi = readJfifDpi(yield { offset: offset + 4, length: Math.min(length - 2, 14) });
         } else if (marker === 0xe1) {
-            orientation = readExifOrientation(yield {offset: offset + 4, length: length - 2}) ?? orientation;
+            orientation = readExifOrientation(yield { offset: offset + 4, length: length - 2 }) ?? orientation;
         } else if (isJpegSofMarker(marker) && width === 0 && length >= 8) {
-            const frame = yield {offset: offset + 4, length: 6};
+            const frame = yield { offset: offset + 4, length: 6 };
             if (frame.length === 6) {
                 bitsPerSample = frame[0]!;
                 height = u16be(frame, 1);
@@ -173,7 +173,7 @@ function* walkJpeg(size: number): TImageByteWalker<IRasterImageMetadata | null> 
         }
         offset += 2 + length;
     }
-    return {format: 'jpeg', width, height, channels, bitsPerSample, dpi, orientation};
+    return { format: 'jpeg', width, height, channels, bitsPerSample, dpi, orientation };
 }
 
 function pngChannels(colorType: number) {
@@ -188,7 +188,7 @@ function* walkPng(header: Uint8Array, size: number): TImageByteWalker<IRasterIma
     let dpi: number | null = null;
     let offset = 33;
     for (let chunk = 0; chunk < MAX_HEADER_SEGMENTS && offset + 12 <= size; chunk += 1) {
-        const chunkHeader = yield {offset, length: 8};
+        const chunkHeader = yield { offset, length: 8 };
         if (chunkHeader.length < 8) {
             break;
         }
@@ -198,7 +198,7 @@ function* walkPng(header: Uint8Array, size: number): TImageByteWalker<IRasterIma
             break;
         }
         if (type === 'pHYs' && length === 9) {
-            const phys = yield {offset: offset + 8, length: 9};
+            const phys = yield { offset: offset + 8, length: 9 };
             const pixelsPerMeter = phys.length === 9 && phys[8] === 1 ? Math.max(u32be(phys, 0), u32be(phys, 4)) : 0;
             dpi = Math.round(pixelsPerMeter * METERS_PER_INCH) || null;
             break;
@@ -222,7 +222,7 @@ function isAsciiWhitespace(byte: number) {
 
 /** Parses a binary Netpbm (P4, P5, P6) header, with `#` comments, up to its maxval. */
 function* walkNetpbm(size: number): TImageByteWalker<IRasterImageMetadata | null> {
-    const header = yield {offset: 0, length: Math.min(size, NETPBM_HEADER_MAX_BYTES)};
+    const header = yield { offset: 0, length: Math.min(size, NETPBM_HEADER_MAX_BYTES) };
     const magic = header[1];
     if (header.length < 4 || (!isAsciiWhitespace(header[2]!) && header[2] !== 0x23)) {
         return null;
@@ -281,14 +281,14 @@ function readBmpSize(header: Uint8Array, size: number) {
         return null;
     }
     if (dibSize === 12) {
-        return {width: u16le(header, 18), height: u16le(header, 20)};
+        return { width: u16le(header, 18), height: u16le(header, 20) };
     }
     if (dibSize === 16 || dibSize === 64) {
-        return {width: u32le(header, 18), height: u32le(header, 22)};
+        return { width: u32le(header, 18), height: u32le(header, 22) };
     }
     const width = u32le(header, 18) | 0;
     const height = u32le(header, 22) | 0;
-    return dibSize >= 40 && width > 0 && height !== 0 && height !== -2147483648 ? {width, height: Math.abs(height)} : null;
+    return dibSize >= 40 && width > 0 && height !== 0 && height !== -2147483648 ? { width, height: Math.abs(height) } : null;
 }
 
 function readWebpSize(header: Uint8Array) {
@@ -297,25 +297,25 @@ function readWebpSize(header: Uint8Array) {
     }
     switch (ascii(header, 12, 16)) {
         case 'VP8 ':
-            return {width: u16le(header, 26) & 0x3fff, height: u16le(header, 28) & 0x3fff};
+            return { width: u16le(header, 26) & 0x3fff, height: u16le(header, 28) & 0x3fff };
         case 'VP8L': {
             const bits = u32le(header, 21);
-            return {width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff)};
+            return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
         }
         case 'VP8X':
-            return {width: 1 + u24le(header, 24), height: 1 + u24le(header, 27)};
+            return { width: 1 + u24le(header, 24), height: 1 + u24le(header, 27) };
         default:
             return null;
     }
 }
 
 /** Finds `jp2h/ihdr`; the native reader owns profile support and codestream validation. */
-function* walkJp2(size: number): TImageByteWalker<{width: number; height: number} | null> {
+function* walkJp2(size: number): TImageByteWalker<{ width: number; height: number } | null> {
     let offset = JP2_SIGNATURE.length;
     let end = size;
     let inHeader = false;
     for (let box = 0; box < MAX_HEADER_SEGMENTS && offset + 8 <= end; box += 1) {
-        const boxHeader = yield {offset, length: 16};
+        const boxHeader = yield { offset, length: 16 };
         if (boxHeader.length < 8) {
             return null;
         }
@@ -341,8 +341,8 @@ function* walkJp2(size: number): TImageByteWalker<{width: number; height: number
             continue;
         }
         if (inHeader && type === 'ihdr') {
-            const ihdr = yield {offset: offset + headerLength, length: 8};
-            return length - headerLength >= 14 && ihdr.length === 8 ? {height: u32be(ihdr, 0), width: u32be(ihdr, 4)} : null;
+            const ihdr = yield { offset: offset + headerLength, length: 8 };
+            return length - headerLength >= 14 && ihdr.length === 8 ? { height: u32be(ihdr, 0), width: u32be(ihdr, 4) } : null;
         }
         offset += length;
     }
@@ -350,20 +350,20 @@ function* walkJp2(size: number): TImageByteWalker<{width: number; height: number
 }
 
 /** The first frame's size; a damaged directory chain has none. */
-function* walkTiff(): TImageByteWalker<{width: number; height: number} | null> {
+function* walkTiff(): TImageByteWalker<{ width: number; height: number } | null> {
     try {
-        return (yield* walkTiffFrameDimensions({maxFrames: DEFAULT_TIFF_DECODE_MAX_FRAMES}))[0] ?? null;
+        return (yield* walkTiffFrameDimensions({ maxFrames: DEFAULT_TIFF_DECODE_MAX_FRAMES }))[0] ?? null;
     } catch {
         return null;
     }
 }
 
-function fromSize(format: TRasterImageFormat, size: {width: number; height: number} | null): IRasterImageMetadata | null {
-    return size === null ? null : {format, ...size, channels: null, bitsPerSample: null, dpi: null, orientation: 1};
+function fromSize(format: TRasterImageFormat, size: { width: number; height: number } | null): IRasterImageMetadata | null {
+    return size === null ? null : { format, ...size, channels: null, bitsPerSample: null, dpi: null, orientation: 1 };
 }
 
 function* walkMetadata(size: number): TImageByteWalker<IRasterImageMetadata | null> {
-    const header = yield {offset: 0, length: SNIFF_BYTES};
+    const header = yield { offset: 0, length: SNIFF_BYTES };
     if (startsWith(header, PNG_SIGNATURE)) {
         return yield* walkPng(header, size);
     }
@@ -377,7 +377,7 @@ function* walkMetadata(size: number): TImageByteWalker<IRasterImageMetadata | nu
         return fromSize('tiff', yield* walkTiff());
     }
     if (header.length >= 10 && ascii(header, 0, 3) === 'GIF') {
-        return fromSize('gif', {width: u16le(header, 6), height: u16le(header, 8)});
+        return fromSize('gif', { width: u16le(header, 6), height: u16le(header, 8) });
     }
     if (header[0] === 0x42 && header[1] === 0x4d) {
         return fromSize('bmp', readBmpSize(header, size));

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type VNode} from 'vue';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type VNode } from 'vue';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const toastAdd = vi.fn((_options: unknown) => undefined);
 const toastUpdate = vi.fn();
@@ -31,7 +31,7 @@ function presentedToast(index = 0) {
 
 function renderDescription(toast: IPresentedToast) {
     const host = document.createElement('div');
-    const app = createApp({render: toast.description});
+    const app = createApp({ render: toast.description });
     app.mount(host);
     const text = [...host.querySelectorAll('span > span')].map((line) => line.textContent);
     app.unmount();
@@ -64,8 +64,8 @@ describe('useFailureToast', () => {
     });
 
     it('presents one short Error ID and keeps the full receipt local to copy', async () => {
-        const {formatFailurePresentationCopy, useFailureToast} = await loadFailureToast();
-        const {presentFailureToast} = useFailureToast();
+        const { formatFailurePresentationCopy, useFailureToast } = await loadFailureToast();
+        const { presentFailureToast } = useFailureToast();
         const failure = createFailure();
         const presentation = {
             failure,
@@ -86,8 +86,8 @@ describe('useFailureToast', () => {
         );
     });
     it("puts the caller's actions first and always keeps Copy details", async () => {
-        const {useFailureToast} = await loadFailureToast();
-        const {presentFailureToast} = useFailureToast();
+        const { useFailureToast } = await loadFailureToast();
+        const { presentFailureToast } = useFailureToast();
         const actions = [
             {
                 label: 'Details',
@@ -104,7 +104,7 @@ describe('useFailureToast', () => {
         expect(presentedToast().actions.map((action) => action.label)).toEqual(['Details', 'errors.runtime.copy']);
     });
     it('names the toast by its receipt so the toaster keeps one toast per failure', async () => {
-        const {useFailureToast} = await loadFailureToast();
+        const { useFailureToast } = await loadFailureToast();
         const failure = createFailure();
 
         useFailureToast().presentFailureToast({
@@ -112,10 +112,10 @@ describe('useFailureToast', () => {
             title: 'Failed to open file',
         });
 
-        expect(toastAdd.mock.calls[0]?.[0]).toMatchObject({id: failure.eventId});
+        expect(toastAdd.mock.calls[0]?.[0]).toMatchObject({ id: failure.eventId });
     });
     it('does not create another toast when the presenter owner rerenders', async () => {
-        const {useFailureToast} = await loadFailureToast();
+        const { useFailureToast } = await loadFailureToast();
         const failure = createFailure();
         const revision = ref(0);
         const host = document.createElement('div');
@@ -144,7 +144,7 @@ describe('useFailureToast', () => {
     });
 
     it('rejects malformed failure presentations and filters blank detail lines', async () => {
-        const {getNonEmptyDetails, isFailurePresentation} = await loadFailureToast();
+        const { getNonEmptyDetails, isFailurePresentation } = await loadFailureToast();
         const failure = createFailure();
 
         expect(
@@ -160,7 +160,7 @@ describe('useFailureToast', () => {
                 title: 'Valid failure without description',
             }),
         ).toBe(true);
-        expect(isFailurePresentation({failure: 123})).toBe(false);
+        expect(isFailurePresentation({ failure: 123 })).toBe(false);
         expect(
             isFailurePresentation({
                 failure,
@@ -176,7 +176,7 @@ describe('useFailureToast', () => {
         ).toBe(false);
         expect(
             isFailurePresentation({
-                failure: {eventId: ''},
+                failure: { eventId: '' },
                 title: 'Incomplete receipt',
             }),
         ).toBe(false);

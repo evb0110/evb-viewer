@@ -1,9 +1,9 @@
-import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, relative} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const logged = vi.hoisted(() => [] as Array<[message: string, data: {workingCopyPath: string; reason: string}]>);
+const logged = vi.hoisted(() => [] as Array<[message: string, data: { workingCopyPath: string; reason: string }]>);
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -33,7 +33,7 @@ describe('working copy quarantine', () => {
     beforeEach(async () => {
         vi.resetModules();
         logged.length = 0;
-        const {clearWorkingCopyQuarantinesForTests} = await importQuarantine();
+        const { clearWorkingCopyQuarantinesForTests } = await importQuarantine();
         clearWorkingCopyQuarantinesForTests();
     });
 
@@ -42,7 +42,7 @@ describe('working copy quarantine', () => {
     });
 
     it('answers for a path spelled relative to the process directory', async () => {
-        const {describeWorkingCopyQuarantine, isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
+        const { describeWorkingCopyQuarantine, isWorkingCopyQuarantined, quarantineWorkingCopy } = await importQuarantine();
         const absolutePath = join(process.cwd(), 'pdf-work-alias', 'working.pdf');
         // The recording caller and the asking caller are different subsystems
         // holding different spellings of the same file. A quarantine that only
@@ -55,7 +55,7 @@ describe('working copy quarantine', () => {
     });
 
     it('answers for a spelling through a symlinked folder', async () => {
-        const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
+        const { isWorkingCopyQuarantined, quarantineWorkingCopy } = await importQuarantine();
         const root = await mkdtemp(join(tmpdir(), 'evb-quarantine-alias-'));
         try {
             await mkdir(join(root, 'real'));
@@ -78,7 +78,7 @@ describe('working copy quarantine', () => {
         // `beforeEach` evaluated, so this stays a test of the Windows branch even
         // if the module ever samples the platform once at evaluation time.
         vi.resetModules();
-        const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
+        const { isWorkingCopyQuarantined, quarantineWorkingCopy } = await importQuarantine();
         const workingPath = join(process.cwd(), 'PDF-Work-Case', 'Working.pdf');
 
         quarantineWorkingCopy(workingPath, 'process tree was not proven dead');
@@ -89,7 +89,7 @@ describe('working copy quarantine', () => {
     it('keeps case significant elsewhere, where they are two files', async () => {
         setPlatform('linux');
         vi.resetModules();
-        const {isWorkingCopyQuarantined, quarantineWorkingCopy} = await importQuarantine();
+        const { isWorkingCopyQuarantined, quarantineWorkingCopy } = await importQuarantine();
         const workingPath = join(process.cwd(), 'PDF-Work-Case', 'Working.pdf');
 
         quarantineWorkingCopy(workingPath, 'process tree was not proven dead');

@@ -1,6 +1,6 @@
-import {Worker} from 'node:worker_threads';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {decodeOcrEngineHostRequest, type TOcrEngineHostEvent} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { Worker } from 'node:worker_threads';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { decodeOcrEngineHostRequest, type TOcrEngineHostEvent } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 
 /**
  * The OCR utility process. It runs each engine lane as a worker thread, so a
@@ -8,7 +8,7 @@ import {decodeOcrEngineHostRequest, type TOcrEngineHostEvent} from '@electron/fe
  * main asks, which returns every byte the engines held to the system.
  */
 interface IUtilityParentPort {
-    on(eventName: 'message', listener: (event: {data: unknown}) => void): unknown;
+    on(eventName: 'message', listener: (event: { data: unknown }) => void): unknown;
     postMessage(value: unknown): void;
 }
 
@@ -58,19 +58,19 @@ const readSafeIndex = (value: unknown) => (typeof value === 'number' && Number.i
  * and otherwise its lane fails. A request naming no lane has no one to answer.
  */
 const rejectRequest = (data: unknown) => {
-    const lane = readSafeIndex((data as {lane?: unknown} | null)?.lane);
+    const lane = readSafeIndex((data as { lane?: unknown } | null)?.lane);
     if (lane === undefined) {
         return;
     }
-    const id = readSafeIndex((data as {message?: {id?: unknown} | null}).message?.id);
+    const id = readSafeIndex((data as { message?: { id?: unknown } | null }).message?.id);
     if (id === undefined) {
         laneFailed(lane, REJECTED_REQUEST_MESSAGE);
         return;
     }
-    send({type: 'reply', lane, reply: {id, ok: false, error: REJECTED_REQUEST_MESSAGE}});
+    send({ type: 'reply', lane, reply: { id, ok: false, error: REJECTED_REQUEST_MESSAGE } });
 };
 
-parentPort.on('message', ({data}) => {
+parentPort.on('message', ({ data }) => {
     if (shuttingDown) {
         return;
     }
@@ -81,13 +81,13 @@ parentPort.on('message', ({data}) => {
     }
     switch (message.type) {
         case 'start': {
-            const {lane} = message;
+            const { lane } = message;
             if (lanes.has(lane)) {
                 return;
             }
             let worker: Worker;
             try {
-                worker = new Worker(message.workerPath, {workerData: message.workerData});
+                worker = new Worker(message.workerPath, { workerData: message.workerData });
             } catch (error) {
                 laneFailed(lane, error);
                 send({
@@ -123,7 +123,7 @@ parentPort.on('message', ({data}) => {
             if (!worker) {
                 return;
             }
-            const {image} = message.message.request;
+            const { image } = message.message.request;
             const transfer = image instanceof Uint8Array && image.buffer instanceof ArrayBuffer ? [image.buffer] : [];
             try {
                 worker.postMessage(message.message, transfer);

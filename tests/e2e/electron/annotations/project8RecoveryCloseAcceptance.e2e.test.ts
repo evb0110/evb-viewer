@@ -1,17 +1,17 @@
-import {decodeManifest} from '@document-store/documentDirectory';
-import {delay} from 'es-toolkit/promise';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createHash} from 'node:crypto';
-import {createReadStream, existsSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {appendFile, readFile, rename} from 'node:fs/promises';
-import {afterEach, describe, expect, it} from 'vitest';
-import {createLargeScannedFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {openDocumentSidebarTab, waitForPdfLoaded, waitForViewerInteractive, openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
-import {activateWorkspaceTab, createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
+import { decodeManifest } from '@document-store/documentDirectory';
+import { delay } from 'es-toolkit/promise';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { appendFile, readFile, rename } from 'node:fs/promises';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createLargeScannedFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { getActiveWorkspaceWorkingCopyPath, readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { openDocumentSidebarTab, waitForPdfLoaded, waitForViewerInteractive, openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
+import { activateWorkspaceTab, createNewWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
 import {
     callWorkspaceCommand,
     getWorkspaceToolbarSnapshot,
@@ -19,10 +19,10 @@ import {
     requireWorkspaceCommand,
     waitForWorkspaceToolbarIdle,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {hasWorkspaceCrashCheckpoint, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
-import {runElectronE2ETeardown} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
-import type {Page} from 'puppeteer-core';
+import { hasWorkspaceCrashCheckpoint, readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
+import { runElectronE2ETeardown } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
+import type { Page } from 'puppeteer-core';
 
 const E2E_TIMEOUT_MS = 240_000;
 
@@ -71,7 +71,7 @@ async function createRecoveredSession(label: string, options: ICreateRecoveredSe
         });
         const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
         await requireWorkspaceCommand(session.page, 'handleRotateCw', [[1]]);
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
         const checkpointSession = session.name;
         await expect
             .poll(
@@ -89,7 +89,7 @@ async function createRecoveredSession(label: string, options: ICreateRecoveredSe
                     };
                     return stored.checkpoint?.tabs?.[0] ?? null;
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toMatchObject({
                 isDirty: true,
@@ -106,7 +106,7 @@ async function createRecoveredSession(label: string, options: ICreateRecoveredSe
         if (options.replacementSourcePath) {
             await rename(options.replacementSourcePath, pdfPath);
         }
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await session.page.waitForFunction(
@@ -116,10 +116,10 @@ async function createRecoveredSession(label: string, options: ICreateRecoveredSe
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((entity) => entity.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === expectedText),
-            {timeout: 60_000},
+            { timeout: 60_000 },
             RECOVERED_ANNOTATION_TEXT,
         );
-        const state = await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState']);
+        const state = await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState']);
         expect(state.dirtyState?.fileDirty).toBe(true);
         const recoveredWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
         expect((await readPdfPageSnapshots(await readDocumentBytes(session!.page, recoveredWorkingCopyPath)))[0]?.rotation).toBe(90);
@@ -139,7 +139,7 @@ async function createRecoveredSession(label: string, options: ICreateRecoveredSe
     }
 }
 
-async function clickWindowDecision(session: IElectronE2ESession, label: string, options: {waitForClose?: boolean} = {}) {
+async function clickWindowDecision(session: IElectronE2ESession, label: string, options: { waitForClose?: boolean } = {}) {
     const waitForClose = options.waitForClose ?? label !== 'Cancel';
     const closed = waitForClose ? new Promise<void>((resolve) => session.page.once('close', () => resolve())) : null;
     await session.page.evaluate(() => window.electronAPI?.windowTabs.closeCurrentWindow());
@@ -151,7 +151,7 @@ async function clickWindowDecision(session: IElectronE2ESession, label: string, 
                     (candidate.textContent ?? '').trim().includes(expectedLabel),
                 ),
             label,
-            {description: `window close action ${label}`},
+            { description: `window close action ${label}` },
         );
     } catch (error) {
         // The action closes the window, which can end the page before the
@@ -212,7 +212,7 @@ async function clickDirtyTabDecision(session: IElectronE2ESession, labelFragment
         throw new Error(`Dirty-close ${labelFragment} button was not available`);
     }
     await session.page.mouse.click(rect.x, rect.y);
-    await session.page.waitForFunction(() => !document.querySelector('[role="dialog"]'), {timeout: 30_000});
+    await session.page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 30_000 });
 }
 
 async function rotateFirstPageCounterclockwise(session: IElectronE2ESession) {
@@ -224,14 +224,14 @@ async function rotateFirstPageCounterclockwise(session: IElectronE2ESession) {
             const bounds = item?.getBoundingClientRect();
             return Boolean(bounds && bounds.width > 0 && bounds.height > 0);
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
     const thumbnail = await session.page.evaluate(() => {
         const item = document.querySelector<HTMLElement>('.editor-pane.is-active [data-thumbnail-page="1"]');
         if (!item) {
             return null;
         }
-        item.scrollIntoView({block: 'center'});
+        item.scrollIntoView({ block: 'center' });
         const bounds = item.getBoundingClientRect();
         return {
             x: bounds.left + bounds.width / 2,
@@ -242,14 +242,14 @@ async function rotateFirstPageCounterclockwise(session: IElectronE2ESession) {
     if (!thumbnail) {
         throw new Error('First page thumbnail was not visible');
     }
-    await session.page.mouse.click(thumbnail.x, thumbnail.y, {button: 'right'});
+    await session.page.mouse.click(thumbnail.x, thumbnail.y, { button: 'right' });
     await session.page.waitForFunction(
         () =>
             Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).some((item) => {
                 const label = item.textContent?.toLowerCase() ?? '';
                 return label.includes('rotate counterclockwise') || label.includes('повернуть против часовой');
             }),
-        {timeout: 15_000},
+        { timeout: 15_000 },
     );
     const menuItem = await session.page.evaluate(() => {
         const item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((candidate) => {
@@ -313,7 +313,7 @@ async function activateTabWithWorkingCopy(session: IElectronE2ESession, expected
         await activateWorkspaceTab(session, tabIndex);
         await session.page.waitForFunction(
             (expectedTabId: string) => window.__evbTestApi?.getActiveTabId() === expectedTabId,
-            {timeout: 10_000},
+            { timeout: 10_000 },
             tabId,
         );
         for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -356,22 +356,22 @@ describe('Project 8 recovered close decisions', () => {
             await waitForViewerInteractive(page, 60_000);
             await rotateFirstPageCounterclockwise(session);
             await page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty');
-            await expect.poll(() => readFirstPageShape(page), {timeout: 30_000}).toBe('landscape');
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: 60_000});
+            await expect.poll(() => readFirstPageShape(page), { timeout: 30_000 }).toBe('landscape');
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: 60_000 });
             const readFailureNotices = await recordFailureNotices(page);
 
             await clickActiveTabClose(session);
-            await page.waitForSelector('[role="dialog"]', {visible: true});
+            await page.waitForSelector('[role="dialog"]', { visible: true });
             if (decision === 'Cancel') {
                 await requireWorkspaceCommand(page, 'handleUndo');
                 await clickDirtyTabDecision(session, 'Cancel');
-                await expect.poll(() => readFirstPageShape(page), {timeout: 30_000}).toBe('portrait');
-                await expect.poll(async () => (await getWorkspaceToolbarSnapshot(page))?.canRedo, {timeout: 30_000}).toBe(true);
+                await expect.poll(() => readFirstPageShape(page), { timeout: 30_000 }).toBe('portrait');
+                await expect.poll(async () => (await getWorkspaceToolbarSnapshot(page))?.canRedo, { timeout: 30_000 }).toBe(true);
                 expect((await getWorkspaceToolbarSnapshot(page))?.hasPdf).toBe(true);
                 expect(await getFileSha256(pdfPath)).toBe(originalDigest);
             } else {
                 await clickDirtyTabDecision(session, 'Save');
-                await expect.poll(async () => (await getWorkspaceToolbarSnapshot(page))?.hasPdf, {timeout: 60_000}).toBe(false);
+                await expect.poll(async () => (await getWorkspaceToolbarSnapshot(page))?.hasPdf, { timeout: 60_000 }).toBe(false);
                 expect((await readPdfPageSnapshots(pdfPath))[0]?.rotation).toBe(270);
             }
             expect(await readFailureNotices(), 'no failure is reported').toEqual([]);
@@ -384,8 +384,8 @@ describe('Project 8 recovered close decisions', () => {
         async () => {
             const recovered = await createRecoveredSession('save');
             session = recovered.session;
-            await clickWindowDecision(session, 'Save changes', {waitForClose: true});
-            await expect.poll(async () => (await readPdfPageSnapshots(recovered.pdfPath))[0]?.rotation, {timeout: 60_000}).toBe(90);
+            await clickWindowDecision(session, 'Save changes', { waitForClose: true });
+            await expect.poll(async () => (await readPdfPageSnapshots(recovered.pdfPath))[0]?.rotation, { timeout: 60_000 }).toBe(90);
         },
         E2E_TIMEOUT_MS,
     );
@@ -398,7 +398,7 @@ describe('Project 8 recovered close decisions', () => {
             // page count makes the other program's version really differ.
             const replacementSourcePath = await createMultiPageTextFixturePdf(`project8-close-external-${Date.now()}.pdf`, 3);
             const externalBytes = await readFile(replacementSourcePath);
-            const recovered = await createRecoveredSession('external-replacement', {replacementSourcePath});
+            const recovered = await createRecoveredSession('external-replacement', { replacementSourcePath });
             session = recovered.session;
             const recoveredWorkingBytes = await readDocumentBytes(session!.page, recovered.workingCopyPath);
 
@@ -406,8 +406,8 @@ describe('Project 8 recovered close decisions', () => {
                 called: true,
                 value: false,
             });
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
-            const state = await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState']);
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
+            const state = await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState']);
             expect(state.dirtyState?.fileDirty).toBe(true);
             await expect(readFile(recovered.pdfPath)).resolves.toEqual(externalBytes);
             await expect(readDocumentBytes(session!.page, recovered.workingCopyPath)).resolves.toEqual(recoveredWorkingBytes);
@@ -422,8 +422,8 @@ describe('Project 8 recovered close decisions', () => {
         async () => {
             const recovered = await createRecoveredSession('discard');
             session = recovered.session;
-            await clickWindowDecision(session, 'Discard changes', {waitForClose: true});
-            await expect.poll(async () => (await readPdfPageSnapshots(recovered.pdfPath))[0]?.rotation, {timeout: 60_000}).toBe(0);
+            await clickWindowDecision(session, 'Discard changes', { waitForClose: true });
+            await expect.poll(async () => (await readPdfPageSnapshots(recovered.pdfPath))[0]?.rotation, { timeout: 60_000 }).toBe(0);
         },
         E2E_TIMEOUT_MS,
     );
@@ -435,7 +435,7 @@ describe('Project 8 recovered close decisions', () => {
             session = recovered.session;
             await appendFile(recovered.pdfPath, Buffer.from('\n% external edit\n'));
             const externalBytes = await readFile(recovered.pdfPath);
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
             const saveButtonPoint = await session.page.evaluate(() => {
                 const button = Array.from(document.querySelectorAll<HTMLButtonElement>('.save-split-primary')).find((candidate) => {
                     const rect = candidate.getBoundingClientRect();
@@ -465,13 +465,13 @@ describe('Project 8 recovered close decisions', () => {
                 timeout: 60_000,
                 visible: true,
             });
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
-            await clickWindowDecision(session, 'Save changes', {waitForClose: false});
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
+            await clickWindowDecision(session, 'Save changes', { waitForClose: false });
             await session.page.waitForFunction(() => !document.querySelector('[role="dialog"]'));
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
             expect(session.page.isClosed()).toBe(false);
             await expect(readFile(recovered.pdfPath)).resolves.toEqual(externalBytes);
-            const state = await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState']);
+            const state = await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState']);
             expect(state.dirtyState?.fileDirty).toBe(true);
             expect((await readPdfPageSnapshots(await readDocumentBytes(session!.page, recovered.workingCopyPath)))[0]?.rotation).toBe(90);
             await expect
@@ -491,7 +491,7 @@ describe('Project 8 recovered close decisions', () => {
                         };
                         return stored.checkpoint?.tabs?.[0] ?? null;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toMatchObject({
                     isDirty: true,
@@ -514,8 +514,8 @@ describe('Project 8 recovered close decisions', () => {
             await waitForPdfLoaded(session.page, 60_000);
             await waitForViewerInteractive(session.page, 60_000);
             const firstWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
-            expect(await callWorkspaceCommand(session.page, 'handleRotateCw', [[1]])).toMatchObject({called: true});
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+            expect(await callWorkspaceCommand(session.page, 'handleRotateCw', [[1]])).toMatchObject({ called: true });
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
             const checkpointSession = session.name;
             await expect
                 .poll(
@@ -534,7 +534,7 @@ describe('Project 8 recovered close decisions', () => {
                         };
                         return stored.checkpoint?.tabs?.find((tab) => tab.sourceRef === firstPdfPath) ?? null;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toMatchObject({
                     sourceRef: firstPdfPath,
@@ -546,8 +546,8 @@ describe('Project 8 recovered close decisions', () => {
             await openPdfInApp(session.page, secondPdfPath, 60_000);
             await waitForViewerInteractive(session.page, 60_000);
             const secondWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
-            expect(await callWorkspaceCommand(session.page, 'handleRotateCw', [[1]])).toMatchObject({called: true});
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+            expect(await callWorkspaceCommand(session.page, 'handleRotateCw', [[1]])).toMatchObject({ called: true });
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
 
             await expect
                 .poll(
@@ -566,7 +566,7 @@ describe('Project 8 recovered close decisions', () => {
                         };
                         return stored.checkpoint?.tabs ?? null;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toEqual(
                     expect.arrayContaining([
@@ -615,7 +615,7 @@ describe('Project 8 recovered close decisions', () => {
             });
 
             await rename(revisionPath, unavailableWorkingCopyPath);
-            session = await startElectronE2ESession(sessionName, {clean: false});
+            session = await startElectronE2ESession(sessionName, { clean: false });
 
             await activateTabWithWorkingCopy(session, secondWorkingCopyPath, secondPdfPath);
             await waitForPdfLoaded(session.page, 60_000);
@@ -636,7 +636,7 @@ describe('Project 8 recovered close decisions', () => {
                         };
                         return stored.checkpoint?.tabs?.find((tab) => tab.sourceRef === firstPdfPath) ?? null;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toMatchObject({
                     sourceRef: firstPdfPath,
@@ -655,7 +655,7 @@ describe('Project 8 recovered close decisions', () => {
                 preserveWorkspaceCheckpoint: true,
                 crashElectronBeforeStop: true,
             });
-            session = await startElectronE2ESession(sessionName, {clean: false});
+            session = await startElectronE2ESession(sessionName, { clean: false });
             const finalFailedState = await activateTabWithWorkingCopy(session, firstWorkingCopyPath, firstPdfPath);
             await waitForPdfLoaded(session.page, 60_000);
             const recoveryPage = session.page;
@@ -694,7 +694,7 @@ describe('Project 8 recovered close decisions', () => {
                         };
                         return stored.checkpoint?.tabs?.find((tab) => tab.sourceRef === firstPdfPath) ?? null;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toMatchObject({
                     sourceRef: firstPdfPath,
@@ -703,7 +703,7 @@ describe('Project 8 recovered close decisions', () => {
                 });
             const finalSuccessfulState = await activateTabWithWorkingCopy(session, secondWorkingCopyPath, secondPdfPath);
             await waitForPdfLoaded(session.page, 60_000);
-            const settledSuccessfulState = await readWorkspaceStateValues<{workingCopyPath?: string | null}>(session.page, [
+            const settledSuccessfulState = await readWorkspaceStateValues<{ workingCopyPath?: string | null }>(session.page, [
                 'workingCopyPath',
             ]);
             expect(finalSuccessfulState?.workingCopyPath).toEqual(expect.any(String));

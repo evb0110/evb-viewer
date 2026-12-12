@@ -1,11 +1,11 @@
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, shallowRef, type App} from 'vue';
-import type {IFailureToastTarget} from '@app/composables/useFailureToast';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, shallowRef, type App } from 'vue';
+import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 const renderFailure = ref(false);
 
@@ -30,7 +30,7 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspace.vue', () => {
             setup: () => () =>
                 h(
                     'section',
-                    Array.from({length: 2}, (_, index) =>
+                    Array.from({ length: 2 }, (_, index) =>
                         h(Page, {
                             key: index,
                             page: renderFailure.value ? 2 : 1,
@@ -41,12 +41,12 @@ vi.mock('@app/modules/workspace-shell/components/DocumentWorkspace.vue', () => {
     };
 });
 
-const recentOpen = vi.hoisted(() => ({followed: null as Promise<boolean> | null}));
+const recentOpen = vi.hoisted(() => ({ followed: null as Promise<boolean> | null }));
 vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfEmptyState', () => ({
     PdfEmptyState: defineComponent({
         emits: ['reveal-recent', 'open-recent'],
         setup:
-            (_props, {emit}) =>
+            (_props, { emit }) =>
             () =>
                 h('div', [
                     h(
@@ -122,8 +122,9 @@ describe('document workspace failure presentation (C4)', () => {
             return state.get(key);
         });
         const loggedErrors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-        const {useWorkspaceDocumentSessions} = await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
-        const {default: DocumentWorkspaceTab} = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
+        const { useWorkspaceDocumentSessions } =
+            await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
+        const { default: DocumentWorkspaceTab } = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
         host = document.createElement('div');
         document.body.append(host);
         app = createApp(
@@ -131,7 +132,7 @@ describe('document workspace failure presentation (C4)', () => {
                 setup() {
                     const sessions = useWorkspaceDocumentSessions({
                         activeTabId: ref('tab-a'),
-                        tabs: ref([{id: 'tab-a'}]),
+                        tabs: ref([{ id: 'tab-a' }]),
                     });
                     const session = sessions.getSession('tab-a')!;
                     session.commitFile({
@@ -160,7 +161,7 @@ describe('document workspace failure presentation (C4)', () => {
                                     [
                                         h('strong', toast.title),
                                         typeof toast.description === 'function' ? toast.description() : toast.description,
-                                        ...(toast.actions?.map((action) => h('button', {onClick: action.onClick}, action.label)) ?? []),
+                                        ...(toast.actions?.map((action) => h('button', { onClick: action.onClick }, action.label)) ?? []),
                                     ],
                                 ),
                             ),
@@ -172,7 +173,7 @@ describe('document workspace failure presentation (C4)', () => {
             'ClientOnly',
             defineComponent({
                 setup:
-                    (_props, {slots}) =>
+                    (_props, { slots }) =>
                     () =>
                         slots.default?.(),
             }),
@@ -204,7 +205,7 @@ describe('document workspace failure presentation (C4)', () => {
 it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)', async () => {
     const messages: string[] = [];
     vi.stubGlobal('useToast', () => ({
-        add: (notice: {title: string; description?: string}) => {
+        add: (notice: { title: string; description?: string }) => {
             messages.push([notice.title, notice.description].filter(Boolean).join(' '));
         },
     }));
@@ -227,11 +228,12 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
         }
         return state.get(key);
     });
-    const {createWorkspaceDocumentController} = await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
-    const {default: DocumentWorkspaceTab} = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
+    const { createWorkspaceDocumentController } =
+        await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
+    const { default: DocumentWorkspaceTab } = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
     host = document.createElement('div');
     document.body.append(host);
-    const recentSession = createWorkspaceDocumentController({tabId: 'recent'});
+    const recentSession = createWorkspaceDocumentController({ tabId: 'recent' });
     app = createApp({
         render: () =>
             h(DocumentWorkspaceTab, {
@@ -248,7 +250,7 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
         'ClientOnly',
         defineComponent({
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
@@ -263,8 +265,8 @@ it.each(['reject'])('#1608 explains a failed Recent show-in-folder action (%s)',
 });
 
 it('ends a cold Start Recent open whose claim another open took while its workspace mounts', async () => {
-    vi.stubGlobal('useToast', () => ({add: () => undefined}));
-    vi.stubGlobal('window', Object.assign(window, {electronAPI: createElectronPlatformApiFixture()}));
+    vi.stubGlobal('useToast', () => ({ add: () => undefined }));
+    vi.stubGlobal('window', Object.assign(window, { electronAPI: createElectronPlatformApiFixture() }));
     const state = new Map<string, unknown>();
     vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
         if (!state.has(key)) {
@@ -272,11 +274,12 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         }
         return state.get(key);
     });
-    const {createWorkspaceDocumentController} = await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
-    const {default: DocumentWorkspaceTab} = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
+    const { createWorkspaceDocumentController } =
+        await import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController');
+    const { default: DocumentWorkspaceTab } = await import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue');
     host = document.createElement('div');
     document.body.append(host);
-    const session = createWorkspaceDocumentController({tabId: 'cold'});
+    const session = createWorkspaceDocumentController({ tabId: 'cold' });
     app = createApp({
         render: () =>
             h(DocumentWorkspaceTab, {
@@ -293,12 +296,12 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         'ClientOnly',
         defineComponent({
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
     );
-    app.component('UProgress', defineComponent({setup: () => () => h('div')}));
+    app.component('UProgress', defineComponent({ setup: () => () => h('div') }));
     app.mount(host);
     try {
         recentOpen.followed = null;
@@ -306,7 +309,7 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
         await nextTick();
         expect(session.snapshot.value.activeTransaction?.target?.originalPath).toBe('/docs/recent.djvu');
         // The workspace never mounts; another open takes the tab meanwhile.
-        session.claimOpen({kind: 'open', target: null});
+        session.claimOpen({ kind: 'open', target: null });
         await expect(recentOpen.followed).resolves.toBe(false);
     } finally {
         Reflect.deleteProperty(window, 'electronAPI');
@@ -314,8 +317,8 @@ it('ends a cold Start Recent open whose claim another open took while its worksp
 });
 
 describe('Start-page hold during file open', () => {
-    function mountStartTab(options: {preClaimOpen?: boolean} = {}) {
-        vi.stubGlobal('useToast', () => ({add: () => undefined}));
+    function mountStartTab(options: { preClaimOpen?: boolean } = {}) {
+        vi.stubGlobal('useToast', () => ({ add: () => undefined }));
         const state = new Map<string, unknown>();
         vi.stubGlobal('useState', (key: string, initial: () => unknown) => {
             if (!state.has(key)) {
@@ -327,14 +330,14 @@ describe('Start-page hold during file open', () => {
             import('@app/modules/workspace-shell/document-sessions/workspaceDocumentController'),
             import('@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue'),
             import('@app/types/workspaceExpose'),
-        ]).then(([{createWorkspaceDocumentController}, {default: DocumentWorkspaceTab}, {createDefaultWorkspaceToolbarSnapshot}]) => {
+        ]).then(([{ createWorkspaceDocumentController }, { default: DocumentWorkspaceTab }, { createDefaultWorkspaceToolbarSnapshot }]) => {
             host = document.createElement('div');
             document.body.append(host);
-            const session = createWorkspaceDocumentController({tabId: 'start-hold'});
+            const session = createWorkspaceDocumentController({ tabId: 'start-hold' });
             if (options.preClaimOpen) {
                 session.claimOpen({
                     kind: 'open',
-                    target: {originalPath: requireDocumentRef('/docs/new-tab.pdf'), fileName: 'new-tab.pdf', isDjvu: false},
+                    target: { originalPath: requireDocumentRef('/docs/new-tab.pdf'), fileName: 'new-tab.pdf', isDjvu: false },
                 });
             }
             app = createApp({
@@ -353,31 +356,31 @@ describe('Start-page hold during file open', () => {
                 'ClientOnly',
                 defineComponent({
                     setup:
-                        (_props, {slots}) =>
+                        (_props, { slots }) =>
                         () =>
                             slots.default?.(),
                 }),
             );
-            app.component('UProgress', defineComponent({setup: () => () => h('div', {role: 'progressbar'})}));
+            app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
             app.mount(host);
             const readStart = () => host!.querySelector<HTMLElement>('.workspace-host__start')!;
             const readStartContent = () => readStart().firstElementChild as HTMLElement;
             const isStartShown = () => readStart().style.display !== 'none';
-            return {session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot};
+            return { session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot };
         });
     }
 
     it('holds Start inert inside an intercepting overlay until the opening page shell arrives and suppresses the edge bar while held', async () => {
         vi.useFakeTimers();
         try {
-            const {session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot} = await mountStartTab();
+            const { session, readStart, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot } = await mountStartTab();
             expect(isStartShown()).toBe(true);
             expect(readStart().inert).toBe(false);
             expect(readStartContent().inert).toBe(false);
 
             session.claimOpen({
                 kind: 'open',
-                target: {originalPath: requireDocumentRef('/docs/fast.pdf'), fileName: 'fast.pdf', isDjvu: false},
+                target: { originalPath: requireDocumentRef('/docs/fast.pdf'), fileName: 'fast.pdf', isDjvu: false },
             });
             await nextTick();
 
@@ -405,10 +408,10 @@ describe('Start-page hold during file open', () => {
     it('yields Start at the 250 ms cap on slow opens and never shows Start on a pre-claimed new tab', async () => {
         vi.useFakeTimers();
         try {
-            const {session, readStartContent, isStartShown} = await mountStartTab();
+            const { session, readStartContent, isStartShown } = await mountStartTab();
             session.claimOpen({
                 kind: 'open',
-                target: {originalPath: requireDocumentRef('/docs/slow.pdf'), fileName: 'slow.pdf', isDjvu: false},
+                target: { originalPath: requireDocumentRef('/docs/slow.pdf'), fileName: 'slow.pdf', isDjvu: false },
             });
             await nextTick();
             expect(isStartShown()).toBe(true);
@@ -429,7 +432,7 @@ describe('Start-page hold during file open', () => {
         app = null;
         host = null;
 
-        const {isStartShown: isNewTabStartShown} = await mountStartTab({preClaimOpen: true});
+        const { isStartShown: isNewTabStartShown } = await mountStartTab({ preClaimOpen: true });
         expect(isNewTabStartShown()).toBe(false);
         expect(host!.querySelector('.workspace-host__opening-progress')).not.toBeNull();
     });
@@ -437,14 +440,14 @@ describe('Start-page hold during file open', () => {
     it('keeps Start on screen and restores focus when an open cancels or fails after adopting a PDF during the hold window', async () => {
         vi.useFakeTimers();
         try {
-            const {session, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot} = await mountStartTab();
+            const { session, readStartContent, isStartShown, createDefaultWorkspaceToolbarSnapshot } = await mountStartTab();
             const button = host!.querySelector<HTMLButtonElement>('.workspace-host__start button')!;
             button.focus();
             expect(document.activeElement).toBe(button);
 
             const txId = session.claimOpen({
                 kind: 'open',
-                target: {originalPath: requireDocumentRef('/docs/cancel.pdf'), fileName: 'cancel.pdf', isDjvu: false},
+                target: { originalPath: requireDocumentRef('/docs/cancel.pdf'), fileName: 'cancel.pdf', isDjvu: false },
             });
             await nextTick();
             expect(isStartShown()).toBe(true);
@@ -462,7 +465,7 @@ describe('Start-page hold during file open', () => {
             // Adopted PDF fails before its opening shell appears: hasPdf stays true until cleanup runs.
             session.claimOpen({
                 kind: 'open',
-                target: {originalPath: requireDocumentRef('/docs/fail.pdf'), fileName: 'fail.pdf', isDjvu: false},
+                target: { originalPath: requireDocumentRef('/docs/fail.pdf'), fileName: 'fail.pdf', isDjvu: false },
             });
             await nextTick();
             expect(readStartContent().inert).toBe(true);
@@ -473,7 +476,7 @@ describe('Start-page hold during file open', () => {
                 ...createDefaultWorkspaceToolbarSnapshot(),
                 hasPdf: true,
             });
-            session.markFailed({title: 'Open failed', message: 'Corrupt PDF', failure: null});
+            session.markFailed({ title: 'Open failed', message: 'Corrupt PDF', failure: null });
             await nextTick();
             expect(isStartShown()).toBe(false);
             expect(document.activeElement).toBe(document.body);

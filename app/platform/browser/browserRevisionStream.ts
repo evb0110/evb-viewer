@@ -1,5 +1,5 @@
-import type {TRevisionWriter} from '@document-store/documentDirectory';
-import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
+import type { TRevisionWriter } from '@document-store/documentDirectory';
+import { BROWSER_DOCUMENT_CHUNK_SIZE } from '@app/platform/browser/browserDocumentConstants';
 
 export const canceledWrite = () => new DOMException('The write was canceled', 'AbortError');
 
@@ -55,10 +55,10 @@ export function streamWriter(stream: ReadableStream<Uint8Array>): TRevisionWrite
  * its own, and an abort waits for it.
  */
 export function pushRevisionStream(commit: (source: TRevisionWriter) => Promise<unknown>) {
-    const {readable, writable} = new TransformStream<Uint8Array, Uint8Array>();
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const writer = writable.getWriter();
     const written = commit(streamWriter(readable));
-    let end: {reason: unknown} | 'close' | null = null;
+    let end: { reason: unknown } | 'close' | null = null;
     const ended = () => {
         if (end !== null && end !== 'close') {
             throw end.reason;
@@ -66,7 +66,7 @@ export function pushRevisionStream(commit: (source: TRevisionWriter) => Promise<
     };
     const abort = async (reason: unknown = canceledWrite()) => {
         if (end === null) {
-            end = {reason};
+            end = { reason };
             await writer.abort(reason).catch(() => undefined);
         }
         await written.catch(() => undefined);

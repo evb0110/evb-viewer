@@ -1,5 +1,5 @@
-import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
-import {describe, expect, it} from 'vitest';
+import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
+import { describe, expect, it } from 'vitest';
 import {
     approximateFraction,
     buildPdfPageScaleStyle,
@@ -79,8 +79,8 @@ describe('pdfPageScale', () => {
         const dprs = [1, 1.25, 1.5, 2, 3];
         const zooms = [0.87, 1, 1.12, 1.25, 1.37, 1.39, 1.5, 1.62, 1.75, 1.87, 2, 2.12];
         const pageSizes = [
-            {width: 595.28, height: 841.89},
-            {width: 612, height: 792},
+            { width: 595.28, height: 841.89 },
+            { width: 612, height: 792 },
         ];
         const subpixelOffsets = [0, 0.25, 0.5, 100.333, 317.75];
 
@@ -129,7 +129,7 @@ describe('pdfPageScale', () => {
             x1: 1200 / grid125.cssWidth,
             y1: 1000 / grid125.cssHeight,
         });
-        expect(region125).toEqual({pixelWidth: 1000, pixelHeight: 1000});
+        expect(region125).toEqual({ pixelWidth: 1000, pixelHeight: 1000 });
 
         for (const outputScale of [4 / 3, 1.1, 1.33, 2.2, 2.25, Math.SQRT2]) {
             const grid = resolvePdfPagePixelGrid(595.28 * 1.39, 841.89 * 1.39, outputScale);

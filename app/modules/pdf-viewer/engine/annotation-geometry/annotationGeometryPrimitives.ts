@@ -1,4 +1,4 @@
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 export type TPageRotation = 0 | 90 | 180 | 270;
 

@@ -1,5 +1,5 @@
-import type {TDocumentViewMode} from '@contracts/shared';
-import {createWheelFlipGate} from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
+import type { TDocumentViewMode } from '@contracts/shared';
+import { createWheelFlipGate } from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
 import {
     canScrollWithinPageBounds,
     resolveWheelDirection,

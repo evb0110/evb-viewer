@@ -1,8 +1,8 @@
-import type {ComputedRef, InjectionKey, MaybeRefOrGetter} from 'vue';
-import {requirePageIndex, type TPageNumber} from '@contracts/pageNumbers';
-import type {IContentInsets} from '@app/types/pdfUi';
-import {getLayoutPageHeight, getLayoutPageWidth, type IPdfPageLayoutMetrics} from '@app/modules/document-viewer/public';
-import {clamp} from 'es-toolkit/math';
+import type { ComputedRef, InjectionKey, MaybeRefOrGetter } from 'vue';
+import { requirePageIndex, type TPageNumber } from '@contracts/pageNumbers';
+import type { IContentInsets } from '@app/types/pdfUi';
+import { getLayoutPageHeight, getLayoutPageWidth, type IPdfPageLayoutMetrics } from '@app/modules/document-viewer/public';
+import { clamp } from 'es-toolkit/math';
 
 interface IPdfSkeletonContext {
     scaledSkeletonPadding: ComputedRef<IContentInsets | null>;

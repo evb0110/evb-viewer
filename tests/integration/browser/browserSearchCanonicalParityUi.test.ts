@@ -1,9 +1,9 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {build} from 'esbuild';
-import type {Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {collectConsoleProblems, lifecycle, openPdfFromChooser} from './documentLifecycleTestHelpers';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { build } from 'esbuild';
+import type { Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { collectConsoleProblems, lifecycle, openPdfFromChooser } from './documentLifecycleTestHelpers';
 
 describe('P2-08 browser canonical visible-search parity: forms.pdf (D14)', () => {
     let page: Page;
@@ -25,10 +25,10 @@ describe('P2-08 browser canonical visible-search parity: forms.pdf (D14)', () =>
             mimeType: 'application/pdf',
             buffer: readFileSync(resolve(process.cwd(), 'tests/fixtures/electron/pdf-preservation/forms.pdf')),
         });
-        await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible', timeout: 30_000});
-        const searchTab = page.getByRole('tab', {name: 'Search', exact: true});
+        await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible', timeout: 30_000 });
+        const searchTab = page.getByRole('tab', { name: 'Search', exact: true });
         if (!(await searchTab.isVisible())) {
-            await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
         }
         await searchTab.click();
     });
@@ -47,7 +47,7 @@ describe('P2-08 browser canonical visible-search parity: forms.pdf (D14)', () =>
             await searchInput.fill(query);
             await searchInput.press('Enter');
             await expect
-                .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
+                .poll(() => page.locator('.document-search-results:visible').first().textContent(), { timeout: 30_000 })
                 .toContain('No results found');
             expect(await page.locator('.document-search-result:visible').count()).toBe(0);
         }
@@ -70,7 +70,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         };
         pageWidth: number;
         pageHeight: number;
-        attachedWords?: ReadonlyArray<{text: string; x: number; y: number; width: number; height: number}>;
+        attachedWords?: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number }>;
     }
 
     let s2Page: Page;
@@ -80,13 +80,13 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
     beforeAll(async () => {
         s2Buffer = readFileSync(resolve(process.cwd(), 'tests/fixtures/pdf-text/s2-crop-boundary.pdf'));
         const pdfjsLegacy = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        const {createPdfjsNodeDocumentOptions} = await import('@tests/helpers/pdfjsNodeOracleOptions');
-        const {readPdfPageText} = await import('@pdf-core/pdfPageText');
-        const {findPdfSearchMatches} = await import('@pdf-core/pdfSearchAlgorithms');
-        const {buildPdfSearchExcerpt} = await import('@pdf-core/pdfSearchCore');
-        const {createSearchPageWordIndex, collectSearchMatchWordsFromIndex} = await import('@pdf-core/collectSearchMatchWords');
-        const {getPdfPageViewBox} = await import('@pdf-core/pdfTextGeometry');
-        const {SEARCH_EXCERPT_CONTEXT_CHARS} = await import('@contracts/search');
+        const { createPdfjsNodeDocumentOptions } = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const { readPdfPageText } = await import('@pdf-core/pdfPageText');
+        const { findPdfSearchMatches } = await import('@pdf-core/pdfSearchAlgorithms');
+        const { buildPdfSearchExcerpt } = await import('@pdf-core/pdfSearchCore');
+        const { createSearchPageWordIndex, collectSearchMatchWordsFromIndex } = await import('@pdf-core/collectSearchMatchWords');
+        const { getPdfPageViewBox } = await import('@pdf-core/pdfTextGeometry');
+        const { SEARCH_EXCERPT_CONTEXT_CHARS } = await import('@contracts/search');
 
         desktopReferences = [];
         const desktopTask = pdfjsLegacy.getDocument({
@@ -126,7 +126,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                     excerpt,
                     pageWidth: pageBox.pageWidth,
                     pageHeight: pageBox.pageHeight,
-                    ...(attachedWords === undefined ? {} : {attachedWords}),
+                    ...(attachedWords === undefined ? {} : { attachedWords }),
                 });
                 desktopPage.cleanup();
             }
@@ -194,7 +194,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
             }
             await route.continue();
         });
-        await s2Page.goto(parityUrl, {waitUntil: 'domcontentloaded'});
+        await s2Page.goto(parityUrl, { waitUntil: 'domcontentloaded' });
         await s2Page.waitForFunction(() => Boolean(Reflect.get(window, '__evbS2SearchParityApi')));
     });
 
@@ -211,16 +211,16 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
 
         const browserCapabilityResults = (await s2Page.evaluate(
             async (rawBytes) => {
-                const {browserDocumentStore, createBrowserSearchCapability} = Reflect.get(window, '__evbS2SearchParityApi') as {
+                const { browserDocumentStore, createBrowserSearchCapability } = Reflect.get(window, '__evbS2SearchParityApi') as {
                     browserDocumentStore: {
                         createStoredDocument: (
                             name: string,
                             bytes: Uint8Array,
-                            options: {mimeType: string; kind: string; retention: string; saveKind: string},
+                            options: { mimeType: string; kind: string; retention: string; saveKind: string },
                         ) => Promise<string>;
                     };
                     createBrowserSearchCapability: () => {
-                        capability: {run: (ref: string, query: string) => Promise<unknown>};
+                        capability: { run: (ref: string, query: string) => Promise<unknown> };
                         clearSearchCaches: (ref: string) => Promise<void>;
                     };
                 };
@@ -231,7 +231,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                     retention: 'transient',
                     saveKind: 'pdf',
                 });
-                const {capability, clearSearchCaches} = createBrowserSearchCapability();
+                const { capability, clearSearchCaches } = createBrowserSearchCapability();
                 try {
                     const out: Record<string, unknown> = {};
                     for (const query of ['INSIDE_100', 'X', 'VISIBLE_275', 'OUTSIDE_100', 'LEFT']) {
@@ -246,7 +246,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         )) as Record<string, unknown>;
 
         for (const absent of ['OUTSIDE_100', 'LEFT'] as const) {
-            expect(browserCapabilityResults[absent]).toEqual({results: [], truncated: false});
+            expect(browserCapabilityResults[absent]).toEqual({ results: [], truncated: false });
         }
         for (const ref of desktopReferences) {
             const response = browserCapabilityResults[ref.query] as {
@@ -257,7 +257,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                     excerpt: IDesktopS2Reference['excerpt'];
                     pageWidth?: number;
                     pageHeight?: number;
-                    words?: ReadonlyArray<{text: string; x: number; y: number; width: number; height: number}>;
+                    words?: ReadonlyArray<{ text: string; x: number; y: number; width: number; height: number }>;
                 }>;
                 truncated: boolean;
             };

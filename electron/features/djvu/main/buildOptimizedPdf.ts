@@ -1,6 +1,6 @@
-import {tryBuildOptimizedPdfWithNativeImageCombiner} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
+import { tryBuildOptimizedPdfWithNativeImageCombiner } from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
 
 interface IBuildOptimizedPdfOptions {
     combineThreads?: number;
@@ -34,10 +34,10 @@ export async function buildOptimizedPdf(
             options.onTerminationProof === undefined
             ? undefined
             : {
-                  ...(options.signal === undefined ? {} : {signal: options.signal}),
-                  ...(options.combineThreads === undefined ? {} : {combineThreads: options.combineThreads}),
-                  ...(options.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
-                  ...(options.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
+                  ...(options.signal === undefined ? {} : { signal: options.signal }),
+                  ...(options.combineThreads === undefined ? {} : { combineThreads: options.combineThreads }),
+                  ...(options.brokerRun === undefined ? {} : { brokerRun: options.brokerRun }),
+                  ...(options.onTerminationProof === undefined ? {} : { onTerminationProof: options.onTerminationProof }),
               },
     );
     throwIfAborted(options.signal);

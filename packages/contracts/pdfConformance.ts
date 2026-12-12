@@ -1,4 +1,4 @@
-import type {Except, LiteralUnion} from 'type-fest';
+import type { Except, LiteralUnion } from 'type-fest';
 import * as v from 'valibot';
 
 export type TPdfSaveMode = 'incremental' | 'rewrite' | 'save_as_rewrite';

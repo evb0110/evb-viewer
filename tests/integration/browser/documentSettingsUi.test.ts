@@ -1,8 +1,8 @@
-import {writeFileSync, mkdirSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {chromium} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { chromium } from 'playwright';
+import { describe, expect, it } from 'vitest';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -67,7 +67,7 @@ describe('browser document lifecycle UI', () => {
             );
             const evidenceDirectory = process.env.EVB_SETTINGS_EVIDENCE_DIR;
             if (evidenceDirectory) {
-                mkdirSync(evidenceDirectory, {recursive: true});
+                mkdirSync(evidenceDirectory, { recursive: true });
             }
             async function capture(phase: string) {
                 const evidence = {
@@ -85,26 +85,26 @@ describe('browser document lifecycle UI', () => {
                 console.info('Browser settings evidence', JSON.stringify(evidence));
                 if (evidenceDirectory) {
                     writeFileSync(resolve(evidenceDirectory, `${scenario}-${phase}.json`), JSON.stringify(evidence, null, 2));
-                    await page.screenshot({path: resolve(evidenceDirectory, `${scenario}-${phase}.png`)});
+                    await page.screenshot({ path: resolve(evidenceDirectory, `${scenario}-${phase}.png`) });
                 }
                 return evidence;
             }
             try {
-                const notice = page.getByText('Saved settings could not be used, so defaults were restored.', {exact: false});
+                const notice = page.getByText('Saved settings could not be used, so defaults were restored.', { exact: false });
                 const newerNotice = page.getByText(
                     'These settings were saved by a newer version of EVB Viewer. They are kept unchanged, and this version uses its defaults and cannot save settings. Open the newer version to change them.',
-                    {exact: false},
+                    { exact: false },
                 );
                 const loadApp = async (load: () => Promise<unknown>) => {
                     await load();
                     // Bootstrap adds the notice before it reports the app ready.
-                    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, undefined, {timeout: 60_000});
+                    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, undefined, { timeout: 60_000 });
                 };
                 if (scenario.startsWith('future-')) {
                     // Seed a fresh origin before any app script runs. Whitespace in
                     // these raw values makes a parse-and-rewrite lose byte parity.
                     await context.addInitScript(
-                        ({key, value}) => {
+                        ({ key, value }) => {
                             if (localStorage.getItem(key) === null) {
                                 localStorage.setItem(key, value);
                             }
@@ -122,18 +122,18 @@ describe('browser document lifecycle UI', () => {
                         },
                     ]);
                 }
-                await loadApp(() => page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'}));
+                await loadApp(() => page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' }));
                 if (scenario === 'corrupt') {
                     await expect(notice.count()).resolves.toBe(0);
 
                     // Setup: storage corrupted outside the app, as by a crash mid-write or an extension.
                     await page.evaluate(() => window.localStorage.setItem('evb-viewer:browser:settings', '{"version": 2, "authorName": '));
-                    await loadApp(() => page.reload({waitUntil: 'domcontentloaded'}));
-                    await notice.first().waitFor({timeout: 10_000});
+                    await loadApp(() => page.reload({ waitUntil: 'domcontentloaded' }));
+                    await notice.first().waitFor({ timeout: 10_000 });
                     const stored = await page.evaluate(() => window.localStorage.getItem('evb-viewer:browser:settings'));
-                    expect(JSON.parse(stored ?? 'null')).toMatchObject({version: 2});
+                    expect(JSON.parse(stored ?? 'null')).toMatchObject({ version: 2 });
 
-                    await loadApp(() => page.reload({waitUntil: 'domcontentloaded'}));
+                    await loadApp(() => page.reload({ waitUntil: 'domcontentloaded' }));
                     await expect(notice.count()).resolves.toBe(0);
                     return;
                 }
@@ -149,7 +149,7 @@ describe('browser document lifecycle UI', () => {
                         name: 'Settings',
                         exact: true,
                     })
-                    .filter({visible: true})
+                    .filter({ visible: true })
                     .first()
                     .click();
                 const author = page.getByRole('textbox', {
@@ -195,11 +195,11 @@ describe('browser document lifecycle UI', () => {
                     // page writes newer settings. A reload would lose this listener
                     // and cannot satisfy the persisted pageshow assertion.
                     await page.goto(away);
-                    await second.evaluate(({key, value}) => localStorage.setItem(key, value), {
+                    await second.evaluate(({ key, value }) => localStorage.setItem(key, value), {
                         key: settingsKey,
                         value: future,
                     });
-                    await page.goBack({waitUntil: 'commit'});
+                    await page.goBack({ waitUntil: 'commit' });
                     await page.waitForFunction(() => {
                         const events = Reflect.get(window, '__settingsResumeEvents') as string[] | undefined;
                         return events?.includes('pageshow:true');
@@ -217,7 +217,7 @@ describe('browser document lifecycle UI', () => {
                             () => {
                                 throw new Error('Settings compatibility input failure');
                             },
-                            {once: true},
+                            { once: true },
                         ),
                     );
                     await author.press('ArrowRight');
@@ -225,14 +225,14 @@ describe('browser document lifecycle UI', () => {
                 }
                 await author.fill(`Saved by ${scenario}`);
                 if (scenario === 'clean') {
-                    await page.waitForFunction(({key, name}) => JSON.parse(localStorage.getItem(key) ?? '{}').authorName === name, {
+                    await page.waitForFunction(({ key, name }) => JSON.parse(localStorage.getItem(key) ?? '{}').authorName === name, {
                         key: settingsKey,
                         name: `Saved by ${scenario}`,
                     });
                     expect(await newerNotice.count()).toBe(0);
-                    expect(await page.getByText('Last save failed', {exact: true}).count()).toBe(0);
+                    expect(await page.getByText('Last save failed', { exact: true }).count()).toBe(0);
                 } else {
-                    await page.getByText('Last save failed', {exact: true}).first().waitFor();
+                    await page.getByText('Last save failed', { exact: true }).first().waitFor();
                     const refused = await capture('save-refused');
                     expect(refused.stored).toBe(scenario === 'future-cookie' ? supported : future);
                     // A supported legacy cookie is migrated away on a normal start.
@@ -250,7 +250,7 @@ describe('browser document lifecycle UI', () => {
                                 url: lifecycle.origin,
                             },
                         ]);
-                        await page.evaluate(({key, value}) => localStorage.setItem(key, value), {
+                        await page.evaluate(({ key, value }) => localStorage.setItem(key, value), {
                             key: settingsKey,
                             value: supported,
                         });
@@ -291,7 +291,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const chooser = page.waitForEvent('filechooser');
@@ -303,7 +303,7 @@ describe('browser document lifecycle UI', () => {
                 .first()
                 .click();
             await (await chooser).setFiles(resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'));
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await page
                 .getByRole('button', {
                     name: 'Place a sticky note on the page.',
@@ -363,11 +363,11 @@ describe('browser document lifecycle UI', () => {
             await page
                 .locator(`${paneSelector(right)} .page_container--rendered canvas`)
                 .first()
-                .waitFor({timeout: 30_000});
+                .waitFor({ timeout: 30_000 });
             await zoomActivePane(page, right, 'Zoom Out', 1);
             const widths = await Promise.all(panes.map((pane) => readPanePageWidth(page, pane)));
             expect(widths[0]).not.toBe(widths[1]);
-            await page.screenshot({path: resolve(process.cwd(), '.devkit/browser-information-before.png')});
+            await page.screenshot({ path: resolve(process.cwd(), '.devkit/browser-information-before.png') });
 
             for (const informationPage of ['privacy', 'about']) {
                 if (informationPage === 'privacy') {
@@ -421,7 +421,7 @@ describe('browser document lifecycle UI', () => {
                         name: 'Settings',
                         exact: true,
                     })
-                    .filter({visible: true})
+                    .filter({ visible: true })
                     .first()
                     .click();
                 const tabCount = await page.locator('.tab[data-tab-id]').count();
@@ -430,11 +430,11 @@ describe('browser document lifecycle UI', () => {
                         name: informationPage === 'privacy' ? 'Read the complete privacy notice' : 'Open About and Acknowledgements',
                         exact: true,
                     })
-                    .filter({visible: true})
+                    .filter({ visible: true })
                     .click();
                 await expect.poll(() => new URL(page.url()).pathname).toBe(`/${informationPage}`);
                 await page.locator(`.${informationPage}-document h1`).waitFor();
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}.png`)});
+                await page.screenshot({ path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}.png`) });
                 const documentKeys = ['Backspace', 'Delete', 'Control+s', 'PageDown', 'Control+=', 'Control+b'];
                 for (const key of documentKeys) {
                     await page.keyboard.press(key);
@@ -467,10 +467,12 @@ describe('browser document lifecycle UI', () => {
                 expect(await page.locator(`${paneSelector(panes[0]!)} .tab.is-active[data-tab-id]`).getAttribute('data-tab-id')).toBe(
                     activeTabs[0],
                 );
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}-returned-shell.png`)});
+                await page.screenshot({
+                    path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}-returned-shell.png`),
+                });
                 await page
                     .locator(`${paneSelector(right)} .tab`)
-                    .filter({hasText: 'generated-text.pdf'})
+                    .filter({ hasText: 'generated-text.pdf' })
                     .click();
                 await page.locator('.page-controls-current-primary:visible').waitFor();
                 expect(await page.locator('.page-controls-current-primary:visible').textContent()).toBe(currentPage);
@@ -479,7 +481,7 @@ describe('browser document lifecycle UI', () => {
                         name: 'Open Note',
                         exact: true,
                     })
-                    .filter({visible: true})
+                    .filter({ visible: true })
                     .last()
                     .click();
                 expect(
@@ -524,7 +526,7 @@ describe('browser document lifecycle UI', () => {
                         .click();
                 }
                 expect(await Promise.all(panes.map((pane) => readPanePageWidth(page, pane)))).toEqual(widths);
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}-return.png`)});
+                await page.screenshot({ path: resolve(process.cwd(), `.devkit/browser-information-${informationPage}-return.png`) });
             }
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));

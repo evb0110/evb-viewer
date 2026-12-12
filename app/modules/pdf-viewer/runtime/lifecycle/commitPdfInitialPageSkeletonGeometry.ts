@@ -1,7 +1,7 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {Ref} from 'vue';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/public';
+import type { Ref } from 'vue';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
 
 interface IPdfPageSkeletonGeometryOptions {
     authoritativePageNumber?: number;

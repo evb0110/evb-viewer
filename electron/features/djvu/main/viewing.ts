@@ -1,23 +1,23 @@
-import {app, type WebContents} from 'electron';
-import {open, unlink} from 'fs/promises';
-import {resolve} from 'path';
-import {getDjvuPageCount} from '@electron/features/djvu/main/metadata';
-import {getDjvuPageSourceInfoForViewing} from '@electron/features/djvu/main/pagePreview';
-import {readDjvuSourceRevision, type IDjvuSourceRevision} from '@electron/features/djvu/main/djvuPageSourceInfoCache';
-import {isAllowedDjvuTempPdfPath} from '@electron/features/djvu/main/isAllowedDjvuTempPdfPath';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {createLogger} from '@electron/utils/createLogger';
-import {isJobBrokerLowMemoryAdmissionError, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS} from '@electron/resources/jobBroker';
-import {getErrorMessage} from '@electron/utils/error';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import type {IDjvuOpenResult, IDjvuOpenSource} from '@contracts/electronApiDjvu';
-import {isEqual} from 'es-toolkit/predicate';
-import type {TDocumentOpenErrorCode, TDocumentOpenErrorEnvelope} from '@contracts/documentOpenErrors';
-import {detectDocumentFormat, DOCUMENT_HEADER_BYTES} from '@pdf-core/documentOpenFileTypes';
+import { app, type WebContents } from 'electron';
+import { open, unlink } from 'fs/promises';
+import { resolve } from 'path';
+import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
+import { getDjvuPageSourceInfoForViewing } from '@electron/features/djvu/main/pagePreview';
+import { readDjvuSourceRevision, type IDjvuSourceRevision } from '@electron/features/djvu/main/djvuPageSourceInfoCache';
+import { isAllowedDjvuTempPdfPath } from '@electron/features/djvu/main/isAllowedDjvuTempPdfPath';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { createLogger } from '@electron/utils/createLogger';
+import { isJobBrokerLowMemoryAdmissionError, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS } from '@electron/resources/jobBroker';
+import { getErrorMessage } from '@electron/utils/error';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
+import type { IDjvuOpenResult, IDjvuOpenSource } from '@contracts/electronApiDjvu';
+import { isEqual } from 'es-toolkit/predicate';
+import type { TDocumentOpenErrorCode, TDocumentOpenErrorEnvelope } from '@contracts/documentOpenErrors';
+import { detectDocumentFormat, DOCUMENT_HEADER_BYTES } from '@pdf-core/documentOpenFileTypes';
 
 const logger = createLogger('djvu-viewing');
 interface IDjvuOperationContext extends IPlatformMainSenderContext<WebContents> {}
@@ -73,7 +73,7 @@ async function safeDeleteDjvuTempPdf(tempPdfPath: string) {
         await unlink(normalizedPath);
     } catch (error) {
         if (!isErrnoException(error) || error.code !== 'ENOENT') {
-            logger.warn('Failed to remove DjVu temp PDF', {path: normalizedPath, error: String(error)});
+            logger.warn('Failed to remove DjVu temp PDF', { path: normalizedPath, error: String(error) });
         }
     }
 }
@@ -88,7 +88,7 @@ export async function cleanupDjvuTempPdfPath(tempPdfPath: string) {
 }
 
 function registerSenderCleanup(context: IDjvuOperationContext) {
-    const {sender, senderId} = context;
+    const { sender, senderId } = context;
     if (senderCleanupRegistered.has(senderId)) {
         return;
     }
@@ -105,12 +105,12 @@ function registerSenderCleanup(context: IDjvuOperationContext) {
             stop();
             cleanup();
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 
 function readSourceOf(revision: Partial<Pick<IDjvuSourceRevision, 'sourceModifiedAt' | 'sourceSize'>> | undefined): IDjvuOpenSource | null {
-    const {sourceModifiedAt, sourceSize} = revision ?? {};
+    const { sourceModifiedAt, sourceSize } = revision ?? {};
     return sourceModifiedAt === undefined || sourceSize === undefined
         ? null
         : {
@@ -128,7 +128,7 @@ export function adoptDjvuViewingPath(context: IDjvuOperationContext, djvuPath: s
     }
 
     registerSenderCleanup(context);
-    const {senderId} = context;
+    const { senderId } = context;
     const allowedPaths = allowedDjvuViewingPathsBySender.get(senderId) ?? new Map<string, IDjvuViewingGrant>();
     const live = allowedPaths.get(normalizedPath);
     allowedPaths.set(normalizedPath, {
@@ -144,7 +144,7 @@ export function releaseDjvuViewingPath(context: IDjvuOperationContext, djvuPath:
         return;
     }
 
-    const {senderId} = context;
+    const { senderId } = context;
     const allowedPaths = allowedDjvuViewingPathsBySender.get(senderId);
     if (!allowedPaths) {
         return;
@@ -206,9 +206,9 @@ export async function getAdmittedDjvuViewingSource(djvuPath: string, senderId: n
 async function readDjvuInputFormat(djvuPath: string) {
     const handle = await open(djvuPath, 'r');
     try {
-        const {size} = await handle.stat();
+        const { size } = await handle.stat();
         const header = Buffer.alloc(DOCUMENT_HEADER_BYTES);
-        const {bytesRead} = await handle.read(header, 0, header.length, 0);
+        const { bytesRead } = await handle.read(header, 0, header.length, 0);
         return detectDocumentFormat(header.subarray(0, bytesRead), size);
     } finally {
         await handle.close();
@@ -239,7 +239,7 @@ async function waitForTestDjvuOpenHold(signal: AbortSignal | undefined) {
             clearTimeout(timer);
             rejectHold(abortErrorFromSignal(signal!));
         };
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -249,7 +249,7 @@ export async function handleDjvuOpenForViewing(
     signal?: AbortSignal,
     adoptViewingPath = true,
 ): Promise<IDjvuOpenResult> {
-    const probeOptions = signal ? {signal} : {};
+    const probeOptions = signal ? { signal } : {};
     let format: ReturnType<typeof detectDocumentFormat> | null = null;
     try {
         if (signal?.aborted) {
@@ -296,12 +296,12 @@ export async function handleDjvuOpenForViewing(
             adoptDjvuViewingPath(context, djvuPath, source);
         }
 
-        logger.info('Native DjVu viewing ready', {djvuPath, pageCount});
+        logger.info('Native DjVu viewing ready', { djvuPath, pageCount });
         return {
             success: true,
             pageCount,
-            ...(pageSourceInfo ? {pageSourceInfo} : {}),
-            ...(source ? {source} : {}),
+            ...(pageSourceInfo ? { pageSourceInfo } : {}),
+            ...(source ? { source } : {}),
         };
     } catch (error) {
         if (isDjvuOpenCanceled(error, signal)) {
@@ -335,7 +335,7 @@ function failDjvuOpen(
             code: 'MAIN_DJVU_VIEWING_FAILED',
             cause: error,
         },
-        {message},
+        { message },
     );
     return {
         success: false,
@@ -346,9 +346,9 @@ function failDjvuOpen(
                   errorEnvelope: {
                       code,
                       message,
-                      ...(detectedFormat ? {detectedFormat} : {}),
+                      ...(detectedFormat ? { detectedFormat } : {}),
                   },
               }),
-        ...(failure === undefined ? {} : {failure}),
+        ...(failure === undefined ? {} : { failure }),
     };
 }

@@ -1,13 +1,13 @@
 // The Electron main process and its workers share file ownership and response checks.
 // Keep execution in the worker so importing these helpers never loads a PDF renderer.
-import {randomUUID} from 'node:crypto';
-import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
-import {isMatchingPdfViewerDataResult, type TPdfViewerData, type TPdfViewerQuery} from '@contracts/pdfViewerData';
-import type {IAppendExtentManifest, IExtentSegment} from './pdfAppendExtents';
-import {readWasmFileIdentity, resolvePackagedOrDevWasmPath} from './verifiedWasmLoader';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TNativeErrorCode } from '@contracts/nativeErrors';
+import { isMatchingPdfViewerDataResult, type TPdfViewerData, type TPdfViewerQuery } from '@contracts/pdfViewerData';
+import type { IAppendExtentManifest, IExtentSegment } from './pdfAppendExtents';
+import { readWasmFileIdentity, resolvePackagedOrDevWasmPath } from './verifiedWasmLoader';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -154,8 +154,8 @@ export function getDesktopPageOpsWriteTarget(request: TDesktopPageOpsRequest): T
     switch (request.kind) {
         case 'saveMutations':
             return request.mode === 'in-place'
-                ? {kind: 'in-place', path: request.inputPath}
-                : {kind: 'staged', outputPath: request.outputPath, deferCommit: false};
+                ? { kind: 'in-place', path: request.inputPath }
+                : { kind: 'staged', outputPath: request.outputPath, deferCommit: false };
         case 'extractMrcDecodedTuple':
             return {
                 kind: 'staged-tuple',
@@ -163,7 +163,7 @@ export function getDesktopPageOpsWriteTarget(request: TDesktopPageOpsRequest): T
             };
         case 'renderScanCleanupRaster':
         case 'extractMrcDecoded':
-            return {kind: 'staged', outputPath: request.outputPath, deferCommit: request.keepPartials !== true};
+            return { kind: 'staged', outputPath: request.outputPath, deferCommit: request.keepPartials !== true };
         case 'pageSizes':
         case 'annotationNameIndex':
         case 'embeddedShapeIndex':
@@ -184,7 +184,7 @@ export function getDesktopPageOpsWriteTarget(request: TDesktopPageOpsRequest): T
         case 'overlayText':
         case 'printLayout':
         case 'extractMrcLayer':
-            return {kind: 'staged', outputPath: request.outputPath, deferCommit: false};
+            return { kind: 'staged', outputPath: request.outputPath, deferCommit: false };
         default:
             return null;
     }

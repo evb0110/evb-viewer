@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type {TPdfViewMode, TZoomMode} from '@contracts/shared';
+import type { TPdfViewMode, TZoomMode } from '@contracts/shared';
 
 /**
  * The development bug report and its local export.
@@ -221,10 +221,10 @@ const viewerBugReportV2Schema = v.object({
             pageIndicator: nullablePage,
         }),
         observedAt: epochMs,
-        skipped: v.pipe(v.array(v.object({id: v.picklist(VIEWER_INVARIANT_IDS), reason: droppedText})), v.maxLength(MAX_REPORT_ENTRIES)),
-        unresolved: v.pipe(v.array(v.object({id: v.picklist(VIEWER_UNRESOLVED_IDS)})), v.maxLength(MAX_REPORT_ENTRIES)),
+        skipped: v.pipe(v.array(v.object({ id: v.picklist(VIEWER_INVARIANT_IDS), reason: droppedText })), v.maxLength(MAX_REPORT_ENTRIES)),
+        unresolved: v.pipe(v.array(v.object({ id: v.picklist(VIEWER_UNRESOLVED_IDS) })), v.maxLength(MAX_REPORT_ENTRIES)),
         violations: v.pipe(
-            v.array(v.object({id: v.picklist(VIEWER_INVARIANT_IDS), message: droppedText})),
+            v.array(v.object({ id: v.picklist(VIEWER_INVARIANT_IDS), message: droppedText })),
             v.maxLength(MAX_REPORT_ENTRIES),
         ),
     }),
@@ -330,13 +330,13 @@ export interface ISafeViewerBugReport {
             annotationCount: number;
             noteWindowCount: number;
             mountedPageCount: number;
-            mountedPageRange: {first: number; last: number} | null;
+            mountedPageRange: { first: number; last: number } | null;
             pageIndicator: number | null;
         };
         observedAt: number;
-        skipped: Array<{id: TViewerInvariantId}>;
-        unresolved: Array<{id: TViewerUnresolvedId}>;
-        violations: Array<{id: TViewerInvariantId}>;
+        skipped: Array<{ id: TViewerInvariantId }>;
+        unresolved: Array<{ id: TViewerUnresolvedId }>;
+        violations: Array<{ id: TViewerInvariantId }>;
     };
     recentActions: TSafeViewerAction[];
     toolbar: {
@@ -376,7 +376,7 @@ function projectViewerState(state: TViewerActionInput['viewerState']): ISafeView
 function projectPoint(point: ISafeViewerPoint): ISafeViewerPoint;
 function projectPoint(point: ISafeViewerPoint | null): ISafeViewerPoint | null;
 function projectPoint(point: ISafeViewerPoint | null) {
-    return point === null ? null : {x: point.x, y: point.y};
+    return point === null ? null : { x: point.x, y: point.y };
 }
 
 function projectAction(action: TViewerActionInput): TSafeViewerAction {
@@ -438,11 +438,11 @@ function projectMountedPageRange(pageNumbers: readonly number[]) {
         first = Math.min(first, pageNumber);
         last = Math.max(last, pageNumber);
     }
-    return {first, last};
+    return { first, last };
 }
 
 function project(report: TViewerBugReportV2Input, build: IViewerBugReportBuild): ISafeViewerBugReport {
-    const {checkpointShape, invariantReport, toolbar, windowSize} = report;
+    const { checkpointShape, invariantReport, toolbar, windowSize } = report;
     return {
         schemaVersion: VIEWER_BUG_REPORT_SCHEMA_VERSION,
         appVersion: build.appVersion,
@@ -466,7 +466,7 @@ function project(report: TViewerBugReportV2Input, build: IViewerBugReportBuild):
             })),
         },
         devicePixelRatio: report.devicePixelRatio,
-        document: {pageCount: report.document.pageCount},
+        document: { pageCount: report.document.pageCount },
         invariantReport: {
             observed: {
                 annotationCount: invariantReport.observed.annotationIds.length,
@@ -476,9 +476,9 @@ function project(report: TViewerBugReportV2Input, build: IViewerBugReportBuild):
                 pageIndicator: invariantReport.observed.pageIndicator,
             },
             observedAt: invariantReport.observedAt,
-            skipped: invariantReport.skipped.map(({id}) => ({id})),
-            unresolved: invariantReport.unresolved.map(({id}) => ({id})),
-            violations: invariantReport.violations.map(({id}) => ({id})),
+            skipped: invariantReport.skipped.map(({ id }) => ({ id })),
+            unresolved: invariantReport.unresolved.map(({ id }) => ({ id })),
+            violations: invariantReport.violations.map(({ id }) => ({ id })),
         },
         recentActions: report.recentActions.map(projectAction),
         toolbar: {

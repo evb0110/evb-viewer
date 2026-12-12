@@ -1,10 +1,10 @@
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {beforeAll, describe, expect, it} from 'vitest';
-import {createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
-import {encodePpmP6} from '@djvu-core/djvuPnm';
-import {readDjvuSourceLayout} from '@djvu-core/djvuSourceLayout';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { encodePpmP6 } from '@djvu-core/djvuPnm';
+import { readDjvuSourceLayout } from '@djvu-core/djvuSourceLayout';
 
 const DJVU_TEST_TIMEOUT_MS = 20_000;
 const corpusDirectory = resolve(process.cwd(), 'tests/fixtures/djvu');
@@ -39,7 +39,7 @@ describe('generated DjVu fidelity goldens (DjVuLibre WASM)', () => {
             `matches ${golden} byte-for-byte at physical 72-DPI scale`,
             async () => {
                 const bytes = new Uint8Array(await readFile(resolve(corpusDirectory, 'sources', source)));
-                const doc = await engine.openDocument({initBytes: bytes});
+                const doc = await engine.openDocument({ initBytes: bytes });
                 try {
                     const pageInfo = await doc.getPageInfo(page);
                     // Exact ddjvu -scale=72 formula: floor((dim * 72) / dpi), then aspect clamp.
@@ -72,7 +72,7 @@ describe('generated DjVu fidelity goldens (DjVuLibre WASM)', () => {
             const bytes = new Uint8Array(await readFile(resolve(corpusDirectory, 'sources/corrupt-truncated.djvu')));
             await expect(
                 (async () => {
-                    const doc = await engine.openDocument({initBytes: bytes});
+                    const doc = await engine.openDocument({ initBytes: bytes });
                     try {
                         await doc.renderPage(1, {
                             mode: 'color',
@@ -103,7 +103,7 @@ describe('generated DjVu fidelity goldens (DjVuLibre WASM)', () => {
             ] as const) {
                 const mutated = new Uint8Array(baseBytes);
                 mutated[flagByteOffset] = rawFlag;
-                const doc = await engine.openDocument({initBytes: mutated});
+                const doc = await engine.openDocument({ initBytes: mutated });
                 try {
                     const info = await doc.getPageInfo(1);
                     const structure = await doc.getPageStructure(1);

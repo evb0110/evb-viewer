@@ -1,10 +1,10 @@
-import type {WebContents} from 'electron';
-import {isSearchErrorEnvelope, type IPdfSearchProgress, type IPdfSearchResponse, type ISearchErrorEnvelope} from '@contracts/search';
-import {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {createMainJobRegistry, type TMainJobErrorKind} from '@electron/operation-lifecycle/createMainJobRegistry';
-import {buildSearchErrorEnvelope, SearchIpcError, toSearchIpcError} from '@electron/features/search/main/searchErrors';
+import type { WebContents } from 'electron';
+import { isSearchErrorEnvelope, type IPdfSearchProgress, type IPdfSearchResponse, type ISearchErrorEnvelope } from '@contracts/search';
+import { SEARCH_PLATFORM_FEATURE } from '@contracts/searchPlatformFeature';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { createMainJobRegistry, type TMainJobErrorKind } from '@electron/operation-lifecycle/createMainJobRegistry';
+import { buildSearchErrorEnvelope, SearchIpcError, toSearchIpcError } from '@electron/features/search/main/searchErrors';
 import {
     cancelAllSearchIndexBuilds,
     cancelSearchIndexBuilds,
@@ -15,8 +15,8 @@ import {
     type ISearchQueryOptions,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
-import {shutdownPdfSearchWorkers} from '@electron/features/search/pdfSearchWorkerClient';
-import {getErrorMessage} from '@electron/utils/error';
+import { shutdownPdfSearchWorkers } from '@electron/features/search/pdfSearchWorkerClient';
+import { getErrorMessage } from '@electron/utils/error';
 
 export interface ISearchSenderContext {
     sender: WebContents;
@@ -98,7 +98,7 @@ export function createSearchService() {
                     previous.resultsStartIndex === progress.resultsStartIndex &&
                     previous.truncated === progress.truncated
                 ) {
-                    const {results: _results, resultsStartIndex: _startIndex, truncated: _truncated, ...progressOnly} = progress;
+                    const { results: _results, resultsStartIndex: _startIndex, truncated: _truncated, ...progressOnly } = progress;
                     sender.send(channel, progressOnly);
                     return;
                 }
@@ -116,7 +116,7 @@ export function createSearchService() {
                 requestId: latest.requestId,
                 processed: result.coverage?.pagesScanned ?? latest.processed,
                 total: result.coverage?.pageCount ?? latest.total,
-                ...(result.coverage ? {coverage: result.coverage} : {}),
+                ...(result.coverage ? { coverage: result.coverage } : {}),
                 status: 'success',
             }),
             canceled: (latest) => ({
@@ -140,10 +140,10 @@ export function createSearchService() {
         const total = request.pageCount ?? 0;
         const handle = jobs.start({
             jobId: requestId,
-            owner: {sender: context.sender},
+            owner: { sender: context.sender },
             operation: {
                 kind: 'abortable-work',
-                ...(request.workingCopyPath ? {workingCopyPath: request.workingCopyPath} : {}),
+                ...(request.workingCopyPath ? { workingCopyPath: request.workingCopyPath } : {}),
             },
             // A page that goes away keeps no reader for its results; a shared index build continues.
             ownerLifecycle: {
@@ -157,7 +157,7 @@ export function createSearchService() {
                 total,
                 status: 'running',
             },
-            run: async ({publish, signal}) => {
+            run: async ({ publish, signal }) => {
                 const document = await request.resolveDocument(signal);
                 let processed = 0;
                 let provisional: IProvisionalSearchMatches | null = null;
@@ -233,7 +233,7 @@ export function createSearchService() {
     return {
         run: runSearch,
         subscribeProgress(context: ISearchSenderContext) {
-            jobs.subscribeOwner({sender: context.sender});
+            jobs.subscribeOwner({ sender: context.sender });
         },
         /** Without a request id, cancels every search the renderer still runs. */
         cancel(context: ISearchSenderContext, requestId?: TRequestId) {
@@ -241,7 +241,7 @@ export function createSearchService() {
                 canceled:
                     requestId === undefined
                         ? jobs.cancelWhere((snapshot) => snapshot.owner.webContentsId === context.sender.id, 'explicit cancel request') > 0
-                        : jobs.cancel(requestId, {sender: context.sender}, 'explicit cancel request'),
+                        : jobs.cancel(requestId, { sender: context.sender }, 'explicit cancel request'),
             };
         },
         /** Cancels searches and index builds for a document whose revision moved on. */

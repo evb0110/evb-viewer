@@ -1,15 +1,15 @@
-import {getInputFileExtension} from '@electron/utils/documentFileTypes';
-import {existsSync, lstatSync, realpathSync, statSync} from 'fs';
-import {resolve} from 'path';
+import { getInputFileExtension } from '@electron/utils/documentFileTypes';
+import { existsSync, lstatSync, realpathSync, statSync } from 'fs';
+import { resolve } from 'path';
 import {
     describeReadPathValidationForDiagnostics,
     isReservedTempPath,
     resolveAllowedReadPath,
     getManagedTempPathAccessDecision,
 } from '@electron/utils/pathValidator';
-import {findWorkingCopyPathByOriginalPath, getOpenDocument, getWorkingCopyBackingEntry} from '@electron/file-access/documentStore';
-import {isAllowedDjvuViewingPath} from '@electron/features/djvu/public';
-import {requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import { findWorkingCopyPathByOriginalPath, getOpenDocument, getWorkingCopyBackingEntry } from '@electron/file-access/documentStore';
+import { isAllowedDjvuViewingPath } from '@electron/features/djvu/public';
+import { requireOpenPath } from '@electron/file-access/openPathCapabilities';
 
 const MAX_IPC_READ_BYTES = 16 * 1024 * 1024;
 const ALLOWED_DOCUMENT_BINARY_READ_EXTENSIONS = new Set(['.pdf', '.djvu', '.djv']);
@@ -71,7 +71,7 @@ function isManagedRef(normalizedPath: string, senderId?: number) {
 }
 
 function isReadablePathAllowedForSender(path: string, senderId?: number) {
-    if (getManagedTempPathAccessDecision(senderId === undefined ? {} : {senderId}, path) === null) {
+    if (getManagedTempPathAccessDecision(senderId === undefined ? {} : { senderId }, path) === null) {
         return false;
     }
     // A file of an open document belongs to the window that owns the document.

@@ -1,6 +1,6 @@
-import type {Ref} from 'vue';
-import {onClickOutside, useEventListener} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
+import type { Ref } from 'vue';
+import { onClickOutside, useEventListener } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
 
 interface IPositionedMenuState {
     visible: boolean;
@@ -13,7 +13,7 @@ interface IShowPositionedMenuOptions<TMenuState extends IPositionedMenuState> {
     y: number;
     fallbackWidth: number;
     fallbackHeight: number;
-    buildState: (position: {x: number; y: number}) => TMenuState;
+    buildState: (position: { x: number; y: number }) => TMenuState;
 }
 
 interface IPositionedMenuAutoDismissOptions {
@@ -107,7 +107,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
                 dismissMenu();
             }
         },
-        {capture: true},
+        { capture: true },
     );
     // A right-click makes no click, so another menu opening elsewhere closes
     // this one first instead of both trapping focus.
@@ -119,7 +119,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
                 dismissMenu();
             }
         },
-        {capture: true},
+        { capture: true },
     );
     useEventListener(windowTarget, 'resize', () => {
         if (options.autoDismiss?.onResize) {
@@ -136,7 +136,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
                 dismissMenu();
             }
         },
-        {capture: true},
+        { capture: true },
     );
     useEventListener(windowTarget, 'keydown', (event) => {
         if (!(event instanceof KeyboardEvent) || event.key !== 'Escape' || !menu.value.visible) {

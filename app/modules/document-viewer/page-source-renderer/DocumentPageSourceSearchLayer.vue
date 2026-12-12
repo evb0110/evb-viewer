@@ -9,7 +9,7 @@
             v-for="highlight in highlights"
             :key="highlight.key"
             class="document-search-highlight document-page-source-search-highlight"
-            :class="{'document-search-highlight--current document-page-source-search-highlight--current': highlight.current}"
+            :class="{ 'document-search-highlight--current document-page-source-search-highlight--current': highlight.current }"
             :style="getHighlightStyle(highlight)"
             :data-search-result-index="highlight.resultIndex"
             :data-search-match-index="highlight.matchIndex"
@@ -21,13 +21,13 @@
 </template>
 
 <script setup lang="ts">
-import type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 import {
     resolveDocumentPageSourceSearchHighlights,
     type IDocumentPageSourceSearchHighlight,
 } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 
-const {currentResultIndex, pageNumber, results} = defineProps<{
+const { currentResultIndex, pageNumber, results } = defineProps<{
     currentResultIndex: number;
     pageNumber: number;
     results: readonly IDocumentSearchMatch[];

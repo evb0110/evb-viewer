@@ -1,17 +1,17 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import assert from 'node:assert/strict';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {delay} from 'es-toolkit/promise';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { delay } from 'es-toolkit/promise';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     callWorkspaceCommand,
     getWorkspaceToolbarSnapshot,
     waitForWorkspaceToolbarSnapshot,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import type {IPdfNavLogEntry, IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
-import {toPdfNavLogEntries, toPdfRenderTraceEntries} from '@scripts/diagnostics/pdfTraceEntryGuards';
-import {type IPdfDiagnosticsContext, runPdfDiagnosticScenario} from '@scripts/diagnostics/runPdfDiagnosticScenario';
+import type { IPdfNavLogEntry, IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import { toPdfNavLogEntries, toPdfRenderTraceEntries } from '@scripts/diagnostics/pdfTraceEntryGuards';
+import { type IPdfDiagnosticsContext, runPdfDiagnosticScenario } from '@scripts/diagnostics/runPdfDiagnosticScenario';
 
 const TARGET_PDF_PATH =
     [process.env.EVB_E2E_NAVIGATION_PDF_PATH, process.env.EVB_DIAGNOSTIC_PDF_PATH].find(
@@ -92,7 +92,7 @@ async function setContinuousScrollMode(session: IElectronE2ESession, continuousS
         await callWorkspaceCommand(session.page, 'handleToggleContinuousScroll', [], {
             requiredMethods: ['getToolbarSnapshot', 'handleToggleContinuousScroll'],
         });
-        await waitForWorkspaceToolbarSnapshot(session.page, {continuousScroll}, {timeoutMs: 3_000}).catch(() => {});
+        await waitForWorkspaceToolbarSnapshot(session.page, { continuousScroll }, { timeoutMs: 3_000 }).catch(() => {});
         await delay(100);
     }
 
@@ -117,7 +117,7 @@ async function goToPageViaWorkspace(session: IElectronE2ESession, pageNumber: nu
     });
 
     if (navigationResult.called) {
-        const reachedTarget = await waitForWorkspaceToolbarSnapshot(session.page, {currentPage: pageNumber}, {timeoutMs: 3_000}).then(
+        const reachedTarget = await waitForWorkspaceToolbarSnapshot(session.page, { currentPage: pageNumber }, { timeoutMs: 3_000 }).then(
             () => true,
             () => false,
         );
@@ -177,7 +177,7 @@ async function collectNavigationDiagnosticsSnapshot(session: IElectronE2ESession
         };
     });
     const snapshot = rawSnapshot as Omit<INavigationDiagnosticsSnapshot, 'toolbarSnapshot'>;
-    const rawToolbarSnapshot: unknown = await getWorkspaceToolbarSnapshot(session.page, {requireVisible: true});
+    const rawToolbarSnapshot: unknown = await getWorkspaceToolbarSnapshot(session.page, { requireVisible: true });
     const toolbarSnapshot = rawToolbarSnapshot as INavigationToolbarSnapshot | null;
     return {
         ...snapshot,
@@ -186,7 +186,7 @@ async function collectNavigationDiagnosticsSnapshot(session: IElectronE2ESession
 }
 
 async function getToolbarTotalPages(session: IElectronE2ESession) {
-    const snapshot = await getWorkspaceToolbarSnapshot(session.page, {requireVisible: true});
+    const snapshot = await getWorkspaceToolbarSnapshot(session.page, { requireVisible: true });
     const totalPages = Number(snapshot?.totalPages);
     if (!Number.isFinite(totalPages) || totalPages < 2) {
         throw new Error(`PDF navigation diagnostic requires at least 2 pages; got ${String(snapshot?.totalPages ?? null)}`);
@@ -194,8 +194,8 @@ async function getToolbarTotalPages(session: IElectronE2ESession) {
     return Math.trunc(totalPages);
 }
 
-async function configureHighZoom(session: IElectronE2ESession, options: {continuousScroll: boolean} = {continuousScroll: false}) {
-    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), {timeout: 20_000});
+async function configureHighZoom(session: IElectronE2ESession, options: { continuousScroll: boolean } = { continuousScroll: false }) {
+    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), { timeout: 20_000 });
     const initialSnapshot = (await getWorkspaceToolbarSnapshot(session.page, {
         requiredMethods: ['handleZoomIn'],
     })) as INavigationZoomToolbarSnapshot | null;
@@ -204,9 +204,9 @@ async function configureHighZoom(session: IElectronE2ESession, options: {continu
         throw new Error('Unable to configure workspace zoom/page state');
     }
 
-    await callWorkspaceCommand(session.page, 'handleViewModeSingle', [], {requiredMethods: ['getToolbarSnapshot', 'handleZoomIn']});
+    await callWorkspaceCommand(session.page, 'handleViewModeSingle', [], { requiredMethods: ['getToolbarSnapshot', 'handleZoomIn'] });
     await setContinuousScrollMode(session, options.continuousScroll);
-    await callWorkspaceCommand(session.page, 'handleActualSize', [], {requiredMethods: ['getToolbarSnapshot', 'handleZoomIn']});
+    await callWorkspaceCommand(session.page, 'handleActualSize', [], { requiredMethods: ['getToolbarSnapshot', 'handleZoomIn'] });
     for (let index = 0; index < 30; index += 1) {
         const snapshot = (await getWorkspaceToolbarSnapshot(session.page, {
             requiredMethods: ['handleZoomIn'],
@@ -214,31 +214,31 @@ async function configureHighZoom(session: IElectronE2ESession, options: {continu
         if ((snapshot?.effectiveZoom ?? 0) >= 3.4) {
             break;
         }
-        await callWorkspaceCommand(session.page, 'handleZoomIn', [], {requiredMethods: ['getToolbarSnapshot']});
+        await callWorkspaceCommand(session.page, 'handleZoomIn', [], { requiredMethods: ['getToolbarSnapshot'] });
     }
     await delay(500);
 }
 
 async function configureSinglePagedFitHeightMode(session: IElectronE2ESession) {
-    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), {timeout: 20_000});
+    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), { timeout: 20_000 });
     const initialSnapshot = (await getWorkspaceToolbarSnapshot(session.page, {
         requiredMethods: ['handleFitHeight', 'handleViewModeSingle'],
-    })) as {continuousScroll?: boolean} | null;
+    })) as { continuousScroll?: boolean } | null;
 
     if (!initialSnapshot) {
         throw new Error('Unable to configure single-page paged fit-height mode');
     }
 
-    await callWorkspaceCommand(session.page, 'handleViewModeSingle', [], {requiredMethods: ['getToolbarSnapshot', 'handleFitHeight']});
+    await callWorkspaceCommand(session.page, 'handleViewModeSingle', [], { requiredMethods: ['getToolbarSnapshot', 'handleFitHeight'] });
     await setContinuousScrollMode(session, false);
-    await callWorkspaceCommand(session.page, 'handleFitHeight', [], {requiredMethods: ['getToolbarSnapshot']});
+    await callWorkspaceCommand(session.page, 'handleFitHeight', [], { requiredMethods: ['getToolbarSnapshot'] });
     await delay(500);
 }
 
 async function waitForToolbarPage(session: IElectronE2ESession, pageNumber: number) {
     try {
         await Promise.any([
-            waitForWorkspaceToolbarSnapshot(session.page, {currentPage: pageNumber}, {timeoutMs: 15_000}),
+            waitForWorkspaceToolbarSnapshot(session.page, { currentPage: pageNumber }, { timeoutMs: 15_000 }),
             session.page.waitForFunction(
                 (targetPage: number) => {
                     const isVisibleElement = (element: HTMLElement) => {
@@ -250,7 +250,7 @@ async function waitForToolbarPage(session: IElectronE2ESession, pageNumber: numb
                         return element.textContent.trim() === String(targetPage) && isVisibleElement(element);
                     });
                 },
-                {timeout: 15_000},
+                { timeout: 15_000 },
                 pageNumber,
             ),
         ]);
@@ -285,7 +285,7 @@ async function waitForToolbarPageAtLeast(session: IElectronE2ESession, pageNumbe
                 const currentPage = Number.parseInt(visibleCurrentPageLabel?.textContent.trim() ?? '', 10);
                 return Number.isFinite(currentPage) && currentPage >= targetPage;
             },
-            {timeout: 15_000},
+            { timeout: 15_000 },
             pageNumber,
         );
     } catch (error) {
@@ -317,7 +317,7 @@ async function enterPageInToolbar(session: IElectronE2ESession, pageInput: strin
                 return !button.disabled && rect.width > 8 && rect.height > 8 && style.display !== 'none' && style.visibility !== 'hidden';
             });
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 
     const clicked = await session.page.evaluate(() => {
@@ -341,7 +341,7 @@ async function enterPageInToolbar(session: IElectronE2ESession, pageInput: strin
                 return rect.width > 8 && rect.height > 8 && style.display !== 'none' && style.visibility !== 'hidden';
             });
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
 
     const selected = await session.page.evaluate(() => {
@@ -363,13 +363,13 @@ async function enterPageInToolbar(session: IElectronE2ESession, pageInput: strin
 }
 
 async function navigateForwardWithNextButton(context: IPdfDiagnosticsContext, steps: number) {
-    const {session} = context;
+    const { session } = context;
     for (let step = 0; step < steps; step += 1) {
         const currentPage = await session.page.evaluate(() => {
             const text = document.querySelector<HTMLElement>('.page-controls-current-primary')?.textContent.trim() ?? '';
             return Number.parseInt(text, 10);
         });
-        await context.navigation.clickToolbarButton('Next Page', {nextButtonFallback: true});
+        await context.navigation.clickToolbarButton('Next Page', { nextButtonFallback: true });
         if (Number.isFinite(currentPage)) {
             await waitForToolbarPageAtLeast(session, currentPage + 1);
         }
@@ -426,7 +426,7 @@ async function sampleNavigation(
 }
 
 async function runHighZoomNextPageDiagnostic(context: IPdfDiagnosticsContext) {
-    const {session} = context;
+    const { session } = context;
     let samples: INavigationSample[] = [];
     let navLog: IPdfNavLogEntry[] = [];
     let renderTrace: IPdfRenderTraceEntry[] = [];
@@ -440,7 +440,7 @@ async function runHighZoomNextPageDiagnostic(context: IPdfDiagnosticsContext) {
         await context.navigation.waitForPageCanvas(startPage, 20_000);
         await delay(500);
         await context.trace.reset();
-        await context.navigation.clickToolbarButton('Next Page', {nextButtonFallback: true});
+        await context.navigation.clickToolbarButton('Next Page', { nextButtonFallback: true });
         samples = await sampleNavigation(context);
         navLog = await collectPdfNavLog(context);
         renderTrace = await collectPdfRenderTrace(context);
@@ -473,7 +473,7 @@ async function runHighZoomNextPageDiagnostic(context: IPdfDiagnosticsContext) {
 }
 
 async function runToolbarPageInputDiagnostic(context: IPdfDiagnosticsContext) {
-    const {session} = context;
+    const { session } = context;
     let samples: INavigationSample[] = [];
     let navLog: IPdfNavLogEntry[] = [];
     let renderTrace: IPdfRenderTraceEntry[] = [];
@@ -481,7 +481,7 @@ async function runToolbarPageInputDiagnostic(context: IPdfDiagnosticsContext) {
     const targetPage = Math.min(500, totalPages);
     try {
         await navigateForwardWithNextButton(context, 3);
-        await configureHighZoom(session, {continuousScroll: true});
+        await configureHighZoom(session, { continuousScroll: true });
         await context.trace.reset();
         await enterPageInToolbar(session, String(targetPage));
         samples = await sampleNavigation(context);
@@ -510,7 +510,7 @@ async function runToolbarPageInputDiagnostic(context: IPdfDiagnosticsContext) {
 }
 
 async function runRapidNextToLastPageDiagnostic(context: IPdfDiagnosticsContext) {
-    const {session} = context;
+    const { session } = context;
     let samples: INavigationSample[] = [];
     let navLog: IPdfNavLogEntry[] = [];
     let renderTrace: IPdfRenderTraceEntry[] = [];

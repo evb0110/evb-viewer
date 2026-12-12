@@ -30,10 +30,10 @@
 </template>
 
 <script setup lang="ts">
-defineProps<{description: string}>();
+defineProps<{ description: string }>();
 const emit = defineEmits<{
     close: [];
     retry: [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 </script>

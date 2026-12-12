@@ -1,12 +1,12 @@
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
     ELECTRON_BUILDER_PLATFORM_KEYS,
     GLOBAL_PACKAGED_RESOURCES,
     getPackagedNativeToolFamilies,
     NATIVE_RESOURCE_PLATFORM_ARCHES,
 } from '@scripts/nativeResourceManifest';
-import {writeGeneratedFileIfChanged} from '@scripts/writeGeneratedFileIfChanged';
+import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChanged';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const generatedRelativePath = 'scripts/release/generated-release-targets.cjs';
@@ -104,7 +104,7 @@ module.exports = {manifest: assertManifest(manifest), renderPackagedEntries, val
 `;
 }
 
-export async function generateReleaseTargetManifest({projectRoot: targetRoot = projectRoot}: {projectRoot?: string} = {}) {
+export async function generateReleaseTargetManifest({ projectRoot: targetRoot = projectRoot }: { projectRoot?: string } = {}) {
     return writeGeneratedFileIfChanged(path.join(targetRoot, generatedRelativePath), renderReleaseTargetManifest());
 }
 

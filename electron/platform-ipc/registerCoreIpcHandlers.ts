@@ -1,29 +1,29 @@
-import {BrowserWindow} from 'electron';
-import {countBy, sortBy} from 'es-toolkit/array';
-import type {IWindowTabTargetWindow} from '@contracts/windowTabs';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { BrowserWindow } from 'electron';
+import { countBy, sortBy } from 'es-toolkit/array';
+import type { IWindowTabTargetWindow } from '@contracts/windowTabs';
+import type { TDocumentRef } from '@contracts/documentRef';
 import {
     decodeRendererStartupPhase,
     WINDOW_TABS_PLATFORM_FEATURE,
     type IWindowTabsInvokeMap,
     type TRendererReportedStartupPhase,
 } from '@contracts/windowTabsPlatformFeature';
-import {SYSTEM_PLATFORM_FEATURE, type ISystemInvokeMap} from '@contracts/systemPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {acquireRendererHeavyWork, releaseRendererHeavyWork} from '@electron/resources/rendererHeavyWork';
-import {te} from '@electron/te';
-import {acknowledgeWindowTabTransfer, requestWindowTabTransfer} from '@electron/windowTabTransfer';
-import {getAllRegisteredAppWindows} from '@electron/window/registry';
-import {registerRendererLogBridge} from '@electron/platform-ipc/rendererLogBridge';
-import {isTrustedWebContentsSender} from '@electron/platform-ipc/trustedIpcSender';
+import { SYSTEM_PLATFORM_FEATURE, type ISystemInvokeMap } from '@contracts/systemPlatformFeature';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { acquireRendererHeavyWork, releaseRendererHeavyWork } from '@electron/resources/rendererHeavyWork';
+import { te } from '@electron/te';
+import { acknowledgeWindowTabTransfer, requestWindowTabTransfer } from '@electron/windowTabTransfer';
+import { getAllRegisteredAppWindows } from '@electron/window/registry';
+import { registerRendererLogBridge } from '@electron/platform-ipc/rendererLogBridge';
+import { isTrustedWebContentsSender } from '@electron/platform-ipc/trustedIpcSender';
 import {
     createValidatedIpcMainEventRegistrar,
     createValidatedIpcMainRegistrar,
     registerPlatformFeatureHandlers,
 } from '@electron/platform-ipc/validatedIpcRegistrar';
-import {CORE_IPC_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeIpcInvokeCancelPayload} from '@electron/platform-ipc/coreContract';
-import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
-import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
+import { CORE_IPC_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeIpcInvokeCancelPayload } from '@electron/platform-ipc/coreContract';
+import { cancelIpcInvoke } from '@electron/platform-ipc/ipcInvokeCancellation';
+import type { IRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
 import {
     acknowledgeWorkspaceCheckpoint,
     claimWorkspaceCheckpoint,
@@ -32,9 +32,9 @@ import {
     saveWorkspaceCheckpoint,
     setWorkspaceDocumentDrafts,
 } from '@electron/workspaceCheckpointStore';
-import {allowOpenPaths} from '@electron/file-access/openPathCapabilities';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {activateApplicationMenuItem, decodeApplicationMenuItemQuery, type TApplicationMenuItemQuery} from '@electron/menu';
+import { allowOpenPaths } from '@electron/file-access/openPathCapabilities';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { activateApplicationMenuItem, decodeApplicationMenuItemQuery, type TApplicationMenuItemQuery } from '@electron/menu';
 
 export interface ICoreIpcHandlerOptions {
     onRendererReady?: (event: Electron.IpcMainEvent, phase: TRendererReportedStartupPhase) => void;
@@ -80,8 +80,8 @@ function registerAutomationHandlers(ipcMain: Electron.IpcMain, requestGracefulQu
     const quitChannel = CORE_IPC_CHANNELS.quitForAutomation;
     const registrar = createValidatedIpcMainRegistrar(ipcMain, {
         allowedChannels: new Set([channel, quitChannel]),
-        argumentValidation: {noArgumentChannels: new Set([quitChannel])},
-        codecs: {[channel]: {decodeArgs: (args) => [decodeApplicationMenuItemQuery(args[0])]}},
+        argumentValidation: { noArgumentChannels: new Set([quitChannel]) },
+        codecs: { [channel]: { decodeArgs: (args) => [decodeApplicationMenuItemQuery(args[0])] } },
     });
     // Electron sends the reply once this handler's promise settles, which is
     // before an immediate runs. The item runs after it, so one that closes the
@@ -97,7 +97,7 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
         allowedChannels: WINDOW_TABS_PLATFORM_FEATURE.invokeChannelSet,
         codecs: WINDOW_TABS_PLATFORM_FEATURE.ipcCodecs,
     });
-    const eventRegistrar = createValidatedIpcMainEventRegistrar(ipcMain, {allowedChannels: CORE_RAW_EVENT_CHANNEL_SET});
+    const eventRegistrar = createValidatedIpcMainEventRegistrar(ipcMain, { allowedChannels: CORE_RAW_EVENT_CHANNEL_SET });
     registerRendererLogBridge({
         isTrustedSender: isTrustedWebContentsSender,
         registerListener: (channel, handler) => {
@@ -124,26 +124,26 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
     eventRegistrar.on(CORE_IPC_SEND_CHANNELS.ipcInvokeCanceled, (event, payload) => {
         const decoded = decodeIpcInvokeCancelPayload(payload);
         if (decoded !== null) {
-            cancelIpcInvoke(event.sender, decoded.requestId, undefined, {timedOut: decoded.kind === 'timeout'});
+            cancelIpcInvoke(event.sender, decoded.requestId, undefined, { timedOut: decoded.kind === 'timeout' });
         }
     });
 
     const bindings: TFeatureMainBindings<typeof WINDOW_TABS_PLATFORM_FEATURE, Electron.IpcMainInvokeEvent> = {
-        claimPendingExternalOpenPaths: ({sender}) => options.claimPendingExternalOpenPaths?.(sender) ?? [],
-        acknowledgePendingExternalOpenPaths: ({sender}, failedPaths) => {
+        claimPendingExternalOpenPaths: ({ sender }) => options.claimPendingExternalOpenPaths?.(sender) ?? [],
+        acknowledgePendingExternalOpenPaths: ({ sender }, failedPaths) => {
             options.acknowledgePendingExternalOpenPaths?.(sender, failedPaths);
         },
-        saveWorkspaceCheckpoint: ({sender, senderId}, checkpoint) => saveWorkspaceCheckpoint(checkpoint, senderId, sender),
-        setWorkspaceDocumentDrafts: ({senderId}, drafts) => setWorkspaceDocumentDrafts(drafts, senderId),
-        discardWorkspaceCheckpoint: async ({sender, senderId}) => {
+        saveWorkspaceCheckpoint: ({ sender, senderId }, checkpoint) => saveWorkspaceCheckpoint(checkpoint, senderId, sender),
+        setWorkspaceDocumentDrafts: ({ senderId }, drafts) => setWorkspaceDocumentDrafts(drafts, senderId),
+        discardWorkspaceCheckpoint: async ({ sender, senderId }) => {
             assertAutomationCheckpointReset();
             return discardWorkspaceCheckpoint(senderId, sender);
         },
-        resumeWorkspaceCheckpoint: ({sender, senderId}, discardToken) => {
+        resumeWorkspaceCheckpoint: ({ sender, senderId }, discardToken) => {
             assertAutomationCheckpointReset();
             resumeWorkspaceCheckpoint(senderId, discardToken, sender);
         },
-        claimWorkspaceCheckpoint: async ({sender, senderId}) => {
+        claimWorkspaceCheckpoint: async ({ sender, senderId }) => {
             let hasMoreRecoverable = false;
             let failed = false;
             try {
@@ -176,10 +176,10 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
                 }
             }
         },
-        acknowledgeWorkspaceCheckpoint: async ({sender, senderId}) => {
+        acknowledgeWorkspaceCheckpoint: async ({ sender, senderId }) => {
             await acknowledgeWorkspaceCheckpoint(senderId, sender);
         },
-        requestWindowTabTransfer: async ({sender}, request) => {
+        requestWindowTabTransfer: async ({ sender }, request) => {
             const sourceWindow = BrowserWindow.fromWebContents(sender);
             if (!sourceWindow) {
                 return {
@@ -191,15 +191,15 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
             }
             return requestWindowTabTransfer(sourceWindow.id, request, sender.id);
         },
-        acknowledgeWindowTabTransfer: ({sender}, ack) => {
+        acknowledgeWindowTabTransfer: ({ sender }, ack) => {
             const window = BrowserWindow.fromWebContents(sender);
             return window ? acknowledgeWindowTabTransfer(window.id, ack) : false;
         },
-        listWindowTabTargets: ({sender}): IWindowTabTargetWindow[] => {
+        listWindowTabTargets: ({ sender }): IWindowTabTargetWindow[] => {
             const sourceWindow = BrowserWindow.fromWebContents(sender);
             return sourceWindow ? buildTabTransferTargetLabels(sourceWindow.id) : [];
         },
-        closeCurrentWindow: ({sender}) => {
+        closeCurrentWindow: ({ sender }) => {
             const window = BrowserWindow.fromWebContents(sender);
             if (!window || window.isDestroyed()) {
                 return false;
@@ -213,8 +213,8 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
         codecs: SYSTEM_PLATFORM_FEATURE.ipcCodecs,
     });
     const systemBindings: TFeatureMainBindings<typeof SYSTEM_PLATFORM_FEATURE, Electron.IpcMainInvokeEvent> = {
-        acquireRendererHeavyWork: ({sender, senderFrame}, request) => acquireRendererHeavyWork(sender, request, {senderFrame}),
-        releaseRendererHeavyWork: ({sender, senderFrame}, request) => releaseRendererHeavyWork(sender, request, {senderFrame}),
+        acquireRendererHeavyWork: ({ sender, senderFrame }, request) => acquireRendererHeavyWork(sender, request, { senderFrame }),
+        releaseRendererHeavyWork: ({ sender, senderFrame }, request) => releaseRendererHeavyWork(sender, request, { senderFrame }),
     };
     registerPlatformFeatureHandlers(systemRegistrar as never, SYSTEM_PLATFORM_FEATURE, systemBindings);
     registerPlatformFeatureHandlers(windowTabsRegistrar as never, WINDOW_TABS_PLATFORM_FEATURE, bindings);

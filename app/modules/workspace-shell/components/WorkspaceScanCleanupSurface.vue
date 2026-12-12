@@ -25,11 +25,11 @@
 </template>
 
 <script setup lang="ts">
-import type {IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
+import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
 import ScanCleanupWorkspaceLoading from '@app/modules/workspace-shell/components/ScanCleanupWorkspaceLoading.vue';
-import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
-import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
+import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 const ScanCleanupWorkspace = defineAsyncComponent({
     loader: () => import('@app/modules/scan-cleanup/public/workspace').then((module) => module.ScanCleanupWorkspace),
@@ -37,11 +37,11 @@ const ScanCleanupWorkspace = defineAsyncComponent({
     delay: 0,
 });
 
-defineProps<{canTeleportToolbar: boolean}>();
+defineProps<{ canTeleportToolbar: boolean }>();
 
-const {controller, file, metadata, pdfDocumentSessionSlot} = useDocumentContext();
+const { controller, file, metadata, pdfDocumentSessionSlot } = useDocumentContext();
 provide(workspaceCommandSinkKey, metadata.workspaceCommandSink);
-const {scanCleanup, scanCleanupSourceSha256, view, isActive} = useDocumentViewContext();
+const { scanCleanup, scanCleanupSourceSha256, view, isActive } = useDocumentViewContext();
 const pdfPageBorrow: IScanCleanupPdfPageBorrow = {
     borrowPage(sourcePath, documentRevision, pageNumber, signal) {
         const session = pdfDocumentSessionSlot.session.value;

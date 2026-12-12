@@ -1,17 +1,17 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-    settings: {agentMcpEnabled: false},
+    settings: { agentMcpEnabled: false },
     serverRunning: false,
 }));
 
 const mocks = vi.hoisted(() => ({
-    loadSettings: vi.fn(async () => ({...state.settings})),
+    loadSettings: vi.fn(async () => ({ ...state.settings })),
     updateSettings: vi.fn(async (mutate: (settings: Record<string, unknown>) => unknown) => {
-        const next = {...state.settings};
+        const next = { ...state.settings };
         mutate(next);
-        state.settings = {agentMcpEnabled: Boolean(next.agentMcpEnabled)};
-        return {...state.settings};
+        state.settings = { agentMcpEnabled: Boolean(next.agentMcpEnabled) };
+        return { ...state.settings };
     }),
     resolveCodexCliPath: vi.fn(async () => '/usr/bin/codex'),
     runCodexCli: vi.fn(),
@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     shutdownLocalMcpServer: vi.fn(async () => {
         state.serverRunning = false;
     }),
-    showMessageBox: vi.fn(async () => ({response: 0})),
+    showMessageBox: vi.fn(async () => ({ response: 0 })),
     openExternal: vi.fn(async () => undefined),
     logger: {
         error: vi.fn(),
@@ -58,9 +58,9 @@ const launchConfig = {
 };
 
 vi.mock('electron', () => ({
-    dialog: {showMessageBox: mocks.showMessageBox},
-    shell: {openExternal: mocks.openExternal},
-    BrowserWindow: {fromWebContents: () => null},
+    dialog: { showMessageBox: mocks.showMessageBox },
+    shell: { openExternal: mocks.openExternal },
+    BrowserWindow: { fromWebContents: () => null },
 }));
 
 vi.mock('node:fs/promises', () => ({
@@ -106,7 +106,7 @@ const runtimeStatuses = vi.hoisted(
             codexConfigured: boolean;
         }>,
 );
-vi.mock('@electron/config', () => ({config: {renderer: {trustedUrl: 'evb-viewer://app/electron'}}}));
+vi.mock('@electron/config', () => ({ config: { renderer: { trustedUrl: 'evb-viewer://app/electron' } } }));
 vi.mock('@electron/window/registry', () => ({
     getAllRegisteredAppWindows: () => [
         {
@@ -122,14 +122,14 @@ vi.mock('@electron/window/registry', () => ({
 vi.mock('@electron/features/agent/lazyAgentAssistant', () => ({}));
 vi.mock('@electron/features/agent/workspaceBridge', () => ({}));
 
-vi.mock('@electron/te', () => ({te: (_key: string, values?: Record<string, string>) => values?.server ?? 'translated'}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/te', () => ({ te: (_key: string, values?: Record<string, string>) => values?.server ?? 'translated' }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
 describe('codexMcpIntegration', () => {
     beforeEach(() => {
         vi.resetModules();
         runtimeStatuses.length = 0;
-        state.settings = {agentMcpEnabled: false};
+        state.settings = { agentMcpEnabled: false };
         state.serverRunning = false;
         mocks.loadSettings.mockClear();
         mocks.updateSettings.mockClear();
@@ -183,7 +183,7 @@ describe('codexMcpIntegration', () => {
                 stderr: '',
             };
         });
-        const {createAgentService} = await import('@electron/features/agent/createAgentService');
+        const { createAgentService } = await import('@electron/features/agent/createAgentService');
         const service = createAgentService();
         const read = service.getMcpIntegrationStatus();
         await started;
@@ -198,7 +198,7 @@ describe('codexMcpIntegration', () => {
         await read;
         await update;
         expect(
-            runtimeStatuses.map(({enabled, serverRunning, codexConfigured}) => ({
+            runtimeStatuses.map(({ enabled, serverRunning, codexConfigured }) => ({
                 enabled,
                 serverRunning,
                 codexConfigured,
@@ -217,7 +217,7 @@ describe('codexMcpIntegration', () => {
         ]);
     });
 
-    it('registers Codex against the durable stdio proxy transport', async ({onTestFinished}) => {
+    it('registers Codex against the durable stdio proxy transport', async ({ onTestFinished }) => {
         vi.stubEnv('CODEX_HOME', undefined);
         onTestFinished(() => {
             vi.unstubAllEnvs();
@@ -240,7 +240,7 @@ describe('codexMcpIntegration', () => {
             throw new Error(`Unexpected Codex args: ${args.join(' ')}`);
         });
 
-        const {setAgentMcpIntegrationEnabled} = await import('@electron/features/agent/codexMcpIntegration');
+        const { setAgentMcpIntegrationEnabled } = await import('@electron/features/agent/codexMcpIntegration');
         const result = await setAgentMcpIntegrationEnabled(true);
 
         expect(result.ok).toBe(true);
@@ -304,7 +304,7 @@ describe('codexMcpIntegration', () => {
             throw new Error(`Unexpected Codex args: ${args.join(' ')}`);
         });
 
-        const {setAgentMcpIntegrationEnabled} = await import('@electron/features/agent/codexMcpIntegration');
+        const { setAgentMcpIntegrationEnabled } = await import('@electron/features/agent/codexMcpIntegration');
         const result = await setAgentMcpIntegrationEnabled(true);
 
         expect(result.ok).toBe(false);
@@ -318,7 +318,7 @@ describe('codexMcpIntegration', () => {
     it('does not start or register when saving the enable intent fails', async () => {
         mocks.updateSettings.mockRejectedValueOnce(new Error('settings database unavailable'));
 
-        const {setAgentMcpIntegrationEnabled} = await import('@electron/features/agent/codexMcpIntegration');
+        const { setAgentMcpIntegrationEnabled } = await import('@electron/features/agent/codexMcpIntegration');
         const result = await setAgentMcpIntegrationEnabled(true);
 
         expect(result.ok).toBe(false);
@@ -335,7 +335,7 @@ describe('codexMcpIntegration', () => {
             stderr: 'EVB_MCP_TOKEN=persisted-token\nCodex registration refused',
         });
 
-        const {setAgentMcpIntegrationEnabled} = await import('@electron/features/agent/codexMcpIntegration');
+        const { setAgentMcpIntegrationEnabled } = await import('@electron/features/agent/codexMcpIntegration');
         const result = await setAgentMcpIntegrationEnabled(true);
 
         expect(result.ok).toBe(false);
@@ -347,13 +347,13 @@ describe('codexMcpIntegration', () => {
                 code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                 cause: expect.any(Error),
             },
-            {action: 'enable', error: 'EVB_MCP_TOKEN=<redacted>\nCodex registration refused'},
+            { action: 'enable', error: 'EVB_MCP_TOKEN=<redacted>\nCodex registration refused' },
         );
         expect(mocks.logger.error.mock.calls[0]?.[0]).not.toContain('persisted-token');
     });
 
     it('treats legacy URL-only Codex registrations as mismatched and preserves authenticated setup snippets', async () => {
-        state.settings = {agentMcpEnabled: true};
+        state.settings = { agentMcpEnabled: true };
         state.serverRunning = true;
         mocks.runCodexCli.mockResolvedValue({
             ok: true,
@@ -367,7 +367,7 @@ describe('codexMcpIntegration', () => {
             stderr: '',
         });
 
-        const {getAgentMcpIntegrationStatus} = await import('@electron/features/agent/codexMcpIntegration');
+        const { getAgentMcpIntegrationStatus } = await import('@electron/features/agent/codexMcpIntegration');
         const status = await getAgentMcpIntegrationStatus();
 
         expect(status.enabled).toBe(true);
@@ -384,11 +384,11 @@ describe('codexMcpIntegration', () => {
     it.each([
         [
             'a conflicting listener',
-            Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1:38672'), {code: 'EADDRINUSE'}),
+            Object.assign(new Error('listen EADDRINUSE: address already in use 127.0.0.1:38672'), { code: 'EADDRINUSE' }),
         ],
         ['a token-store failure', new Error('Unable to create a stable local MCP token file.')],
     ])('keeps bootstrap alive and preserves opt-in after %s', async (_label, startupError) => {
-        state.settings = {agentMcpEnabled: true};
+        state.settings = { agentMcpEnabled: true };
         mocks.startLocalMcpServer.mockRejectedValueOnce(startupError);
         mocks.runCodexCli.mockResolvedValue({
             ok: false,
@@ -396,7 +396,8 @@ describe('codexMcpIntegration', () => {
             stderr: '',
         });
 
-        const {getAgentMcpIntegrationStatus, syncAgentMcpServerWithSettings} = await import('@electron/features/agent/codexMcpIntegration');
+        const { getAgentMcpIntegrationStatus, syncAgentMcpServerWithSettings } =
+            await import('@electron/features/agent/codexMcpIntegration');
 
         await expect(syncAgentMcpServerWithSettings()).resolves.toBeUndefined();
         expect(state.settings.agentMcpEnabled).toBe(true);
@@ -418,7 +419,7 @@ describe('codexMcpIntegration', () => {
     });
 
     it('allows disabling the persisted integration while token storage remains unavailable', async () => {
-        state.settings = {agentMcpEnabled: true};
+        state.settings = { agentMcpEnabled: true };
         const mcpModule = await import('@electron/features/agent/mcpServer');
         vi.mocked(mcpModule.getLocalMcpSetupSnippets).mockRejectedValueOnce(new Error('token store is read-only'));
         mocks.runCodexCli.mockResolvedValue({
@@ -427,7 +428,7 @@ describe('codexMcpIntegration', () => {
             stderr: '',
         });
 
-        const {setAgentMcpIntegrationEnabled} = await import('@electron/features/agent/codexMcpIntegration');
+        const { setAgentMcpIntegrationEnabled } = await import('@electron/features/agent/codexMcpIntegration');
         const result = await setAgentMcpIntegrationEnabled(false);
 
         expect(result).toMatchObject({

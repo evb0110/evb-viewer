@@ -1,1 +1,1 @@
-export {buildPrintablePdfPath} from '@electron/features/documents/main/buildPrintablePdfPath';
+export { buildPrintablePdfPath } from '@electron/features/documents/main/buildPrintablePdfPath';

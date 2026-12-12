@@ -153,7 +153,7 @@ export function createPdfViewportScrollActivityTracker(options: ICreatePdfViewpo
                 cleanup,
             };
             targetWaiters.add(waiter);
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
 
@@ -165,7 +165,7 @@ export function createPdfViewportScrollActivityTracker(options: ICreatePdfViewpo
         const onScroll = () => {
             markMotion(container);
         };
-        container.addEventListener('scroll', onScroll, {passive: true});
+        container.addEventListener('scroll', onScroll, { passive: true });
         return () => {
             container.removeEventListener('scroll', onScroll);
             releaseViewport(container);

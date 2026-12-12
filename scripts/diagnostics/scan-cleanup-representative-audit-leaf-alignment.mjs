@@ -25,7 +25,7 @@ export function contentBboxHeightFraction(grid, horizontalMargin = 0) {
     return minRow === -1 ? 0 : (maxRow - minRow + 1) / grid.rows;
 }
 
-export function buildExpectationInfos({expectSingles, inferredLayouts}) {
+export function buildExpectationInfos({ expectSingles, inferredLayouts }) {
     const mismatches = inferredLayouts.flatMap((layout, index) => {
         const sourcePage = index + 1;
         const expectedLayout = expectSingles.has(sourcePage) ? 'single' : 'spread';
@@ -168,7 +168,7 @@ export function measureSpreadLeafVerticalAlignment({
     return result;
 }
 
-export function measureSpreadLeafScale({cleanedLeft, cleanedRight, sourceLeft, sourceRight, tolerance = DEFAULT_SCALE_TOLERANCE}) {
+export function measureSpreadLeafScale({ cleanedLeft, cleanedRight, sourceLeft, sourceRight, tolerance = DEFAULT_SCALE_TOLERANCE }) {
     const sourceLeftBounds = contentVerticalBounds(sourceLeft, SCALE_CONTENT_BELOW_PAPER, SCALE_MINIMUM_ROW_PIXELS);
     const sourceRightBounds = contentVerticalBounds(sourceRight, SCALE_CONTENT_BELOW_PAPER, SCALE_MINIMUM_ROW_PIXELS);
     const cleanedLeftBounds = cleanedLeft ? contentVerticalBounds(cleanedLeft, SCALE_CONTENT_BELOW_PAPER, SCALE_MINIMUM_ROW_PIXELS) : null;
@@ -225,7 +225,7 @@ export function measureSpreadLeafScale({cleanedLeft, cleanedRight, sourceLeft, s
     return result;
 }
 
-function mapSpreadLeafPairs({entries, sourcePages, splitHalves}, mapPair) {
+function mapSpreadLeafPairs({ entries, sourcePages, splitHalves }, mapPair) {
     const pairs = [];
     for (let index = 0; index < entries.length; index += 2) {
         const leftEntry = entries[index];
@@ -252,14 +252,14 @@ function mapSpreadLeafPairs({entries, sourcePages, splitHalves}, mapPair) {
     return pairs;
 }
 
-export function buildSpreadLeafAlignment({cleanedPages, dpi, entries, sourcePages, splitHalves}) {
+export function buildSpreadLeafAlignment({ cleanedPages, dpi, entries, sourcePages, splitHalves }) {
     return mapSpreadLeafPairs(
         {
             entries,
             sourcePages,
             splitHalves,
         },
-        ({leftEntry, rightEntry, sourceHalves}) => {
+        ({ leftEntry, rightEntry, sourceHalves }) => {
             const measurement = measureSpreadLeafVerticalAlignment({
                 cleanedLeft: cleanedPages.get(leftEntry.cleanedPage) ?? null,
                 cleanedRight: cleanedPages.get(rightEntry.cleanedPage) ?? null,
@@ -277,14 +277,14 @@ export function buildSpreadLeafAlignment({cleanedPages, dpi, entries, sourcePage
     );
 }
 
-export function buildSpreadLeafScale({cleanedPages, entries, sourcePages, splitHalves}) {
+export function buildSpreadLeafScale({ cleanedPages, entries, sourcePages, splitHalves }) {
     return mapSpreadLeafPairs(
         {
             entries,
             sourcePages,
             splitHalves,
         },
-        ({leftEntry, rightEntry, sourceHalves}) => {
+        ({ leftEntry, rightEntry, sourceHalves }) => {
             const measurement = measureSpreadLeafScale({
                 cleanedLeft: cleanedPages.get(leftEntry.cleanedPage) ?? null,
                 cleanedRight: cleanedPages.get(rightEntry.cleanedPage) ?? null,

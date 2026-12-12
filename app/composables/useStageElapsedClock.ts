@@ -1,6 +1,6 @@
-import {useIntervalFn, useNow} from '@vueuse/core';
-import type {MaybeRefOrGetter} from 'vue';
-import {formatElapsedClock} from '@app/utils/progressFormatting';
+import { useIntervalFn, useNow } from '@vueuse/core';
+import type { MaybeRefOrGetter } from 'vue';
+import { formatElapsedClock } from '@app/utils/progressFormatting';
 
 /**
  * The elapsed time of the current stage while that stage has no count of its
@@ -11,9 +11,9 @@ export const useStageElapsedClock = <TStage extends string>(
     stage: MaybeRefOrGetter<TStage | null>,
     uncountedStages: ReadonlySet<TStage>,
 ) => {
-    const {now, pause, resume} = useNow({
+    const { now, pause, resume } = useNow({
         controls: true,
-        scheduler: (callback) => useIntervalFn(callback, 1000, {immediate: false}),
+        scheduler: (callback) => useIntervalFn(callback, 1000, { immediate: false }),
     });
     const startedAtMs = ref<number | null>(null);
     // The clock ticks only while a stage without a count is showing it.
@@ -27,7 +27,7 @@ export const useStageElapsedClock = <TStage extends string>(
                 pause();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     return computed(() => {
         const current = toValue(stage);

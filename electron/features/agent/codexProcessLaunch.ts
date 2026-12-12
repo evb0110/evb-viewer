@@ -1,7 +1,7 @@
-import {existsSync} from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-export const codexProcessLaunchRuntime = {existsSync};
+export const codexProcessLaunchRuntime = { existsSync };
 
 export function shouldUseCodexCommandShell(codexPath: string, platform: NodeJS.Platform = process.platform) {
     return platform === 'win32' && /\.(?:bat|cmd)$/iu.test(codexPath);

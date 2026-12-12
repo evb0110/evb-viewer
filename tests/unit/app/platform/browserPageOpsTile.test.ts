@@ -1,5 +1,5 @@
-import {readFile} from 'node:fs/promises';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -11,8 +11,8 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import {stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import { stubFileReaderSync } from '@tests/helpers/browserStoreFakes';
 
 const NativeWebAssembly = WebAssembly;
 const TILE_WASM_PATH = '/wasm/by-content/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/evb-pdf-tile.wasm';
@@ -28,14 +28,14 @@ interface IHostImports {
 }
 
 interface IRangeLog {
-    slices: Array<{start: number; end: number}>;
+    slices: Array<{ start: number; end: number }>;
     wholeReads: number;
 }
 
 class RangeTrackingBlob extends Blob {
     public constructor(
         private readonly sourceBytes: Uint8Array,
-        public readonly log: IRangeLog = {slices: [], wholeReads: 0},
+        public readonly log: IRangeLog = { slices: [], wholeReads: 0 },
         private readonly offset = 0,
         private readonly length = sourceBytes.byteLength,
     ) {
@@ -49,7 +49,7 @@ class RangeTrackingBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeTrackingBlob(this.sourceBytes, this.log, this.offset + from, to - from);
     }
 
@@ -72,7 +72,7 @@ function encodeSliceFrame(payload: Uint8Array, kind = RESPONSE_VIEWER_SLICE, dec
     return frame;
 }
 
-function encodeWrittenFrame(options: {pageCount: number; length: number; reportText: string}) {
+function encodeWrittenFrame(options: { pageCount: number; length: number; reportText: string }) {
     const tail = new TextEncoder().encode(options.reportText);
     const frame = new Uint8Array(WRITTEN_HEADER.bytes + tail.byteLength);
     const view = new DataView(frame.buffer);
@@ -88,7 +88,7 @@ interface IFakeWasmResponder {
         request: Uint8Array;
         host: IHostImports['evb_host'];
         memory: WebAssembly.Memory;
-    }): {status: 'ok'; output: Uint8Array} | {status: 'error'; code: number; envelope: {code: string; message: string}};
+    }): { status: 'ok'; output: Uint8Array } | { status: 'error'; code: number; envelope: { code: string; message: string } };
 }
 
 interface IFakeWasmHarnessOptions {
@@ -110,13 +110,13 @@ const SAMPLE_TILE_REQUEST: TPdfPageTileRequest = {
 
 function installFakeWasmEnvironment(responder: IFakeWasmResponder, options: IFakeWasmHarnessOptions = {}) {
     const fetchedUrls: string[] = [];
-    const tileModule = {__brand: 'tile-module'} as unknown as WebAssembly.Module;
-    const pageOpsModule = {__brand: 'page-ops-module'} as unknown as WebAssembly.Module;
+    const tileModule = { __brand: 'tile-module' } as unknown as WebAssembly.Module;
+    const pageOpsModule = { __brand: 'page-ops-module' } as unknown as WebAssembly.Module;
     const tileWasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01]);
     const pageOpsWasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
     const compiledUrls: string[] = [];
 
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async (input: string | URL | Request) => {
@@ -140,7 +140,7 @@ function installFakeWasmEnvironment(responder: IFakeWasmResponder, options: IFak
     });
 
     const instantiateMock = vi.fn(async (_module: unknown, imports?: WebAssembly.Imports) => {
-        const memory = new NativeWebAssembly.Memory({initial: options.initialPages ?? 4});
+        const memory = new NativeWebAssembly.Memory({ initial: options.initialPages ?? 4 });
         const host = (imports as unknown as IHostImports).evb_host;
         const requestPtr = 1024;
         const errorPtr = 16384;
@@ -157,7 +157,7 @@ function installFakeWasmEnvironment(responder: IFakeWasmResponder, options: IFak
                     outputLen = 0;
                     errorLen = 0;
                     const request = new Uint8Array(memory.buffer, ptr, len).slice();
-                    const reply = responder({request, host, memory});
+                    const reply = responder({ request, host, memory });
                     if (reply.status === 'ok') {
                         new Uint8Array(memory.buffer, outputPtr, reply.output.byteLength).set(reply.output);
                         outputLen = reply.output.byteLength;
@@ -183,7 +183,7 @@ function installFakeWasmEnvironment(responder: IFakeWasmResponder, options: IFak
         instantiate: instantiateMock,
     });
 
-    return {fetchedUrls, compiledUrls, tileModule, compileMock};
+    return { fetchedUrls, compiledUrls, tileModule, compileMock };
 }
 
 function mockTileAssetPath() {
@@ -217,7 +217,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
         const source = new RangeTrackingBlob(await readFile('tests/fixtures/optimize-typeset-photo.pdf'));
         const pageOps = await readFile('public/wasm/evb-pdf-page-ops.wasm');
         const tile = await readFile('public/wasm/evb-pdf-tile.wasm');
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
         vi.stubGlobal(
             'fetch',
             async (url: string) => new Response(new Uint8Array(String(url).includes('evb-pdf-tile.wasm') ? tile : pageOps)),
@@ -231,7 +231,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
                 }
             },
         );
-        const {tryRunBrowserPageOpsWithWasm, releaseTileRender} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm, releaseTileRender } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const read = async (y: number, id?: number) => {
             const request: TPdfPageTileRequest = {
                 pageNumber: 1,
@@ -241,7 +241,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
                 opaque: true,
                 intent: 'print',
             };
-            const result = await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request}, undefined, undefined, id);
+            const result = await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request }, undefined, undefined, id);
             if ('status' in result || !result.pixels) {
                 throw new Error('Failed to paint public print fixture');
             }
@@ -276,7 +276,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
         installFakeWasmEnvironment(
             () => {
                 slices++;
-                return {status: 'ok', output: frame};
+                return { status: 'ok', output: frame };
             },
             {
                 tileFetch: () => {
@@ -291,24 +291,24 @@ describe('browserPageOps decodePageImage tile branch', () => {
         vi.doMock('@wasm-runtime/pdfPageTile', async (importOriginal) => ({
             ...(await importOriginal<typeof import('@wasm-runtime/pdfPageTile')>()),
             renderPdfPageTile: render,
-            openPdfPageTileSession: () => ({render, close}),
+            openPdfPageTileSession: () => ({ render, close }),
         }));
-        const {tryRunBrowserPageOpsWithWasm, releaseTileRender} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm, releaseTileRender } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const read = () =>
-            tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST}, undefined, undefined, 12);
+            tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST }, undefined, undefined, 12);
         const first = read();
         await requested.promise;
         releaseTileRender(12);
         module.resolve(new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1])));
-        await expect(first).resolves.toEqual({pixels});
-        await expect(read()).resolves.toEqual({pixels});
+        await expect(first).resolves.toEqual({ pixels });
+        await expect(read()).resolves.toEqual({ pixels });
         expect(slices).toBe(2);
         render.mockImplementationOnce(() => {
             throw new NativeWebAssembly.RuntimeError('trap');
         });
-        await expect(read()).resolves.toMatchObject({status: 'failed', error: {code: 'too-large'}});
+        await expect(read()).resolves.toMatchObject({ status: 'failed', error: { code: 'too-large' } });
         expect(close).toHaveBeenCalledOnce();
-        await expect(read()).resolves.toEqual({pixels});
+        await expect(read()).resolves.toEqual({ pixels });
         expect(slices).toBe(3);
         releaseTileRender(12);
     });
@@ -330,7 +330,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
             readPrefix: string;
         }> = [];
 
-        const harness = installFakeWasmEnvironment(({request, host, memory}) => {
+        const harness = installFakeWasmEnvironment(({ request, host, memory }) => {
             const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
             const pageCount = view.getUint32(FILE_REQUEST_HEADER.pageCount, true);
             const pages: number[] = [];
@@ -355,7 +355,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
                 tail,
                 readPrefix,
             });
-            return {status: 'ok', output: encodeSliceFrame(sliceBytes)};
+            return { status: 'ok', output: encodeSliceFrame(sliceBytes) };
         });
 
         const renderSpy = vi.fn((_module: WebAssembly.Module, _slice: Uint8Array, _request: TPdfPageTileRequest) => expectedPixels.slice());
@@ -367,13 +367,13 @@ describe('browserPageOps decodePageImage tile branch', () => {
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
-        const first = await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST});
-        const second = await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST});
+        const first = await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST });
+        const second = await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST });
 
-        expect(first).toEqual({pixels: expectedPixels});
-        expect(second).toEqual({pixels: expectedPixels});
+        expect(first).toEqual({ pixels: expectedPixels });
+        expect(second).toEqual({ pixels: expectedPixels });
         expect(seenFrames).toHaveLength(2);
         expect(seenFrames[0]).toEqual({
             magic: REQUEST_MAGIC,
@@ -405,14 +405,14 @@ describe('browserPageOps decodePageImage tile branch', () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
         let sinkWriteResult = 0;
         let sinkReadResult = 0;
-        installFakeWasmEnvironment(({host}) => {
+        installFakeWasmEnvironment(({ host }) => {
             sinkWriteResult = host.evb_host_sink_write(0, 32768, 4);
             sinkReadResult = host.evb_host_sink_read(0, 32768, 4);
-            return {status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3]))};
+            return { status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3])) };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        await expect(tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).rejects.toThrow(
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        await expect(tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).rejects.toThrow(
             'A read writes nothing',
         );
         expect(sinkWriteResult).toBe(-1);
@@ -425,7 +425,7 @@ describe('browserPageOps decodePageImage tile branch', () => {
         const rgba = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
         let seenOp = -1;
 
-        const harness = installFakeWasmEnvironment(({request, host, memory}) => {
+        const harness = installFakeWasmEnvironment(({ request, host, memory }) => {
             const view = new DataView(request.buffer, request.byteOffset, request.byteLength);
             seenOp = view.getUint32(FILE_REQUEST_HEADER.operation, true);
             const scratchPtr = 32768;
@@ -451,42 +451,42 @@ describe('browserPageOps decodePageImage tile branch', () => {
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const result = await tryRunBrowserPageOpsWithWasm('decodePageImage', {
             source,
-            request: {pageNumber: 1, resource: 'Im0', width: 2, height: 2},
+            request: { pageNumber: 1, resource: 'Im0', width: 2, height: 2 },
         });
 
         expect(seenOp).toBe(OPERATION_CODES.decodePageImageFile);
-        expect(result).toEqual({pixels: rgba});
+        expect(result).toEqual({ pixels: rgba });
         expect(harness.fetchedUrls.some((url) => url.includes('evb-pdf-tile.wasm'))).toBe(false);
         expect(harness.compiledUrls).not.toContain('evb-pdf-tile.wasm');
     });
 
     it('rejects tile requests without FileReaderSync and rejects invalid tile requests before loading tile WASM', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
-        const responder = vi.fn<IFakeWasmResponder>(() => ({status: 'ok', output: encodeSliceFrame(new Uint8Array([1]))}));
+        const responder = vi.fn<IFakeWasmResponder>(() => ({ status: 'ok', output: encodeSliceFrame(new Uint8Array([1])) }));
         const harness = installFakeWasmEnvironment(responder);
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         // Singular matrix (determinant === 0)
         const singular = await tryRunBrowserPageOpsWithWasm('decodePageImage', {
             source,
-            request: {...SAMPLE_TILE_REQUEST, matrix: [1, 2, 2, 4, 0, 0]},
+            request: { ...SAMPLE_TILE_REQUEST, matrix: [1, 2, 2, 4, 0, 0] },
         });
-        expect(singular).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+        expect(singular).toMatchObject({ status: 'failed', error: { code: 'invalid-request' } });
 
         // Exceeds PDF_PAGE_IMAGE_MAX_PIXELS
         const oversized = await tryRunBrowserPageOpsWithWasm('decodePageImage', {
             source,
-            request: {...SAMPLE_TILE_REQUEST, width: 4097, height: Math.ceil(PDF_PAGE_IMAGE_MAX_PIXELS / 4096)},
+            request: { ...SAMPLE_TILE_REQUEST, width: 4097, height: Math.ceil(PDF_PAGE_IMAGE_MAX_PIXELS / 4096) },
         });
-        expect(oversized).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+        expect(oversized).toMatchObject({ status: 'failed', error: { code: 'invalid-request' } });
 
         // Missing FileReaderSync (non-worker)
         vi.stubGlobal('FileReaderSync', undefined);
-        const noWorker = await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST});
-        expect(noWorker).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+        const noWorker = await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST });
+        expect(noWorker).toMatchObject({ status: 'failed', error: { code: 'invalid-request' } });
 
         expect(responder).not.toHaveBeenCalled();
         expect(source.log.wholeReads).toBe(0);
@@ -502,32 +502,32 @@ describe('browserPageOps decodePageImage tile branch', () => {
 
         const queue: Array<ReturnType<IFakeWasmResponder>> = [
             // Over 64 MiB + header cap
-            {status: 'ok', output: oversizedFrame},
+            { status: 'ok', output: oversizedFrame },
             // Native failure envelope preserved
-            {status: 'error', code: -3, envelope: {code: 'corrupt-xref', message: 'broken cross-reference'}},
+            { status: 'error', code: -3, envelope: { code: 'corrupt-xref', message: 'broken cross-reference' } },
             // Wrong response kind
-            {status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3]), RESPONSE_WRITTEN)},
+            { status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3]), RESPONSE_WRITTEN) },
             // Length mismatch
-            {status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3]), RESPONSE_VIEWER_SLICE, 999)},
+            { status: 'ok', output: encodeSliceFrame(new Uint8Array([1, 2, 3]), RESPONSE_VIEWER_SLICE, 999) },
             // Empty slice payload
-            {status: 'ok', output: encodeSliceFrame(new Uint8Array(0))},
+            { status: 'ok', output: encodeSliceFrame(new Uint8Array(0)) },
         ];
 
-        const harness = installFakeWasmEnvironment(() => queue.shift()!, {initialPages: 1030});
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const harness = installFakeWasmEnvironment(() => queue.shift()!, { initialPages: 1030 });
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'too-large'},
+            error: { code: 'too-large' },
         });
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toEqual({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toEqual({
             status: 'failed',
-            error: {code: 'corrupt-xref', message: 'broken cross-reference'},
+            error: { code: 'corrupt-xref', message: 'broken cross-reference' },
         });
         for (let i = 0; i < 3; i++) {
-            expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+            expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
                 status: 'failed',
-                error: {code: 'invalid-request'},
+                error: { code: 'invalid-request' },
             });
         }
         expect(harness.fetchedUrls.some((url) => url.includes('evb-pdf-tile.wasm'))).toBe(false);
@@ -539,11 +539,11 @@ describe('browserPageOps decodePageImage tile branch', () => {
         const expectedPixels = new Uint8Array(SAMPLE_TILE_REQUEST.width * SAMPLE_TILE_REQUEST.height * 4).fill(42);
         let tileFetchAttempt = 0;
 
-        installFakeWasmEnvironment(() => ({status: 'ok', output: encodeSliceFrame(sliceBytes)}), {
+        installFakeWasmEnvironment(() => ({ status: 'ok', output: encodeSliceFrame(sliceBytes) }), {
             tileFetch: async () => {
                 tileFetchAttempt += 1;
                 if (tileFetchAttempt === 1) {
-                    return new Response('unavailable', {status: 503});
+                    return new Response('unavailable', { status: 503 });
                 }
                 if (tileFetchAttempt === 2) {
                     const timeoutError = new Error('stalled');
@@ -573,36 +573,36 @@ describe('browserPageOps decodePageImage tile branch', () => {
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         // 1st attempt: HTTP 503 -> io failure (evicted from cache)
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'io'},
+            error: { code: 'io' },
         });
         // 2nd attempt: TimeoutError -> timeout failure (evicted from cache)
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'timeout'},
+            error: { code: 'timeout' },
         });
         // 3rd attempt: recovers and renders
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toEqual({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toEqual({
             pixels: expectedPixels,
         });
         // 4th: regular Error -> native-failure
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'native-failure'},
+            error: { code: 'native-failure' },
         });
         // 5th: WebAssembly.RuntimeError -> too-large
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'too-large'},
+            error: { code: 'too-large' },
         });
         // 6th: wrong pixel byte length -> invalid-request
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST})).toMatchObject({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request: SAMPLE_TILE_REQUEST })).toMatchObject({
             status: 'failed',
-            error: {code: 'invalid-request'},
+            error: { code: 'invalid-request' },
         });
         expect(tileFetchAttempt).toBe(3);
     });

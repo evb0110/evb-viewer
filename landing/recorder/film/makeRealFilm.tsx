@@ -3,8 +3,8 @@
 // A recorded flow of the real app: SVG snapshots of the live DOM (dom-to-svg), sequenced with a
 // pointer, click ripples and a camera. Adapted from the EVB Player landing films. recorder/render.mjs
 // renders it to the video the landing plays.
-import {useEffect, useState} from 'react';
-import {cancelRender, continueRender, delayRender, Easing, interpolate, staticFile, useCurrentFrame} from 'remotion';
+import { useEffect, useState } from 'react';
+import { cancelRender, continueRender, delayRender, Easing, interpolate, staticFile, useCurrentFrame } from 'remotion';
 
 type TRect = [number, number, number, number];
 
@@ -60,7 +60,7 @@ function useFilmAssets(m: IFilmManifest) {
             new FontFace(f.family, `url(${new URL(f.url, new URL(base, location.href)).pathname})`, {
                 weight: f.weight,
                 style: f.style,
-                ...(f.unicodeRange ? {unicodeRange: f.unicodeRange} : {}),
+                ...(f.unicodeRange ? { unicodeRange: f.unicodeRange } : {}),
             })
                 .load()
                 .then((face) => {
@@ -83,7 +83,7 @@ function lerpRect(a: TRect, b: TRect, t: number): TRect {
     return [0, 1, 2, 3].map((i) => a[i]! + (b[i]! - a[i]!) * t) as TRect;
 }
 
-function Pointer({x, y, pressed}: {x: number; y: number; pressed: number}) {
+function Pointer({ x, y, pressed }: { x: number; y: number; pressed: number }) {
     return (
         <svg
             width={28}
@@ -204,7 +204,7 @@ export function makeRealFilm(m: IFilmManifest) {
               })
             : 0;
         const pressed = step.click ? Math.sin(Math.min(1, clickT) * Math.PI) : 0;
-        const ripple = i > 0 && m.steps[i - 1]!.click ? interpolate(local, [0, 14], [0, 1], {extrapolateRight: 'clamp'}) : 0;
+        const ripple = i > 0 && m.steps[i - 1]!.click ? interpolate(local, [0, 14], [0, 1], { extrapolateRight: 'clamp' }) : 0;
         const rippleAt = i > 0 ? cursorAt[i - 1] : null;
         const caretOn = step.caret && curOpacity > 0.9 && Math.floor(frame / 16) % 2 === 0;
 
@@ -219,7 +219,7 @@ export function makeRealFilm(m: IFilmManifest) {
                     height: s.height,
                     opacity,
                 }}
-                dangerouslySetInnerHTML={{__html: markupFor(s)}}
+                dangerouslySetInnerHTML={{ __html: markupFor(s) }}
             />
         );
 

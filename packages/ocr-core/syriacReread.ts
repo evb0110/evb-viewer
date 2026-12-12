@@ -1,4 +1,4 @@
-import type {IHocrPage, IHocrTextWord, THocrBox} from '@ocr-core/hocrReading';
+import type { IHocrPage, IHocrTextWord, THocrBox } from '@ocr-core/hocrReading';
 
 const SYRIAC_LETTER = /(?=\p{L})\p{Script=Syriac}/u;
 
@@ -45,7 +45,7 @@ function rereadWord(words: readonly IHocrTextWord[], index: number, candidates: 
     if (!match || matches.length !== 1 || match.confidence < word.confidence + (weakLatin ? 5 : 10)) {
         return word;
     }
-    return {...match, box: word.box};
+    return { ...match, box: word.box };
 }
 
 /**
@@ -60,10 +60,10 @@ export function applySyriacReread(page: IHocrPage, alternate: IHocrPage) {
         .filter((word) => word.confidence >= 75 && SYRIAC_LETTER.test(word.text))
         .map((word): IHocrTextWord => {
             const [x, y, end, bottom] = word.box;
-            return {...word, box: [x * sx, y * sy, end * sx, bottom * sy]};
+            return { ...word, box: [x * sx, y * sy, end * sx, bottom * sy] };
         });
     for (const line of bodyLines(page)) {
-        const row = candidates.filter(({box}) => box[1] < line.box[3] && box[3] > line.box[1]);
+        const row = candidates.filter(({ box }) => box[1] < line.box[3] && box[3] > line.box[1]);
         line.words = line.words.map((_, index, words) => rereadWord(words, index, row));
     }
 }

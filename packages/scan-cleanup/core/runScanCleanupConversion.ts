@@ -1,7 +1,7 @@
-import {constants as fsConstants} from 'fs';
-import {access, copyFile, link, mkdtemp, open, readFile, rename, rm, stat, writeFile} from 'fs/promises';
-import {randomUUID} from 'crypto';
-import {basename, dirname, join} from 'path';
+import { constants as fsConstants } from 'fs';
+import { access, copyFile, link, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { basename, dirname, join } from 'path';
 import type {
     INativeScanCleanupInkCalibrationPageV3,
     INativeScanCleanupPageV3,
@@ -13,16 +13,16 @@ import type {
     TScanCleanupSummary,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {isAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { isAbortError } from '@contracts/isAbortError';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     decodeNativeScanCleanupOutputMetadataJson,
     decodeNativeScanCleanupPageMetadataJson,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     normalizeScanCleanupUserUnit,
     resolveSourceDpi,
@@ -45,7 +45,7 @@ import {
     type TScanCleanupLog,
     type TScanCleanupRasterBackend,
 } from '@evb/scan-cleanup/core/types';
-import {type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
+import { type TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
 import {
     collectScanCleanupPageScopeBatch,
     iterateScanCleanupPageBatches,
@@ -64,7 +64,7 @@ import {
     type IScanCleanupExpectedPageRasterBackends,
     type IScanCleanupPageArtifactInput,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
-import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     prepareScanCleanupBatchPopplerPdf,
     probeScanCleanupPopplerPageGuardrail,
@@ -75,7 +75,7 @@ import {
     type IScanCleanupClaimRetainedAnalysisRasterInput,
     type TScanCleanupClaimRetainedAnalysisRaster,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {withPhysicalPageRasterSource} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { withPhysicalPageRasterSource } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     ScanCleanupContractError,
     ScanCleanupInsufficientScratchError,
@@ -84,25 +84,25 @@ import {
     ScanCleanupPdfValidationError,
     ScanCleanupStreamingEvidenceError,
 } from '@evb/scan-cleanup/core/errors';
-import {createPdfCombineProgressHandler} from '@evb/scan-cleanup/core/createPdfCombineProgressHandler';
+import { createPdfCombineProgressHandler } from '@evb/scan-cleanup/core/createPdfCombineProgressHandler';
 import {
     buildScanCleanupCompactManifest,
     isScanCleanupCliFallbackSentinel,
     serializeLegacyScanCleanupCompactManifest,
     serializeScanCleanupCompactManifest,
 } from '@evb/scan-cleanup/core/compactManifest';
-import {buildScanCleanupTextLayerPlanFromPageSizeMap} from '@evb/scan-cleanup/core/sourceTextLayer';
-import {buildScanCleanupStampBuildIds, hashScanCleanupNativeBinarySha256s} from '@evb/scan-cleanup/core/buildManifest';
+import { buildScanCleanupTextLayerPlanFromPageSizeMap } from '@evb/scan-cleanup/core/sourceTextLayer';
+import { buildScanCleanupStampBuildIds, hashScanCleanupNativeBinarySha256s } from '@evb/scan-cleanup/core/buildManifest';
 import {
     buildScanCleanupProvenanceStamp,
     encodeScanCleanupProvenanceStampHex,
     type IBuildScanCleanupProvenanceStampInput,
     type TScanCleanupProvenanceStamp,
 } from '@evb/scan-cleanup/core/provenanceStamp';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import {PdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
-import {resolveScanCleanupDocumentCanvasRenderDpi} from '@evb/scan-cleanup/core/policy/documentCanvas';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import { PdfPageSizeStore, type IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { buildRunnableNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
+import { resolveScanCleanupDocumentCanvasRenderDpi } from '@evb/scan-cleanup/core/policy/documentCanvas';
 import {
     resolveScanCleanupDocumentGuardrail,
     resolveScanCleanupPipelineMaxPixels,
@@ -114,7 +114,7 @@ import {
     resolveScanCleanupCompactSourceBudget,
     resolveSourceMrcLayerRejection,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {readPbmDimensions, readPgmDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { readPbmDimensions, readPgmDimensions, readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import {
     createEmptyScanCleanupSummary,
     createScanCleanupActivePageTracker,
@@ -140,9 +140,9 @@ import {
     resolveStreamingRasterHandoffBudget,
     type IScanCleanupRasterHandoffPlan,
 } from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
-import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
-import {DETECTION_DPI} from '@evb/scan-cleanup/core/detection';
+import { preserveScanCleanupJsonEvidence } from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
+import { runLosslessScanCleanup } from '@evb/scan-cleanup/core/runLosslessScanCleanup';
+import { DETECTION_DPI } from '@evb/scan-cleanup/core/detection';
 import {
     createEmptyPageRasterSource,
     createPageGeometryRasterSource,
@@ -153,9 +153,9 @@ import {
     type TScanCleanupDocumentCanvas,
     type TScanCleanupFinalPagePlan,
 } from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
-import {createScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {createScanCleanupScratchDir} from '@evb/scan-cleanup/core/scratchCleanup';
-import {describePageNumbers} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { createScanCleanupPageRasterSource } from '@evb/scan-cleanup/core/sourceDpiDetection';
+import { createScanCleanupScratchDir } from '@evb/scan-cleanup/core/scratchCleanup';
+import { describePageNumbers } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 import {
     SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
     assembleWithCompactSourcePages,
@@ -167,7 +167,7 @@ import {
     planScanCleanupCombinePage,
     serializeScanCleanupCombinePage,
 } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
-import {overlayScanCleanupTextLayerAndMeasure} from '@evb/scan-cleanup/core/overlayScanCleanupTextLayerAndMeasure';
+import { overlayScanCleanupTextLayerAndMeasure } from '@evb/scan-cleanup/core/overlayScanCleanupTextLayerAndMeasure';
 import {
     appendJsonLine,
     collectSourceText,
@@ -176,7 +176,7 @@ import {
     mergeScanCleanupPdfPathSidecar,
     readJsonLines,
 } from '@evb/scan-cleanup/core/streamingSidecars';
-export {reportScanCleanupNativeWarnings} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
+export { reportScanCleanupNativeWarnings } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 export type {
     IRunScanCleanupPipelineDependencies,
     IRunScanCleanupPipelineRequest,
@@ -253,7 +253,7 @@ function decodePageGeometrySidecarPage(value: unknown, expectedPageNumber: numbe
         throw new Error('Scan cleanup page-geometry sidecar contains a non-object page');
     }
     const page = value as Partial<IPdfPageSize>;
-    const {pageNumber, xPoints, yPoints, widthPoints, heightPoints, rotation} = page;
+    const { pageNumber, xPoints, yPoints, widthPoints, heightPoints, rotation } = page;
     if (
         pageNumber !== expectedPageNumber ||
         !Number.isSafeInteger(pageNumber) ||
@@ -287,14 +287,14 @@ async function* readPageGeometrySidecarChunks(path: string, signal: AbortSignal)
             if (
                 value === null ||
                 typeof value !== 'object' ||
-                (value as {format?: unknown}).format !== PAGE_GEOMETRY_SIDECAR_FORMAT ||
-                (value as {schemaVersion?: unknown}).schemaVersion !== PAGE_GEOMETRY_SIDECAR_SCHEMA_VERSION ||
-                !Number.isSafeInteger((value as {pageCount?: unknown}).pageCount) ||
-                (value as {pageCount: number}).pageCount < 1
+                (value as { format?: unknown }).format !== PAGE_GEOMETRY_SIDECAR_FORMAT ||
+                (value as { schemaVersion?: unknown }).schemaVersion !== PAGE_GEOMETRY_SIDECAR_SCHEMA_VERSION ||
+                !Number.isSafeInteger((value as { pageCount?: unknown }).pageCount) ||
+                (value as { pageCount: number }).pageCount < 1
             ) {
                 throw new Error('Scan cleanup page-geometry sidecar has an invalid header');
             }
-            pageCount = (value as {pageCount: number}).pageCount;
+            pageCount = (value as { pageCount: number }).pageCount;
             continue;
         }
         if (expectedPageNumber > pageCount) {
@@ -435,7 +435,7 @@ async function validateStagedPdf(
     try {
         result = await runQpdf(
             qpdfBinary,
-            {command: 'check', inputPath: stagedPdfPath},
+            { command: 'check', inputPath: stagedPdfPath },
             {
                 signal,
                 // qpdf exits 3 for a structurally valid file with warnings (for
@@ -599,7 +599,7 @@ function offsetOutputOrdinal(mapping: IScanCleanupOutputMapping, offset: number)
           };
 }
 
-function estimateNativeOutputScratchBytes(guardrail: {width: number; height: number; dpi: number}, renderDpi: number) {
+function estimateNativeOutputScratchBytes(guardrail: { width: number; height: number; dpi: number }, renderDpi: number) {
     const width = Math.max(1, Math.ceil((guardrail.width * renderDpi) / guardrail.dpi));
     const height = Math.max(1, Math.ceil((guardrail.height * renderDpi) / guardrail.dpi));
     const outputBytes = width * height * 3 * SCAN_CLEANUP_NATIVE_OUTPUT_RASTER_EQUIVALENTS;
@@ -653,7 +653,7 @@ async function estimateStreamingBatchScratchBytes(
                 // than DETECTION_DPI. A page without source image metadata
                 // still has a bounded geometry raster, so the admission does
                 // not silently ignore vector or mixed pages.
-                plans.push({renderDpi: DETECTION_DPI, raster: guardrail});
+                plans.push({ renderDpi: DETECTION_DPI, raster: guardrail });
                 continue;
             }
             const planned = resolveScanCleanupPlannedDpi({
@@ -712,9 +712,11 @@ function createStreamingBatchProgressTracker(pageCount: number, emitProgress: TE
                     advanceRasterized(completedPageNumbers.size);
                 }
                 emitProgress('rendering', completedPageNumbers.size, pageCount, completedPageNumbers, {
-                    ...(lastRasterizedUnits === undefined ? {} : {rasterizedUnits: lastRasterizedUnits}),
-                    ...(progressOptions?.activePageNumbers === undefined ? {} : {activePageNumbers: progressOptions.activePageNumbers}),
-                    ...(progressOptions?.activeSubPageStage === undefined ? {} : {activeSubPageStage: progressOptions.activeSubPageStage}),
+                    ...(lastRasterizedUnits === undefined ? {} : { rasterizedUnits: lastRasterizedUnits }),
+                    ...(progressOptions?.activePageNumbers === undefined ? {} : { activePageNumbers: progressOptions.activePageNumbers }),
+                    ...(progressOptions?.activeSubPageStage === undefined
+                        ? {}
+                        : { activeSubPageStage: progressOptions.activeSubPageStage }),
                 });
             };
         },
@@ -821,7 +823,7 @@ async function runStreamingScanCleanupConversion({
     let outputBatchCount = 0;
     try {
         await forEachBatch(async (batch) => {
-            const {pageNumbers: batchPageNumbers, boundedDetectionFields} = batch;
+            const { pageNumbers: batchPageNumbers, boundedDetectionFields } = batch;
             const batchOutputPath = join(scratch, `scan-cleanup-batch-${String(batch.batchIndex)}.pdf`);
             const batchGeometry =
                 checkpoint === undefined
@@ -880,7 +882,7 @@ async function runStreamingScanCleanupConversion({
                         `(${String(childSummary.outputPages)} output page(s)) from checkpoint`,
                 );
             } else {
-                const {sourcePageRange: _sourcePageRange, ...requestWithoutPageRange} = withBoundedDetectionFields(
+                const { sourcePageRange: _sourcePageRange, ...requestWithoutPageRange } = withBoundedDetectionFields(
                     request,
                     boundedDetectionFields,
                 );
@@ -923,10 +925,10 @@ async function runStreamingScanCleanupConversion({
                         : {
                               checkpoint,
                               checkpointScopeKey: `batch-${String(batch.batchIndex)}-pages`,
-                              ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
-                              ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
+                              ...(checkpointNativeToolIdentity === undefined ? {} : { checkpointNativeToolIdentity }),
+                              ...(checkpointRasterIdentity === undefined ? {} : { checkpointRasterIdentity }),
                           }),
-                    ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
+                    ...(claimRetainedAnalysisRaster === undefined ? {} : { claimRetainedAnalysisRaster }),
                     onRecoveryPending: (recovery) => {
                         childRecoveryPending = true;
                         return onRecoveryPending(recovery);
@@ -1030,7 +1032,7 @@ async function runStreamingScanCleanupConversion({
         }
         // One stamp for the whole document, which the final overlay records
         // after the merge: a merged batch PDF keeps neither batch's own.
-        const mergedNativeBinarySha256s: Record<string, string> = {...provenance.nativeBinarySha256s};
+        const mergedNativeBinarySha256s: Record<string, string> = { ...provenance.nativeBinarySha256s };
         const singleDigest = provenance.nativeBinarySha256s.scanCleanup;
         const observedPrimaryDigests = [...runStamp.executedScanCleanupDigests];
         const observedThreadsDigests = [...runStamp.executedScanCleanupThreadsDigests];
@@ -1060,7 +1062,7 @@ async function runStreamingScanCleanupConversion({
                         ? 'host-wasm-pdf-image-combine'
                         : 'native-pdf-image-combine'),
                 transportMode: runStamp.backends?.transportMode ?? 'file-ppm',
-                ...(dependencies.hashNativeBinary === undefined ? {} : {hashNativeBinary: dependencies.hashNativeBinary}),
+                ...(dependencies.hashNativeBinary === undefined ? {} : { hashNativeBinary: dependencies.hashNativeBinary }),
                 reusableNativeBinarySha256s: mergedNativeBinarySha256s,
             }),
         });
@@ -1099,7 +1101,7 @@ async function runStreamingScanCleanupConversion({
             options: request.options,
             partialRun: !fullDocumentRun,
             sourceBytes: sourceFile.size,
-            ...(dpiDetails.compactLayeredPageCount === undefined ? {} : {compactLayeredPageCount: dpiDetails.compactLayeredPageCount}),
+            ...(dpiDetails.compactLayeredPageCount === undefined ? {} : { compactLayeredPageCount: dpiDetails.compactLayeredPageCount }),
         });
         // Mappings and page records stream to their own sidecars, one record a
         // line. The top-level report remains a small descriptor, so diagnostics
@@ -1189,7 +1191,7 @@ export async function publishValidatedScanCleanupPdf(
     }
 
     const cleanupPublishTemp = async () => {
-        await rmFn(publishTempPath, {force: true}).catch(() => undefined);
+        await rmFn(publishTempPath, { force: true }).catch(() => undefined);
     };
 
     const crossVolumeCopyAndRename = async () => {
@@ -1325,22 +1327,22 @@ export async function runScanCleanupConversion(
         },
         IPdfPageSizeStore,
         TScanCleanupDpiDetails,
-        {pdfPath: string}
+        { pdfPath: string }
     >({
         request,
         signal,
         onProgress,
         log,
         host: {
-            async prepareSource({request: inputRequest, signal: opSignal}) {
+            async prepareSource({ request: inputRequest, signal: opSignal }) {
                 // Keep qpdf repair in the import/open boundary; this pipeline consumes
                 // the validated source directly.
                 const pdfPath = inputRequest.sourcePdfPath;
-                const documentPageCount = await dependencies.getPageCount(pdfPath, {signal: opSignal});
+                const documentPageCount = await dependencies.getPageCount(pdfPath, { signal: opSignal });
                 return {
                     documentPageCount,
                     preparedWarnings: [],
-                    prepared: {pdfPath},
+                    prepared: { pdfPath },
                 };
             },
             async openGeometryAndProbe({
@@ -1428,14 +1430,14 @@ export async function runScanCleanupConversion(
                 const structuralDpiDetails: TScanCleanupDpiDetails = largeStreamingRun
                     ? createScanCleanupPageRasterSource({
                           pdfPath: prepared.pdfPath,
-                          ...(i1PageOpsBinary === undefined ? {} : {pdfPageOpsBinary: i1PageOpsBinary}),
+                          ...(i1PageOpsBinary === undefined ? {} : { pdfPageOpsBinary: i1PageOpsBinary }),
                           detectSourceDpi: dependencies.detectSourceDpi,
                           log,
                           signal: opSignal,
                           documentPageCount,
                       })
                     : metadataDpiDetails !== null && !hasRasterProbe
-                      ? createEmptyPageRasterSource({compactLayeredPageCountComplete: false})
+                      ? createEmptyPageRasterSource({ compactLayeredPageCountComplete: false })
                       : await dependencies.detectSourceDpi(
                             prepared.pdfPath,
                             log,
@@ -1443,7 +1445,7 @@ export async function runScanCleanupConversion(
                             Array.isArray(dpiProbePages) ? dpiProbePages : undefined,
                             (completedPages, totalPages) => emitProgress('probing', completedPages, totalPages),
                             undefined,
-                            i1PageOpsBinary === undefined ? undefined : {pdfPageOpsBinary: i1PageOpsBinary},
+                            i1PageOpsBinary === undefined ? undefined : { pdfPageOpsBinary: i1PageOpsBinary },
                         );
                 const nonUnitUserUnitByPage = new Map<number, number>();
                 if (!largeStreamingRun && structuralDpiDetails.detected) {
@@ -1459,12 +1461,14 @@ export async function runScanCleanupConversion(
                 }
                 let physicalStructuralDpiDetails = structuralDpiDetails;
                 if (largeStreamingRun) {
-                    physicalStructuralDpiDetails = withPhysicalPageRasterSource(structuralDpiDetails, nonUnitUserUnitByPage, {live: true});
+                    physicalStructuralDpiDetails = withPhysicalPageRasterSource(structuralDpiDetails, nonUnitUserUnitByPage, {
+                        live: true,
+                    });
                 } else if (structuralDpiDetails.detected && nonUnitUserUnitByPage.size > 0) {
                     let maxPhysicalDpi = 0;
                     const scannedPages = Array.isArray(dpiProbePages)
                         ? dpiProbePages
-                        : Array.from({length: documentPageCount}, (_, index) => index + 1);
+                        : Array.from({ length: documentPageCount }, (_, index) => index + 1);
                     for (const pageNumber of scannedPages) {
                         const raster = scaleDetectedPageRasterForUserUnit(
                             await structuralDpiDetails.getPageRaster(pageNumber),
@@ -1486,7 +1490,7 @@ export async function runScanCleanupConversion(
                             ...metadataDpiDetails,
                             compactLayeredPageCountComplete: structuralCompactCountComplete,
                             ...(structuralCompactCountComplete && physicalStructuralDpiDetails.compactLayeredPageCount !== undefined
-                                ? {compactLayeredPageCount: physicalStructuralDpiDetails.compactLayeredPageCount}
+                                ? { compactLayeredPageCount: physicalStructuralDpiDetails.compactLayeredPageCount }
                                 : {}),
                         }
                       : physicalStructuralDpiDetails;
@@ -1555,7 +1559,7 @@ export async function runScanCleanupConversion(
                     qualityPlan,
                     signal: opSignal,
                 } = context;
-                const {documentCanvas, options, losslessRun} = qualityPlan;
+                const { documentCanvas, options, losslessRun } = qualityPlan;
                 let cachedSourceSha256 = inputRequest.provenance?.sourceSha256;
                 let checkpointNativeToolIdentity: Record<string, string> | undefined;
                 let checkpointRasterIdentity: IScanCleanupRasterProducerIdentity | null | undefined;
@@ -1599,7 +1603,7 @@ export async function runScanCleanupConversion(
                             documentPageCount,
                             mode: largeStreamingRun ? 'streaming' : 'batch',
                             log,
-                            ...(paths.checkpointOwnerId === undefined ? {} : {ownerId: paths.checkpointOwnerId}),
+                            ...(paths.checkpointOwnerId === undefined ? {} : { ownerId: paths.checkpointOwnerId }),
                         });
                     }
                 }
@@ -1618,7 +1622,7 @@ export async function runScanCleanupConversion(
                             sourceSha256: cachedSourceSha256 ?? (await sha256ScanCleanupFile(prepared.pdfPath)),
                             nativeBinarySha256s: await hashScanCleanupNativeBinarySha256s({
                                 paths,
-                                ...(dependencies.hashNativeBinary === undefined ? {} : {hashNativeBinary: dependencies.hashNativeBinary}),
+                                ...(dependencies.hashNativeBinary === undefined ? {} : { hashNativeBinary: dependencies.hashNativeBinary }),
                             }),
                         } satisfies IScanCleanupProvenanceInputs);
                     await runStreamingScanCleanupConversion({
@@ -1647,10 +1651,10 @@ export async function runScanCleanupConversion(
                             ? {}
                             : {
                                   checkpoint,
-                                  ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
-                                  ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
+                                  ...(checkpointNativeToolIdentity === undefined ? {} : { checkpointNativeToolIdentity }),
+                                  ...(checkpointRasterIdentity === undefined ? {} : { checkpointRasterIdentity }),
                               }),
-                        ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
+                        ...(claimRetainedAnalysisRaster === undefined ? {} : { claimRetainedAnalysisRaster }),
                         onRecoveryPending: retainScratchUntilRecovery,
                     });
                 } else {
@@ -1686,10 +1690,10 @@ export async function runScanCleanupConversion(
                             ? {}
                             : {
                                   checkpoint,
-                                  ...(checkpointNativeToolIdentity === undefined ? {} : {checkpointNativeToolIdentity}),
-                                  ...(checkpointRasterIdentity === undefined ? {} : {checkpointRasterIdentity}),
+                                  ...(checkpointNativeToolIdentity === undefined ? {} : { checkpointNativeToolIdentity }),
+                                  ...(checkpointRasterIdentity === undefined ? {} : { checkpointRasterIdentity }),
                               }),
-                        ...(claimRetainedAnalysisRaster === undefined ? {} : {claimRetainedAnalysisRaster}),
+                        ...(claimRetainedAnalysisRaster === undefined ? {} : { claimRetainedAnalysisRaster }),
                         onRecoveryPending: retainScratchUntilRecovery,
                     });
                 }
@@ -1702,8 +1706,8 @@ export async function runScanCleanupConversion(
                     stagedPdfValidated: !largeStreamingRun,
                 };
             },
-            async validateAndPublish(context, {sourceText, stagedPdfValidated}) {
-                const {inputRequest, pageNumbers, pageCount, summary, emitProgress, prepared, signal: opSignal} = context;
+            async validateAndPublish(context, { sourceText, stagedPdfValidated }) {
+                const { inputRequest, pageNumbers, pageCount, summary, emitProgress, prepared, signal: opSignal } = context;
                 // One overlay over the merged output: a link may name another batch's page.
                 const overlaid = await overlayScanCleanupTextLayerAndMeasure(
                     sourceText,
@@ -1767,7 +1771,7 @@ export async function runScanCleanupConversion(
                         log('warn', `Failed to close scan cleanup page-size store: ${getErrorMessage(error)}`);
                     });
                 }
-                await rm(publishTempPath, {force: true}).catch(() => undefined);
+                await rm(publishTempPath, { force: true }).catch(() => undefined);
                 await preserveScanCleanupJsonEvidence(
                     scratch,
                     log,
@@ -1867,7 +1871,7 @@ async function collectRenderedCleanupOutputs(
     requirePublishedRaster: NonNullable<IRunScanCleanupPipelineDependencies['requirePublishedRaster']>,
     warn: (message: string) => void,
 ) {
-    const {request, paths, scratch, summary, emitProgress, pageNumbers} = batch;
+    const { request, paths, scratch, summary, emitProgress, pageNumbers } = batch;
     const pageCount = pageNumbers.length;
     const outputPages: IRenderedCleanupOutputPage[] = [];
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
@@ -1947,7 +1951,7 @@ async function collectRenderedCleanupOutputs(
                               }),
                     });
                 }
-                return {outputs, intentionallyBlankOutputCount};
+                return { outputs, intentionallyBlankOutputCount };
             },
             plannedDpi: pageDpi.get(sourcePageNumber) ?? plan.documentDpi,
             resolvePageOutputMode: plan.resolvePageOutputMode,
@@ -1959,7 +1963,7 @@ async function collectRenderedCleanupOutputs(
         pages.commit(renderedPage);
     }
     pages.finish();
-    return {outputPages, pageMetadataBySource, emptyOutputMappings: pages.emptyOutputMappings};
+    return { outputPages, pageMetadataBySource, emptyOutputMappings: pages.emptyOutputMappings };
 }
 
 // Executes an admitted page batch in the job's scratch. The caller owns geometry,
@@ -1999,7 +2003,7 @@ async function executeScanCleanupBatch({
             summary,
             {
                 event,
-                ...(pageNumber === undefined ? {} : {pageNumber: requirePageNumber(pageNumber)}),
+                ...(pageNumber === undefined ? {} : { pageNumber: requirePageNumber(pageNumber) }),
             },
             warn,
         );
@@ -2023,7 +2027,7 @@ async function executeScanCleanupBatch({
             {
                 documentCanvas,
                 onRecoveryPending,
-                ...(streamingChild ? {streamingChildSourceText: sourceText} : {}),
+                ...(streamingChild ? { streamingChildSourceText: sourceText } : {}),
             },
             summary,
         );
@@ -2069,22 +2073,22 @@ async function executeScanCleanupBatch({
                     log,
                     pageNumber,
                     sourcePdfPath: popplerPdfPath,
-                    ...(request.sourceRevision === undefined ? {} : {sourceRevision: request.sourceRevision}),
-                    ...(request.sourceWitness === undefined ? {} : {sourceWitness: request.sourceWitness}),
+                    ...(request.sourceRevision === undefined ? {} : { sourceRevision: request.sourceRevision }),
+                    ...(request.sourceWitness === undefined ? {} : { sourceWitness: request.sourceWitness }),
                     scratchDir: scratch,
                     probeDpi: SCAN_CLEANUP_SIZE_PROBE_DPI,
                     pageGeometry: page,
                     signal,
-                    ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
+                    ...(dependencies.renderScanPage === undefined ? {} : { renderScanPage: dependencies.renderScanPage }),
                     ...(dependencies.probeScanPageGeometry === undefined
                         ? {}
-                        : {probeScanPageGeometry: dependencies.probeScanPageGeometry}),
+                        : { probeScanPageGeometry: dependencies.probeScanPageGeometry }),
                     onRecoveryPending,
                 }),
         },
         pageNumbers,
     );
-    const {rasterPlans, pageGeometryByNumber, detectedRasterByPage, resolvedPagePlanByNumber, analysisDpiByPage, resolvePageSourceDpi} =
+    const { rasterPlans, pageGeometryByNumber, detectedRasterByPage, resolvedPagePlanByNumber, analysisDpiByPage, resolvePageSourceDpi } =
         finalPagePlan;
     let availableScratchBytesPromise: Promise<number | null> | undefined;
     const readAvailableScratchBytesOnce = (directory: string) =>
@@ -2094,7 +2098,7 @@ async function executeScanCleanupBatch({
         availableScratchBytes,
         rasterConcurrency: policy.rasterConcurrency,
         totalPages: Math.max(1, rasterPlans.length),
-        ...(dependencies.streamingHandoff === undefined ? {} : {overrides: dependencies.streamingHandoff}),
+        ...(dependencies.streamingHandoff === undefined ? {} : { overrides: dependencies.streamingHandoff }),
     });
     const rasterHandoff = await resolveRasterHandoff(
         rasterPlans.map((plan) => ({
@@ -2151,9 +2155,9 @@ async function executeScanCleanupBatch({
                         backgroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-background.ppm`),
                         foregroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-foreground.jp2`),
                     })),
-                    ...(paths.pdfPageOpsBinary === undefined ? {} : {pdfPageOpsBinary: paths.pdfPageOpsBinary}),
+                    ...(paths.pdfPageOpsBinary === undefined ? {} : { pdfPageOpsBinary: paths.pdfPageOpsBinary }),
                     pdfImageCombineBinary: paths.pdfImageCombineBinary,
-                    ...(dependencies.combineImagesToPdf === undefined ? {} : {combineImagesToPdf: dependencies.combineImagesToPdf}),
+                    ...(dependencies.combineImagesToPdf === undefined ? {} : { combineImagesToPdf: dependencies.combineImagesToPdf }),
                     runPageOps: dependencies.runPageOps,
                     runCommand: dependencies.runCommand,
                     log,
@@ -2168,7 +2172,7 @@ async function executeScanCleanupBatch({
                 if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                     throw error;
                 }
-                if ((error as {code?: unknown})?.code === 'SOURCE_REPLACED') {
+                if ((error as { code?: unknown })?.code === 'SOURCE_REPLACED') {
                     throw error;
                 }
                 signal.throwIfAborted();
@@ -2192,7 +2196,7 @@ async function executeScanCleanupBatch({
                         selectionMaskOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-selection.png`),
                         backgroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-background.png`),
                         foregroundOutputPath: join(scratch, `source-${plan.pageNumber}-mrc-foreground.jp2`),
-                        ...(paths.pdfPageOpsBinary === undefined ? {} : {pdfPageOpsBinary: paths.pdfPageOpsBinary}),
+                        ...(paths.pdfPageOpsBinary === undefined ? {} : { pdfPageOpsBinary: paths.pdfPageOpsBinary }),
                         runPageOps: dependencies.runPageOps,
                         log,
                         signal,
@@ -2204,7 +2208,7 @@ async function executeScanCleanupBatch({
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         throw error;
                     }
-                    if ((error as {code?: unknown})?.code === 'SOURCE_REPLACED') {
+                    if ((error as { code?: unknown })?.code === 'SOURCE_REPLACED') {
                         throw error;
                     }
                     signal.throwIfAborted();
@@ -2282,11 +2286,11 @@ async function executeScanCleanupBatch({
                   qualityPath: 'raster',
                   hostMemoryBytes: policy.totalRamBytes,
                   options,
-                  ...(policy.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: policy.rasterMaxPixels}),
-                  ...(documentCanvas === null ? {} : {documentCanvas}),
+                  ...(policy.rasterMaxPixels === undefined ? {} : { rasterMaxPixels: policy.rasterMaxPixels }),
+                  ...(documentCanvas === null ? {} : { documentCanvas }),
                   experimental: {
                       autoDewarp: request.options.autoDewarp ?? false,
-                      ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+                      ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
                   },
                   pages: pageInputs,
                   allowedPathRoot: scratch,
@@ -2320,7 +2324,7 @@ async function executeScanCleanupBatch({
                               : {
                                     rasterGrid: hostGeom.grid,
                                     rasterBox: hostGeom.box,
-                                    ...(hostGeom.slice === undefined ? {} : {rasterRoi: hostGeom.slice}),
+                                    ...(hostGeom.slice === undefined ? {} : { rasterRoi: hostGeom.slice }),
                                     rasterDpi: hostGeom.physicalDpi,
                                     rasterRotation: hostGeom.rotation,
                                 }),
@@ -2356,7 +2360,7 @@ async function executeScanCleanupBatch({
                     const geom = pageGeometryByNumber.get(plan.pageNumber);
                     const hostGeom = geom !== undefined ? resolveScanCleanupHostPageGeometry(geom, plan.dpi) : null;
                     const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
-                    const {limits, analysisLimits} = resolveScanCleanupStreamingRenderLimits(
+                    const { limits, analysisLimits } = resolveScanCleanupStreamingRenderLimits(
                         plan.guardrail,
                         plan.dpi,
                         analysisDpi,
@@ -2385,7 +2389,7 @@ async function executeScanCleanupBatch({
                                 physicalDpi,
                                 pageGeometry: geom,
                                 limits: planeLimits,
-                                ...(planePreset === undefined ? {} : {limitPreset: planePreset}),
+                                ...(planePreset === undefined ? {} : { limitPreset: planePreset }),
                                 signal,
                             });
                         }
@@ -2397,7 +2401,7 @@ async function executeScanCleanupBatch({
                         : undefined;
                     expectedRasterBackendsByPage.set(plan.pageNumber, {
                         rasterBackend: primaryBackend,
-                        ...(analysisRenderedSeparately ? {analysisRasterBackend: analysisBackend ?? null} : {}),
+                        ...(analysisRenderedSeparately ? { analysisRasterBackend: analysisBackend ?? null } : {}),
                     });
                 }
                 restoredPages = await checkpoint.restoreCompletedPages(
@@ -2468,7 +2472,7 @@ async function executeScanCleanupBatch({
             availableScratchBytes,
             rasterConcurrency: policy.rasterConcurrency,
             totalPages: pendingItems.length,
-            serializeStages: (policy as IScanCleanupRuntimePolicy & {serializeStages?: boolean}).serializeStages === true,
+            serializeStages: (policy as IScanCleanupRuntimePolicy & { serializeStages?: boolean }).serializeStages === true,
             ...(requiresWholeDocumentManifest
                 ? {
                       overrides: {
@@ -2482,7 +2486,7 @@ async function executeScanCleanupBatch({
                   }
                 : dependencies.streamingHandoff === undefined
                   ? {}
-                  : {overrides: dependencies.streamingHandoff}),
+                  : { overrides: dependencies.streamingHandoff }),
         });
         const eligibleInkCalibrationPages = collectEligibleInkCalibrationPages(allManifestPages);
         const inkPriorEligible = eligibleInkCalibrationPages.length >= MINIMUM_DOCUMENT_INK_PRIOR_PAGES;
@@ -2597,7 +2601,7 @@ async function executeScanCleanupBatch({
                     });
                 }
             }
-            const results = await Promise.allSettled(targets.map((target) => rm(target.path, {force: true})));
+            const results = await Promise.allSettled(targets.map((target) => rm(target.path, { force: true })));
             const claimReleases: Array<Promise<void>> = [];
             for (const item of stagedItems) {
                 const claimRelease = releaseAnalysisClaimForPage(item.plan.pageNumber);
@@ -2664,7 +2668,7 @@ async function executeScanCleanupBatch({
             }
             return {
                 unreclaimedBytes,
-                ...(firstError === undefined ? {} : {error: firstError}),
+                ...(firstError === undefined ? {} : { error: firstError }),
             };
         };
         try {
@@ -2675,10 +2679,10 @@ async function executeScanCleanupBatch({
                 estimateItemBytes: estimateStagedPageBytes,
                 produce: async (item, _index, operationSignal) => {
                     operationSignal.throwIfAborted();
-                    const {plan, pageInput} = item;
+                    const { plan, pageInput } = item;
                     const guardrail = plan.guardrail;
                     const analysisDpi = analysisDpiByPage.get(plan.pageNumber)!;
-                    const {limits, analysisLimits} = resolveScanCleanupStreamingRenderLimits(
+                    const { limits, analysisLimits } = resolveScanCleanupStreamingRenderLimits(
                         guardrail,
                         plan.dpi,
                         analysisDpi,
@@ -2694,15 +2698,15 @@ async function executeScanCleanupBatch({
                             log,
                             pageNumber: plan.pageNumber,
                             sourcePdfPath: popplerPdfPath,
-                            ...(request.sourceRevision === undefined ? {} : {sourceRevision: request.sourceRevision}),
-                            ...(request.sourceWitness === undefined ? {} : {sourceWitness: request.sourceWitness}),
+                            ...(request.sourceRevision === undefined ? {} : { sourceRevision: request.sourceRevision }),
+                            ...(request.sourceWitness === undefined ? {} : { sourceWitness: request.sourceWitness }),
                             pageGeometry: pageGeometryByNumber.get(plan.pageNumber),
                             signal: operationSignal,
                             onRecoveryPending,
-                            ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
+                            ...(dependencies.renderScanPage === undefined ? {} : { renderScanPage: dependencies.renderScanPage }),
                             ...(claimAnalysisRasterForBatch === undefined
                                 ? {}
-                                : {claimRetainedAnalysisRaster: claimAnalysisRasterForBatch}),
+                                : { claimRetainedAnalysisRaster: claimAnalysisRasterForBatch }),
                             limitPreset,
                             inputPath: pageInput.inputPath,
                             analysisInputPath: pageInput.analysisInputPath,
@@ -2721,9 +2725,9 @@ async function executeScanCleanupBatch({
                             rasterBackendsByPage.set(plan.pageNumber, {
                                 ...(renderedRasters.primaryResult === undefined
                                     ? {}
-                                    : {rasterBackend: renderedRasters.primaryResult.backend}),
+                                    : { rasterBackend: renderedRasters.primaryResult.backend }),
                                 ...(renderedRasters.analysisRenderedSeparately && renderedRasters.analysisResult !== undefined
-                                    ? {analysisRasterBackend: renderedRasters.analysisResult.backend}
+                                    ? { analysisRasterBackend: renderedRasters.analysisResult.backend }
                                     : {}),
                             });
                         }
@@ -2759,8 +2763,8 @@ async function executeScanCleanupBatch({
                         ...fullManifest,
                         ...(needsInkPriorForChunk
                             ? resolvedDocumentInkPrior !== null
-                                ? {documentInkPrior: resolvedDocumentInkPrior}
-                                : {inkCalibrationPages: eligibleInkCalibrationPages}
+                                ? { documentInkPrior: resolvedDocumentInkPrior }
+                                : { inkCalibrationPages: eligibleInkCalibrationPages }
                             : {}),
                         pages: chunkItems.map((item) => item.manifestPage),
                     };
@@ -2816,7 +2820,7 @@ async function executeScanCleanupBatch({
                                 releasedAnalysisPages.add(sourcePageNumber);
                                 const analysisPath = analysisPathBySourcePage.get(sourcePageNumber);
                                 if (analysisPath !== undefined) {
-                                    const release = rm(analysisPath, {force: true});
+                                    const release = rm(analysisPath, { force: true });
                                     // Attach a handler immediately so a sidecar failure
                                     // cannot turn a best-effort scratch release into an
                                     // unhandled rejection before the chunk barrier
@@ -2841,12 +2845,12 @@ async function executeScanCleanupBatch({
                         rasterizedUnits: rasterizedPageNumbers.size,
                     });
                     const sidecarMaxThreads =
-                        (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads ??
+                        (policy as IScanCleanupRuntimePolicy & { sidecarThreads?: number }).sidecarThreads ??
                         Math.max(1, Math.floor(policy.rasterConcurrency));
-                    const serializeStages = (policy as IScanCleanupRuntimePolicy & {serializeStages?: boolean}).serializeStages === true;
+                    const serializeStages = (policy as IScanCleanupRuntimePolicy & { serializeStages?: boolean }).serializeStages === true;
                     const overlappingProducerResidentBytes = serializeStages
                         ? 0
-                        : ((policy as IScanCleanupRuntimePolicy & {overlappingProducerResidentBytes?: number})
+                        : ((policy as IScanCleanupRuntimePolicy & { overlappingProducerResidentBytes?: number })
                               .overlappingProducerResidentBytes ??
                           Math.max(1, Math.floor(policy.rasterConcurrency)) *
                               (policy.rasterMaxPixels ?? resolveScanCleanupPipelineMaxPixels()) *
@@ -2858,7 +2862,7 @@ async function executeScanCleanupBatch({
                             disposableScratchPublication: true,
                             maxThreads: sidecarMaxThreads,
                             ...(overlappingProducerResidentBytes > 0
-                                ? {reservedProducerResidentBytes: overlappingProducerResidentBytes}
+                                ? { reservedProducerResidentBytes: overlappingProducerResidentBytes }
                                 : {}),
                             onRecoveryPending,
                             onResult: (result) => {
@@ -2884,11 +2888,11 @@ async function executeScanCleanupBatch({
                                 const backends = rasterBackendsByPage.get(item.plan.pageNumber);
                                 return {
                                     pageNumber: item.plan.pageNumber,
-                                    ...(backends?.rasterBackend === undefined ? {} : {rasterBackend: backends.rasterBackend}),
+                                    ...(backends?.rasterBackend === undefined ? {} : { rasterBackend: backends.rasterBackend }),
                                     ...(backends?.analysisRasterBackend === undefined
                                         ? {}
-                                        : {analysisRasterBackend: backends.analysisRasterBackend}),
-                                    ...(chunkExecutedModules.length === 0 ? {} : {executedEngineModules: chunkExecutedModules}),
+                                        : { analysisRasterBackend: backends.analysisRasterBackend }),
+                                    ...(chunkExecutedModules.length === 0 ? {} : { executedEngineModules: chunkExecutedModules }),
                                     artifacts: await collectExistingPageCheckpointArtifacts(item.manifestPage),
                                 };
                             }),
@@ -2916,8 +2920,8 @@ async function executeScanCleanupBatch({
             }
         }
     }
-    const {outputPages, pageMetadataBySource, emptyOutputMappings} = await collectRenderedCleanupOutputs(
-        {request, paths, scratch, summary, emitProgress, pageNumbers},
+    const { outputPages, pageMetadataBySource, emptyOutputMappings } = await collectRenderedCleanupOutputs(
+        { request, paths, scratch, summary, emitProgress, pageNumbers },
         finalPagePlan,
         allManifestPages,
         pageDpi,
@@ -2952,11 +2956,11 @@ async function executeScanCleanupBatch({
         paths,
         assemblerBackend,
         transportMode,
-        ...(dependencies.hashNativeBinary === undefined ? {} : {hashNativeBinary: dependencies.hashNativeBinary}),
-        ...(request.provenance === undefined ? {} : {reusableNativeBinarySha256s: request.provenance.nativeBinarySha256s}),
-        ...(executedScanCleanupModules.length === 0 ? {} : {executedScanCleanupModules}),
+        ...(dependencies.hashNativeBinary === undefined ? {} : { hashNativeBinary: dependencies.hashNativeBinary }),
+        ...(request.provenance === undefined ? {} : { reusableNativeBinarySha256s: request.provenance.nativeBinarySha256s }),
+        ...(executedScanCleanupModules.length === 0 ? {} : { executedScanCleanupModules }),
     });
-    const {stamp, stampHex: provenanceStampHex} = buildScanCleanupConversionProvenanceStamp({
+    const { stamp, stampHex: provenanceStampHex } = buildScanCleanupConversionProvenanceStamp({
         options,
         pageNumbers,
         qualityPath: 'raster',
@@ -3088,11 +3092,11 @@ async function executeScanCleanupBatch({
                 output.foregroundAlphaPath === undefined ? Promise.resolve(undefined) : readOptionalFileSize(output.foregroundAlphaPath),
             ]);
             streamBytesByOutput.set(output, {
-                ...(composite === undefined ? {} : {composite}),
-                ...(bilevel === undefined ? {} : {bilevel}),
-                ...(background === undefined ? {} : {background}),
-                ...(foregroundMask === undefined ? {} : {foregroundMask}),
-                ...(foregroundAlpha === undefined ? {} : {foregroundAlpha}),
+                ...(composite === undefined ? {} : { composite }),
+                ...(bilevel === undefined ? {} : { bilevel }),
+                ...(background === undefined ? {} : { background }),
+                ...(foregroundMask === undefined ? {} : { foregroundMask }),
+                ...(foregroundAlpha === undefined ? {} : { foregroundAlpha }),
             });
         }),
     );

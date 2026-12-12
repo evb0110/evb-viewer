@@ -1,7 +1,7 @@
-import {createHash} from 'node:crypto';
-import {isAbsolute} from 'node:path';
-import {isBrowserStoreFileIdentity, TYPED_STAGED_ARTIFACT_SCHEMA} from '@contracts/stagedArtifacts';
-import {nativePdfSemanticScope} from '@contracts/nativePdfSemanticScope';
+import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { isBrowserStoreFileIdentity, TYPED_STAGED_ARTIFACT_SCHEMA } from '@contracts/stagedArtifacts';
+import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
 
 import * as v from 'valibot';
 
@@ -24,17 +24,17 @@ const validateRequestSchema = v.pipe(
         stagedArtifact: v.optional(stagedArtifactSchema),
     }),
     v.check(
-        ({sourcePath, expectedBytes, stagedArtifact}) =>
+        ({ sourcePath, expectedBytes, stagedArtifact }) =>
             stagedArtifact === undefined || (stagedArtifact.path === sourcePath && stagedArtifact.size === expectedBytes),
     ),
     // Keep optional protocol keys absent when in-process callers supply undefined.
-    v.transform(({type, sourcePath, expectedBytes, validationBinary, changedObjectRefs, stagedArtifact}) => ({
+    v.transform(({ type, sourcePath, expectedBytes, validationBinary, changedObjectRefs, stagedArtifact }) => ({
         type,
         sourcePath,
         expectedBytes,
-        ...(validationBinary === undefined ? {} : {validationBinary}),
-        ...(changedObjectRefs === undefined ? {} : {changedObjectRefs}),
-        ...(stagedArtifact === undefined ? {} : {stagedArtifact}),
+        ...(validationBinary === undefined ? {} : { validationBinary }),
+        ...(changedObjectRefs === undefined ? {} : { changedObjectRefs }),
+        ...(stagedArtifact === undefined ? {} : { stagedArtifact }),
     })),
 );
 const inspectRequestSchema = v.object({
@@ -44,7 +44,7 @@ const inspectRequestSchema = v.object({
 });
 const documentSaveUtilityRequestSchema = v.variant('type', [inspectRequestSchema, validateRequestSchema]);
 
-export type IDocumentSaveUtilityValidateRequest = Extract<v.InferOutput<typeof documentSaveUtilityRequestSchema>, {type: 'validate'}>;
+export type IDocumentSaveUtilityValidateRequest = Extract<v.InferOutput<typeof documentSaveUtilityRequestSchema>, { type: 'validate' }>;
 export type TDocumentSaveUtilityRequest = v.InferOutput<typeof documentSaveUtilityRequestSchema>;
 
 const shutdownRequestSchema = v.object({
@@ -84,7 +84,7 @@ const documentSaveUtilityResultSchema = v.variant('ok', [
 export type TDocumentSaveUtilityResult = v.InferOutput<typeof documentSaveUtilityResultSchema>;
 
 export function decodeDocumentSaveUtilityRequest(value: unknown): TDocumentSaveUtilityRequest | null {
-    const result = v.safeParse(documentSaveUtilityRequestSchema, value, {abortEarly: true});
+    const result = v.safeParse(documentSaveUtilityRequestSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -128,16 +128,16 @@ export function getDocumentSaveUtilityReusePlan(request: IDocumentSaveUtilityVal
 }
 
 export function decodeDocumentSaveUtilityResult(value: unknown): TDocumentSaveUtilityResult | null {
-    const result = v.safeParse(documentSaveUtilityResultSchema, value, {abortEarly: true});
+    const result = v.safeParse(documentSaveUtilityResultSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function decodeDocumentSaveUtilityShutdownResult(value: unknown): IDocumentSaveUtilityShutdownResult | null {
-    const result = v.safeParse(shutdownResultSchema, value, {abortEarly: true});
+    const result = v.safeParse(shutdownResultSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function decodeDocumentSaveUtilityShutdownRequest(value: unknown): IDocumentSaveUtilityShutdownRequest | null {
-    const result = v.safeParse(shutdownRequestSchema, value, {abortEarly: true});
+    const result = v.safeParse(shutdownRequestSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }

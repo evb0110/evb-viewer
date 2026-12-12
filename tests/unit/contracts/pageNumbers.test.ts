@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
     buildPageMoveOrder,
@@ -30,8 +30,8 @@ import {
     remapPageSelectionThroughIdentityDelta,
     type TPageSelection,
 } from '@pdf-core/pdfPageSelection';
-import {clampPageRange} from '@contracts/pageNumbers';
-import {invertPageIdentityDelta, type IPageIdentityDelta, type TPageIdentityRangeOperation} from '@contracts/electronApiPageOps';
+import { clampPageRange } from '@contracts/pageNumbers';
+import { invertPageIdentityDelta, type IPageIdentityDelta, type TPageIdentityRangeOperation } from '@contracts/electronApiPageOps';
 
 describe('page number contracts', () => {
     it.each([[-1], [Number.NaN]])('rejects invalid page index %s', (value) => {
@@ -118,7 +118,7 @@ describe('page number contracts', () => {
         expect(pageSelectionCount(even)).toBe(500_000);
         expect(isPageSelected(inverted, 9)).toBe(true);
         expect(isPageSelected(inverted, 10)).toBe(false);
-        expect([...iteratePageSelectionBatches(all, {batchSize: 3})].slice(0, 2)).toEqual([
+        expect([...iteratePageSelectionBatches(all, { batchSize: 3 })].slice(0, 2)).toEqual([
             [1, 2, 3],
             [4, 5, 6],
         ]);
@@ -373,7 +373,7 @@ describe('page number contracts', () => {
             if (iterated.length !== expected.length || iterated.some((page, i) => page !== expected[i])) {
                 expect(iterated).toEqual(expected);
             }
-            const batched = [...iteratePageSelectionBatches(selection, {batchSize: 3})].flat();
+            const batched = [...iteratePageSelectionBatches(selection, { batchSize: 3 })].flat();
             if (batched.length !== expected.length || batched.some((page, i) => page !== expected[i])) {
                 expect(batched).toEqual(expected);
             }
@@ -389,7 +389,7 @@ describe('page number contracts', () => {
                 }
             }
             const endpoints = getPageSelectionEndpoints(selection);
-            const expectedEndpoints = expected.length === 0 ? null : {first: expected[0]!, last: expected.at(-1)!};
+            const expectedEndpoints = expected.length === 0 ? null : { first: expected[0]!, last: expected.at(-1)! };
             if (
                 (endpoints === null) !== (expectedEndpoints === null) ||
                 (endpoints !== null &&
@@ -419,7 +419,7 @@ describe('page number contracts', () => {
                 while (source <= previousPageCount && !survivingSources.has(source)) {
                     source += 1;
                 }
-                ranges.push({kind: 'delete', fromPageNumber: start, count: source - start});
+                ranges.push({ kind: 'delete', fromPageNumber: start, count: source - start });
             }
             // Emit retain/move/insert runs over nextOrder.
             let destIndex = 0;
@@ -467,7 +467,7 @@ describe('page number contracts', () => {
             return {
                 previousPageCount,
                 pages: nextOrder.map((origin, index) =>
-                    origin === null ? {insertedId: `${seedTag}-${String(index)}`} : {fromPageNumber: origin},
+                    origin === null ? { insertedId: `${seedTag}-${String(index)}` } : { fromPageNumber: origin },
                 ),
             };
         }
@@ -525,52 +525,52 @@ describe('page number contracts', () => {
         const eventArb = fc.oneof(
             fc.record({
                 kind: fc.constant('move-range' as const),
-                a: fc.integer({min: 0, max: 63}),
-                b: fc.integer({min: 0, max: 63}),
-                insertAt: fc.integer({min: 0, max: 64}),
+                a: fc.integer({ min: 0, max: 63 }),
+                b: fc.integer({ min: 0, max: 63 }),
+                insertAt: fc.integer({ min: 0, max: 64 }),
             }),
             fc.record({
                 kind: fc.constant('move-ranges' as const),
-                mask: fc.integer({min: 1, max: 0xffff}),
-                insertAt: fc.integer({min: 0, max: 64}),
+                mask: fc.integer({ min: 1, max: 0xffff }),
+                insertAt: fc.integer({ min: 0, max: 64 }),
             }),
             fc.record({
                 kind: fc.constant('delete' as const),
-                mask: fc.integer({min: 1, max: 0xffff}),
+                mask: fc.integer({ min: 1, max: 0xffff }),
                 compact: fc.boolean(),
             }),
             fc.record({
                 kind: fc.constant('insert' as const),
-                at: fc.integer({min: 0, max: 64}),
-                count: fc.integer({min: 1, max: 3}),
+                at: fc.integer({ min: 0, max: 64 }),
+                count: fc.integer({ min: 1, max: 3 }),
                 compact: fc.boolean(),
             }),
             fc.record({
                 kind: fc.constant('reorder' as const),
-                stride: fc.integer({min: 1, max: 15}),
-                offset: fc.integer({min: 0, max: 15}),
+                stride: fc.integer({ min: 1, max: 15 }),
+                offset: fc.integer({ min: 0, max: 15 }),
                 reverse: fc.boolean(),
                 compact: fc.boolean(),
             }),
             fc.record({
                 kind: fc.constant('touch' as const),
-                target: fc.integer({min: 0, max: 63}),
+                target: fc.integer({ min: 0, max: 63 }),
                 reason: fc.constantFrom<'rotate' | 'crop' | 'remove-crop'>('rotate', 'crop', 'remove-crop'),
             }),
         );
 
         fc.assert(
             fc.property(
-                fc.integer({min: 1, max: MAX_PAGES}),
+                fc.integer({ min: 1, max: MAX_PAGES }),
                 selectionKindArb,
-                fc.integer({min: 0, max: 0xffff}),
-                fc.integer({min: 0, max: 63}),
-                fc.integer({min: 0, max: 63}),
-                fc.integer({min: 0, max: 0xffff}),
-                fc.integer({min: 0, max: 0xffff}),
-                fc.array(eventArb, {minLength: 1, maxLength: 6}),
+                fc.integer({ min: 0, max: 0xffff }),
+                fc.integer({ min: 0, max: 63 }),
+                fc.integer({ min: 0, max: 63 }),
+                fc.integer({ min: 0, max: 0xffff }),
+                fc.integer({ min: 0, max: 0xffff }),
+                fc.array(eventArb, { minLength: 1, maxLength: 6 }),
                 (initialPageCount, selectionKind, mask, a, b, incMask, excMask, events) => {
-                    let identities = Array.from({length: initialPageCount}, (_, index) => index + 1);
+                    let identities = Array.from({ length: initialPageCount }, (_, index) => index + 1);
                     let nextInsertedId = initialPageCount + 1;
                     let selection = buildSelection(initialPageCount, selectionKind, mask, a, b, incMask, excMask);
                     const selectedIds = new Set<number>([...iteratePageSelection(selection)].map((page) => identities[page - 1]!));
@@ -638,12 +638,12 @@ describe('page number contracts', () => {
                             if (picked.length === 0) {
                                 picked.push((event.insertAt % count) + 1);
                             }
-                            const ranges = picked.map((page) => ({startPage: page, endPage: page}));
+                            const ranges = picked.map((page) => ({ startPage: page, endPage: page }));
                             const insertAt = event.insertAt % (count + 1);
                             const move = createPageMoveRanges(count, ranges, insertAt);
 
                             const pickedSet = new Set(picked);
-                            const rest = Array.from({length: count}, (_, i) => i + 1).filter((p) => !pickedSet.has(p));
+                            const rest = Array.from({ length: count }, (_, i) => i + 1).filter((p) => !pickedSet.has(p));
                             const restBeforeInsert = rest.filter((p) => p <= insertAt).length;
                             const order = [...rest.slice(0, restBeforeInsert), ...picked, ...rest.slice(restBeforeInsert)];
                             expect(buildPageMoveOrder(move)).toEqual(order);
@@ -750,7 +750,7 @@ describe('page number contracts', () => {
                             if (count <= 1) {
                                 continue;
                             }
-                            const pages = Array.from({length: count}, (_, i) => i + 1);
+                            const pages = Array.from({ length: count }, (_, i) => i + 1);
                             const shift = event.offset % count;
                             const rotated = [...pages.slice(shift), ...pages.slice(0, shift)];
                             const nextOrder = event.reverse ? rotated.reverse() : rotated;
@@ -775,8 +775,8 @@ describe('page number contracts', () => {
                                 previousPageCount: count,
                                 nextPageCount: count,
                                 ranges: [
-                                    {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count},
-                                    {kind: 'touch', toPageNumber: touchPage, count: 1, reason: event.reason},
+                                    { kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count },
+                                    { kind: 'touch', toPageNumber: touchPage, count: 1, reason: event.reason },
                                 ],
                             };
                             const remapped = remapPageSelectionThroughIdentityDelta(selection, delta)!;
@@ -786,7 +786,7 @@ describe('page number contracts', () => {
                     }
                 },
             ),
-            {seed: 21_063, numRuns: 100},
+            { seed: 21_063, numRuns: 100 },
         );
     });
 
@@ -795,8 +795,8 @@ describe('page number contracts', () => {
             previousPageCount: 6,
             nextPageCount: 6,
             ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6},
-                {kind: 'touch', toPageNumber: 3, count: 1, reason: 'rotate'},
+                { kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6 },
+                { kind: 'touch', toPageNumber: 3, count: 1, reason: 'rotate' },
             ],
         };
         const range = createRangePageSelection(6, 2, 4);
@@ -807,8 +807,8 @@ describe('page number contracts', () => {
             previousPageCount: 5,
             nextPageCount: 4,
             ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 4},
+                { kind: 'delete', fromPageNumber: 1, count: 1 },
+                { kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 4 },
             ],
         };
         expect(remapPageSelectionThroughIdentityDelta(range, deleteFirstFromFive)).toEqual(createEmptyPageSelection(4));
@@ -816,7 +816,7 @@ describe('page number contracts', () => {
         // Missing next count returns null unless a fallback committed count is supplied.
         const incompleteDelta: IPageIdentityDelta = {
             previousPageCount: 6,
-            ranges: [{kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6}],
+            ranges: [{ kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 6 }],
         };
         expect(remapPageSelectionThroughIdentityDelta(range, incompleteDelta)).toBeNull();
         expect(remapPageSelectionThroughIdentityDelta(range, incompleteDelta, 6)).toBe(range);
@@ -828,9 +828,9 @@ describe('page number contracts', () => {
             previousPageCount: million,
             nextPageCount: million + 2,
             ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 4},
-                {kind: 'insert', toPageNumber: 5, count: 2, identitySeed: 'gap'},
-                {kind: 'retain', fromPageNumber: 5, toPageNumber: 7, count: million - 4},
+                { kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 4 },
+                { kind: 'insert', toPageNumber: 5, count: 2, identitySeed: 'gap' },
+                { kind: 'retain', fromPageNumber: 5, toPageNumber: 7, count: million - 4 },
             ],
         };
         const afterInsert = remapPageSelectionThroughIdentityDelta(odd, insertTwoAtFive)!;
@@ -846,23 +846,23 @@ describe('page number contracts', () => {
         expect(isPageSelected(afterInsert, 8)).toBe(false);
         expect(isPageSelected(afterInsert, 1_000_001)).toBe(true);
         expect(isPageSelected(afterInsert, 1_000_002)).toBe(false);
-        expect(getPageSelectionEndpoints(afterInsert)).toEqual({first: 1, last: 1_000_001});
+        expect(getPageSelectionEndpoints(afterInsert)).toEqual({ first: 1, last: 1_000_001 });
 
         // Delete old page 1 (which is currently at row 1) and old page 5 (currently at row 7).
         const deleteRowsOneAndSeven: IPageIdentityDelta = {
             previousPageCount: million + 2,
             nextPageCount: million,
             ranges: [
-                {kind: 'delete', fromPageNumber: 1, count: 1},
-                {kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 5},
-                {kind: 'delete', fromPageNumber: 7, count: 1},
-                {kind: 'retain', fromPageNumber: 8, toPageNumber: 6, count: million - 5},
+                { kind: 'delete', fromPageNumber: 1, count: 1 },
+                { kind: 'retain', fromPageNumber: 2, toPageNumber: 1, count: 5 },
+                { kind: 'delete', fromPageNumber: 7, count: 1 },
+                { kind: 'retain', fromPageNumber: 8, toPageNumber: 6, count: million - 5 },
             ],
         };
         const afterDelete = remapPageSelectionThroughIdentityDelta(afterInsert, deleteRowsOneAndSeven)!;
         expect(pageSelectionCount(afterDelete)).toBe(499_998);
-        expect(getPageSelectionEndpoints(afterDelete)).toEqual({first: 2, last: 999_999});
-        expect(iteratePageSelectionBatches(afterDelete, {batchSize: 4}).next().value).toEqual([2, 7, 9, 11]);
+        expect(getPageSelectionEndpoints(afterDelete)).toEqual({ first: 2, last: 999_999 });
+        expect(iteratePageSelectionBatches(afterDelete, { batchSize: 4 }).next().value).toEqual([2, 7, 9, 11]);
 
         // Repeated moves keep segments compact and preserve count.
         const moved = createMappedPageSelection(
@@ -880,14 +880,14 @@ describe('page number contracts', () => {
             previousPageCount: 6,
             nextPageCount: 2,
             ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
-                {kind: 'delete', fromPageNumber: 3, count: 4},
+                { kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2 },
+                { kind: 'delete', fromPageNumber: 3, count: 4 },
             ],
         };
         const remapped = remapPageSelectionThroughIdentityDelta(inverted, deleteThreeThroughSix)!;
 
         expect(pageSelectionCount(remapped)).toBe(2);
         expect([...iteratePageSelection(remapped)]).toEqual([1, 2]);
-        expect(getPageSelectionEndpoints(remapped)).toEqual({first: 1, last: 2});
+        expect(getPageSelectionEndpoints(remapped)).toEqual({ first: 1, last: 2 });
     });
 });

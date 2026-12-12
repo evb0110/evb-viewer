@@ -1,6 +1,6 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import type {IEvbTestApi} from '@app/types/evbTestApi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import type { IEvbTestApi } from '@app/types/evbTestApi';
 
 /**
  * Opaque handle for the raw preload bridge exposed on `window.electronAPI`.

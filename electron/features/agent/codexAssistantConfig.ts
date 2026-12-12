@@ -1,7 +1,7 @@
-import {ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW} from '@electron/features/agent/assistantPresetWorkflows';
-import {ASSISTANT_MCP_TOOLS} from '@electron/features/agent/mcp/mcpToolPolicy';
+import { ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW } from '@electron/features/agent/assistantPresetWorkflows';
+import { ASSISTANT_MCP_TOOLS } from '@electron/features/agent/mcp/mcpToolPolicy';
 
-export {ASSISTANT_MCP_TOOLS};
+export { ASSISTANT_MCP_TOOLS };
 
 export const ASSISTANT_IMAGE_ONLY_PROMPT = 'Please answer using the attached image.';
 // Bump when embedded assistant MCP tool names, annotations, or policy semantics change.
@@ -47,7 +47,7 @@ const DOTTED_KEY_SEGMENT = /^[A-Za-z0-9_@-]+$/u;
 export function readCodexUserToolConfig(configReadResponse: unknown): ICodexUserToolConfig {
     const config =
         typeof configReadResponse === 'object' && configReadResponse !== null
-            ? (configReadResponse as {config?: unknown}).config
+            ? (configReadResponse as { config?: unknown }).config
             : undefined;
     const record = typeof config === 'object' && config !== null ? (config as Record<string, unknown>) : {};
     const keys = (value: unknown) => (typeof value === 'object' && value !== null ? Object.keys(value) : []);
@@ -71,7 +71,7 @@ function readOptionalNullableString(value: unknown): string | null | undefined {
 function codexRouteBaseUrl(configReadResponse: unknown): string | null | undefined {
     const config =
         typeof configReadResponse === 'object' && configReadResponse !== null
-            ? (configReadResponse as {config?: unknown}).config
+            ? (configReadResponse as { config?: unknown }).config
             : undefined;
     if (typeof config !== 'object' || config === null || Array.isArray(config)) {
         return undefined;

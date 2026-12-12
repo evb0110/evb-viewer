@@ -1,38 +1,42 @@
-import {computed, ref, shallowRef} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import type {IEditorPaneState, TEditorLayoutNode, TPaneId} from '@contracts/editorPanes';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {TTabId} from '@contracts/windowTabs';
-import {requireTabId} from '@contracts/windowTabs';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {buildWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
-import {createWorkspaceDocumentRecovery} from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { computed, ref, shallowRef } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import type { IEditorPaneState, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { TTabId } from '@contracts/windowTabs';
+import { requireTabId } from '@contracts/windowTabs';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { buildWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
+import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     captureCanonicalAnnotationRecovery,
     restoreCanonicalAnnotationRecovery,
 } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
-import type {IPdfViewerExpose} from '@app/modules/pdf-viewer/public';
-import {asAnnotationId, type INoteEntity, type ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+import {
+    asAnnotationId,
+    type INoteEntity,
+    type ITextMarkupEntity,
+} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { cast } from '@tests/helpers/cast';
 import {
     createDeps,
     useWorkspaceSaveServiceForTest,
 } from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
-import {createWorkspaceExposeFixture, setTestDocumentDirty} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { createWorkspaceExposeFixture, setTestDocumentDirty } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 describe('buildWorkspaceCheckpoint', () => {
     // Two tabs viewing one PDF, side by side; only `mountedTabIds` have a workspace.
-    function checkpointSharedDocument(options: {dirty: boolean; mountedTabIds: string[]}) {
+    function checkpointSharedDocument(options: { dirty: boolean; mountedTabIds: string[] }) {
         const workingCopyRef = requireDocumentRef('/managed/working.pdf');
         const originalPath = requireDocumentRef('/documents/shared.pdf');
-        const session = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const session = createWorkspaceDocumentController({ tabId: 'tab-1' });
         session.commitFile({
             originalPath,
             isDjvu: false,
@@ -87,7 +91,7 @@ describe('buildWorkspaceCheckpoint', () => {
         ];
         const checkpoint = buildWorkspaceCheckpoint({
             panes: ref(panes),
-            tabs: ref([{id: 'tab-1'}, {id: 'tab-2'}]),
+            tabs: ref([{ id: 'tab-1' }, { id: 'tab-2' }]),
             layout: ref<TEditorLayoutNode | null>({
                 type: 'split',
                 id: 'split-1',
@@ -117,7 +121,7 @@ describe('buildWorkspaceCheckpoint', () => {
     }
 
     it('records a dirty document shown in two views with a view record for each tab', () => {
-        const {checkpoint} = checkpointSharedDocument({
+        const { checkpoint } = checkpointSharedDocument({
             dirty: true,
             mountedTabIds: ['tab-1', 'tab-2'],
         });
@@ -129,7 +133,7 @@ describe('buildWorkspaceCheckpoint', () => {
     });
 
     it('names the shared working copy for a linked tab whose view is not mounted', () => {
-        const {checkpoint, workingCopyRef} = checkpointSharedDocument({
+        const { checkpoint, workingCopyRef } = checkpointSharedDocument({
             dirty: false,
             mountedTabIds: ['tab-1'],
         });
@@ -139,7 +143,7 @@ describe('buildWorkspaceCheckpoint', () => {
 });
 
 const highlight: ITextMarkupEntity = {
-    identity: {id: asAnnotationId('saved-highlight')},
+    identity: { id: asAnnotationId('saved-highlight') },
     kind: 'text-markup',
     pageIndex: requirePageIndex(0),
     revision: 0,
@@ -150,7 +154,7 @@ const highlight: ITextMarkupEntity = {
     author: null,
     subtype: 'Highlight',
     contents: 'Saved comment',
-    quadPoints: [{left: 0.1, top: 0.2, width: 0.3, height: 0.04}],
+    quadPoints: [{ left: 0.1, top: 0.2, width: 0.3, height: 0.04 }],
     color: '#ffff00',
     opacity: 0.5,
 };
@@ -165,8 +169,8 @@ function createRecovery(
         phase?: string;
         noteText?: () => string | null;
         bookmarks?: boolean;
-        joinRead?: ((store: AnnotationStore, snapshot: {value: IRecoveryControllerSnapshot}) => Promise<boolean> | null) | undefined;
-        commentsStatus?: {value: string};
+        joinRead?: ((store: AnnotationStore, snapshot: { value: IRecoveryControllerSnapshot }) => Promise<boolean> | null) | undefined;
+        commentsStatus?: { value: string };
         /** The store has not read the document yet, as at a restart before its first annotation read. */
         unread?: boolean;
     } = {},
@@ -197,14 +201,14 @@ function createRecovery(
     });
     const snapshot = ref<IRecoveryControllerSnapshot>({
         phase: options.phase ?? 'presented',
-        identity: {documentInstanceId: 'instance-1', workingCopyPath: '/managed/drafts.pdf', revisionInfo: {token: '1'}},
+        identity: { documentInstanceId: 'instance-1', workingCopyPath: '/managed/drafts.pdf', revisionInfo: { token: '1' } },
     });
     const reportFailure = vi.fn();
     const recovery = createWorkspaceDocumentRecovery({
-        controller: cast({snapshot}),
+        controller: cast({ snapshot }),
         pdfViewer: () => viewer,
         pdfDocumentAnnotations: cast({
-            application: shallowRef({store}),
+            application: shallowRef({ store }),
             textBoxDrafts: new Map(),
             joinRead: () => options.joinRead?.(store, snapshot) ?? null,
             commentsStatus: options.commentsStatus ?? ref('ready'),
@@ -215,13 +219,13 @@ function createRecovery(
             restoreAnnotationNoteDraft: vi.fn(),
         }),
         metadata: cast({
-            bookmarkState: {bookmarkItems: ref([])},
-            pageLabelState: {pageLabelRanges: ref([])},
-            captureRecovery: () => (options.bookmarks ? {bookmarks: {revision: 1, dirty: true, items: []}} : {}),
+            bookmarkState: { bookmarkItems: ref([]) },
+            pageLabelState: { pageLabelRanges: ref([]) },
+            captureRecovery: () => (options.bookmarks ? { bookmarks: { revision: 1, dirty: true, items: [] } } : {}),
         }),
         reportFailure,
     });
-    return {store, recovery, viewer, reportFailure, snapshot};
+    return { store, recovery, viewer, reportFailure, snapshot };
 }
 
 describe('createWorkspaceDocumentRecovery', () => {
@@ -236,20 +240,20 @@ describe('createWorkspaceDocumentRecovery', () => {
             modifiedAt: null,
             author: null,
             contents: id,
-            position: {left: 0.1, top: 0.1, width: 0.02, height: 0.02},
+            position: { left: 0.1, top: 0.1, width: 0.02, height: 0.02 },
             color: '#ffff00',
             open: false,
         }),
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
     });
 
     it('lets Save write live edits its drafts could not store, but never over recovered drafts not applied', async () => {
         const setDocumentDrafts = vi
             .spyOn(getWindowTabsCapability(), 'setDocumentDrafts')
             .mockRejectedValue(new Error('No space left on device'));
-        const {store, recovery, reportFailure} = createRecovery();
+        const { store, recovery, reportFailure } = createRecovery();
         store.createNote(typedNote('typed'));
-        const {deps} = createDeps({hasPendingUnsavedChanges: computed(() => true), commitDrafts: recovery.commitDrafts});
+        const { deps } = createDeps({ hasPendingUnsavedChanges: computed(() => true), commitDrafts: recovery.commitDrafts });
         const service = useWorkspaceSaveServiceForTest(deps);
 
         await expect(service.handleSave()).resolves.toBe(true);
@@ -268,7 +272,7 @@ describe('createWorkspaceDocumentRecovery', () => {
 
     it('tells a refusal for the current revision once, holds strict callers on it, and stores the drafts for the next revision', async () => {
         const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
-        const {store, recovery, reportFailure, snapshot} = createRecovery();
+        const { store, recovery, reportFailure, snapshot } = createRecovery();
         await recovery.commitDrafts();
         setDocumentDrafts.mockClear();
         setDocumentDrafts.mockResolvedValue(false);
@@ -282,12 +286,14 @@ describe('createWorkspaceDocumentRecovery', () => {
         expect(reportFailure).toHaveBeenCalledTimes(1);
 
         setDocumentDrafts.mockResolvedValue(true);
-        snapshot.value = {...snapshot.value, identity: {...snapshot.value.identity, revisionInfo: {token: '2'}}};
+        snapshot.value = { ...snapshot.value, identity: { ...snapshot.value.identity, revisionInfo: { token: '2' } } };
         await recovery.commitDrafts();
         const stored = setDocumentDrafts.mock.calls.at(-1)?.[0];
         expect(stored?.workingByteRevision).toBe('2');
         expect(
-            (stored?.payload as {entities?: Array<{identity: {id: string}}>} | undefined)?.entities?.map((entity) => entity.identity.id),
+            (stored?.payload as { entities?: Array<{ identity: { id: string } }> } | undefined)?.entities?.map(
+                (entity) => entity.identity.id,
+            ),
         ).toEqual(expect.arrayContaining(['typed', 'typed-again']));
         expect(reportFailure).toHaveBeenCalledTimes(1);
         setDocumentDrafts.mockRestore();
@@ -295,14 +301,14 @@ describe('createWorkspaceDocumentRecovery', () => {
 
     it('writes the drafts again, telling nothing, when their revision is replaced while they are written', async () => {
         const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
-        const {store, recovery, reportFailure, snapshot} = createRecovery();
+        const { store, recovery, reportFailure, snapshot } = createRecovery();
         await recovery.commitDrafts();
         setDocumentDrafts.mockClear();
         setDocumentDrafts.mockImplementation(async (drafts) => {
             if (drafts.workingByteRevision !== '1') {
                 return true;
             }
-            snapshot.value = {...snapshot.value, identity: {...snapshot.value.identity, revisionInfo: {token: '2'}}};
+            snapshot.value = { ...snapshot.value, identity: { ...snapshot.value.identity, revisionInfo: { token: '2' } } };
             return false;
         });
 
@@ -316,16 +322,16 @@ describe('createWorkspaceDocumentRecovery', () => {
 
     it('reports a published Save saved when its drafts cannot be settled after it', async () => {
         const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
-        const {store, recovery, reportFailure} = createRecovery();
+        const { store, recovery, reportFailure } = createRecovery();
         store.createNote(typedNote('saved'));
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             hasPendingUnsavedChanges: computed(() => true),
             commitDrafts: recovery.commitDrafts,
             saveWorkingCopy: vi.fn(async () => {
                 // An edit during Save stays unsaved, and storage fails for it.
                 setDocumentDrafts.mockRejectedValue(new Error('No space left on device'));
                 store.createNote(typedNote('typed-while-saving'));
-                return {success: true, outPath: requireDocumentRef('/tmp/work.pdf'), saveMode: 'rewrite' as const, didSaveAs: false};
+                return { success: true, outPath: requireDocumentRef('/tmp/work.pdf'), saveMode: 'rewrite' as const, didSaveAs: false };
             }),
         });
         const service = useWorkspaceSaveServiceForTest(deps);
@@ -343,7 +349,7 @@ describe('createWorkspaceDocumentRecovery', () => {
         captured.createNote(
             cast<INoteEntity>({
                 kind: 'note',
-                identity: {id: asAnnotationId('recovered-note')},
+                identity: { id: asAnnotationId('recovered-note') },
                 pageIndex: requirePageIndex(0),
                 revision: 0,
                 persistedRevision: -1,
@@ -352,7 +358,7 @@ describe('createWorkspaceDocumentRecovery', () => {
                 modifiedAt: null,
                 author: null,
                 contents: 'Recovered',
-                position: {left: 0.1, top: 0.1, width: 0.02, height: 0.02},
+                position: { left: 0.1, top: 0.1, width: 0.02, height: 0.02 },
                 color: '#ffff00',
                 open: false,
             }),
@@ -369,39 +375,39 @@ describe('createWorkspaceDocumentRecovery', () => {
             joinRead: NonNullable<Parameters<typeof createRecovery>[0]>['joinRead'],
             payload: unknown = duringOlderRead,
         ) => {
-            const {store, recovery, viewer} = createRecovery({joinRead});
+            const { store, recovery, viewer } = createRecovery({ joinRead });
             const restored = await recovery.restoreCanonicalAnnotationRecovery(viewer, payload).then(
                 () => true,
                 () => false,
             );
-            return {restored, note: store.get(asAnnotationId('recovered-note'))};
+            return { restored, note: store.get(asAnnotationId('recovered-note')) };
         };
 
         expect(duringOlderRead.annotationReadRevision).toBe('0');
         // Replay waits for the read it joins.
         const pendingRead = Promise.withResolvers<boolean>();
-        const waiting = createRecovery({joinRead: () => pendingRead.promise});
+        const waiting = createRecovery({ joinRead: () => pendingRead.promise });
         const replayed = waiting.recovery.restoreCanonicalAnnotationRecovery(waiting.viewer, duringOlderRead);
         await Promise.resolve();
         expect(waiting.store.get(asAnnotationId('recovered-note'))).toBeNull();
         pendingRead.resolve(true);
         await replayed;
-        expect(waiting.store.get(asAnnotationId('recovered-note'))).toMatchObject({contents: 'Recovered'});
-        await expect(restore(readOf(true))).resolves.toMatchObject({restored: true, note: {contents: 'Recovered'}});
-        await expect(restore(readOf(false))).resolves.toEqual({restored: false, note: null});
+        expect(waiting.store.get(asAnnotationId('recovered-note'))).toMatchObject({ contents: 'Recovered' });
+        await expect(restore(readOf(true))).resolves.toMatchObject({ restored: true, note: { contents: 'Recovered' } });
+        await expect(restore(readOf(false))).resolves.toEqual({ restored: false, note: null });
         // A tab whose document has not loaded waits for its first read; drafts of the read the store holds need none.
-        await expect(restore(() => null)).resolves.toEqual({restored: true, note: null});
-        await expect(restore(readOf(false), {...duringOlderRead, annotationReadRevision: '1'})).resolves.toMatchObject({
+        await expect(restore(() => null)).resolves.toEqual({ restored: true, note: null });
+        await expect(restore(readOf(false), { ...duringOlderRead, annotationReadRevision: '1' })).resolves.toMatchObject({
             restored: true,
-            note: {contents: 'Recovered'},
+            note: { contents: 'Recovered' },
         });
         // Bytes that changed while their read was joined are not the ones the drafts were admitted for.
         await expect(
             restore((store, snapshot) => {
-                snapshot.value = {...snapshot.value, identity: {...snapshot.value.identity, revisionInfo: {token: '2'}}};
+                snapshot.value = { ...snapshot.value, identity: { ...snapshot.value.identity, revisionInfo: { token: '2' } } };
                 return readOf(true)(store);
             }),
-        ).resolves.toEqual({restored: false, note: null});
+        ).resolves.toEqual({ restored: false, note: null });
     });
 
     it.each([
@@ -416,7 +422,7 @@ describe('createWorkspaceDocumentRecovery', () => {
             captured.createNote(
                 cast<INoteEntity>({
                     kind: 'note',
-                    identity: {id: asAnnotationId('typed-note')},
+                    identity: { id: asAnnotationId('typed-note') },
                     pageIndex: requirePageIndex(0),
                     revision: 0,
                     persistedRevision: -1,
@@ -425,7 +431,7 @@ describe('createWorkspaceDocumentRecovery', () => {
                     modifiedAt: null,
                     author: null,
                     contents: 'Typed',
-                    position: {left: 0.1, top: 0.1, width: 0.02, height: 0.02},
+                    position: { left: 0.1, top: 0.1, width: 0.02, height: 0.02 },
                     color: '#ffff00',
                     open: false,
                 }),
@@ -433,7 +439,7 @@ describe('createWorkspaceDocumentRecovery', () => {
         }
         const payload = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(captured)));
         const read = Promise.withResolvers<boolean>();
-        const {store, recovery, viewer} = createRecovery({
+        const { store, recovery, viewer } = createRecovery({
             unread: true,
             joinRead: (target) =>
                 read.promise.then((landed) => {
@@ -444,33 +450,34 @@ describe('createWorkspaceDocumentRecovery', () => {
         const settle = recovery.holdDrafts();
         const replayed = recovery.restoreCanonicalAnnotationRecovery(viewer, payload);
         await Promise.resolve();
-        expect(store.list({includeDeleted: true})).toEqual([]);
+        expect(store.list({ includeDeleted: true })).toEqual([]);
         read.resolve(true);
         await replayed;
         settle(true);
 
-        expect(store.get(highlight.identity.id)).toMatchObject({deleted: true});
+        expect(store.get(highlight.identity.id)).toMatchObject({ deleted: true });
         await recovery.commitDrafts();
-        const stored = setDocumentDrafts.mock.calls.at(-1)?.[0].payload as {changedFields?: Record<string, readonly string[]>} | undefined;
+        const stored = setDocumentDrafts.mock.calls.at(-1)?.[0].payload as
+            { changedFields?: Record<string, readonly string[]> } | undefined;
         expect(stored?.changedFields).toMatchObject({
             [highlight.identity.id]: ['deleted'],
-            ...(withEdit ? {'typed-note': expect.any(Array)} : {}),
+            ...(withEdit ? { 'typed-note': expect.any(Array) } : {}),
         });
         setDocumentDrafts.mockRestore();
     });
 
     it('keeps the stored drafts, as after a failed replay, when a recovered draft names no recovered annotation', async () => {
         const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
-        const {recovery, viewer} = createRecovery();
+        const { recovery, viewer } = createRecovery();
         const source = new AnnotationStore();
         source.replaceFromDocument([highlight], [], undefined, [], [], false, requireDocumentRevisionToken('1'));
         const payload = {
             ...JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(source))),
-            drafts: [{annotationId: 'missing-note', kind: 'note', canonicalRevision: 0, text: 'Typed before the crash', generation: 1}],
+            drafts: [{ annotationId: 'missing-note', kind: 'note', canonicalRevision: 0, text: 'Typed before the crash', generation: 1 }],
         };
         const settle = recovery.holdDrafts();
         await expect(recovery.restoreCanonicalAnnotationRecovery(viewer, payload)).resolves.toMatchObject({
-            draftErrors: [expect.objectContaining({text: 'Typed before the crash'})],
+            draftErrors: [expect.objectContaining({ text: 'Typed before the crash' })],
         });
         settle(true);
 
@@ -480,31 +487,31 @@ describe('createWorkspaceDocumentRecovery', () => {
     });
 
     it('keeps the stored drafts while the document is not presented', () => {
-        expect(createRecovery({phase: 'opening'}).recovery.capture()).toBeNull();
+        expect(createRecovery({ phase: 'opening' }).recovery.capture()).toBeNull();
     });
 
     it('recovers a saved highlight comment draft, and clears after returning to its working-byte text', () => {
         let text = 'Edited comment';
-        const {recovery} = createRecovery({noteText: () => text});
+        const { recovery } = createRecovery({ noteText: () => text });
         expect(recovery.capture()?.drafts[0]?.text).toBe('Edited comment');
         text = 'Saved comment';
         expect(recovery.capture()).toBeUndefined();
     });
 
     it('keeps a bookmark edit, which an empty annotation store does not represent', () => {
-        expect(createRecovery({bookmarks: true}).recovery.capture()?.metadata?.bookmarks).toMatchObject({dirty: true, items: []});
+        expect(createRecovery({ bookmarks: true }).recovery.capture()?.metadata?.bookmarks).toMatchObject({ dirty: true, items: [] });
     });
 
     it('replays drafts captured during another read once a background document is first read, holding them until then', async () => {
         const setDocumentDrafts = vi.spyOn(getWindowTabsCapability(), 'setDocumentDrafts').mockResolvedValue(true);
         const captured = new AnnotationStore();
         captured.replaceFromDocument([highlight], [], undefined, [], [], false, requireDocumentRevisionToken('0'));
-        captured.updateTextMarkup(highlight.identity.id, {contents: 'Recovered comment'});
+        captured.updateTextMarkup(highlight.identity.id, { contents: 'Recovered comment' });
         const payload = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(captured)));
         const commentsStatus = ref('loading');
         let viewHasDocument = false;
-        const rotated = {...highlight, quadPoints: [{left: 0.6, top: 0.1, width: 0.05, height: 0.2}]};
-        const {store, recovery, viewer} = createRecovery({
+        const rotated = { ...highlight, quadPoints: [{ left: 0.6, top: 0.1, width: 0.05, height: 0.2 }] };
+        const { store, recovery, viewer } = createRecovery({
             commentsStatus,
             joinRead: (target) => {
                 if (!viewHasDocument) {
@@ -518,14 +525,14 @@ describe('createWorkspaceDocumentRecovery', () => {
 
         await expect(recovery.restoreCanonicalAnnotationRecovery(viewer, payload)).resolves.toBeNull();
         settle(true);
-        expect(store.get(highlight.identity.id)).toMatchObject({contents: highlight.contents});
+        expect(store.get(highlight.identity.id)).toMatchObject({ contents: highlight.contents });
         await expect(recovery.commitDrafts()).rejects.toThrow('stay stored');
         expect(setDocumentDrafts).not.toHaveBeenCalled();
 
         viewHasDocument = true;
         commentsStatus.value = 'ready';
         await vi.waitFor(() =>
-            expect(store.get(highlight.identity.id)).toMatchObject({contents: 'Recovered comment', quadPoints: rotated.quadPoints}),
+            expect(store.get(highlight.identity.id)).toMatchObject({ contents: 'Recovered comment', quadPoints: rotated.quadPoints }),
         );
         await recovery.commitDrafts();
         expect(setDocumentDrafts).toHaveBeenCalledTimes(1);

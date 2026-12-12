@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import {createHash} from 'node:crypto';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE} from '@contracts/precompiledWasmModule';
+import { createHash } from 'node:crypto';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE } from '@contracts/precompiledWasmModule';
 
 const wasm = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
 const digest = createHash('sha256').update(wasm).digest('hex');
@@ -20,7 +20,7 @@ class Compiler extends EventTarget {
     reply(path: string, module: WebAssembly.Module, deliveredDigest: string | null = digest) {
         this.dispatchEvent(
             new MessageEvent('message', {
-                data: {type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest: deliveredDigest},
+                data: { type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest: deliveredDigest },
             }),
         );
     }
@@ -55,9 +55,9 @@ describe('panel compile prewarm', () => {
     });
 
     it('skips hidden panels, the desktop composition boundary and saturated admission', async () => {
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {warmBrowserToolPanelEngines: warm} = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
-        const {requestBrowserToolPanelPrewarm} = await import('@app/utils/platform');
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { warmBrowserToolPanelEngines: warm } = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
+        const { requestBrowserToolPanelPrewarm } = await import('@app/utils/platform');
         vi.stubGlobal('electronAPI', {});
         requestBrowserToolPanelPrewarm('ocr', new AbortController().signal);
         await paintAndIdle();
@@ -71,7 +71,7 @@ describe('panel compile prewarm', () => {
         expect(instances).toHaveLength(0);
         vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
 
-        const releases = Array.from({length: admission.snapshot().limit - 1}, () => admission.tryAcquire('ocr', 'batch')!);
+        const releases = Array.from({ length: admission.snapshot().limit - 1 }, () => admission.tryAcquire('ocr', 'batch')!);
         warm('ocr', signal);
         await paintAndIdle();
         expect(instances).toHaveLength(0);
@@ -80,7 +80,11 @@ describe('panel compile prewarm', () => {
 
         // Even when spare admission capacity remains (8-core desktop limit), skip starting a
         // speculative compiler if foreground work for the same engine is already active.
-        vi.stubGlobal('navigator', {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', hardwareConcurrency: 8, deviceMemory: 8});
+        vi.stubGlobal('navigator', {
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+            hardwareConcurrency: 8,
+            deviceMemory: 8,
+        });
         const releaseActiveOcr = admission.tryAcquire('ocr', 'interactive')!;
         expect(admission.snapshot().limit).toBeGreaterThan(2);
         warm('ocr', signal);
@@ -91,8 +95,8 @@ describe('panel compile prewarm', () => {
 
     it.each([false, true])('selects one exact Scan Cleanup URL (isolated=%s) when duplicate opens race', async (isolated) => {
         vi.stubGlobal('crossOriginIsolated', isolated);
-        vi.stubGlobal('navigator', {userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', hardwareConcurrency: 8});
-        const {warmBrowserToolPanelEngines: warm} = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', hardwareConcurrency: 8 });
+        const { warmBrowserToolPanelEngines: warm } = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
         const signal = new AbortController().signal;
         warm('scan-cleanup', signal);
         warm('scan-cleanup', signal);
@@ -107,10 +111,10 @@ describe('panel compile prewarm', () => {
     it.each(['close', 'hide', 'deadline', 'foreground'] as const)(
         'terminates before releasing on %s and fences late replies',
         async (reason) => {
-            const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-            const {PANEL_PREWARM_WORKER_LIFETIME_MS, warmBrowserToolPanelEngines: warm} =
+            const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+            const { PANEL_PREWARM_WORKER_LIFETIME_MS, warmBrowserToolPanelEngines: warm } =
                 await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
-            const {hasPrecompiledWasmModule} = await import('@app/platform/browser/loadWasmWithDeadline');
+            const { hasPrecompiledWasmModule } = await import('@app/platform/browser/loadWasmWithDeadline');
             const module = await WebAssembly.compile(wasm);
             const controller = new AbortController();
             warm('ocr', controller.signal);
@@ -130,12 +134,12 @@ describe('panel compile prewarm', () => {
                 admission.tryAcquire('search')!();
             }
             expect(worker.terminate).toHaveBeenCalledTimes(1);
-            expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 0});
+            expect(admission.snapshot()).toMatchObject({ active: 0, activeResidentBytes: 0, parkedResidentBytes: 0 });
             worker.reply(worker.path, module);
             controller.abort();
             expect(worker.terminate).toHaveBeenCalledTimes(1);
             expect(hasPrecompiledWasmModule(worker.path)).toBe(false);
-            expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 0});
+            expect(admission.snapshot()).toMatchObject({ active: 0, activeResidentBytes: 0, parkedResidentBytes: 0 });
             vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
             warm('ocr', new AbortController().signal);
             await paintAndIdle();
@@ -146,9 +150,9 @@ describe('panel compile prewarm', () => {
     it.each(['claim', 'expiry', 'close', 'bad-digest', 'wrong-revision'] as const)(
         'releases a speculative module on %s',
         async (reason) => {
-            const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-            const {warmBrowserToolPanelEngines: warm} = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
-            const {postPrecompiledWasmModules} = await import('@app/platform/browser/loadWasmWithDeadline');
+            const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+            const { warmBrowserToolPanelEngines: warm } = await import('@app/platform/browser-api/warmBrowserToolPanelEngines');
+            const { postPrecompiledWasmModules } = await import('@app/platform/browser/loadWasmWithDeadline');
             const module = await WebAssembly.compile(wasm);
             const controller = new AbortController();
             warm('ocr', controller.signal);
@@ -171,7 +175,7 @@ describe('panel compile prewarm', () => {
             postPrecompiledWasmModules(foreground as unknown as Worker, [worker.path]);
             expect(foreground.postMessage).toHaveBeenCalledTimes(reason === 'claim' ? 1 : 0);
             expect(worker.terminate).toHaveBeenCalledTimes(1);
-            expect(admission.snapshot()).toMatchObject({active: 0, activeResidentBytes: 0, parkedResidentBytes: 0, parkedLanes: 0});
+            expect(admission.snapshot()).toMatchObject({ active: 0, activeResidentBytes: 0, parkedResidentBytes: 0, parkedLanes: 0 });
         },
     );
 
@@ -183,8 +187,8 @@ describe('panel compile prewarm', () => {
         const path = `${origin}${browserWasmPath('evb-tesseract.wasm')}`;
         const postMessage = vi.fn();
         const addEventListener = vi.fn<(type: string, callback: (event: MessageEvent<unknown>) => Promise<void>) => void>();
-        vi.stubGlobal('self', {location: {href: `${origin}/assets/compiler.js`}, addEventListener, postMessage});
-        const fetch = vi.fn(async () => new Response(wasm, {headers: {'content-type': 'application/octet-stream'}}));
+        vi.stubGlobal('self', { location: { href: `${origin}/assets/compiler.js` }, addEventListener, postMessage });
+        const fetch = vi.fn(async () => new Response(wasm, { headers: { 'content-type': 'application/octet-stream' } }));
         vi.stubGlobal('fetch', fetch);
         await import('@app/platform/browser-api/browserToolPanelCompile.worker');
         const reply = addEventListener.mock.calls[0]![1];
@@ -193,11 +197,11 @@ describe('panel compile prewarm', () => {
             path.replace(/by-content\/[a-f0-9]{64}/u, `by-content/${'0'.repeat(64)}`),
             path.replace('.wasm', '.mjs'),
         ]) {
-            await reply(new MessageEvent('message', {data: rejected}));
+            await reply(new MessageEvent('message', { data: rejected }));
         }
         expect(fetch).not.toHaveBeenCalled();
-        await reply(new MessageEvent('message', {data: path}));
-        expect(fetch).toHaveBeenCalledExactlyOnceWith(path, {priority: 'low', redirect: 'error', mode: 'same-origin'});
+        await reply(new MessageEvent('message', { data: path }));
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(path, { priority: 'low', redirect: 'error', mode: 'same-origin' });
         expect(postMessage).toHaveBeenLastCalledWith({
             type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
             path,
@@ -216,7 +220,7 @@ describe('panel compile prewarm', () => {
                 }),
             ),
         );
-        await reply(new MessageEvent('message', {data: path}));
+        await reply(new MessageEvent('message', { data: path }));
         expect(cancel).toHaveBeenCalledTimes(1);
         expect(postMessage).toHaveBeenLastCalledWith(null);
         expect(fetch).toHaveBeenCalledTimes(2);

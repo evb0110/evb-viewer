@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {focusWindowForUser} from '@electron/window/focusWindowForUser';
+import { describe, expect, it, vi } from 'vitest';
+import { focusWindowForUser } from '@electron/window/focusWindowForUser';
 
 function createHarness(
     options: {
@@ -9,7 +9,7 @@ function createHarness(
     } = {},
 ) {
     const calls: string[] = [];
-    const application = {focus: vi.fn(() => calls.push('application.focus'))};
+    const application = { focus: vi.fn(() => calls.push('application.focus')) };
     const window = {
         focus: vi.fn(() => calls.push('window.focus')),
         isDestroyed: vi.fn(() => options.destroyed ?? false),
@@ -17,7 +17,7 @@ function createHarness(
         isVisible: vi.fn(() => options.visible ?? true),
         restore: vi.fn(() => calls.push('window.restore')),
         show: vi.fn(() => calls.push('window.show')),
-        webContents: {focus: vi.fn(() => calls.push('window.webContents.focus'))},
+        webContents: { focus: vi.fn(() => calls.push('window.webContents.focus')) },
     };
 
     return {
@@ -45,7 +45,7 @@ describe('focusWindowForUser', () => {
     });
 
     it('does not operate on a destroyed window', () => {
-        const harness = createHarness({destroyed: true});
+        const harness = createHarness({ destroyed: true });
 
         focusWindowForUser(harness.window, {
             application: harness.application,

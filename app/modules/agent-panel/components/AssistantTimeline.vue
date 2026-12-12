@@ -19,7 +19,7 @@
                     <h2>{{ t(hasDocument ? 'assistant.emptyDocumentTitle' : 'assistant.emptyWorkspaceTitle') }}</h2>
                     <p>{{
                         documentName
-                            ? t('assistant.emptyDocumentDescriptionNamed', {name: documentName})
+                            ? t('assistant.emptyDocumentDescriptionNamed', { name: documentName })
                             : t(hasDocument ? 'assistant.emptyDocumentDescription' : 'assistant.emptyWorkspaceDescription')
                     }}</p>
                     <slot name="empty" />
@@ -32,7 +32,7 @@
                         v-if="running && row.id === activeTurnFirstRowId"
                         class="timeline-working"
                         role="status"
-                        >{{ t('assistant.workingFor', {seconds: elapsed}) }}</p
+                        >{{ t('assistant.workingFor', { seconds: elapsed }) }}</p
                     >
                     <AssistantWorkGroup
                         v-if="row.kind === 'work'"
@@ -95,12 +95,12 @@
                     v-if="running && !activeTurnFirstRowId"
                     class="timeline-working"
                     role="status"
-                    >{{ t('assistant.workingFor', {seconds: elapsed}) }}</p
+                    >{{ t('assistant.workingFor', { seconds: elapsed }) }}</p
                 >
             </div>
             <div
                 class="timeline-anchor-space"
-                :style="{height: `${anchorSpace}px`}"
+                :style="{ height: `${anchorSpace}px` }"
             />
         </div>
         <UButton
@@ -117,14 +117,14 @@
 </template>
 
 <script setup lang="ts">
-import {useIntervalFn, useResizeObserver} from '@vueuse/core';
-import type {IAssistantItem, IAssistantTurn} from '@contracts/assistant';
-import type {TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
-import type {IAssistantTimelineScrollState} from '@app/composables/useAssistantTabStore';
+import { useIntervalFn, useResizeObserver } from '@vueuse/core';
+import type { IAssistantItem, IAssistantTurn } from '@contracts/assistant';
+import type { TAssistantComposerImage } from '@app/modules/agent-panel/utils/assistantImageAttachments';
+import type { IAssistantTimelineScrollState } from '@app/composables/useAssistantTabStore';
 import AssistantMessage from '@app/modules/agent-panel/components/AssistantMessage.vue';
 import AssistantWorkGroup from '@app/modules/agent-panel/components/AssistantWorkGroup.vue';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {sessionKey, items, turn, running, hasDocument, documentName, savedScroll, copyIcon, copyLabel, copiedId} = defineProps<{
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+const { sessionKey, items, turn, running, hasDocument, documentName, savedScroll, copyIcon, copyLabel, copiedId } = defineProps<{
     sessionKey: string | null;
     items: IAssistantItem[];
     turn: IAssistantTurn | null;
@@ -143,17 +143,17 @@ const emit = defineEmits<{
     'change-model': [];
     'update:scroll': [state: IAssistantTimelineScrollState];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const viewport = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
 const now = ref(Date.now());
 const elapsed = computed(() => Math.max(0, Math.floor((now.value - (turn?.startedAtMs ?? now.value)) / 1000)));
-const {pause, resume} = useIntervalFn(
+const { pause, resume } = useIntervalFn(
     () => {
         now.value = Date.now();
     },
     1000,
-    {immediate: false},
+    { immediate: false },
 );
 watch(
     () => running,
@@ -165,7 +165,7 @@ watch(
             pause();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 type TTimelineRow =
     | {
@@ -347,7 +347,7 @@ watch(
         }
         void layout();
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 useResizeObserver([content, viewport], () => {
     void layout();

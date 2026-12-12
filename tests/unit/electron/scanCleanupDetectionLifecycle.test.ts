@@ -1,4 +1,4 @@
-import {describe, it, expect, vi, afterEach} from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as v from 'valibot';
 import type * as TInputLimits from '@contracts/scan-cleanup/inputLimits';
 import type {
@@ -7,32 +7,32 @@ import type {
     IScanCleanupPreviewRequest,
     TScanCleanupDetectionJobState,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA} from '@contracts/scan-cleanup/ipcRequestCodecs';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
-import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import { SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA } from '@contracts/scan-cleanup/ipcRequestCodecs';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
+import { createScanCleanupDetectionSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
 import {
     createScanCleanupDetectionService,
     defaultScanCleanupDetectionDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import type {IScanCleanupNativeDependencies} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {scanCleanupDetectionOwner, type IScanCleanupDetectionOwner} from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
+import { scanCleanupRasterRetention } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import type { IScanCleanupNativeDependencies } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
+import { scanCleanupDetectionOwner, type IScanCleanupDetectionOwner } from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
 import {
     registerScanCleanupDetectionResultStore,
     claimScanCleanupDetectionResultStore,
     releaseScanCleanupDetectionResultStoreOwner,
 } from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
-import {link, readdir, readFile, rm, stat, truncate, writeFile} from 'fs/promises';
-import {join, normalize, sep} from 'path';
-import {writeScanCleanupDetectionMetadata as writeDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
-import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import { link, readdir, readFile, rm, stat, truncate, writeFile } from 'fs/promises';
+import { join, normalize, sep } from 'path';
+import { writeScanCleanupDetectionMetadata as writeDetectionMetadata } from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
+import type { IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
 import {
     resolveScanCleanupDetectionAdmissionPlan,
     resolveScanCleanupRasterAdmissionPolicy,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {
     createScanCleanupDetectionTestContext,
     DOCUMENT_PAGE_SIZES,
@@ -44,9 +44,9 @@ import {
     sender,
 } from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 import * as systemMemory from '@electron/resources/systemMemoryInfo';
-import {createStableJobBrokerOwnerId, mainJobBroker} from '@electron/resources/jobBroker';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import { createStableJobBrokerOwnerId, mainJobBroker } from '@electron/resources/jobBroker';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 
 const request: IScanCleanupPreviewRequest = {
     ...detectionRequest,
@@ -76,7 +76,7 @@ function createDetectionScenarioOwner(deps: IScanCleanupNativeDependencies): ISc
 }
 
 async function retainedRasterCount(dir: string) {
-    const entries = await readdir(dir, {recursive: true});
+    const entries = await readdir(dir, { recursive: true });
     return entries.filter((entry) => entry.split(sep)[0]?.startsWith('scan-cleanup-rasters-') === true && entry.endsWith('.png')).length;
 }
 
@@ -98,7 +98,7 @@ afterEach(async () => {
 });
 
 export async function scenarioPublishesProvisionalPageResultsBeforeDocumentReconciliationCompletes(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const originalRenderPage = deps.renderPage;
     const remainingRasters = Promise.withResolvers<undefined>();
     // Analysis starts as soon as the first page image exists, so every render
@@ -136,9 +136,9 @@ export async function scenarioPublishesProvisionalPageResultsBeforeDocumentRecon
                 reconciled: false,
             });
         }
-        const {pages} = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+        const { pages } = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ pageMetadataPath: string }> };
         const metadataPath = pages[0]!.pageMetadataPath;
-        const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as {outputs: Array<{contentBox: {xPx: number}}>};
+        const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as { outputs: Array<{ contentBox: { xPx: number } }> };
         metadata.outputs[0]!.contentBox.xPx = 8;
         await writeFile(metadataPath, JSON.stringify(metadata));
         for (const pageNumber of [1, 2, 3]) {
@@ -157,7 +157,7 @@ export async function scenarioPublishesProvisionalPageResultsBeforeDocumentRecon
     const service = createDetectionScenarioOwner(deps);
     const owner = sender();
     const completed = Promise.withResolvers<undefined>();
-    owner.send.mockImplementation((channel: string, state: {status?: string}) => {
+    owner.send.mockImplementation((channel: string, state: { status?: string }) => {
         if (channel === SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onDetectionJobState && state.status === 'completed') {
             completed.resolve(undefined);
         }
@@ -229,7 +229,7 @@ export async function scenarioPublishesProvisionalPageResultsBeforeDocumentRecon
             completedUnits: 3,
             totalUnits: 3,
         },
-        results: [{pageNumber: 1}, {pageNumber: 2}, {pageNumber: 3}],
+        results: [{ pageNumber: 1 }, { pageNumber: 2 }, { pageNumber: 3 }],
     });
     const streamedPageOneRevisions = owner.send.mock.calls
         .filter(([channel]) => channel === SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onDetectionJobState)
@@ -241,7 +241,7 @@ export async function scenarioPublishesProvisionalPageResultsBeforeDocumentRecon
 }
 
 export async function scenarioStagesEveryReplayableDetectionRasterBeforeNativeAnalysisBegins(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const firstRasterStarted = Promise.withResolvers<undefined>();
     const remainingRasters = Promise.withResolvers<undefined>();
     const rasterOutputPaths = new Map<number, string>();
@@ -279,7 +279,7 @@ export async function scenarioStagesEveryReplayableDetectionRasterBeforeNativeAn
                 sourcePageIndex: number;
             }>;
         };
-        analysisFields = manifest.pages.map(({analysisInputPath, analysisDpi}) => ({
+        analysisFields = manifest.pages.map(({ analysisInputPath, analysisDpi }) => ({
             analysisInputPath,
             analysisDpi,
         }));
@@ -340,7 +340,7 @@ export async function scenarioStagesEveryReplayableDetectionRasterBeforeNativeAn
 }
 
 export async function scenarioRemovesTemporaryDetectionRasterPathsWhenNativeAnalysisFails(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const stagedPaths: string[] = [];
     deps.renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
         stagedPaths.push(outputPath);
@@ -358,13 +358,13 @@ export async function scenarioRemovesTemporaryDetectionRasterPathsWhenNativeAnal
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('failed'));
     await Promise.all(
         stagedPaths.map(async (path) => {
-            await expect(stat(path)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
         }),
     );
 }
 
 export async function scenarioDoesNotHangWhenDetectionAbortsDuringNativeAnalysis(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const sidecarEntered = Promise.withResolvers<undefined>();
     const rasterFinished = Promise.withResolvers<undefined>();
     deps.renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
@@ -379,7 +379,7 @@ export async function scenarioDoesNotHangWhenDetectionAbortsDuringNativeAnalysis
                 signal.removeEventListener('abort', onAbort);
                 reject(signal.reason);
             };
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             if (signal.aborted) {
                 onAbort();
             }
@@ -396,11 +396,11 @@ export async function scenarioDoesNotHangWhenDetectionAbortsDuringNativeAnalysis
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('canceled'));
     const stagedPath = vi.mocked(deps.renderPage).mock.calls[0]?.[4];
     expect(stagedPath).toBeDefined();
-    await expect(stat(stagedPath!)).rejects.toMatchObject({code: 'ENOENT'});
+    await expect(stat(stagedPath!)).rejects.toMatchObject({ code: 'ENOENT' });
 }
 
 export async function scenarioReconcilesEveryDetectionClassificationAgainstTheWholeDocumentNotAWindowOfIt(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const totalPages = 8;
     deps.getPageCount = vi.fn(async () => totalPages);
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
@@ -414,7 +414,7 @@ export async function scenarioReconcilesEveryDetectionClassificationAgainstTheWh
                 pageMetadataPath: string;
             }>;
         };
-        await writeDetectionMetadata(manifestPath, () => ({cutterXPx: 8}));
+        await writeDetectionMetadata(manifestPath, () => ({ cutterXPx: 8 }));
         const reconciledPages = manifest.pages.map((page) => page.sourcePageIndex + 1);
         const clusterAgreement = reconciledPages.length / totalPages;
         const cutterXPx = Math.max(...reconciledPages);
@@ -441,14 +441,14 @@ export async function scenarioReconcilesEveryDetectionClassificationAgainstTheWh
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
 
     const results = service.getDetectionJobState(owner, started.jobId, detectionRequest)?.results ?? [];
-    expect(results.map((result) => result.pageNumber)).toEqual(Array.from({length: totalPages}, (_value, index) => index + 1));
+    expect(results.map((result) => result.pageNumber)).toEqual(Array.from({ length: totalPages }, (_value, index) => index + 1));
     expect([...new Set(results.map((result) => result.clusterAgreement))]).toEqual([1]);
     expect([...new Set(results.map((result) => result.cutterXPx))]).toEqual([totalPages]);
     expect([...new Set(results.map((result) => result.documentPrior?.agreementStrength))]).toEqual([1]);
 }
 
 export async function scenarioRasterizesDetectionPagesStraightToDiskInsteadOfBufferingThem(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
     deps.renderPage = vi.fn(async (_paths, _log, _page, _source, outputPath) => {
         await writeFile(outputPath, pngWithDimensions(883, 1335));
@@ -478,7 +478,7 @@ export async function scenarioRasterizesDetectionPagesStraightToDiskInsteadOfBuf
 }
 
 export async function scenarioAnalyzesEveryPageOnTheCanonicalGridFinalRenderingUses(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     deps.getPageSizes = vi.fn(async () =>
         DOCUMENT_PAGE_SIZES.map((page, index) => {
             const sourceDpi = [100, 300, 150][index]!;
@@ -504,7 +504,7 @@ export async function scenarioAnalyzesEveryPageOnTheCanonicalGridFinalRenderingU
             hasSeparateCanonicalInput: boolean;
         }
     >();
-    const hasSeparateCanonicalInput = (page: {inputPath: string; analysisInputPath?: string; analysisDpi?: number}): boolean =>
+    const hasSeparateCanonicalInput = (page: { inputPath: string; analysisInputPath?: string; analysisDpi?: number }): boolean =>
         page.analysisInputPath !== undefined &&
         page.analysisDpi !== undefined &&
         normalize(page.analysisInputPath) !== normalize(page.inputPath);
@@ -576,7 +576,7 @@ export async function scenarioAnalyzesEveryPageOnTheCanonicalGridFinalRenderingU
 }
 
 export async function scenarioPreviewsAPageDetectionRasterizedWithoutARendererAndWithoutASecondPageCount(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
+    const { dir, deps } = await previewDependencies();
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
     deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
         await writeDetectionMetadata(manifestPath);
@@ -634,7 +634,7 @@ export async function scenarioPreviewsAPageDetectionRasterizedWithoutARendererAn
 }
 
 export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRastersToLaterPreviewRequests(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const originalSidecar = deps.runSidecar;
     const originalRenderPage = deps.renderPage;
     const rasterGate = Promise.withResolvers<undefined>();
@@ -698,11 +698,11 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
                 totalPages: manifest.pages.length,
                 classification: spread ? 'two-page-spread' : 'single-uncut-page',
                 confidence: page.sourcePageIndex === 0 ? 0.86 : page.sourcePageIndex === 1 ? 1 : 0.95,
-                ...(spread ? {cutterXPx: 0.5} : {}),
+                ...(spread ? { cutterXPx: 0.5 } : {}),
                 tier1Verdict: page.sourcePageIndex === 0 ? 'single-uncut-page' : spread ? 'two-page-spread' : 'single-uncut-page',
                 reconciled: page.sourcePageIndex === 0,
                 clusterAgreement: page.sourcePageIndex === 1 ? 0 : 0.8,
-                ...(page.sourcePageIndex === 1 ? {} : {documentPrior}),
+                ...(page.sourcePageIndex === 1 ? {} : { documentPrior }),
                 ...(page.sourcePageIndex === 0
                     ? {
                           textAxis: {
@@ -788,8 +788,8 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
     expect(deps.runWithDetectionLease).toHaveBeenCalledWith(
         'scan-cleanup:1:preview-owner',
         expect.any(AbortSignal),
-        expect.objectContaining({rasterConcurrency: 4}),
-        expect.objectContaining({outputMode: 'bw'}),
+        expect.objectContaining({ rasterConcurrency: 4 }),
+        expect.objectContaining({ outputMode: 'bw' }),
         expect.any(Function),
     );
     expect(deps.renderPage).toHaveBeenCalledTimes(3);
@@ -797,7 +797,7 @@ export async function scenarioStreamsABrokeredDetectAllLifecycleAndHandsItsRaste
 }
 
 export async function scenarioRasterizesDetectionPagesAsWideAsThe11CoreHostAllowsAndLeasesThatWidth(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const acquire = vi.fn((_ownerId, _signal, _policy, _options, work: () => Promise<unknown>) => work());
     deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupNativeDependencies['runWithDetectionLease']>;
     deps.getPageCount = vi.fn(async () => 8);
@@ -834,14 +834,14 @@ export async function scenarioRasterizesDetectionPagesAsWideAsThe11CoreHostAllow
     expect(acquire).toHaveBeenCalledWith(
         'scan-cleanup:1:preview-owner',
         expect.any(AbortSignal),
-        expect.objectContaining({rasterConcurrency: policy.rasterConcurrency}),
-        expect.objectContaining({outputMode: 'bw'}),
+        expect.objectContaining({ rasterConcurrency: policy.rasterConcurrency }),
+        expect.objectContaining({ outputMode: 'bw' }),
         expect.any(Function),
     );
 }
 
 export async function scenarioIncludesTheClassifierSidecarInStreamingDetectionAdmission(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const acquire = vi.fn((_ownerId, _signal, _policy, _options, work: () => Promise<unknown>) => work());
     deps.runWithDetectionLease = acquire as NonNullable<IScanCleanupNativeDependencies['runWithDetectionLease']>;
     deps.runSidecar = vi.fn(async () => {
@@ -856,14 +856,14 @@ export async function scenarioIncludesTheClassifierSidecarInStreamingDetectionAd
     expect(acquire).toHaveBeenCalledWith(
         'scan-cleanup:1:preview-owner',
         expect.any(AbortSignal),
-        expect.objectContaining({rasterConcurrency: policy.rasterConcurrency}),
-        expect.objectContaining({outputMode: 'bw'}),
+        expect.objectContaining({ rasterConcurrency: policy.rasterConcurrency }),
+        expect.objectContaining({ outputMode: 'bw' }),
         expect.any(Function),
     );
 }
 
 export async function scenarioStreamsEveryDetectionClassificationToTheSubscriberExactlyOnce(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const totalPages = 40;
     deps.getPageCount = vi.fn(async () => totalPages);
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
@@ -935,7 +935,7 @@ export async function scenarioStreamsEveryDetectionClassificationToTheSubscriber
 
     // Every classification reaches the renderer once: nothing is replayed
     // while the job runs, nothing is dropped by coalescing.
-    expect(streamedPages).toEqual(Array.from({length: totalPages}, (_, index) => index + 1));
+    expect(streamedPages).toEqual(Array.from({ length: totalPages }, (_, index) => index + 1));
     expect(streamed.length).toBeLessThan(totalPages);
     expect(rankedPhases).toEqual([...rankedPhases].sort((left, right) => left - right));
     expect(streamed.at(-1)).toMatchObject({
@@ -949,7 +949,7 @@ export async function scenarioStreamsEveryDetectionClassificationToTheSubscriber
 }
 
 export async function scenarioKeepsXlargeDetectionEventPayloadsWithinTheRendererPageWindow(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
+    const { dir, deps } = await previewDependencies();
     const totalPages = SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1;
     // The raster bytes are identical. Reuse immutable fixtures rather than
     // rewriting a PNG per page on NTFS; multiple seeds leave room for retention links.
@@ -966,7 +966,7 @@ export async function scenarioKeepsXlargeDetectionEventPayloadsWithinTheRenderer
         pageCount: totalPages,
         getPage: vi.fn(async (pageNumber) => pageSize(pageNumber)),
         readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-            Array.from({length: lastPageNumberExclusive - firstPageNumber}, (_unused, index) => pageSize(firstPageNumber + index)),
+            Array.from({ length: lastPageNumberExclusive - firstPageNumber }, (_unused, index) => pageSize(firstPageNumber + index)),
         ),
         forEachChunk: vi.fn(async (onChunk) => {
             for (let firstPageNumber = 1; firstPageNumber <= totalPages; firstPageNumber += SCAN_CLEANUP_STREAMING_BATCH_PAGES) {
@@ -996,7 +996,7 @@ export async function scenarioKeepsXlargeDetectionEventPayloadsWithinTheRenderer
     const releaseFirstBatch = Promise.withResolvers<undefined>();
     deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
         await writeDetectionMetadata(manifestPath);
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
         for (const [index] of manifest.pages.entries()) {
             await onProgress({
                 stage: 'page-complete',
@@ -1040,8 +1040,8 @@ export async function scenarioKeepsXlargeDetectionEventPayloadsWithinTheRenderer
             expect(state?.progress.completedPageNumbersTruncated).toBe(true);
             expect(state?.results).toEqual(
                 expect.not.arrayContaining([
-                    expect.objectContaining({sourcePageMetadata: expect.anything()}),
-                    expect.objectContaining({splitDiagnostics: expect.anything()}),
+                    expect.objectContaining({ sourcePageMetadata: expect.anything() }),
+                    expect.objectContaining({ splitDiagnostics: expect.anything() }),
                 ]),
             );
         }
@@ -1070,14 +1070,14 @@ export async function scenarioKeepsXlargeDetectionEventPayloadsWithinTheRenderer
 
     expect(xlargeStates.flatMap((state) => state.results)).toEqual(
         expect.not.arrayContaining([
-            expect.objectContaining({sourcePageMetadata: expect.anything()}),
-            expect.objectContaining({splitDiagnostics: expect.anything()}),
+            expect.objectContaining({ sourcePageMetadata: expect.anything() }),
+            expect.objectContaining({ splitDiagnostics: expect.anything() }),
         ]),
     );
 }
 
 export async function scenarioReDetectsAChangedPageOverTheRastersItAlreadyHoldsPageForPage(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
     deps.renderPage = vi.fn(async (_paths, _log, pageNumber, _source, outputPath) => {
         await writeFile(outputPath, pngWithDimensions(pageNumber, 1));
@@ -1184,12 +1184,12 @@ export async function scenarioReDetectsAChangedPageOverTheRastersItAlreadyHoldsP
 }
 
 export async function scenarioRasterizesOnlyThePagesRetentionNoLongerHoldsAndStillReconcilesOverTheWholeDocument(): Promise<void> {
-    const {dir, deps} = await previewDependencies();
+    const { dir, deps } = await previewDependencies();
     deps.runWithDetectionLease = vi.fn((_ownerId, _signal, _policy, _options, work) => work());
     const manifestPageCounts: number[] = [];
     deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
         await writeDetectionMetadata(manifestPath);
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
         manifestPageCounts.push(manifest.pages.length);
         for (const [index, page] of manifest.pages.entries()) {
             await onProgress({
@@ -1208,7 +1208,7 @@ export async function scenarioRasterizesOnlyThePagesRetentionNoLongerHoldsAndSti
     await vi.waitFor(() => expect(service.getDetectionJobState(owner, started.jobId, detectionRequest)?.status).toBe('completed'));
     expect(deps.renderPage).toHaveBeenCalledTimes(3);
 
-    const rasters = (await readdir(dir, {recursive: true})).filter((entry) => entry.endsWith('.png')).map((entry) => join(dir, entry));
+    const rasters = (await readdir(dir, { recursive: true })).filter((entry) => entry.endsWith('.png')).map((entry) => join(dir, entry));
     expect(rasters).toHaveLength(3);
     await rm(rasters[0]!);
 
@@ -1220,7 +1220,7 @@ export async function scenarioRasterizesOnlyThePagesRetentionNoLongerHoldsAndSti
 }
 
 export async function scenarioCancelsDetectAllThroughItsSignalAndRemovesItsScratchArtifacts(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const entered = Promise.withResolvers<string>();
     const releaseLease = vi.fn(() => true);
     deps.runWithDetectionLease = vi.fn(async (_ownerId, _signal, _policy, _options, work) => {
@@ -1232,7 +1232,7 @@ export async function scenarioCancelsDetectAllThroughItsSignalAndRemovesItsScrat
     });
     deps.runSidecar = vi.fn(async (_binary, manifestPath, signal) => {
         entered.resolve(manifestPath);
-        await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
+        await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     });
     const service = createDetectionScenarioOwner(deps);
     const started = await service.detectAll(sender(), detectionRequest);
@@ -1248,19 +1248,19 @@ export async function scenarioCancelsDetectAllThroughItsSignalAndRemovesItsScrat
     expect(service.cancelDetection(sender(), started.jobId, request)).toBe(true);
     await vi.waitFor(() => expect(service.getDetectionJobState(sender(), started.jobId, request)?.status).toBe('canceled'));
     expect(releaseLease).toHaveBeenCalledOnce();
-    await expect(stat(join(manifestPath, '..'))).rejects.toMatchObject({code: 'ENOENT'});
+    await expect(stat(join(manifestPath, '..'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(service.cancelDetection(sender(), started.jobId, request)).toBe(false);
 }
 
 export async function scenarioJoinsIdenticalDetectionWorkAndReplacesAChangedRequestForTheSameOwner(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const entered = Promise.withResolvers<AbortSignal>();
     deps.runWithDetectionLease = vi
         .fn()
         .mockImplementationOnce(async (_ownerId, signal) => {
             entered.resolve(signal);
             return new Promise((_, reject) => {
-                signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
             });
         })
         .mockImplementation((_ownerId, _signal, _policy, _options, work: () => Promise<unknown>) => work());
@@ -1286,7 +1286,7 @@ export async function scenarioJoinsIdenticalDetectionWorkAndReplacesAChangedRequ
 }
 
 export async function scenarioCoalescesBackToBackIdenticalDetectionRequestsBeforeStart(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     deps.runWithDetectionLease = vi.fn(
         (_ownerId, signal) =>
             new Promise<never>((_resolve, reject) => {
@@ -1294,7 +1294,7 @@ export async function scenarioCoalescesBackToBackIdenticalDetectionRequestsBefor
                     reject(signal.reason);
                     return;
                 }
-                signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
             }),
     );
     const service = createDetectionScenarioOwner(deps);
@@ -1311,7 +1311,7 @@ export async function scenarioCoalescesBackToBackIdenticalDetectionRequestsBefor
 }
 
 export async function scenarioStartsFreshIdenticalDetectionAfterCancellationIsAcknowledgedButNotTerminal(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const firstEntered = Promise.withResolvers<undefined>();
     const settleFirstCancellation = Promise.withResolvers<undefined>();
     deps.runWithDetectionLease = vi
@@ -1323,7 +1323,7 @@ export async function scenarioStartsFreshIdenticalDetectionAfterCancellationIsAc
                     resolve();
                     return;
                 }
-                signal.addEventListener('abort', () => resolve(), {once: true});
+                signal.addEventListener('abort', () => resolve(), { once: true });
             });
             await settleFirstCancellation.promise;
             throw signal.reason;
@@ -1331,7 +1331,7 @@ export async function scenarioStartsFreshIdenticalDetectionAfterCancellationIsAc
         .mockImplementationOnce(
             async (_ownerId, signal) =>
                 new Promise((_, reject) => {
-                    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                 }),
         );
     const service = createDetectionScenarioOwner(deps);
@@ -1356,7 +1356,7 @@ export async function scenarioStartsFreshIdenticalDetectionAfterCancellationIsAc
 }
 
 export async function scenarioCancelsDetectAllWhenTheOwningRendererIsDestroyed(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const entered = Promise.withResolvers<undefined>();
     deps.runSidecar = vi.fn(async (_binary, manifestPath, signal) => {
         entered.resolve(undefined);
@@ -1366,7 +1366,7 @@ export async function scenarioCancelsDetectAllWhenTheOwningRendererIsDestroyed()
                 abort();
                 return;
             }
-            signal.addEventListener('abort', abort, {once: true});
+            signal.addEventListener('abort', abort, { once: true });
         });
         void manifestPath;
     });
@@ -1381,7 +1381,7 @@ export async function scenarioCancelsDetectAllWhenTheOwningRendererIsDestroyed()
 }
 
 export async function scenarioDoesNotDeliverTerminalDetectionStateAfterARendererIsDestroyed(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const entered = Promise.withResolvers<undefined>();
     deps.runSidecar = vi.fn(async (_binary, manifestPath, signal, _log, onProgress) => {
         await writeDetectionMetadata(manifestPath);
@@ -1399,7 +1399,7 @@ export async function scenarioDoesNotDeliverTerminalDetectionStateAfterARenderer
                 reject(signal.reason);
                 return;
             }
-            signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
     });
     const service = createDetectionScenarioOwner(deps);
@@ -1417,7 +1417,7 @@ export async function scenarioDoesNotDeliverTerminalDetectionStateAfterARenderer
 }
 
 export async function scenarioRetainsBorrowedCompletedEvidenceUntilTheRendererOwnerCloses(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     const entered = Promise.withResolvers<undefined>();
     deps.runSidecar = vi.fn(async (_binary, _manifestPath, signal) => {
         entered.resolve(undefined);
@@ -1426,7 +1426,7 @@ export async function scenarioRetainsBorrowedCompletedEvidenceUntilTheRendererOw
                 reject(signal.reason);
                 return;
             }
-            signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
         });
     });
     const service = createDetectionScenarioOwner(deps);
@@ -1483,10 +1483,10 @@ export async function scenarioRetainsBorrowedCompletedEvidenceUntilTheRendererOw
 }
 
 export async function scenarioDoesNotReleaseCompletedEvidenceWhenCancelIsRepeated(): Promise<void> {
-    const {deps} = await previewDependencies();
+    const { deps } = await previewDependencies();
     deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
         await writeDetectionMetadata(manifestPath);
-        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
         for (const [index, page] of manifest.pages.entries()) {
             await onProgress({
                 stage: 'page-complete',
@@ -1539,7 +1539,7 @@ export async function scenarioDoesNotReleaseCompletedEvidenceWhenCancelIsRepeate
 }
 describe('scanCleanupDetectionLifecycleTest', () => {
     it('carries the accepted MediaBox view together with its preview page plan', async () => {
-        const {deps} = await previewDependencies();
+        const { deps } = await previewDependencies();
         const service = createDetectionScenarioOwner(deps);
         const subscriber = sender();
         const pageNumber = requirePageNumber(1);
@@ -1602,8 +1602,8 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             // A normalized split measured on a wider source view must never be
             // replayed against the original portrait CropBox raster.
             expect(resolved.pagePlanEvidence).toEqual(pagePlanEvidence);
-            const decoded = v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, resolved, {abortEarly: true});
-            expect(decoded).toMatchObject({sourcePageMetadata});
+            const decoded = v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, resolved, { abortEarly: true });
+            expect(decoded).toMatchObject({ sourcePageMetadata });
         } finally {
             await releaseScanCleanupDetectionResultStoreOwner(request.ownerId);
             await service.dispose();
@@ -1611,10 +1611,10 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     });
 
     it('returns completed detection evidence on first subscribe and same-owner re-subscribe', async () => {
-        const {deps} = await previewDependencies();
+        const { deps } = await previewDependencies();
         deps.runSidecar = async (_binary, manifestPath, _signal, _log, onProgress) => {
             await writeDetectionMetadata(manifestPath);
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
             for (const [index, page] of manifest.pages.entries()) {
                 await onProgress({
                     stage: 'page-complete',
@@ -1642,13 +1642,13 @@ describe('scanCleanupDetectionLifecycleTest', () => {
         try {
             const started = await service.detectAll(subscriber, detectionRequest);
             expect(started.started).toBe(true);
-            await expect(terminal.promise).resolves.toMatchObject({status: 'completed'});
+            await expect(terminal.promise).resolves.toMatchObject({ status: 'completed' });
 
             const subscribe = () => service.subscribeDetectionJob(subscriber, started.jobId, detectionRequest);
             const expected = {
                 jobId: started.jobId,
                 status: 'completed',
-                progress: {completedUnits: 3},
+                progress: { completedUnits: 3 },
                 results: expect.arrayContaining([
                     expect.objectContaining({
                         pageNumber: 3,
@@ -1701,7 +1701,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     it('scales detection broker tokens and runtime concurrency to live RAM headroom while preserving full-budget width', () => {
         const MIB = 1024 ** 2;
         const GIB = 1024 ** 3;
-        const capacity = {cpuTokens: 12, estimatedResidentBytes: 12 * GIB, nativeProcesses: 6, ioWeight: 8};
+        const capacity = { cpuTokens: 12, estimatedResidentBytes: 12 * GIB, nativeProcesses: 6, ioWeight: 8 };
         const fullPolicy = {
             rasterConcurrency: 2,
             sidecarThreads: 10,
@@ -1715,7 +1715,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             resolveScanCleanupDetectionAdmissionPlan({
                 capacity,
                 rasterPolicy: fullPolicy,
-                liveMemoryInfo: {totalBytes: 16 * GIB, availableBytes: availableMiB * MIB, freeBytes: availableMiB * MIB},
+                liveMemoryInfo: { totalBytes: 16 * GIB, availableBytes: availableMiB * MIB, freeBytes: availableMiB * MIB },
             }).rasterPolicy;
         expect(plan(8192)).toEqual(fullPolicy);
         expect(plan(2700)).toMatchObject({
@@ -1742,23 +1742,23 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     });
 
     it.each([
-        {scratchMiB: 1024, expectedBatches: [[1, 2, 3]]},
+        { scratchMiB: 1024, expectedBatches: [[1, 2, 3]] },
         // The 512 MiB reserve leaves 16 MiB, enough for one 150-DPI Letter raster and its copy.
-        {scratchMiB: 528, expectedBatches: [[1], [2], [3]]},
+        { scratchMiB: 528, expectedBatches: [[1], [2], [3]] },
     ])(
         'finishes each serialized raster batch before analysis with $scratchMiB MiB of free scratch',
-        async ({scratchMiB, expectedBatches}) => {
+        async ({ scratchMiB, expectedBatches }) => {
             const GIB = 1024 ** 3;
-            const {deps} = await previewDependencies();
+            const { deps } = await previewDependencies();
             deps.getAvailableScratchBytes = async () => scratchMiB * 1024 ** 2;
             const batches: number[][] = [];
             const rendered: number[] = [];
-            deps.resolveRasterAdmissionPolicy = () => ({rasterConcurrency: 2, sidecarThreads: 10, cpuTokens: 11, nativeProcesses: 3});
+            deps.resolveRasterAdmissionPolicy = () => ({ rasterConcurrency: 2, sidecarThreads: 10, cpuTokens: 11, nativeProcesses: 3 });
             deps.runWithDetectionLease = defaultScanCleanupDetectionDependencies.runWithDetectionLease!;
             let activeRasters = 0;
             let peakActiveRasters = 0;
             let observedSidecarMaxThreads: number | undefined;
-            deps.renderPageBatch = vi.fn(async ({targets, onPageRendered}) => {
+            deps.renderPageBatch = vi.fn(async ({ targets, onPageRendered }) => {
                 activeRasters += 1;
                 peakActiveRasters = Math.max(peakActiveRasters, activeRasters);
                 try {
@@ -1767,7 +1767,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
                         await writeFile(target.outputPath, PNG);
                         rendered.push(target.pageNumber);
                         onPageRendered?.(target.pageNumber);
-                        results.push({pageNumber: target.pageNumber, width: 1, height: 1});
+                        results.push({ pageNumber: target.pageNumber, width: 1, height: 1 });
                     }
                     return results;
                 } finally {
@@ -1776,7 +1776,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             });
             deps.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress, options) => {
                 observedSidecarMaxThreads = options?.maxThreads;
-                const {pages} = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: unknown[]};
+                const { pages } = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: unknown[] };
                 expect(rendered).toHaveLength(pages.length);
                 batches.push(rendered.splice(0));
                 await writeDetectionMetadata(manifestPath);
@@ -1817,11 +1817,11 @@ describe('scanCleanupDetectionLifecycleTest', () => {
     );
 
     it('invalidates the CLI detection cache when host raster paint policy changes without invoking pdftoppm -v', async () => {
-        const {createScanCleanupDetectionCacheKey, readScanCleanupDetectionCache, writeScanCleanupDetectionCache} =
+        const { createScanCleanupDetectionCacheKey, readScanCleanupDetectionCache, writeScanCleanupDetectionCache } =
             await import('../../../scripts/scanCleanupDetectionCache');
-        const {mkdtemp, rm, writeFile} = await import('node:fs/promises');
-        const {tmpdir} = await import('node:os');
-        const {join} = await import('node:path');
+        const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
         const dir = await mkdtemp(join(tmpdir(), 'p210-det-cache-'));
         const pdfPath = join(dir, 'doc.pdf');
         const toolPath = join(dir, 'fake-tool');
@@ -1846,7 +1846,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             };
             const scanCleanupEngineIdentity = {
                 engine: 'wasm',
-                modules: {single: 'd'.repeat(64), threads: null},
+                modules: { single: 'd'.repeat(64), threads: null },
                 runner: 'test-runner',
             } as const;
             const keyA = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
@@ -1890,7 +1890,7 @@ describe('scanCleanupDetectionLifecycleTest', () => {
             expect(await readScanCleanupDetectionCache(cacheDir, keyA)).not.toBeNull();
             expect(await readScanCleanupDetectionCache(cacheDir, keyB)).toBeNull();
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 });

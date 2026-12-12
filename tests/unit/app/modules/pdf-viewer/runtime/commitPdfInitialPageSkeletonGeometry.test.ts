@@ -1,10 +1,10 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {commitPdfPageSkeletonGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';
-import {observePdfOpeningPageGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/observePdfOpeningPageGeometry';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { commitPdfPageSkeletonGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';
+import { observePdfOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/observePdfOpeningPageGeometry';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 
 function createElementShim(shape: Record<string, unknown>): HTMLElement {
     // The lifecycle reads only connectivity, scroll extent, selectors, and
@@ -26,7 +26,7 @@ function createOpeningSurface(documentId: string) {
     return {
         // The lifecycle receives the full app authority in production but
         // reads only its open surface in the unit.
-        chassisAuthority: {openSurface: surface} as IDocumentViewerRuntime,
+        chassisAuthority: { openSurface: surface } as IDocumentViewerRuntime,
         generation,
         /** The page shell geometry the open surface presents. */
         committedGeometry: () => surface.snapshot.value.geometry,
@@ -36,7 +36,7 @@ function createOpeningSurface(documentId: string) {
 describe('commitPdfPageSkeletonGeometry', () => {
     it('keeps the previous surface until the expected virtual extent is mounted', () => {
         const opening = createOpeningSurface('/tmp/scan.pdf');
-        const pageSkeleton = createElementShim({isConnected: true});
+        const pageSkeleton = createElementShim({ isConnected: true });
         const pageContainer = createElementShim({
             isConnected: true,
             querySelector: vi.fn(() => pageSkeleton),
@@ -49,7 +49,7 @@ describe('commitPdfPageSkeletonGeometry', () => {
             scrollHeight: 1245,
             querySelector: vi.fn(() => pageContainer),
         });
-        const {chassisAuthority} = opening;
+        const { chassisAuthority } = opening;
         vi.stubGlobal('window', {
             getComputedStyle: vi.fn(() => ({
                 display: 'block',
@@ -75,7 +75,7 @@ describe('commitPdfPageSkeletonGeometry', () => {
         );
         expect(opening.committedGeometry()).toBeNull();
 
-        Object.defineProperty(viewerContainer, 'scrollHeight', {value: 536245});
+        Object.defineProperty(viewerContainer, 'scrollHeight', { value: 536245 });
         expect(commitPdfPageSkeletonGeometry(chassisAuthority, ref(viewerContainer), ref(1), ref(20), requirePageNumber(1), options)).toBe(
             true,
         );
@@ -109,7 +109,7 @@ describe('commitPdfPageSkeletonGeometry', () => {
             scrollHeight: 478942,
             querySelector: vi.fn(() => pageContainer),
         });
-        const {chassisAuthority} = opening;
+        const { chassisAuthority } = opening;
 
         expect(
             commitPdfPageSkeletonGeometry(chassisAuthority, ref(viewerContainer), ref(1), ref(20), requirePageNumber(1), {
@@ -125,7 +125,7 @@ describe('commitPdfPageSkeletonGeometry', () => {
 /** A browser-like observer: `observe` reports the current size, `resize` reports a change. */
 function installResizeObservers() {
     const original = globalThis.ResizeObserver;
-    const live = new Set<{callback: () => void; elements: Set<Element>}>();
+    const live = new Set<{ callback: () => void; elements: Set<Element> }>();
     globalThis.ResizeObserver = class {
         private readonly record = {
             callback: () => {},
@@ -157,14 +157,14 @@ function installResizeObservers() {
     };
 }
 
-function createOpeningPageContainer(size: {width: number; height: number}) {
+function createOpeningPageContainer(size: { width: number; height: number }) {
     const pageContainer = createElementShim({
         isConnected: true,
-        getBoundingClientRect: () => ({...size}),
+        getBoundingClientRect: () => ({ ...size }),
     });
     return {
         pageContainer,
-        resizeTo(next: {width: number; height: number}) {
+        resizeTo(next: { width: number; height: number }) {
             size.width = next.width;
             size.height = next.height;
         },

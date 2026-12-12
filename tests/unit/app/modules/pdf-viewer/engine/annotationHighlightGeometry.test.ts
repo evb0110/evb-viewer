@@ -1,18 +1,18 @@
-import type {IPdfTextContent} from '@app/types/pdfDocument';
+import type { IPdfTextContent } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {buildHighlightQuadsFromSelection} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { buildHighlightQuadsFromSelection } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
 import type {
     ITextLineBox,
     ITextLineRun,
 } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import {mergeLineBoxesOnBaseline} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
-import {clearTextLayerTextMapping, registerTextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {resolvePdfAnnotationSelectionGeometry} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {cast} from '@tests/helpers/cast';
+import { buildTextLineBoxesFromTextContent } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
+import { mergeLineBoxesOnBaseline } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
+import { clearTextLayerTextMapping, registerTextLayerTextMapping } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import { resolvePdfAnnotationSelectionGeometry } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { cast } from '@tests/helpers/cast';
 
 function rect(left: number, top: number, width: number, height: number) {
     return {
@@ -456,7 +456,7 @@ describe('annotation highlight geometry', () => {
                 range,
                 getViewRotation: () => ownedRotation,
             }),
-        ).toEqual({status: 'stale'});
+        ).toEqual({ status: 'stale' });
     });
 
     it('merges adjacent runs on one baseline but keeps separate lines', () => {

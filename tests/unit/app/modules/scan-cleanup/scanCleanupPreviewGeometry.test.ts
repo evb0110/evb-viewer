@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it} from 'vitest';
-import {effectScope, nextTick, ref, shallowRef} from 'vue';
-import type {IScanCleanupPreviewMetadata, IScanCleanupPreviewResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { effectScope, nextTick, ref, shallowRef } from 'vue';
+import type { IScanCleanupPreviewMetadata, IScanCleanupPreviewResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     expandPreviewRectByMargins,
     measurePreviewContentBoxContainment,
@@ -20,8 +20,8 @@ import {
     resolvePreviewViewportFrame,
     type IScanCleanupPreviewFitPlacement,
 } from '@app/modules/scan-cleanup/geometry/viewport';
-import {resolvePreviewMetadataPlacement, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
-import {useScanCleanupViewportFrame} from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
+import { resolvePreviewMetadataPlacement, toPreviewStyleRect } from '@app/modules/scan-cleanup/geometry/placement';
+import { useScanCleanupViewportFrame } from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
 
 function metadata(overrides: Partial<IScanCleanupPreviewMetadata> = {}): IScanCleanupPreviewMetadata {
     return {
@@ -373,7 +373,7 @@ describe('scan cleanup preview geometry', () => {
             height: 660,
         });
 
-        result.value = previewResult({...initialMetadata}, 2);
+        result.value = previewResult({ ...initialMetadata }, 2);
         await nextTick();
         expect(viewport.frame.value.outputs.full).toEqual({
             width: 460,
@@ -409,7 +409,7 @@ describe('scan cleanup preview geometry', () => {
             width: 560,
             height: 760,
         });
-        result.value = previewResult({...result.value!.outputs[0]!.metadata}, 5);
+        result.value = previewResult({ ...result.value!.outputs[0]!.metadata }, 5);
         await nextTick();
         expect(viewport.frame.value.outputs.full).toEqual({
             width: 560,
@@ -419,7 +419,7 @@ describe('scan cleanup preview geometry', () => {
     });
 
     it('round-trips a rotated manual cutter through preview coordinates', () => {
-        const analysisWidth = scanCleanupAnalysisWidth({rotationDegrees: 90}, 1200, 800);
+        const analysisWidth = scanCleanupAnalysisWidth({ rotationDegrees: 90 }, 1200, 800);
         expect(analysisWidth).toBe(800);
         const sourceX = 317;
         const ratio = scanCleanupCutterRatio(sourceX, analysisWidth);

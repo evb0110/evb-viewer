@@ -1,35 +1,35 @@
-import {app, systemPreferences} from 'electron';
-import {EventEmitter} from 'node:events';
-import {accessSync, constants} from 'node:fs';
-import {resolve} from 'node:path';
-import {clamp} from 'es-toolkit/math';
-import type {CancellationToken, ProgressInfo, UpdateDownloadedEvent, UpdateInfo} from 'electron-updater';
+import { app, systemPreferences } from 'electron';
+import { EventEmitter } from 'node:events';
+import { accessSync, constants } from 'node:fs';
+import { resolve } from 'node:path';
+import { clamp } from 'es-toolkit/math';
+import type { CancellationToken, ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import {
     UPDATES_PLATFORM_FEATURE,
     type IAppUpdateStatus,
     type TAppUpdateCheckOrigin,
     type TAppUpdateReason,
 } from '@contracts/updatesPlatformFeature';
-import {config} from '@electron/config';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {loadSettings, updateSettings} from '@electron/settings';
-import {isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
-import {getErrorMessage} from '@electron/utils/error';
-import {redactLogText} from '@contracts/redactLogText';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
-import {isExpectedUpdateNetworkError} from '@electron/utils/isExpectedUpdateNetworkError';
-import {compareVersions, normalizeVersion} from '@electron/updates/versionCompare';
+import { config } from '@electron/config';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { loadSettings, updateSettings } from '@electron/settings';
+import { isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { createIpcProgressPump } from '@electron/utils/createIpcProgressPump';
+import { getErrorMessage } from '@electron/utils/error';
+import { redactLogText } from '@contracts/redactLogText';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
+import { isExpectedUpdateNetworkError } from '@electron/utils/isExpectedUpdateNetworkError';
+import { compareVersions, normalizeVersion } from '@electron/updates/versionCompare';
 import {
     getSuppressedUpdateVersion,
     markUpdateInstallPending,
     recordPendingUpdateStartup,
     UPDATE_STARTUP_FAILURE_THRESHOLD,
 } from '@electron/updateHealthMarker';
-import {runDetached} from '@electron/utils/runDetached';
-import {resolveApplicationVersion} from '@electron/appVersion';
-import {fetchLatestReleaseMetadataVersion} from '@electron/updates/fetchLatestReleaseMetadataVersion';
+import { runDetached } from '@electron/utils/runDetached';
+import { resolveApplicationVersion } from '@electron/appVersion';
+import { fetchLatestReleaseMetadataVersion } from '@electron/updates/fetchLatestReleaseMetadataVersion';
 
 type TElectronUpdaterModule = typeof import('electron-updater') & {
     default?: Partial<typeof import('electron-updater')>;
@@ -70,7 +70,7 @@ const defaultStatus: IAppUpdateStatus = {
     message: null,
 };
 
-let status: IAppUpdateStatus = {...defaultStatus};
+let status: IAppUpdateStatus = { ...defaultStatus };
 // Each window gets its own copy of the status, built from its webContents id.
 export type TUpdateStatusBroadcast = (status: IAppUpdateStatus) => void;
 export interface IUpdateRequester {
@@ -99,11 +99,11 @@ let listenersRegistered = false;
 // Download progress reaches windows at most once per throttle window; other phases pass straight through.
 const progressPump = createIpcProgressPump<IAppUpdateStatus>({
     channel: UPDATES_PLATFORM_FEATURE.eventChannels.onStatus,
-    getTarget: () => ({send: (_channel, next) => emitStatus(next)}),
+    getTarget: () => ({ send: (_channel, next) => emitStatus(next) }),
     getKey: () => 'update',
     isTerminal: (next) => next.phase !== 'downloading',
     intervalMs: UPDATE_PROGRESS_BROADCAST_THROTTLE_MS,
-    replayMode: {kind: 'external', getReplayPayloads: () => []},
+    replayMode: { kind: 'external', getReplayPayloads: () => [] },
 });
 const autoUpdaterListenerUnsubscribe: Array<() => void> = [];
 // `onHeld` runs when the quit is held to keep open work, so the install never starts.
@@ -118,7 +118,7 @@ function runUpdateInstallImmediately(install: () => Promise<void>) {
                 code: 'MAIN_UPDATE_INSTALL_FAILED',
                 cause: error,
             },
-            {error: getErrorMessage(error)},
+            { error: getErrorMessage(error) },
         );
     });
 }
@@ -157,7 +157,7 @@ function updateStatus(next: Partial<IAppUpdateStatus>, requesters = operationReq
     const message =
         next.message === undefined ? status.message : typeof next.message === 'string' ? redactLogText(next.message) : next.message;
     // Byte counts describe only the progress event that carried them.
-    const {bytes: _previousBytes, ...previous} = status;
+    const { bytes: _previousBytes, ...previous } = status;
     status = {
         ...previous,
         ...next,
@@ -259,7 +259,7 @@ async function ensureUpdaterSupported() {
     }
 
     codeSignatureCheckPromise ??= import('@electron/updates/checkMacCodeSignature')
-        .then(({checkMacCodeSignature}) => checkMacCodeSignature())
+        .then(({ checkMacCodeSignature }) => checkMacCodeSignature())
         .then((valid) => {
             if (valid !== null) {
                 codeSignatureValid = valid;
@@ -330,7 +330,7 @@ function configureUpdaterFeed(autoUpdater: TAutoUpdater, targetVersion: string) 
     autoUpdater.setFeedURL({
         provider: 'generic',
         url,
-        ...(process.platform === 'win32' ? {channel: `latest-win-${process.arch}`} : {}),
+        ...(process.platform === 'win32' ? { channel: `latest-win-${process.arch}` } : {}),
         // GitHub release downloads redirect through S3, whose responses do
         // not support electron-updater's multi-range request format.
         useMultipleRangeRequest: false,
@@ -387,9 +387,9 @@ async function hasUpdaterMetadataForVersion(version: string, deadlineMs?: number
     if (errors.length > 0) {
         throw new Error(
             `Updater feed verification was inconclusive (${errors
-                .map(({baseUrl, error}) => `${baseUrl}: ${getErrorMessage(error)}`)
+                .map(({ baseUrl, error }) => `${baseUrl}: ${getErrorMessage(error)}`)
                 .join('; ')})`,
-            {cause: errors[0]?.error},
+            { cause: errors[0]?.error },
         );
     }
     return false;
@@ -423,7 +423,7 @@ function discardDownloadedCandidateIfNotNewer(context: string) {
 
     const invalidVersion = downloadedVersion;
     clearDownloadedCandidate(invalidVersion);
-    logger.warn('Discarding downloaded update', {invalidVersion, context, currentVersion});
+    logger.warn('Discarding downloaded update', { invalidVersion, context, currentVersion });
     return true;
 }
 
@@ -438,7 +438,7 @@ async function maybeClearSupersededDownloadedVersion(timeoutMs?: number) {
         const latestVersion = await fetchLatestReleaseMetadataVersion(
             resolveMetadataUrl(),
             logger,
-            deadlineMs === undefined ? undefined : {timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!)},
+            deadlineMs === undefined ? undefined : { timeoutMs: remainingDeadlineMs(deadlineMs, timeoutMs!) },
         );
         if (downloadedVersion !== candidateVersion) {
             return false;
@@ -528,7 +528,7 @@ function schedulePollTimer(delayMs: number, failureLogPrefix: string) {
         }
         void checkForUpdates('auto')
             .catch((error) => {
-                logger.warn('Automatic update check failed', {context: failureLogPrefix, error: getErrorMessage(error)});
+                logger.warn('Automatic update check failed', { context: failureLogPrefix, error: getErrorMessage(error) });
             })
             .finally(() => {
                 if (!isShuttingDown) {
@@ -563,7 +563,7 @@ function createAutomationLoopbackUpdaterModule() {
     const loopbackUpdater = Object.assign(emitter, {
         autoDownload: false,
         autoInstallOnAppQuit: false,
-        setFeedURL(options: string | {url?: string}) {
+        setFeedURL(options: string | { url?: string }) {
             feedUrl = (typeof options === 'string' ? options : (options.url ?? '')).replace(/\/+$/u, '');
         },
         async checkForUpdates() {
@@ -584,9 +584,9 @@ function createAutomationLoopbackUpdaterModule() {
             offeredArtifactSize = sizeMatch ? Number(sizeMatch[1]) : 0;
             const current = getCurrentVersion();
             if (version && (!current || compareVersions(version, current) > 0)) {
-                emitter.emit('update-available', {version} as UpdateInfo);
+                emitter.emit('update-available', { version } as UpdateInfo);
             } else {
-                emitter.emit('update-not-available', {version: current ?? version} as UpdateInfo);
+                emitter.emit('update-not-available', { version: current ?? version } as UpdateInfo);
             }
             return null;
         },
@@ -612,7 +612,7 @@ function createAutomationLoopbackUpdaterModule() {
                 const reader = response.body.getReader();
                 let transferred = 0;
                 for (;;) {
-                    const {done, value} = await reader.read();
+                    const { done, value } = await reader.read();
                     if (done) {
                         break;
                     }
@@ -629,7 +629,7 @@ function createAutomationLoopbackUpdaterModule() {
                 if (total > 0 && transferred < total) {
                     throw new Error(`Loopback update download truncated (${transferred}/${total} bytes)`);
                 }
-                emitter.emit('update-downloaded', {version: offeredVersion} as UpdateDownloadedEvent);
+                emitter.emit('update-downloaded', { version: offeredVersion } as UpdateDownloadedEvent);
                 return [];
             } finally {
                 cancellationToken?.removeListener('cancel', onCancel);
@@ -722,7 +722,9 @@ function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
             origin: currentCheckOrigin,
             version: pendingVersion,
             percent: progress.percent,
-            ...(progress.total > 0 ? {bytes: {transferred: clamp(progress.transferred, 0, progress.total), total: progress.total}} : {}),
+            ...(progress.total > 0
+                ? { bytes: { transferred: clamp(progress.transferred, 0, progress.total), total: progress.total } }
+                : {}),
             message: null,
         });
     };
@@ -818,7 +820,7 @@ async function finishDownloadedUpdate(requesters: Set<number> | null, completion
             return;
         }
         if (currentCheckOrigin === 'auto' && skippedVersion && skippedVersion === version) {
-            logger.info('Downloaded update skipped for automatic prompts', {version});
+            logger.info('Downloaded update skipped for automatic prompts', { version });
             updateStatus(
                 {
                     phase: 'idle',
@@ -871,7 +873,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
         latestVersion = await fetchLatestReleaseMetadataVersion(resolveMetadataUrl(), logger);
     } catch (error) {
         const message = isAbortError(error) ? 'Timed out while checking for updates.' : `Update check failed: ${getErrorMessage(error)}`;
-        logger.warn('Unable to query update metadata', {error: message});
+        logger.warn('Unable to query update metadata', { error: message });
         return {
             shouldCheck: false,
             targetVersion: null,
@@ -890,7 +892,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
 
     const suppressedVersion = await getSuppressedUpdateVersion(currentVersion);
     if (suppressedVersion === latestVersion) {
-        logger.info('Suppressing update after repeated startup failures; install a newer candidate or update manually', {latestVersion});
+        logger.info('Suppressing update after repeated startup failures; install a newer candidate or update manually', { latestVersion });
         pendingVersion = null;
         return {
             shouldCheck: false,
@@ -916,7 +918,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
         const message = isAbortError(error)
             ? 'Timed out while checking updater metadata.'
             : `Update feed verification failed: ${getErrorMessage(error)}`;
-        logger.warn('Unable to verify updater metadata', {latestVersion, error: message});
+        logger.warn('Unable to verify updater metadata', { latestVersion, error: message });
         return {
             shouldCheck: false,
             targetVersion: null,
@@ -932,7 +934,7 @@ async function resolveUpdaterCheckDecision(): Promise<IUpdaterCheckDecision> {
     }
 
     if (skippedVersion && skippedVersion === latestVersion) {
-        logger.info('Skipping automatic prompt for ignored version', {latestVersion});
+        logger.info('Skipping automatic prompt for ignored version', { latestVersion });
         pendingVersion = null;
         return {
             shouldCheck: false,
@@ -1067,7 +1069,7 @@ async function checkForUpdates(origin: TAppUpdateCheckOrigin) {
         if (isShuttingDown) {
             return;
         }
-        const {autoUpdater} = await ensureAutoUpdaterReady();
+        const { autoUpdater } = await ensureAutoUpdaterReady();
         if (isShuttingDown) {
             return;
         }
@@ -1136,7 +1138,7 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
                             code: 'MAIN_UPDATE_STARTUP_FAILED',
                             cause: marker,
                         },
-                        {currentVersion, startupAttempts: marker.startupAttempts},
+                        { currentVersion, startupAttempts: marker.startupAttempts },
                     );
                 }
             },
@@ -1168,13 +1170,13 @@ export function initializeUpdates(broadcast: TUpdateStatusBroadcast) {
 
 export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
     if (isShuttingDown) {
-        return {started: false};
+        return { started: false };
     }
     if (currentDownloadPromise) {
         if (status.phase === 'downloading') {
             operationRequesters?.add(requester.senderId);
             emitStatus(status);
-            return {started: true};
+            return { started: true };
         }
         await currentDownloadPromise;
     }
@@ -1189,7 +1191,7 @@ export async function triggerManualUpdateCheck(requester: IUpdateRequester) {
             operationRequesters = null;
         }
     }
-    return {started: true};
+    return { started: true };
 }
 
 export function getUpdateStatus(requester?: IUpdateRequester) {
@@ -1210,13 +1212,13 @@ export function getUpdateStatus(requester?: IUpdateRequester) {
 
 export function downloadAvailableUpdate(requester: IUpdateRequester) {
     if (isShuttingDown || !pendingVersion || downloadedVersion) {
-        return {started: false};
+        return { started: false };
     }
 
     if (currentDownloadPromise) {
         operationRequesters?.add(requester.senderId);
         emitStatus(status);
-        return {started: true};
+        return { started: true };
     }
     const requesters = new Set([requester.senderId]);
     operationRequesters = requesters;
@@ -1243,7 +1245,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
             if (isShuttingDown || downloadCancelled) {
                 return false;
             }
-            const {autoUpdater, CancellationToken: CancellationTokenCtor} = await ensureAutoUpdaterReady();
+            const { autoUpdater, CancellationToken: CancellationTokenCtor } = await ensureAutoUpdaterReady();
             if (isShuttingDown || downloadCancelled) {
                 return false;
             }
@@ -1365,12 +1367,12 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
             }
         });
 
-    return {started: true};
+    return { started: true };
 }
 
 export async function installDownloadedUpdate(requester: IUpdateRequester) {
     if (isShuttingDown || !downloadedVersion || installInFlight) {
-        return {started: false};
+        return { started: false };
     }
 
     const requesters = new Set([requester.senderId]);
@@ -1399,7 +1401,7 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
             },
             requesters,
         );
-        return {started: false};
+        return { started: false };
     }
 
     installInFlight = true;
@@ -1409,7 +1411,7 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
         // Network/timeout failures return false and preserve offline installs.
         const superseded = await maybeClearSupersededDownloadedVersion(INSTALL_REVERIFY_TIMEOUT_MS);
         if (isShuttingDown) {
-            return {started: false};
+            return { started: false };
         }
         if (superseded) {
             updateStatus(
@@ -1422,19 +1424,19 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
                 },
                 requesters,
             );
-            return {started: false};
+            return { started: false };
         }
         if (downloadedVersion !== candidateVersion) {
-            return {started: false};
+            return { started: false };
         }
 
         try {
             await writeSkippedVersion(null);
         } catch (error) {
-            logger.warn('Failed to clear skipped update version before install', {error: getErrorMessage(error)});
+            logger.warn('Failed to clear skipped update version before install', { error: getErrorMessage(error) });
         }
         if (isShuttingDown || downloadedVersion !== candidateVersion) {
-            return {started: false};
+            return { started: false };
         }
     } finally {
         installInFlight = false;
@@ -1502,7 +1504,7 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
         // installer without re-registering renderer status listeners. On macOS
         // Squirrel fetches the update only now, so a failure arrives later as an
         // event; quitting then lets the next launch report the failed install.
-        const {autoUpdater} = await loadElectronUpdaterModule();
+        const { autoUpdater } = await loadElectronUpdaterModule();
         autoUpdater.on('error', (error: unknown) => {
             logger.error('Native update installation failed after cleanup', {
                 code: 'MAIN_UPDATE_INSTALL_FAILED',
@@ -1512,7 +1514,7 @@ export async function installDownloadedUpdate(requester: IUpdateRequester) {
         });
         autoUpdater.quitAndInstall(false, true);
     }, restoreReadyAfterHeldQuit);
-    return {started: true};
+    return { started: true };
 }
 
 /** Reports, once, that this launch runs an update the app installed. */

@@ -1,11 +1,11 @@
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {resolve} from 'node:path';
-import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {observeRendererErrors} from '@tests/e2e/electron/helpers/rendererErrorObservation';
-import {openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { electronFileLogDir } from '@scripts/electron-run/electronRunSessionPaths';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { observeRendererErrors } from '@tests/e2e/electron/helpers/rendererErrorObservation';
+import { openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
 
 const CONFORMANCE_WORKER_START_TIMEOUT_MS = 90_000;
 
@@ -54,7 +54,7 @@ function createPdfWithBytesAfterEof() {
 }
 
 describe('Electron E2E - PDF Conformance', () => {
-    const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-pdf-conformance-${Date.now()}`});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-pdf-conformance-${Date.now()}` });
 
     it('reads conformance without an error report when a PDF has bytes after its EOF marker', async () => {
         const session = sessionFixture.getSession();
@@ -71,7 +71,7 @@ describe('Electron E2E - PDF Conformance', () => {
                         readConformanceEvents(readAnalysisLog()).some(
                             (entry) => entry.scope === 'documents-pdfConformance' && entry.level === 'warn',
                         ),
-                    {timeout: CONFORMANCE_WORKER_START_TIMEOUT_MS},
+                    { timeout: CONFORMANCE_WORKER_START_TIMEOUT_MS },
                 )
                 .toBe(true);
             const visibleErrors = (await observer.collect()).visibleErrorSurfaces;

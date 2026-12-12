@@ -1,4 +1,4 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     isOcrSupersessionAcknowledged,
     OCR_PREPROCESSING_MODES,
@@ -11,9 +11,9 @@ import {
     type TOcrErrorCode,
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
-import {isSupportedPageSegmentationMode, UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM} from '@contracts/agentOcr';
-import {validateOcrLanguageSelection} from '@contracts/ocrLanguages';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { isSupportedPageSegmentationMode, UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM } from '@contracts/agentOcr';
+import { validateOcrLanguageSelection } from '@contracts/ocrLanguages';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 const MAX_SELECTION_RANGES = 100_000;
 const MAX_EXPLICIT_PAGE_REQUESTS = 100_000;
@@ -87,7 +87,7 @@ export function normalizeOcrSearchablePdfOptions(value: unknown): IOcrSearchable
     }
     if (typeof value === 'number') {
         const renderDpi = asOptionalDpi(value, 'renderDpi');
-        return renderDpi === undefined ? {} : {renderDpi};
+        return renderDpi === undefined ? {} : { renderDpi };
     }
     if (!isRecord(value)) {
         throw new OcrPayloadValidationError('ocrOptions must be an object or legacy renderDpi number');
@@ -113,12 +113,12 @@ export function normalizeOcrSearchablePdfOptions(value: unknown): IOcrSearchable
         throw new OcrPayloadValidationError(OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM);
     }
     return {
-        ...(renderDpi === undefined ? {} : {renderDpi}),
-        ...(qualityProfile === undefined ? {} : {qualityProfile}),
-        ...(preprocessingMode === undefined ? {} : {preprocessingMode}),
-        ...(pageSegmentationMode === undefined ? {} : {pageSegmentationMode}),
-        ...(supersessionPolicy === undefined ? {} : {supersessionPolicy}),
-        ...(replaceAllAcknowledged === undefined ? {} : {replaceAllAcknowledged}),
+        ...(renderDpi === undefined ? {} : { renderDpi }),
+        ...(qualityProfile === undefined ? {} : { qualityProfile }),
+        ...(preprocessingMode === undefined ? {} : { preprocessingMode }),
+        ...(pageSegmentationMode === undefined ? {} : { pageSegmentationMode }),
+        ...(supersessionPolicy === undefined ? {} : { supersessionPolicy }),
+        ...(replaceAllAcknowledged === undefined ? {} : { replaceAllAcknowledged }),
     };
 }
 
@@ -184,7 +184,7 @@ function mergeOcrPageRanges(ranges: readonly IOcrSearchablePdfPageRange[]) {
         if (previous && pageRange.firstPage <= previous.lastPage + 1) {
             previous.lastPage = Math.max(previous.lastPage, pageRange.lastPage);
         } else {
-            merged.push({...pageRange});
+            merged.push({ ...pageRange });
         }
     }
     return merged;

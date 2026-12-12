@@ -1,4 +1,4 @@
-import type {IPdfRawMarkedContentItem, IPdfRawTextItem} from '@pdf-core/pdfPageText';
+import type { IPdfRawMarkedContentItem, IPdfRawTextItem } from '@pdf-core/pdfPageText';
 
 export interface IPdfStructTreeContentNode {
     readonly type: string;
@@ -79,7 +79,7 @@ function isInkItem(item: IPdfRawTextItem): boolean {
     return item.str.trim().length > 0;
 }
 
-function hasValidTransform(item: IPdfRawTextItem): item is IPdfRawTextItem & {readonly transform: readonly number[]} {
+function hasValidTransform(item: IPdfRawTextItem): item is IPdfRawTextItem & { readonly transform: readonly number[] } {
     return (
         item.transform !== undefined &&
         item.transform.length >= 6 &&
@@ -266,7 +266,7 @@ export function collectStructTreeTableMcids(root: unknown): Map<string, number> 
         return mcids;
     }
     let nextTableId = 0;
-    const stack: Array<{node: TPdfStructTreeNode; tableId: number | null}> = [{node: root as TPdfStructTreeNode, tableId: null}];
+    const stack: Array<{ node: TPdfStructTreeNode; tableId: number | null }> = [{ node: root as TPdfStructTreeNode, tableId: null }];
     while (stack.length > 0) {
         const current = stack.pop()!;
         const node = current.node;
@@ -281,7 +281,7 @@ export function collectStructTreeTableMcids(root: unknown): Map<string, number> 
             for (let index = node.children.length - 1; index >= 0; index -= 1) {
                 const child = node.children[index];
                 if (child && typeof child === 'object') {
-                    stack.push({node: child, tableId: nextId});
+                    stack.push({ node: child, tableId: nextId });
                 }
             }
         }
@@ -379,7 +379,7 @@ export function createTaggedTableBandCoverageTracker(
         }
     }
 
-    const tableStats = new Map<number, {coveredCells: number; coveredColumns: Set<number>; cellKeys: Set<number>}>();
+    const tableStats = new Map<number, { coveredCells: number; coveredColumns: Set<number>; cellKeys: Set<number> }>();
     let vetoed = false;
 
     const recordCellHit = (tableId: number, rowIndex: number, colIndex: number) => {
@@ -504,7 +504,7 @@ export function collectBandItemsInColumnOrder(band: IAdmittedCatalogColumnBand):
                 ordered.push(cell[index]!.raw);
             }
             const last = cell[cell.length - 1]!.raw;
-            ordered.push(last.hasEOL ? last : {...last, hasEOL: true});
+            ordered.push(last.hasEOL ? last : { ...last, hasEOL: true });
         }
     }
     return ordered;
@@ -563,7 +563,7 @@ export function createCatalogReadingOrderController(options: {
     emitItem: (item: IPdfRawTextItem) => void;
     emitAdmittedBand: (band: IAdmittedCatalogColumnBand) => void;
 }): ICatalogReadingOrderController {
-    const {emitItem, emitAdmittedBand} = options;
+    const { emitItem, emitAdmittedBand } = options;
 
     let currentRow: ICatalogOrderEntry[] = [];
     let currentRowY: number | null = null;
@@ -787,7 +787,7 @@ export function createCatalogReadingOrderController(options: {
                 emitItem(raw);
                 return;
             }
-            currentRow.push(mcids && mcids.length > 0 ? {raw, mcids} : {raw});
+            currentRow.push(mcids && mcids.length > 0 ? { raw, mcids } : { raw });
             if (currentRow.length >= MAX_CANDIDATE_ROW_ITEMS) {
                 flushPendingRows();
                 emitRowEntries(currentRow);

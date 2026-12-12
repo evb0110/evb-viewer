@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {boxToDisplayNormalizedRect, marginsToDisplayNormalizedRect, screenRectToMargins} from '@app/utils/pdfCropCoordinates';
+import { describe, expect, it } from 'vitest';
+import { boxToDisplayNormalizedRect, marginsToDisplayNormalizedRect, screenRectToMargins } from '@app/utils/pdfCropCoordinates';
 
 describe('pdf crop coordinates', () => {
     it('clamps each selection edge independently when the drag starts outside the page', () => {

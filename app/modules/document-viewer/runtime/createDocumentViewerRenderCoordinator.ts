@@ -1,4 +1,4 @@
-import type {IDocumentPageSlotRegistry} from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
+import type { IDocumentPageSlotRegistry } from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
 
 /**
  * One render of a page. It carries its identity from the renderer to the
@@ -60,7 +60,7 @@ export function createDocumentViewerRenderCoordinator(pageSlots: IDocumentPageSl
             releasePage(pageNumber) {
                 latestAttempts.delete(pageNumber);
             },
-            resolveMountedPages({currentPage, destinationPage, maxPages, pageCount, radius = 3, viewportPages = []}) {
+            resolveMountedPages({ currentPage, destinationPage, maxPages, pageCount, radius = 3, viewportPages = [] }) {
                 const normalizePage = (pageNumber: number) => Math.max(1, Math.min(pageCount, Math.trunc(pageNumber)));
                 const normalizedViewportPages = [...new Set(viewportPages.filter(Number.isFinite).map(normalizePage))].sort(
                     (left, right) => left - right,
@@ -121,5 +121,5 @@ export function createDocumentViewerRenderCoordinator(pageSlots: IDocumentPageSl
         };
     }
 
-    return {createSession};
+    return { createSession };
 }

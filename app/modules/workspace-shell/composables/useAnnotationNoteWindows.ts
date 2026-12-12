@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import type {TWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
-import {tryOnScopeDispose} from '@vueuse/core';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IAnnotationNotePosition, IAnnotationNoteWindowState, IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
+import type { Ref } from 'vue';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import type { TWorkspaceFailureSurface } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import { tryOnScopeDispose } from '@vueuse/core';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { IAnnotationNotePosition, IAnnotationNoteWindowState, IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
 import {
     isNoteEligibleComment,
     annotationIdForSummary,
@@ -11,15 +11,15 @@ import {
     type IAnnotationRecoveryDraft,
     type AnnotationId,
 } from '@app/modules/pdf-viewer/public';
-import {ANNOTATION_NOTE_SAVE_DEBOUNCE_MS} from '@app/constants/timeouts';
-import {runGuardedTask} from '@app/utils/asyncGuard';
+import { ANNOTATION_NOTE_SAVE_DEBOUNCE_MS } from '@app/constants/timeouts';
+import { runGuardedTask } from '@app/utils/asyncGuard';
 
 // What a window holds besides its draft and placement: its persistence attempt.
 // The note itself (text, page, author, marker) belongs to the document store.
 interface IAnnotationNoteWindowRuntime {
     dirty: boolean;
     /** The persistence attempt in flight: the text it submitted and its outcome. */
-    attempt: {text: string; done: Promise<boolean>} | null;
+    attempt: { text: string; done: Promise<boolean> } | null;
     error: string | IFailurePresentation | null;
     order: number;
     pendingEmbeddedSave: boolean;
@@ -37,7 +37,7 @@ export interface IAnnotationNoteWindowDeps {
 }
 
 export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const states = ref<IAnnotationNoteWindowState[]>([]);
     const runtime = reactive(new Map<AnnotationId, IAnnotationNoteWindowRuntime>());
     const timers = new Map<AnnotationId, ReturnType<typeof setTimeout>>();
@@ -124,7 +124,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
                     enumerable: true,
                     get: () => {
                         const markerRect = note()?.markerRect;
-                        return markerRect ? Object.freeze({...markerRect}) : null;
+                        return markerRect ? Object.freeze({ ...markerRect }) : null;
                     },
                 },
                 subtype: {
@@ -356,8 +356,8 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
         state.position = {
             x: Math.round(position.x),
             y: Math.round(position.y),
-            ...(typeof position.width === 'number' ? {width: Math.round(position.width)} : {}),
-            ...(typeof position.height === 'number' ? {height: Math.round(position.height)} : {}),
+            ...(typeof position.width === 'number' ? { width: Math.round(position.width) } : {}),
+            ...(typeof position.height === 'number' ? { height: Math.round(position.height) } : {}),
         };
     }
 
@@ -429,7 +429,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
             // for the text typed since it started; the same text is not resent.
             // A window reopened under the same id has a fresh runtime: it does
             // not join the attempt it replaced, nor does that attempt's join act on it.
-            const {text, done} = metadata.attempt;
+            const { text, done } = metadata.attempt;
             return done.then((saved) => (state.draftText === text || runtime.get(id) !== metadata ? saved : persistAnnotationNote(id)));
         }
         const saveGeneration = ++metadata.saveGeneration;
@@ -448,7 +448,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
             metadata.error =
                 deps.reportNoteFailure?.({
                     cause,
-                    ...(typeof metadata.error === 'object' && metadata.error ? {previous: metadata.error} : {}),
+                    ...(typeof metadata.error === 'object' && metadata.error ? { previous: metadata.error } : {}),
                     retry: () => {
                         if (ownsAttempt()) {
                             void persistAnnotationNote(id);
@@ -549,7 +549,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
         deleteAnnotationNoteWindow(owned.id);
     }
 
-    async function closeAnnotationNote(value: string, options: {saveIfDirty?: boolean} = {}) {
+    async function closeAnnotationNote(value: string, options: { saveIfDirty?: boolean } = {}) {
         const owned = captureOwnedAnnotationNoteWindow(resolveId(value));
         if (options.saveIfDirty !== false && !(await persistAnnotationNote(value))) {
             return;
@@ -571,7 +571,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
         timers.clear();
     }
 
-    async function closeAllAnnotationNotes(options: {saveIfDirty?: boolean} = {}) {
+    async function closeAllAnnotationNotes(options: { saveIfDirty?: boolean } = {}) {
         const owned = states.value.map((state) => captureOwnedAnnotationNoteWindow(asAnnotationId(state.annotationId)));
         if (options.saveIfDirty !== false && !(await persistAllAnnotationNotes())) {
             return false;
@@ -586,7 +586,7 @@ export const useAnnotationNoteWindows = (deps: IAnnotationNoteWindowDeps) => {
         const id = resolveId(value);
         const metadata = id ? runtime.get(id) : null;
         if (metadata) {
-            metadata.error = message === null ? null : (deps.reportNoteFailure?.({message}) ?? message);
+            metadata.error = message === null ? null : (deps.reportNoteFailure?.({ message }) ?? message);
         }
     }
 

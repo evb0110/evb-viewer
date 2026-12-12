@@ -1,4 +1,4 @@
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 
 const originalPathQueues = new Map<string, Promise<void>>();
 

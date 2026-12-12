@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {createDocumentPageSlotRegistry} from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
-import {createDocumentViewerRenderCoordinator} from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
+import { describe, expect, it } from 'vitest';
+import { createDocumentPageSlotRegistry } from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
+import { createDocumentViewerRenderCoordinator } from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
 
 describe('document viewer render coordinator', () => {
     it('makes feature replacement transactional across equal page numbers', async () => {
@@ -22,8 +22,8 @@ describe('document viewer render coordinator', () => {
         finishOutgoing();
 
         expect(incoming.pageSlots.isMounted(5)).toBe(true);
-        await expect(outgoingRender).resolves.toMatchObject({committed: false});
-        await expect(incomingRender).resolves.toMatchObject({committed: true});
+        await expect(outgoingRender).resolves.toMatchObject({ committed: false });
+        await expect(incomingRender).resolves.toMatchObject({ committed: true });
     });
 
     it('keeps viewport and destination windows disjoint on long jumps', () => {
@@ -41,7 +41,7 @@ describe('document viewer render coordinator', () => {
     it('caps disjoint semantic and viewport windows without evicting their owners', () => {
         const session =
             createDocumentViewerRenderCoordinator(createDocumentPageSlotRegistry()).createSession('djvu:bounded-viewport-authority');
-        const viewportPages = Array.from({length: 25}, (_, index) => 900 + index);
+        const viewportPages = Array.from({ length: 25 }, (_, index) => 900 + index);
         const pages = session.resolveMountedPages({
             currentPage: 17,
             destinationPage: 1_200,
@@ -87,7 +87,7 @@ describe('document viewer render coordinator', () => {
                 throw new Error('render failed');
             }),
         ).rejects.toThrow('render failed');
-        await expect(session.runPageRender(2, async () => 'retry')).resolves.toMatchObject({committed: true});
+        await expect(session.runPageRender(2, async () => 'retry')).resolves.toMatchObject({ committed: true });
     });
 
     it('forgets a page attempt when the page leaves residency', async () => {
@@ -104,6 +104,6 @@ describe('document viewer render coordinator', () => {
         session.releasePage(8);
         finish();
 
-        await expect(pending).resolves.toMatchObject({committed: false});
+        await expect(pending).resolves.toMatchObject({ committed: false });
     });
 });

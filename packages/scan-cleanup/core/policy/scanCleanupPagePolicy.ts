@@ -1,5 +1,5 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupOptions,
     IScanCleanupPageOverride,
@@ -9,15 +9,15 @@ import type {
     TScanCleanupPageLayoutOverride,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/domain';
-import {SCAN_CLEANUP_OUTPUT_HALVES} from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupMarginsMm} from '@contracts/scan-cleanup/geometry';
+import { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupMarginsMm } from '@contracts/scan-cleanup/geometry';
 import type {
     IScanCleanupPagePlanEvidence,
     IScanCleanupPlacementAnchorSummaryCluster,
     IScanCleanupPreviewMetadata,
     IScanCleanupSourcePageMetadata,
 } from '@contracts/scan-cleanup/ipc';
-import type {IScanCleanupPlacementAnchor} from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { IScanCleanupPlacementAnchor } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
@@ -77,7 +77,7 @@ export interface IScanCleanupPlacementAnchorSample {
 }
 
 /** The vertical anchor the shared Y solver places an `ink` output by. */
-export type IScanCleanupInkYAnchor = IScanCleanupPlacementAnchor & {yNormalized: number};
+export type IScanCleanupInkYAnchor = IScanCleanupPlacementAnchor & { yNormalized: number };
 
 export type TScanCleanupInkYAnchorsByPage = Map<number, Partial<Record<TScanCleanupOutputHalf, IScanCleanupInkYAnchor>>>;
 
@@ -158,7 +158,7 @@ export function resolveScanCleanupSheetAnchors(
         const inkTop = inkTops[half];
         if (inkTop !== undefined) {
             const offset = inkTop.yNormalized + sheetCorrection - topEdgeNormalized;
-            anchors[half] = {yNormalized: Math.min(1, Math.max(0, offset))};
+            anchors[half] = { yNormalized: Math.min(1, Math.max(0, offset)) };
         }
     }
     return anchors;
@@ -295,7 +295,7 @@ export function resolveScanCleanupPlacementAnchorResolution(
             clusters: [],
         };
     }
-    const {clusters, snapped, support} = snapScanCleanupAnchors(samples, tolerance);
+    const { clusters, snapped, support } = snapScanCleanupAnchors(samples, tolerance);
     // A sparse calibration window represents the full document. Use the
     // window's cardinality for its support threshold so a common cluster is
     // not discarded simply because it was downsampled to 256 entries.

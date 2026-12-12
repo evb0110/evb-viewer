@@ -5,4 +5,4 @@ export {
     QPDF_TIMEOUT_MS,
     runQpdfCommand,
 } from '@electron/features/page-ops/main/qpdf';
-export {runPageStructureCommand} from '@electron/features/page-ops/main/pageStructureCommand';
+export { runPageStructureCommand } from '@electron/features/page-ops/main/pageStructureCommand';

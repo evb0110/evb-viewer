@@ -1,24 +1,24 @@
-import {execFile} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
-import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {decode} from 'fast-png';
-import {afterAll, describe, expect, it, onTestFinished} from 'vitest';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { decode } from 'fast-png';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
     resolveExactPdfFixtureExpectation,
     readExactPdfFixtureIdentity,
     validateExactPdfFixtureIdentity,
 } from '@scripts/ci/stageExactPdfFixture';
-import {resolveLargePdfFixtureAvailability} from '@tests/e2e/electron/helpers/fixtures';
-import {getActiveWorkspaceWorkingCopyPath} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {createVisibleWindowElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { resolveLargePdfFixtureAvailability } from '@tests/e2e/electron/helpers/fixtures';
+import { getActiveWorkspaceWorkingCopyPath } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { createVisibleWindowElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 const execFileAsync = promisify(execFile);
 const MACOS_PRINT_ACCEPTANCE_ENABLE_ENV = 'EVB_E2E_MACOS_PRINT_ACCEPTANCE';
 const MACOS_PRINT_ACCEPTANCE_OUTPUT_ENV = 'EVB_E2E_MACOS_PRINT_OUTPUT_PATH';
@@ -188,7 +188,7 @@ async function completeMacOsPrintDialog(targetPath: string, electronPid: number)
 }
 
 async function renderPdfPage(pdfPath: string, pageNumber: number, outputPrefix = renderedFirstPagePrefix) {
-    mkdirSync(dirname(outputPrefix), {recursive: true});
+    mkdirSync(dirname(outputPrefix), { recursive: true });
     await execFileAsync(
         resolveExternalPdfOracle('pdftoppm'),
         [
@@ -317,8 +317,8 @@ acceptanceDescribe('Electron E2E - macOS PDF print acceptance', () => {
             if (existsSync(outputPath)) {
                 throw new Error(`Refusing to overwrite an existing print acceptance output: ${outputPath}`);
             }
-            onTestFinished(() => rmSync(outputPath, {force: true}));
-            mkdirSync(dirname(outputPath), {recursive: true});
+            onTestFinished(() => rmSync(outputPath, { force: true }));
+            mkdirSync(dirname(outputPath), { recursive: true });
 
             const sourceIdentity = await readExactPdfFixtureIdentity(fixture.path, {
                 maxBytes: exactFixtureExpectation.bytes,
@@ -332,7 +332,7 @@ acceptanceDescribe('Electron E2E - macOS PDF print acceptance', () => {
             const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
             const pageNumbers: TPageNumber[] = [requirePageNumber(1)];
             const printPromise = session.page.evaluate(
-                async ({path, pageNumbers}: {path: TDocumentRef; pageNumbers: TPageNumber[]}) => {
+                async ({ path, pageNumbers }: { path: TDocumentRef; pageNumbers: TPageNumber[] }) => {
                     const printPdfPath = (window as IE2EWindow).electronAPI?.documentPdf?.printPdfPath;
                     if (!printPdfPath) {
                         throw new Error('electronAPI.documentPdf.printPdfPath is unavailable');
@@ -353,18 +353,18 @@ acceptanceDescribe('Electron E2E - macOS PDF print acceptance', () => {
 
             await completeMacOsPrintDialog(outputPath, electronPid);
             const printResult = await printPromise;
-            expect(printResult).toEqual(expect.objectContaining({success: true}));
+            expect(printResult).toEqual(expect.objectContaining({ success: true }));
             expect(existsSync(outputPath)).toBe(true);
 
             await runDesktopQpdfWasm(
-                {command: 'check', inputPath: outputPath},
+                { command: 'check', inputPath: outputPath },
                 {
                     timeoutMs: 60_000,
                     commandLabel: 'qpdf(e2e-macos-print-check)',
                 },
             );
-            const {stdout: pageCountOutput} = await runDesktopQpdfWasm(
-                {command: 'page-count', inputPath: outputPath},
+            const { stdout: pageCountOutput } = await runDesktopQpdfWasm(
+                { command: 'page-count', inputPath: outputPath },
                 {
                     timeoutMs: 60_000,
                     commandLabel: 'qpdf(e2e-macos-print-page-count)',

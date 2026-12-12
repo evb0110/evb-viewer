@@ -1,10 +1,10 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {createNativeWasmThreadImports} from '@contracts/nativeWasmThreadHost';
-import {PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS} from '@scripts/wasm-artifacts.mjs';
-import {describe, expect, it} from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createNativeWasmThreadImports } from '@contracts/nativeWasmThreadHost';
+import { PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
+import { describe, expect, it } from 'vitest';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const {
@@ -64,26 +64,26 @@ function readWorkspaceCdylibPackages(): string[] {
 
 function declaredImportKeys(fileName: string) {
     return WASM_ARTIFACTS.find((artifact) => artifact.publicRelativePath === `public/wasm/${fileName}`)
-        ?.abi.imports.map(({module, name}) => `${module}.${name}`)
+        ?.abi.imports.map(({ module, name }) => `${module}.${name}`)
         .sort();
 }
 
 describe('WASM boundary safety policy', () => {
     it('registers every workspace cdylib and deploys every registered artifact', () => {
-        const registeredPackages = new Set(WASM_ARTIFACTS.map(({packageName}) => packageName));
+        const registeredPackages = new Set(WASM_ARTIFACTS.map(({ packageName }) => packageName));
         const cdylibPackages = readWorkspaceCdylibPackages();
         expect(cdylibPackages.length, 'Expected at least one workspace cdylib crate').toBeGreaterThan(0);
         const unregistered = cdylibPackages.filter((name) => !registeredPackages.has(name));
         expect(unregistered, 'Workspace cdylibs missing from WASM_ARTIFACTS').toEqual([]);
 
-        const deployedPaths = new Set(REQUIRED_WEB_WASM_ASSETS.map(({relativePath}) => `public/${relativePath}`));
-        const undeployed = WASM_ARTIFACTS.map(({publicRelativePath}) => publicRelativePath).filter((path) => !deployedPaths.has(path));
+        const deployedPaths = new Set(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath }) => `public/${relativePath}`));
+        const undeployed = WASM_ARTIFACTS.map(({ publicRelativePath }) => publicRelativePath).filter((path) => !deployedPaths.has(path));
         expect(undeployed, 'WASM_ARTIFACTS missing from REQUIRED_WEB_WASM_ASSETS').toEqual([]);
     });
 
     it('matches threaded scan cleanup imports to the shared host shim', () => {
         const imports = createNativeWasmThreadImports({
-            memory: new WebAssembly.Memory({initial: 1, maximum: 1, shared: true}),
+            memory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
             spawnThread: () => -1,
             writeOutput: () => {},
             onProgress: () => {},
@@ -101,19 +101,19 @@ describe('WASM boundary safety policy', () => {
     it('declares the complete ABI of each first-party artifact and web asset', () => {
         const prebuiltPaths = new Set(PREBUILT_WASM_FILES.flatMap(getPrebuiltWasmPublicPaths));
         const entries = [
-            ...WASM_ARTIFACTS.map(({publicRelativePath, abi}) => ({label: `WASM_ARTIFACTS ${publicRelativePath}`, abi})),
-            ...REQUIRED_WEB_WASM_ASSETS.filter(({relativePath}) => !prebuiltPaths.has(`public/${relativePath}`)).map(
-                ({relativePath, abi}) => ({label: `REQUIRED_WEB_WASM_ASSETS ${relativePath}`, abi}),
+            ...WASM_ARTIFACTS.map(({ publicRelativePath, abi }) => ({ label: `WASM_ARTIFACTS ${publicRelativePath}`, abi })),
+            ...REQUIRED_WEB_WASM_ASSETS.filter(({ relativePath }) => !prebuiltPaths.has(`public/${relativePath}`)).map(
+                ({ relativePath, abi }) => ({ label: `REQUIRED_WEB_WASM_ASSETS ${relativePath}`, abi }),
             ),
         ];
-        for (const {label, abi} of entries) {
+        for (const { label, abi } of entries) {
             expect(abi, label).toMatchObject({
-                exports: {memory: {kind: 'memory'}},
+                exports: { memory: { kind: 'memory' } },
                 imports: expect.any(Array),
-                memory: {shared: expect.any(Boolean), memory64: expect.any(Boolean)},
+                memory: { shared: expect.any(Boolean), memory64: expect.any(Boolean) },
             });
             expect(['defined', 'imported'], label).toContain(abi?.memory.direction);
-            expect(abi?.exports.evb_wasm_request_allocation_abi_version, label).toEqual({kind: 'func', params: [], results: ['i32']});
+            expect(abi?.exports.evb_wasm_request_allocation_abi_version, label).toEqual({ kind: 'func', params: [], results: ['i32'] });
         }
     });
 

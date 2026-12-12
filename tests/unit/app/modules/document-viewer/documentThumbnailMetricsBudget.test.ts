@@ -2,7 +2,7 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createDocumentThumbnailSourceHarness,
     installDocumentThumbnailListEnvironment,
@@ -14,7 +14,7 @@ import {
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal_1) => ({
     ...(await importOriginal_1<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 beforeEach(() => {
@@ -26,7 +26,7 @@ afterEach(restoreDocumentThumbnailListEnvironment);
 describe('document thumbnail retained surfaces', () => {
     it('retains committed PDF thumbnail surfaces and stops rendering while the workspace is inactive', async () => {
         const harness = createDocumentThumbnailSourceHarness();
-        const {setActive} = mountDocumentThumbnailList(harness.source);
+        const { setActive } = mountDocumentThumbnailList(harness.source);
         await settleDocumentThumbnailList();
         const callsBeforeDeactivation = harness.renderCalls.length;
 
@@ -40,7 +40,7 @@ describe('document thumbnail retained surfaces', () => {
     });
 
     it("keeps the rail where the user left it when a reload keeps the pages' shape", async () => {
-        const {host, setSource} = mountDocumentThumbnailList(
+        const { host, setSource } = mountDocumentThumbnailList(
             createDocumentThumbnailSourceHarness(40, '/same.pdf').source,
             true,
             () => 'revision',

@@ -1,20 +1,20 @@
-import type {Page} from 'puppeteer-core';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import {delay} from 'es-toolkit/promise';
+import type { Page } from 'puppeteer-core';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { delay } from 'es-toolkit/promise';
 import {
     createBlankFixturePdf,
     createAnnotationFidelityFixtureBytes,
     readAnnotationFidelitySnapshot,
     readPdfAnnotationSummary,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {clickAnnotationTool, setAnnotationColor, selectAllFocusedAnnotationText} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { clickAnnotationTool, setAnnotationColor, selectAllFocusedAnnotationText } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
     clickToolbarButtonWhenEnabled,
     openPdfInApp,
@@ -61,7 +61,7 @@ interface IManagedShapeDebugShape {
 function createRendererErrorTracker(page: Page): IRendererErrorTracker {
     const errors: string[] = [];
 
-    const onConsole = (message: {type: () => string; text: () => string}) => {
+    const onConsole = (message: { type: () => string; text: () => string }) => {
         const text = message.text();
         if (message.type() !== 'error') {
             return;
@@ -104,7 +104,7 @@ async function waitForShapeCount(page: Page, expectedCount: number) {
             const shapes = host?.querySelectorAll('.pdf-annotation-editor-layer g[data-annotation-kind="shape"][data-annotation-id]') ?? [];
             return shapes.length === count;
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         expectedCount,
     );
 }
@@ -124,7 +124,7 @@ async function waitForShapeSidebarCount(page: Page, expectedCount: number) {
             const shapeItems = Array.from(host?.querySelectorAll<HTMLElement>('.notes-list .note-item') ?? []).filter(isVisible);
             return shapeItems.length === count;
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         expectedCount,
     );
 }
@@ -190,7 +190,7 @@ async function dragInkStrokeWithMouse(
                 host?.querySelector<SVGElement>(`.page_container[data-page="${targetPageNumber}"] .pdf-annotation-editor-layer`) ?? null;
             return Boolean(overlay);
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         pageNumber,
     );
 
@@ -264,7 +264,7 @@ async function dragInkStrokeWithMouse(
     await page.mouse.move(start.clientX, start.clientY);
     await page.mouse.down();
     for (const point of clientPoints.slice(1)) {
-        await page.mouse.move(point.clientX, point.clientY, {steps: 6});
+        await page.mouse.move(point.clientX, point.clientY, { steps: 6 });
     }
     const end = clientPoints[clientPoints.length - 1]!;
     await page.mouse.move(end.clientX, end.clientY);
@@ -297,13 +297,13 @@ async function clickPagePoint(
                 host?.querySelector<SVGElement>(`.page_container[data-page="${targetPageNumber}"] .pdf-annotation-editor-layer`) ?? null;
             return Boolean(overlay);
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         pageNumber,
     );
 
     const targetPoint = await evaluateInPage(
         page,
-        async ({targetPageNumber, ratioX, ratioY}: {targetPageNumber: number; ratioX: number; ratioY: number}) => {
+        async ({ targetPageNumber, ratioX, ratioY }: { targetPageNumber: number; ratioX: number; ratioY: number }) => {
             const isVisibleHost = (element: HTMLElement) => {
                 const rect = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);
@@ -363,7 +363,7 @@ async function clickPagePoint(
     }
 
     await page.mouse.move(targetPoint.clientX, targetPoint.clientY);
-    await page.mouse.click(targetPoint.clientX, targetPoint.clientY, {button});
+    await page.mouse.click(targetPoint.clientX, targetPoint.clientY, { button });
 }
 
 async function waitForNoVisibleInkAtPoints(
@@ -396,7 +396,7 @@ async function deleteSelectedShapeViaPropertiesPopup(page: Page) {
             const style = window.getComputedStyle(button);
             return !button.disabled && style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         deleteSelector,
     );
 
@@ -456,7 +456,7 @@ async function saveViaToolbarButton(page: Page) {
         throw new Error(`Save toolbar action was not clickable: ${detail}. State: ${JSON.stringify(state)}`);
     }
 
-    await waitForWorkspaceToolbarIdle(page, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarIdle(page, { timeoutMs: 20_000 });
     await page.waitForFunction(
         () => {
             const hasPendingToolbarLoading = document.querySelector('.toolbar-btn.is-loading, .save-split-primary.is-loading');
@@ -467,7 +467,7 @@ async function saveViaToolbarButton(page: Page) {
             const savingStatuses = Array.from(document.querySelectorAll('.note-window__status, .pdf-annotation-note-window__status'));
             return savingStatuses.length === 0;
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
     );
 }
 
@@ -503,7 +503,7 @@ async function waitForNoShapeSelectionUi(page: Page) {
                 const propertiesPopup = document.querySelector('.annotation-properties');
                 return !isVisible(selectionOutline ?? null) && !isVisible(propertiesPopup);
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
         );
     } catch (error) {
         const state = await evaluateInPage(page, () => {
@@ -556,7 +556,7 @@ async function waitForShapeSelectionUi(page: Page) {
                 host?.querySelector('.pdf-annotation-editor-layer g[data-annotation-kind="shape"][data-annotation-id].is-selected'),
             );
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
 }
 
@@ -575,7 +575,7 @@ async function waitForActiveColorIndicator(page: Page) {
             const swatches = Array.from(host?.querySelectorAll<HTMLButtonElement>('.notes-panel .swatch') ?? []);
             return swatches.some((swatch) => swatch.classList.contains('is-active'));
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
 }
 
@@ -589,7 +589,7 @@ async function waitForNoVisibleInkAtPoint(
 ) {
     await waitForFunctionInPage(
         page,
-        ({targetPageNumber, ratioX, ratioY}: {targetPageNumber: number; ratioX: number; ratioY: number}) => {
+        ({ targetPageNumber, ratioX, ratioY }: { targetPageNumber: number; ratioX: number; ratioY: number }) => {
             const isVisibleHost = (element: HTMLElement) => {
                 const rect = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);
@@ -619,7 +619,7 @@ async function waitForNoVisibleInkAtPoint(
                     return false;
                 }
 
-                const context = canvas.getContext('2d', {willReadFrequently: true});
+                const context = canvas.getContext('2d', { willReadFrequently: true });
                 if (!context) {
                     return false;
                 }
@@ -711,7 +711,7 @@ async function waitForNoVisibleInkAtPoint(
 
             return !hasVisibleInk && !hasVisibleLayerGhost;
         },
-        {timeout: 15_000},
+        { timeout: 15_000 },
         {
             targetPageNumber: pageNumber,
             ratioX: point.x,
@@ -730,7 +730,7 @@ async function hasVisibleCanvasInkAtPointWithOverlayHidden(
 ) {
     return evaluateInPage(
         page,
-        ({targetPageNumber, ratioX, ratioY}: {targetPageNumber: number; ratioX: number; ratioY: number}) => {
+        ({ targetPageNumber, ratioX, ratioY }: { targetPageNumber: number; ratioX: number; ratioY: number }) => {
             const isVisibleHost = (element: HTMLElement) => {
                 const rect = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);
@@ -758,7 +758,7 @@ async function hasVisibleCanvasInkAtPointWithOverlayHidden(
                         return false;
                     }
 
-                    const context = canvas.getContext('2d', {willReadFrequently: true});
+                    const context = canvas.getContext('2d', { willReadFrequently: true });
                     if (!context) {
                         return false;
                     }
@@ -907,7 +907,7 @@ async function getPointInteractionDebugState(
 ) {
     return evaluateInPage(
         page,
-        ({ratioX, ratioY, targetPageNumber}: {ratioX: number; ratioY: number; targetPageNumber: number}) => {
+        ({ ratioX, ratioY, targetPageNumber }: { ratioX: number; ratioY: number; targetPageNumber: number }) => {
             const isVisibleHost = (element: HTMLElement) => {
                 const rect = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);
@@ -1175,7 +1175,7 @@ async function expectToolbarClean(page: Page) {
     const toolbarState = await getToolbarSaveDebugState(page);
     expect(toolbarState.activeTabDirty).toBe(false);
     if (toolbarState.toolbarSnapshot) {
-        expect(toolbarState.toolbarSnapshot).toMatchObject({canSave: false});
+        expect(toolbarState.toolbarSnapshot).toMatchObject({ canSave: false });
     }
 }
 
@@ -1366,7 +1366,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
     const startDrawShapeSession = async (extraEnv?: Record<string, string>) => {
         const session = await sessionFixture.start({
             sessionName: () => `e2e-draw-shapes-${Date.now()}`,
-            ...(extraEnv ? {extraEnv} : {}),
+            ...(extraEnv ? { extraEnv } : {}),
         });
         if (session?.page) {
             rendererErrorTracker = createRendererErrorTracker(session.page);
@@ -1392,14 +1392,14 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
         writeFileSync(join(directory, 'before.pdf'), source);
         const before = await readAnnotationFidelitySnapshot(source);
         writeFileSync(join(directory, 'before.json'), JSON.stringify(before, null, 2));
-        const session = await startDrawShapeSession({EVB_RECORD_SESSION: '1'});
-        const {page} = session;
+        const session = await startDrawShapeSession({ EVB_RECORD_SESSION: '1' });
+        const { page } = session;
         await openPdfInApp(page, sourcePath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
         await clickAnnotationTool(page, 'Select');
         await waitForShapeCount(page, 1);
-        await page.screenshot({path: join(directory, 'opened.png')});
+        await page.screenshot({ path: join(directory, 'opened.png') });
         const siblingSelector =
             '.editor-pane.is-active g[data-annotation-kind="shape"][data-annotation-id*="sibling"] [data-annotation-hit-target]';
         await clickAsUser(page, siblingSelector);
@@ -1418,7 +1418,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
             },
         );
         const textarea = 'textarea.note-window__textarea';
-        await page.waitForSelector(textarea, {visible: true});
+        await page.waitForSelector(textarea, { visible: true });
         await clickAsUser(page, textarea);
         await selectAllFocusedAnnotationText(page);
         await page.keyboard.type('Edited skewed comment with real input');
@@ -1436,7 +1436,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
                     ?.textContent?.includes('Edited skewed comment with real input') === true,
         );
         await waitForWorkspaceToolbarIdle(page);
-        await page.screenshot({path: join(directory, 'edited.png')});
+        await page.screenshot({ path: join(directory, 'edited.png') });
         await clickAsUser(page, '.save-split-primary');
         await waitForWorkspaceToolbarIdle(page);
         await expect
@@ -1475,7 +1475,7 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
         );
         await clickAsUser(page, '.editor-pane.is-active .tab.is-active .tab-close');
         await expect
-            .poll(async () => (await readWorkspaceStateValues<{originalPath?: string | null}>(page, ['originalPath'])).originalPath)
+            .poll(async () => (await readWorkspaceStateValues<{ originalPath?: string | null }>(page, ['originalPath'])).originalPath)
             .toBeNull();
         await openPdfInApp(page, sourcePath);
         await waitForPdfLoaded(page);
@@ -1486,14 +1486,14 @@ describe('Electron E2E - Draw Shape Lifecycle', () => {
                     .querySelector('.editor-pane.is-active .notes-list')
                     ?.textContent?.includes('Edited skewed comment with real input') === true,
         );
-        await page.screenshot({path: join(directory, 'reopened.png')});
-        await runDesktopQpdfWasm({command: 'check', inputPath: sourcePath}, {commandLabel: 'qpdf(e2e-draw-check)'});
+        await page.screenshot({ path: join(directory, 'reopened.png') });
+        await runDesktopQpdfWasm({ command: 'check', inputPath: sourcePath }, { commandLabel: 'qpdf(e2e-draw-check)' });
         console.log(`A37 saved-byte evidence: ${directory}`);
     });
 
     it('keeps drawing undo and redo coherent after saving the new shape', async () => {
         const session = await startDrawShapeSession();
-        const {page} = session;
+        const { page } = session;
 
         const fixturePath = await createBlankFixturePdf(`draw-shape-save-undo-redo-${Date.now()}.pdf`, 1);
         await openPdfInApp(page, fixturePath);

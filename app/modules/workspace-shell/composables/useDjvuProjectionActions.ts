@@ -1,6 +1,6 @@
-import type {Ref} from 'vue';
-import {until} from '@vueuse/core';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { Ref } from 'vue';
+import { until } from '@vueuse/core';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 
 const PROJECTION_PLACEMENT_TIMEOUT_MS = 30000;
 
@@ -41,7 +41,7 @@ export const useDjvuProjectionActions = (options: IDjvuProjectionActionOptions) 
                 snapshot.phase === 'failed' ||
                 (snapshot.generation !== generation && snapshot.phase === 'ready')
             );
-        }).toBe(true, {timeout: PROJECTION_PLACEMENT_TIMEOUT_MS});
+        }).toBe(true, { timeout: PROJECTION_PLACEMENT_TIMEOUT_MS });
         return settled && options.documentRef.value === document && options.openSurface.snapshot.value.phase === 'ready';
     }
 

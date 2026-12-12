@@ -8,14 +8,14 @@ import {
     type TMutation,
     type TSaveResult,
 } from '@document-store/documentDirectory';
-import {createRevisionTokenCodec, OpenDocument, type TOpenMutationResult} from '@document-store/openDocument';
-import type {IStoreFile} from '@document-store/storePort';
-import {BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES} from '@app/platform/browser/browserDocumentConstants';
-import {browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName} from '@app/platform/browser/browserDocumentRefs';
-import {canceledWrite, pushRevisionStream, streamWriter} from '@app/platform/browser/browserRevisionStream';
-import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
-import {emitBrowserDocumentPersistenceWarning} from '@app/platform/browser/browserDocumentPersistenceWarnings';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
+import { createRevisionTokenCodec, OpenDocument, type TOpenMutationResult } from '@document-store/openDocument';
+import type { IStoreFile } from '@document-store/storePort';
+import { BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES } from '@app/platform/browser/browserDocumentConstants';
+import { browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName } from '@app/platform/browser/browserDocumentRefs';
+import { canceledWrite, pushRevisionStream, streamWriter } from '@app/platform/browser/browserRevisionStream';
+import { BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError } from '@app/platform/browser/browserDocumentReadError';
+import { emitBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import {
     browserPublication,
     fileFact,
@@ -27,7 +27,7 @@ import {
     resolveFileHandle,
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
-import {BrowserRecentFilesStore} from '@app/platform/browser/browserRecentFilesStore';
+import { BrowserRecentFilesStore } from '@app/platform/browser/browserRecentFilesStore';
 import {
     createMemoryStorePort,
     isOpfsStorePort,
@@ -35,10 +35,10 @@ import {
     storeFileBlob,
     writeWithCombineScratch,
 } from '@app/platform/browser/browserStorePort';
-import {holdBrowserLock, runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {createMissingRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { holdBrowserLock, runBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { createMissingRevisionError, createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     requireDocumentRevisionToken,
     type IDocumentRevisionChangedEvent,
@@ -46,8 +46,8 @@ import {
     type TDocumentRevisionChangeReason,
     type TDocumentRevisionToken,
 } from '@contracts/documentRevision';
-import type {IRecentReadingView} from '@contracts/recentReadingView';
-import {createEpochMs} from '@contracts/timestamps';
+import type { IRecentReadingView } from '@contracts/recentReadingView';
+import { createEpochMs } from '@contracts/timestamps';
 
 const DOCUMENT_LOCK_WAIT_MS = 10_000;
 const BROWSER_REVISION_CODEC = createRevisionTokenCodec('browser');
@@ -57,7 +57,7 @@ type TEntryKind = 'source' | 'working' | 'output';
 type TRetention = 'durable' | 'transient';
 type TSaveKind = 'pdf' | 'docx' | 'generic';
 type TExpectedToken = TDocumentRevisionToken | null | undefined;
-type TRevisionOptions = {strict?: boolean; expectedByteRevision?: number; expectedInstance?: symbol; allowStagedBase?: boolean};
+type TRevisionOptions = { strict?: boolean; expectedByteRevision?: number; expectedInstance?: symbol; allowStagedBase?: boolean };
 
 export interface IBrowserDocumentEntry {
     ref: TDocumentRef;
@@ -85,7 +85,7 @@ export interface IBrowserDocumentEntry {
     endStream?: (reason: unknown) => Promise<void>;
 }
 
-type TEntryMeta = {[K in keyof IBrowserDocumentEntry]?: IBrowserDocumentEntry[K] | undefined};
+type TEntryMeta = { [K in keyof IBrowserDocumentEntry]?: IBrowserDocumentEntry[K] | undefined };
 
 interface IEntryOptions {
     kind?: TEntryKind;
@@ -132,8 +132,8 @@ const entryMeta = (options: IEntryOptions, extra: TEntryMeta = {}): TEntryMeta =
     return {
         kind,
         retention: options.retention ?? (kind === 'working' ? 'transient' : 'durable'),
-        ...(options.saveKind ? {saveKind: options.saveKind} : {}),
-        ...(options.sourceRef ? {sourceRef: parseDocumentRef(options.sourceRef) ?? undefined} : {}),
+        ...(options.saveKind ? { saveKind: options.saveKind } : {}),
+        ...(options.sourceRef ? { sourceRef: parseDocumentRef(options.sourceRef) ?? undefined } : {}),
         ...extra,
     };
 };
@@ -146,7 +146,7 @@ export class BrowserDocumentStore {
     private readonly namedSources = new Map<string, TDocumentRef>();
     private readonly revisionListeners = new Set<(event: IDocumentRevisionChangedEvent) => void>();
     private readonly removalListeners = new Set<(ref: string) => void>();
-    private storesPromise: Promise<{durable: IDocumentStore | null; memory: IDocumentStore}> | null = null;
+    private storesPromise: Promise<{ durable: IDocumentStore | null; memory: IDocumentStore }> | null = null;
     private memoryStore: IDocumentStore | null = null;
     private hadDurable = false;
     private reopening: Promise<void> | null = null;
@@ -157,18 +157,21 @@ export class BrowserDocumentStore {
 
     private async openDurableStore(onFault: () => void) {
         const opened = await openBrowserStorePort(this.createStoreWorker, onFault);
-        return {opened, durable: opened.durable ? ({port: opened.port, publication: browserPublication} satisfies IDocumentStore) : null};
+        return {
+            opened,
+            durable: opened.durable ? ({ port: opened.port, publication: browserPublication } satisfies IDocumentStore) : null,
+        };
     }
 
     public async stores() {
         await this.reopening;
         const loading = (this.storesPromise ??= (async () => {
             let durable: IDocumentStore | null = null;
-            const {opened, durable: d} = await this.openDurableStore(() => durable && void this.reopenDurableStore(durable));
+            const { opened, durable: d } = await this.openDurableStore(() => durable && void this.reopenDurableStore(durable));
             durable = d;
             this.hadDurable ||= durable !== null;
-            this.memoryStore ??= {port: opened.durable ? createMemoryStorePort() : opened.port, publication: browserPublication};
-            return {durable, memory: this.memoryStore};
+            this.memoryStore ??= { port: opened.durable ? createMemoryStorePort() : opened.port, publication: browserPublication };
+            return { durable, memory: this.memoryStore };
         })());
         const res = await loading;
         if (!res.durable && this.hadDurable && this.storesPromise === loading) {
@@ -182,7 +185,7 @@ export class BrowserDocumentStore {
      * Without one, documents live in memory and a worker returns what it writes as bytes.
      */
     public async keepsFiles() {
-        const {durable} = await this.stores();
+        const { durable } = await this.stores();
         return durable !== null && isOpfsStorePort(durable.port);
     }
 
@@ -225,7 +228,7 @@ export class BrowserDocumentStore {
             for (let attempt = 0; attempt < 3; attempt += 1) {
                 let freshFaulted = false;
                 let published: IDocumentStore | null = null;
-                const {durable: candidate} = await this.openDurableStore(() => {
+                const { durable: candidate } = await this.openDurableStore(() => {
                     freshFaulted = true;
                     void (published && this.reopenDurableStore(published));
                 });
@@ -235,12 +238,12 @@ export class BrowserDocumentStore {
                 if (!candidate) {
                     return;
                 }
-                const reopened: Array<{entry: IBrowserDocumentEntry; doc: DocumentDirectory; session: OpenDocument}> = [];
+                const reopened: Array<{ entry: IBrowserDocumentEntry; doc: DocumentDirectory; session: OpenDocument }> = [];
                 for (const entry of affected) {
                     try {
                         const opened = await this.openReboundEntry(entry, candidate, () => freshFaulted);
                         if (opened) {
-                            reopened.push({entry, ...opened});
+                            reopened.push({ entry, ...opened });
                         }
                     } catch {
                         if (freshFaulted) {
@@ -249,12 +252,12 @@ export class BrowserDocumentStore {
                     }
                 }
                 if (freshFaulted) {
-                    await Promise.all(reopened.map(({doc}) => doc.close().catch(() => undefined)));
+                    await Promise.all(reopened.map(({ doc }) => doc.close().catch(() => undefined)));
                     continue;
                 }
                 published = candidate;
-                this.storesPromise = Promise.resolve({durable: candidate, memory: current!.memory});
-                for (const {entry, doc, session} of reopened) {
+                this.storesPromise = Promise.resolve({ durable: candidate, memory: current!.memory });
+                for (const { entry, doc, session } of reopened) {
                     this.installReopened(entry, doc, session, candidate);
                 }
                 return;
@@ -275,7 +278,7 @@ export class BrowserDocumentStore {
                         ...doc.state().history.map((r) => r.id),
                     ]);
                 }
-                return {doc, session};
+                return { doc, session };
             } catch (error) {
                 await doc?.close().catch(() => undefined);
                 if (isFaulted() || isErrorName(error, 'NotFoundError')) {
@@ -304,7 +307,7 @@ export class BrowserDocumentStore {
             next.current?.file === prev.current?.file &&
             next.current?.length === prev.current?.length &&
             next.baseline === prev.baseline;
-        Object.assign(entry, {doc, session, store, byteRevisionOffset: sameBytes ? prevEpoch : prevEpoch + 1});
+        Object.assign(entry, { doc, session, store, byteRevisionOffset: sameBytes ? prevEpoch : prevEpoch + 1 });
         this.commitEntry(entry, next.current?.length ?? 0, previous, sameBytes ? undefined : 'write');
     }
 
@@ -339,8 +342,8 @@ export class BrowserDocumentStore {
         this.attach(
             this.baseEntry(
                 ref,
-                {fileName: file.name, mimeType: file.type || undefined, retention: 'transient'},
-                {file, fileSize: file.size},
+                { fileName: file.name, mimeType: file.type || undefined, retention: 'transient' },
+                { file, fileSize: file.size },
             ),
         );
         this.fileRefs.set(file, ref);
@@ -359,22 +362,24 @@ export class BrowserDocumentStore {
             (options.saveHandle && !knownEntry?.saveHandle) ||
             (meta.retention === 'durable' && !knownEntry?.doc && !knownEntry?.saveHandle);
         if (known && knownEntry && !needsMore) {
-            return {ref: known, created: false};
+            return { ref: known, created: false };
         }
         const ref = options.ref ?? known ?? createBrowserDocumentRef(file.name);
         if (options.saveHandle) {
             await this.attachHandleSource(ref, options.saveHandle, file, meta);
         } else if (meta.retention === 'transient') {
-            this.attach(this.baseEntry(ref, {...meta, fileName: file.name, mimeType: file.type || undefined}, {file, fileSize: file.size}));
+            this.attach(
+                this.baseEntry(ref, { ...meta, fileName: file.name, mimeType: file.type || undefined }, { file, fileSize: file.size }),
+            );
         } else {
             await this.createEntry(
                 ref,
-                {source: file, imported: true},
-                {...meta, fileName: file.name, mimeType: file.type || 'application/octet-stream'},
+                { source: file, imported: true },
+                { ...meta, fileName: file.name, mimeType: file.type || 'application/octet-stream' },
             );
         }
         this.fileRefs.set(file, ref);
-        return {ref, created: true};
+        return { ref, created: true };
     }
 
     public async createStoredDocument(
@@ -383,13 +388,13 @@ export class BrowserDocumentStore {
         options: ICreateStoredDocumentOptions,
     ): Promise<TDocumentRef> {
         const ref = options.ref ?? createBrowserDocumentRef(fileName);
-        const meta = entryMeta(options, {mimeType: options.mimeType, fileName});
+        const meta = entryMeta(options, { mimeType: options.mimeType, fileName });
         if (options.storageMode === 'handle' && options.saveHandle) {
             await this.attachHandleSource(ref, options.saveHandle, null, meta);
             return ref;
         }
         const source = data instanceof ReadableStream ? streamWriter(data) : bytesBlob(data);
-        const entry = await this.createEntry(ref, {source, imported: meta.kind !== 'working'}, meta, {
+        const entry = await this.createEntry(ref, { source, imported: meta.kind !== 'working' }, meta, {
             memoryFallback: options.memoryFallback ?? true,
         });
         entry.saveHandle = options.saveHandle ?? null;
@@ -443,7 +448,7 @@ export class BrowserDocumentStore {
             if (source.saveHandle) {
                 const key = browserDocumentRefId(source.ref);
                 await storeFileHandle(key, source.saveHandle);
-                entry = await this.createEntry(workingRef, {destination: handleDestination(key)}, meta);
+                entry = await this.createEntry(workingRef, { destination: handleDestination(key) }, meta);
                 entry.file = await readPickedFile(key, source.saveHandle);
             } else if (source.doc && source.store) {
                 const id = browserDocumentRefId(workingRef);
@@ -461,14 +466,14 @@ export class BrowserDocumentStore {
                     // No room: copy into memory.
                     await store.port.remove(`documents/${id}`).catch(() => undefined);
                     release();
-                    entry = await this.createEntry(workingRef, {source: await this.readableBlob(source.ref), imported: true}, meta);
+                    entry = await this.createEntry(workingRef, { source: await this.readableBlob(source.ref), imported: true }, meta);
                 }
                 entry.file = source.doc.state().current ? null : source.file;
             } else {
-                entry = await this.createEntry(workingRef, {source: await this.fileOf(source), imported: true}, meta);
+                entry = await this.createEntry(workingRef, { source: await this.fileOf(source), imported: true }, meta);
             }
             if (data) {
-                await this.mutate(entry, this.tokenOf(entry), {kind: 'rewrite', source: bytesBlob(data), drafts: 'clear'}, 'write');
+                await this.mutate(entry, this.tokenOf(entry), { kind: 'rewrite', source: bytesBlob(data), drafts: 'clear' }, 'write');
             }
             return workingRef;
         });
@@ -503,7 +508,7 @@ export class BrowserDocumentStore {
         return (await this.ensureEntry(ref).catch(() => null)) !== null;
     }
 
-    public async read(ref: string, {maxBytes = BROWSER_MAX_FULL_READ_BYTES} = {}): Promise<Uint8Array> {
+    public async read(ref: string, { maxBytes = BROWSER_MAX_FULL_READ_BYTES } = {}): Promise<Uint8Array> {
         const entry = await this.requireEntry(ref);
         const size = await this.sizeOf(entry);
         if (size > maxBytes) {
@@ -511,7 +516,7 @@ export class BrowserDocumentStore {
                 BROWSER_DOCUMENT_FULL_READ_TOO_LARGE,
                 `Browser document is too large to load fully into memory (${entry.fileName}: ` +
                     `${Math.floor(size / (1024 * 1024))}MB > ${Math.round(maxBytes / (1024 * 1024))}MB limit)`,
-                {maxBytes},
+                { maxBytes },
             );
         }
         const bytes = new Uint8Array(size);
@@ -526,13 +531,13 @@ export class BrowserDocumentStore {
     }
 
     public async stat(ref: string) {
-        const {size, modifiedAt} = await this.getContentSnapshot(ref);
-        return {size, modifiedAt};
+        const { size, modifiedAt } = await this.getContentSnapshot(ref);
+        return { size, modifiedAt };
     }
 
-    public async getContentSnapshot(ref: string): Promise<{size: number; modifiedAt: number; contentSignature: string}> {
+    public async getContentSnapshot(ref: string): Promise<{ size: number; modifiedAt: number; contentSignature: string }> {
         const entry = await this.requireEntry(ref, true);
-        return {size: await this.sizeOf(entry), modifiedAt: entry.updatedAt, contentSignature: this.tokenOf(entry)};
+        return { size: await this.sizeOf(entry), modifiedAt: entry.updatedAt, contentSignature: this.tokenOf(entry) };
     }
 
     public async getDocumentRevision(ref: string): Promise<IDocumentRevisionInfo> {
@@ -558,7 +563,7 @@ export class BrowserDocumentStore {
         }
         if (!expected) {
             if (entry.kind === 'working') {
-                throw createMissingRevisionError({documentRef: entry.ref});
+                throw createMissingRevisionError({ documentRef: entry.ref });
             }
             if (options.strict) {
                 this.throwStale(entry, expected);
@@ -595,7 +600,7 @@ export class BrowserDocumentStore {
                 kind: 'rewrite',
                 source: bytesBlob(data),
                 drafts: 'clear',
-                ...(options.opened ? (entry.doc?.state().destination ? {openOnly: true} : {imported: true}) : {}),
+                ...(options.opened ? (entry.doc?.state().destination ? { openOnly: true } : { imported: true }) : {}),
             },
             options.opened ? 'open' : 'write',
             options,
@@ -607,14 +612,14 @@ export class BrowserDocumentStore {
         ref: string,
         token: TExpectedToken,
         write: (source: Blob, output: string | null) => Promise<Uint8Array | undefined>,
-        {imported = false, combineScratch = false} = {},
+        { imported = false, combineScratch = false } = {},
     ) {
         const entry = await this.requireEntry(ref);
         const session = this.requireSession(entry);
         if (!imported) {
             await this.nameEdited(entry);
         }
-        const pre = this.unwrapRevisionCheck(entry, token, session.checkRevision(token, {requireToken: entry.kind === 'working'}));
+        const pre = this.unwrapRevisionCheck(entry, token, session.checkRevision(token, { requireToken: entry.kind === 'working' }));
         const previous = requireDocumentRevisionToken(pre.currentToken);
         const capturedByteRevision = session.byteRevision();
         const capturedEpoch = this.byteRevisionOf(entry);
@@ -629,7 +634,7 @@ export class BrowserDocumentStore {
             if (!bytes) {
                 throw new Error('The rewrite returned no bytes');
             }
-            return this.mutate(entry, token, {kind: 'rewrite', source: bytesBlob(bytes), drafts: 'clear', imported}, 'write', {
+            return this.mutate(entry, token, { kind: 'rewrite', source: bytesBlob(bytes), drafts: 'clear', imported }, 'write', {
                 expectedByteRevision: capturedEpoch,
                 expectedInstance: capturedInstance,
             });
@@ -646,7 +651,7 @@ export class BrowserDocumentStore {
                         await write(source, output);
                     }
                 },
-                {imported},
+                { imported },
             ),
         );
         return this.settleOutcome(entry, token, outcome, 'write');
@@ -663,7 +668,7 @@ export class BrowserDocumentStore {
     }
 
     /** Pairs `readableBlob` with its revision token, refusing as stale if the bytes changed meanwhile. */
-    public async readableRevision(ref: string, expected?: {token: TExpectedToken}) {
+    public async readableRevision(ref: string, expected?: { token: TExpectedToken }) {
         const entry = await this.requireEntry(ref, true);
         const instance = entry.instance;
         if (expected) {
@@ -675,7 +680,7 @@ export class BrowserDocumentStore {
         if (!this.isActiveEntry(entry, entry.doc, instance) || this.tokenOf(entry) !== token || this.byteRevisionOf(entry) !== epoch) {
             this.throwStale(entry, token);
         }
-        return {blob, token, byteRevision: epoch, instance};
+        return { blob, token, byteRevision: epoch, instance };
     }
 
     public async writeStream(ref: string) {
@@ -684,7 +689,7 @@ export class BrowserDocumentStore {
             await entry.endStream(canceledWrite());
         }
         const stream = pushRevisionStream((source) =>
-            this.mutate(entry, this.tokenOf(entry), {kind: 'rewrite', source, drafts: 'clear', imported: true}, 'write'),
+            this.mutate(entry, this.tokenOf(entry), { kind: 'rewrite', source, drafts: 'clear', imported: true }, 'write'),
         );
         entry.endStream = stream.abort;
         const ended = () => void (entry.endStream === stream.abort && delete entry.endStream);
@@ -694,7 +699,7 @@ export class BrowserDocumentStore {
 
     public async replaceWithHandleBackedDocument(
         ref: string,
-        options: {fileSize: number; saveHandle?: FileSystemFileHandle | null; saveName?: string},
+        options: { fileSize: number; saveHandle?: FileSystemFileHandle | null; saveName?: string },
     ) {
         const entry = await this.requireEntry(ref);
         const handle = options.saveHandle ?? entry.saveHandle;
@@ -709,7 +714,7 @@ export class BrowserDocumentStore {
             entry.ref,
             handle,
             file,
-            entryMeta(entry, {fileName: saveName, saveName, mimeType: entry.mimeType}),
+            entryMeta(entry, { fileName: saveName, saveName, mimeType: entry.mimeType }),
         );
         this.emitRevision(next, previous, 'replace-working-copy');
     }
@@ -717,7 +722,7 @@ export class BrowserDocumentStore {
     public async replaceContent(ref: string, fromRef: string) {
         const source = await this.readableBlob(fromRef);
         const entry = await this.requireEntry(ref);
-        await this.mutate(entry, this.tokenOf(entry), {kind: 'rewrite', source, drafts: 'clear', imported: true}, 'write');
+        await this.mutate(entry, this.tokenOf(entry), { kind: 'rewrite', source, drafts: 'clear', imported: true }, 'write');
     }
 
     public async setRetention(ref: string, retention: TRetention) {
@@ -730,11 +735,11 @@ export class BrowserDocumentStore {
     }
 
     public async getSaveTarget(ref: string) {
-        const {saveName, saveKind, saveHandle} = await this.requireEntry(ref);
-        return {saveName, saveKind, saveHandle};
+        const { saveName, saveKind, saveHandle } = await this.requireEntry(ref);
+        return { saveName, saveKind, saveHandle };
     }
 
-    public async save(ref: string, token: TExpectedToken, options: {commit?: string; saveAs?: string} = {}): Promise<TSaveResult> {
+    public async save(ref: string, token: TExpectedToken, options: { commit?: string; saveAs?: string } = {}): Promise<TSaveResult> {
         const entry = await this.requireEntry(ref);
         if (options.saveAs !== undefined) {
             await readPickedFileItself(entry.doc?.state());
@@ -748,8 +753,8 @@ export class BrowserDocumentStore {
                 await this.withReopen(
                     session.save(token, {
                         requireToken: entry.kind === 'working',
-                        ...(options.commit !== undefined ? {commitLease: options.commit} : {}),
-                        ...(options.saveAs !== undefined ? {saveAs: options.saveAs} : {}),
+                        ...(options.commit !== undefined ? { commitLease: options.commit } : {}),
+                        ...(options.saveAs !== undefined ? { saveAs: options.saveAs } : {}),
                     }),
                 ),
             );
@@ -769,13 +774,13 @@ export class BrowserDocumentStore {
         const outcome = this.unwrapRevisionCheck(
             entry,
             token,
-            await this.withReopen(this.requireSession(entry).restore(token, revision, {requireToken: entry.kind === 'working'})),
+            await this.withReopen(this.requireSession(entry).restore(token, revision, { requireToken: entry.kind === 'working' })),
         );
         if (outcome.status === 'conflict') {
             if (outcome.sourceBackingUnavailable) {
                 throw Object.assign(
                     new Error('The document as it was opened could not be retained when it was saved, so it cannot be restored'),
-                    {code: 'SOURCE_BACKING_UNAVAILABLE'},
+                    { code: 'SOURCE_BACKING_UNAVAILABLE' },
                 );
             }
             throw new BrowserDocumentSourceChangedError(entry.ref);
@@ -794,7 +799,7 @@ export class BrowserDocumentStore {
         ref: string,
         token: TExpectedToken,
         append: (file: IStoreFile, base: number) => Promise<number | null>,
-        {allowForeignBase = false}: {allowForeignBase?: boolean} = {},
+        { allowForeignBase = false }: { allowForeignBase?: boolean } = {},
     ) {
         const entry = await this.requireEntry(ref);
         if (allowForeignBase) {
@@ -804,7 +809,7 @@ export class BrowserDocumentStore {
             entry,
             token,
             await this.withReopen(
-                this.requireSession(entry).stageAppend(token, append, {allowForeignBase, requireToken: entry.kind === 'working'}),
+                this.requireSession(entry).stageAppend(token, append, { allowForeignBase, requireToken: entry.kind === 'working' }),
             ),
         );
         if (outcome.status === 'conflict') {
@@ -818,7 +823,7 @@ export class BrowserDocumentStore {
         return this.settleOutcome(
             entry,
             token,
-            await this.withReopen(this.requireSession(entry).commitAppend(token, lease, {requireToken: entry.kind === 'working'})),
+            await this.withReopen(this.requireSession(entry).commitAppend(token, lease, { requireToken: entry.kind === 'working' })),
             'write',
         );
     }
@@ -900,7 +905,7 @@ export class BrowserDocumentStore {
                 entry.ref,
                 entry.saveName || entry.fileName,
                 await this.sizeOf(entry).catch(() => entry.fileSize),
-                {deduplicateByNameAndSize: !entry.saveHandle},
+                { deduplicateByNameAndSize: !entry.saveHandle },
             );
         }
     }
@@ -945,11 +950,11 @@ export class BrowserDocumentStore {
         }
         const sourceRef = entry.kind === 'working' ? entry.sourceRef : entry.ref;
         if (entry.doc) {
-            const {baseline} = entry.doc.state();
-            return sourceRef && baseline ? {sourceRef, witness: baseline} : null;
+            const { baseline } = entry.doc.state();
+            return sourceRef && baseline ? { sourceRef, witness: baseline } : null;
         }
         await this.refreshPickedFile(entry).catch(() => undefined);
-        return {sourceRef: entry.ref, witness: fileFact(await this.fileOf(entry))};
+        return { sourceRef: entry.ref, witness: fileFact(await this.fileOf(entry)) };
     }
 
     private attach(entry: IBrowserDocumentEntry) {
@@ -989,7 +994,7 @@ export class BrowserDocumentStore {
             saveKind: meta.saveKind ?? (/\.docx$/iu.test(fileName) ? 'docx' : /\.pdf$/iu.test(fileName) ? 'pdf' : 'generic'),
             saveName: fileName,
             saveHandle: null,
-            ...(meta.sourceRef ? {sourceRef: meta.sourceRef} : {}),
+            ...(meta.sourceRef ? { sourceRef: meta.sourceRef } : {}),
             memoryOnly: false,
             fileSize: 0,
             updatedAt: Date.now(),
@@ -1013,7 +1018,7 @@ export class BrowserDocumentStore {
     }
 
     private docEntry(ref: TDocumentRef, doc: DocumentDirectory, store: IDocumentStore, release: () => void, meta: TEntryMeta) {
-        const entry = this.baseEntry(ref, meta, {doc, store, release, fileSize: doc.state().current?.length ?? 0});
+        const entry = this.baseEntry(ref, meta, { doc, store, release, fileSize: doc.state().current?.length ?? 0 });
         entry.session = this.createSession(entry, doc);
         return entry;
     }
@@ -1023,8 +1028,8 @@ export class BrowserDocumentStore {
         const entry = this.attach(
             this.baseEntry(
                 ref,
-                {fileName: handle.name, ...meta},
-                {saveHandle: handle, saveName: meta.saveName ?? handle.name, file: current, fileSize: current?.size ?? 0},
+                { fileName: handle.name, ...meta },
+                { saveHandle: handle, saveName: meta.saveName ?? handle.name, file: current, fileSize: current?.size ?? 0 },
             ),
         );
         await (entry.retention === 'durable' ? storeFileHandle : rememberFileHandle)(browserDocumentRefId(ref), handle);
@@ -1043,16 +1048,16 @@ export class BrowserDocumentStore {
         ref: TDocumentRef,
         init: Omit<TDocumentInit, 'ext' | 'id'>,
         meta: TEntryMeta,
-        {memoryFallback = true}: {memoryFallback?: boolean} = {},
+        { memoryFallback = true }: { memoryFallback?: boolean } = {},
     ) {
-        const {durable, memory} = await this.stores();
+        const { durable, memory } = await this.stores();
         if (!durable && !memoryFallback) {
             throw new DOMException('Durable browser storage is unavailable', 'QuotaExceededError');
         }
         const id = browserDocumentRefId(ref);
         const release = await this.lock(id, 0);
         const fileName = meta.fileName ?? getBrowserDocumentFileName(ref);
-        const documentInit = {...init, id, name: fileName} as TDocumentInit;
+        const documentInit = { ...init, id, name: fileName } as TDocumentInit;
         let store = durable ?? memory;
         let doc: DocumentDirectory | null = null;
         let existedInStore = await this.hasStoredDoc(store, id).catch(() => false);
@@ -1069,10 +1074,10 @@ export class BrowserDocumentStore {
                 existedInStore = await this.hasStoredDoc(store, id).catch(() => false);
                 doc = await createDocument(store, documentInit);
             }
-            const entry = this.docEntry(ref, doc, store, release, {...meta, fileName});
+            const entry = this.docEntry(ref, doc, store, release, { ...meta, fileName });
             if (store.port === memory.port) {
                 entry.memoryOnly = true;
-                emitBrowserDocumentPersistenceWarning({fileName, error: new Error('The browser refused to store this document')});
+                emitBrowserDocumentPersistenceWarning({ fileName, error: new Error('The browser refused to store this document') });
             }
             return await this.hold(entry);
         } catch (error) {
@@ -1096,10 +1101,10 @@ export class BrowserDocumentStore {
         }
         const stored = await fileHandleStore.get(id).catch(() => undefined);
         if (stored) {
-            const file = await readPickedFile(id, stored.handle, {prompt: true});
-            return this.attachHandleSource(parsed, stored.handle, file, {saveKind: /\.pdf$/iu.test(stored.name) ? 'pdf' : 'generic'});
+            const file = await readPickedFile(id, stored.handle, { prompt: true });
+            return this.attachHandleSource(parsed, stored.handle, file, { saveKind: /\.pdf$/iu.test(stored.name) ? 'pdf' : 'generic' });
         }
-        const {durable} = await this.stores();
+        const { durable } = await this.stores();
         if (!durable || !(await this.hasStoredDoc(durable, id))) {
             return null;
         }
@@ -1108,13 +1113,13 @@ export class BrowserDocumentStore {
             const doc = await openDocument(durable, id);
             const sourceRef = this.namedSources.get(parsed);
             const meta: TEntryMeta = sourceRef
-                ? {kind: 'working', retention: 'transient', ...(sourceRef === parsed ? {} : {sourceRef})}
+                ? { kind: 'working', retention: 'transient', ...(sourceRef === parsed ? {} : { sourceRef }) }
                 : {};
             const entry = await this.hold(this.docEntry(parsed, doc, durable, release, meta));
             const key = handleKeyOf(entry.doc?.state().destination ?? null);
             const handle = key !== null && !entry.doc?.state().current ? await resolveFileHandle(key) : null;
             if (handle) {
-                entry.file = await readPickedFile(key!, handle, {prompt: true});
+                entry.file = await readPickedFile(key!, handle, { prompt: true });
             }
             return entry;
         } catch (error) {
@@ -1225,18 +1230,18 @@ export class BrowserDocumentStore {
         );
     }
 
-    private unwrapRevisionCheck<T extends {status: string}>(
+    private unwrapRevisionCheck<T extends { status: string }>(
         entry: IBrowserDocumentEntry,
         expected: TExpectedToken,
         result: T,
-    ): Exclude<T, {status: 'missing-revision' | 'stale-revision'}> {
+    ): Exclude<T, { status: 'missing-revision' | 'stale-revision' }> {
         if (result.status === 'missing-revision') {
-            throw createMissingRevisionError({documentRef: entry.ref});
+            throw createMissingRevisionError({ documentRef: entry.ref });
         }
         if (result.status === 'stale-revision') {
             this.throwStale(entry, expected);
         }
-        return result as Exclude<T, {status: 'missing-revision' | 'stale-revision'}>;
+        return result as Exclude<T, { status: 'missing-revision' | 'stale-revision' }>;
     }
 
     private async mutate(
@@ -1290,7 +1295,7 @@ export class BrowserDocumentStore {
         previousToken: TDocumentRevisionToken | undefined,
         reason: TDocumentRevisionChangeReason,
     ) {
-        const event = {...this.revisionInfo(entry), ...(previousToken ? {previousToken} : {}), reason};
+        const event = { ...this.revisionInfo(entry), ...(previousToken ? { previousToken } : {}), reason };
         for (const listener of this.revisionListeners) {
             listener(event);
         }

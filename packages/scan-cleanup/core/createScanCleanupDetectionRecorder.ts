@@ -4,8 +4,8 @@ import type {
     TScanCleanupProgress,
     TScanCleanupSubPageStage,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {INativeScanCleanupPageMetadataV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import type { INativeScanCleanupPageMetadataV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import {
     type IScanCleanupPageReviewEvidence,
     selectScanCleanupPageReviewEvidence,
@@ -15,8 +15,8 @@ import {
     createScanCleanupMatchedSizeSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import type {IPdfPageSize, IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupMatchedSizeReview } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import type { IPdfPageSize, IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 import {
     addScanCleanupDocumentCanvasObservedPage,
     addScanCleanupDocumentCanvasPage,
@@ -29,10 +29,10 @@ import {
     createScanCleanupActivePageTracker,
     createScanCleanupProgressEtaEstimator,
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
-import {PREVIEW_DPI, resolveScanCleanupPagePreviewDpi} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {buildScanCleanupPlacementAnchorSummary} from '@evb/scan-cleanup/core/placementAnchors';
-import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {createScanCleanupFacingPairGeometry} from '@evb/scan-cleanup/core/policy/createScanCleanupFacingPairGeometry';
+import { PREVIEW_DPI, resolveScanCleanupPagePreviewDpi } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { buildScanCleanupPlacementAnchorSummary } from '@evb/scan-cleanup/core/placementAnchors';
+import { usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { createScanCleanupFacingPairGeometry } from '@evb/scan-cleanup/core/policy/createScanCleanupFacingPairGeometry';
 import {
     completedPageProgress,
     projectScanCleanupDetectionResult,
@@ -216,7 +216,7 @@ export function createScanCleanupDetectionRecorder({
             ...progress,
             rasterizedUnits: rasterizedPages,
             recheckedUnits: recheckedPages,
-            ...(etaSeconds === undefined ? {} : {etaSeconds}),
+            ...(etaSeconds === undefined ? {} : { etaSeconds }),
             ...activePageTracker.snapshot(),
         };
     };
@@ -250,7 +250,7 @@ export function createScanCleanupDetectionRecorder({
             takePublishableResults(),
             progressWithEta(stage, analyzedPages, totalPages, {
                 percent: totalPages === 0 ? 100 : ((stage === 'rasterizing' ? rasterizedPages : analyzedPages) / totalPages) * 100,
-                ...(analyzedPages === 0 ? {completedPageNumbers: []} : completedPageProgress(reportedPageNumbers, analyzedPages)),
+                ...(analyzedPages === 0 ? { completedPageNumbers: [] } : completedPageProgress(reportedPageNumbers, analyzedPages)),
             }),
             documentCanvasSignature(),
         );
@@ -299,13 +299,13 @@ export function createScanCleanupDetectionRecorder({
         /** Publishes a changed raster or recheck count, throttled. */
         markProgress,
         /** One bounded batch of the document, analyzed and reconciled together. */
-        beginBatch(batch: {startOffset: number; endOffsetExclusive: number}) {
+        beginBatch(batch: { startOffset: number; endOffsetExclusive: number }) {
             const batchResults = new Map<number, IScanCleanupDetectionResult>();
             const batchSourcePages = new Map<number, IPdfPageSize>();
             const countedRasterPages = new Set<number>();
             let firstVerdictsComplete = false;
             const recordResult = async (input: IScanCleanupDetectionVerdictInput) => {
-                const {sourcePage, sourceDpi, metadata} = await input.read();
+                const { sourcePage, sourceDpi, metadata } = await input.read();
                 const previousResult = batchResults.get(input.sourcePageNumber) ?? compatibilityResults?.get(input.sourcePageNumber);
                 const isFirstClassification = previousResult === undefined;
                 const result = projectScanCleanupDetectionResult({
@@ -515,15 +515,15 @@ export function createScanCleanupDetectionRecorder({
                     documentRevision: request.documentRevision,
                     matchedSizeSignature: createScanCleanupMatchedSizeSignature(request.options),
                 },
-                ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+                ...(rasterMaxPixels === undefined ? {} : { rasterMaxPixels }),
             });
             return {
                 blankPageCount,
                 reviewEvidence,
-                ...(matchedSizeReview === null ? {} : {matchedSizeReview}),
+                ...(matchedSizeReview === null ? {} : { matchedSizeReview }),
                 resultStore,
                 results: publishedResults(),
-                ...(placementAnchorSummary === undefined ? {} : {placementAnchorSummary}),
+                ...(placementAnchorSummary === undefined ? {} : { placementAnchorSummary }),
             };
         },
         /** Stops a pending throttled frame; for a run that ends without finishing. */

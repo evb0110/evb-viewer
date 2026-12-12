@@ -1,13 +1,13 @@
-import {readFile, writeFile} from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import moduleApi from 'node:module';
-import {join} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import workerThreads, {type WorkerOptions} from 'node:worker_threads';
-import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
-import {createDocument, openDocument, type DocumentDirectory, type TSaveResult} from '@document-store/documentDirectory';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {verifyPdfTempFile} from '@electron/features/documents/main/verifyPdfTempFile';
-import {createDesktopPublication} from '@electron/file-access/documentPublication';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import workerThreads, { type WorkerOptions } from 'node:worker_threads';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
+import { createDocument, openDocument, type DocumentDirectory, type TSaveResult } from '@document-store/documentDirectory';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { verifyPdfTempFile } from '@electron/features/documents/main/verifyPdfTempFile';
+import { createDesktopPublication } from '@electron/file-access/documentPublication';
 
 export interface IWindowsAtomicPdfPublicationHarnessOptions {
     operation: string;
@@ -25,7 +25,7 @@ async function waitForPath(path: string, signal?: AbortSignal) {
             await readFile(path);
             return;
         } catch {
-            await delay(25, undefined, signal ? {signal} : undefined);
+            await delay(25, undefined, signal ? { signal } : undefined);
         }
     }
 }
@@ -41,7 +41,7 @@ export async function runHarness({
 }: IWindowsAtomicPdfPublicationHarnessOptions): Promise<void> {
     const root = join(runtimeDirectory, 'store');
     const publication = createDesktopPublication((path) => join(root, ...path.split('/')));
-    const store = {port: createNodeStorePort(root), publication};
+    const store = { port: createNodeStorePort(root), publication };
 
     let document: DocumentDirectory | undefined;
     try {
@@ -52,8 +52,8 @@ export async function runHarness({
         }
     }
     if (!document) {
-        document = await createDocument(store, {ext: 'pdf', id: 'interrupted-save', destination: destinationPath});
-        const changed = await document.mutate(null, {kind: 'rewrite', source: sourcePath, drafts: 'clear'});
+        document = await createDocument(store, { ext: 'pdf', id: 'interrupted-save', destination: destinationPath });
+        const changed = await document.mutate(null, { kind: 'rewrite', source: sourcePath, drafts: 'clear' });
         if (changed.status !== 'committed') {
             throw new Error(`Mutation failed: ${changed.status}`);
         }
@@ -90,7 +90,7 @@ export async function runHarness({
         try {
             const controller = new AbortController();
             // A targeted validation selects the validation path for this small fixture.
-            const validation = verifyPdfTempFile(sourcePath, {signal: controller.signal, changedObjectRefs: ['1 0 R']}).then(() => {
+            const validation = verifyPdfTempFile(sourcePath, { signal: controller.signal, changedObjectRefs: ['1 0 R'] }).then(() => {
                 throw new Error('Validation completed despite the dispatch barrier');
             });
             try {
@@ -136,15 +136,15 @@ export async function runHarness({
         if (!current) {
             throw new Error('Document has no current revision to save');
         }
-        result = await document.save({expected: current.id});
+        result = await document.save({ expected: current.id });
     } catch (error: unknown) {
         await document.close();
-        await writeFile(resultPath, JSON.stringify({ok: false, utilityExited, error: String(error)}));
+        await writeFile(resultPath, JSON.stringify({ ok: false, utilityExited, error: String(error) }));
         return;
     }
     if (result.status !== 'saved') {
         throw new Error(`Save failed: ${result.status}`);
     }
     await document.close();
-    await writeFile(resultPath, JSON.stringify({ok: true}));
+    await writeFile(resultPath, JSON.stringify({ ok: true }));
 }

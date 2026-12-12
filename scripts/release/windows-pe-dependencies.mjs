@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {copyFileSync, existsSync, readdirSync, readFileSync} from 'node:fs';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {pathToFileURL} from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 /** @typedef {'ia32' | 'x64' | 'arm64'} TWindowsMachine */
 /** @typedef {{virtualSize: number, virtualAddress: number, sizeOfRawData: number, pointerToRawData: number}} IWindowsPeSection */
@@ -223,7 +223,7 @@ function readSystemDllPattern(patternFilePath) {
 }
 
 /** @param {IVerifyWindowsPeDependenciesOptions} options @returns {string[]} */
-export function verifyWindowsPeDependencies({allowedMachines, files, systemDllPattern}) {
+export function verifyWindowsPeDependencies({ allowedMachines, files, systemDllPattern }) {
     files = files.map((file) => normalizeWindowsHostPath(file));
     const allowedMachineSet = new Set(allowedMachines);
     const bundledDllsByDirectory = new Map();
@@ -300,7 +300,7 @@ export function verifyWindowsPeDependencies({allowedMachines, files, systemDllPa
  * @param {{directories: string[], sourceDirectories: Partial<Record<TWindowsMachine, string>>}} options
  * @returns {string[]} the copied files
  */
-export function bundleWindowsMsvcRuntime({directories, sourceDirectories}) {
+export function bundleWindowsMsvcRuntime({ directories, sourceDirectories }) {
     const copied = [];
     for (const directory of directories.map((entry) => normalizeWindowsHostPath(entry))) {
         /** @type {Map<string, IWindowsPeInfo>} */

@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {STARTUP_THEME_ARGUMENT_PREFIX} from '@contracts/settings';
-import {installStartupOverlayLifecycle, type TStartupOverlayTheme} from '@electron/preload/installStartupOverlayLifecycle';
-import {readStartupThemeArgument} from '@electron/preload/startupArguments';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { STARTUP_THEME_ARGUMENT_PREFIX } from '@contracts/settings';
+import { installStartupOverlayLifecycle, type TStartupOverlayTheme } from '@electron/preload/installStartupOverlayLifecycle';
+import { readStartupThemeArgument } from '@electron/preload/startupArguments';
 
 const OVERLAY_ID = 'evb-startup-overlay';
 const OVERLAY_STYLE_ID = 'evb-startup-overlay-style';
 
 function dispatchClaim(pathCount: number) {
-    window.dispatchEvent(new CustomEvent('evb:startup-open-claimed', {detail: {pathCount}}));
+    window.dispatchEvent(new CustomEvent('evb:startup-open-claimed', { detail: { pathCount } }));
 }
 
 function dispatchAppReady() {
@@ -17,7 +17,7 @@ function dispatchAppReady() {
 }
 
 function dispatchVisualReady(reason: 'first-view-presented' | 'password-prompt' | 'timed-out') {
-    window.dispatchEvent(new CustomEvent('evb:startup-open-visual-ready', {detail: {reason}}));
+    window.dispatchEvent(new CustomEvent('evb:startup-open-visual-ready', { detail: { reason } }));
 }
 
 function dispatchStartupFailed() {
@@ -28,7 +28,7 @@ function install(startupTheme?: TStartupOverlayTheme) {
     const deps = {
         tracePreload: vi.fn(),
         forwardPreloadLogToMain: vi.fn(),
-        ...(startupTheme === undefined ? {} : {startupTheme}),
+        ...(startupTheme === undefined ? {} : { startupTheme }),
     };
     installStartupOverlayLifecycle(deps);
     return deps;

@@ -1,13 +1,13 @@
-import {decodeBookmarkSourceIntent} from '@contracts/pdfBookmarkEntry';
-import {isFiniteNumber, isRecord} from '@contracts/runtimeGuards';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPageMoveRangeSegment, TPageNumber} from '@contracts/pageNumbers';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import {parseEpochMs} from '@contracts/timestamps';
+import { decodeBookmarkSourceIntent } from '@contracts/pdfBookmarkEntry';
+import { isFiniteNumber, isRecord } from '@contracts/runtimeGuards';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPageMoveRangeSegment, TPageNumber } from '@contracts/pageNumbers';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { parseEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
 
 const MAX_COLLECTION_ITEMS = 100_000;
@@ -43,7 +43,7 @@ const revisionInfoSchema = v.object({
     ),
 });
 const identityDeltaPageSchema = v.union(
-    [v.object({insertedId: v.pipe(v.string(), v.minLength(1))}), v.object({fromPageNumber: positivePageNumberSchema})],
+    [v.object({ insertedId: v.pipe(v.string(), v.minLength(1)) }), v.object({ fromPageNumber: positivePageNumberSchema })],
     'pageIdentityDelta.pages entries must carry fromPageNumber or insertedId',
 );
 const pageIdentityRangeSchema = v.variant('kind', [
@@ -167,13 +167,13 @@ export interface IPageOpsMutationOptions {
 
 export type TPageIdentityDeltaPage = v.InferOutput<typeof identityDeltaPageSchema>;
 export type TPageIdentityRangeOperation = v.InferOutput<typeof pageIdentityRangeSchema>;
-export type IPageIdentityRangeMapping = Extract<TPageIdentityRangeOperation, {kind: 'retain' | 'move'}>;
-export type IPageIdentityRangeInsert = Extract<TPageIdentityRangeOperation, {kind: 'insert'}>;
-export type IPageIdentityRangeDelete = Extract<TPageIdentityRangeOperation, {kind: 'delete'}>;
-export type IPageIdentityRangeTouch = Extract<TPageIdentityRangeOperation, {kind: 'touch'}>;
+export type IPageIdentityRangeMapping = Extract<TPageIdentityRangeOperation, { kind: 'retain' | 'move' }>;
+export type IPageIdentityRangeInsert = Extract<TPageIdentityRangeOperation, { kind: 'insert' }>;
+export type IPageIdentityRangeDelete = Extract<TPageIdentityRangeOperation, { kind: 'delete' }>;
+export type IPageIdentityRangeTouch = Extract<TPageIdentityRangeOperation, { kind: 'touch' }>;
 export type IPageIdentityDelta = v.InferOutput<typeof PAGE_IDENTITY_DELTA_SCHEMA>;
 export type IPageOpsResult = v.InferOutput<typeof PAGE_OPS_RESULT_SCHEMA>;
-export type IPageOpsCommittedResult = Extract<IPageOpsResult, {success: true}>;
+export type IPageOpsCommittedResult = Extract<IPageOpsResult, { success: true }>;
 export type IPageOpsCancelActiveResult = v.InferOutput<typeof PAGE_OPS_CANCEL_ACTIVE_RESULT_SCHEMA>;
 export type IPageOpsExtractResult = v.InferOutput<typeof PAGE_OPS_EXTRACT_RESULT_SCHEMA>;
 
@@ -290,7 +290,7 @@ export function createPageIdentityDeltaPageMapper(delta: IPageIdentityDelta): (p
 
 const PAGE_LABEL_STYLES = ['D', 'R', 'r', 'A', 'a'] as const;
 
-function decodeBookmarkEntries(value: unknown, depth = 0, counter = {value: 0}): IPdfBookmarkEntry[] {
+function decodeBookmarkEntries(value: unknown, depth = 0, counter = { value: 0 }): IPdfBookmarkEntry[] {
     if (!Array.isArray(value) || depth > 64) {
         throw new Error('options.metadataSnapshot.bookmarks must be a bounded bookmark array');
     }
@@ -323,7 +323,7 @@ function decodeBookmarkEntries(value: unknown, depth = 0, counter = {value: 0}):
         return {
             title: raw.title,
             pageIndex: pageIndex === null ? null : requirePageIndex(pageIndex),
-            ...(pageYRatio === undefined ? {} : {pageYRatio}),
+            ...(pageYRatio === undefined ? {} : { pageYRatio }),
             ...decodeBookmarkSourceIntent(raw),
             namedDest: raw.namedDest,
             bold: raw.bold,
@@ -394,9 +394,9 @@ export function decodeMetadataSnapshot(value: unknown): IPageOpsMetadataSnapshot
         throw new Error('options.metadataSnapshot.untitledBookmarkLabel must be a string');
     }
     return {
-        ...(pageLabels === undefined ? {} : {pageLabels}),
-        ...(pageLabelRanges === undefined ? {} : {pageLabelRanges}),
-        ...(value.bookmarks === undefined ? {} : {bookmarks: decodeBookmarkEntries(value.bookmarks)}),
+        ...(pageLabels === undefined ? {} : { pageLabels }),
+        ...(pageLabelRanges === undefined ? {} : { pageLabelRanges }),
+        ...(value.bookmarks === undefined ? {} : { bookmarks: decodeBookmarkEntries(value.bookmarks) }),
         untitledBookmarkLabel: value.untitledBookmarkLabel,
     };
 }

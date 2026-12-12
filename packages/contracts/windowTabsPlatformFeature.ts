@@ -16,7 +16,7 @@ import {
     type TFeatureEventMap,
     type TFeatureInvokeMap,
 } from '@contracts/platformFeature';
-import {decodeWorkspaceCheckpoint, type IWorkspaceCheckpoint, workspaceAnnotationRecoverySchema} from '@contracts/workspaceCheckpoint';
+import { decodeWorkspaceCheckpoint, type IWorkspaceCheckpoint, workspaceAnnotationRecoverySchema } from '@contracts/workspaceCheckpoint';
 import * as v from 'valibot';
 
 const noArgs = v.strictTuple([]);
@@ -179,7 +179,7 @@ export interface IBrowserWorkspaceRecoveryCapability {
  * its startup failed and it shows the failure itself.
  */
 const rendererStartupPhaseSchema = v.variant('phase', [
-    v.strictObject({phase: v.literal('shell-interactive')}),
+    v.strictObject({ phase: v.literal('shell-interactive') }),
     v.strictObject({
         phase: v.literal('failed'),
         reason: v.literal('renderer-error'),
@@ -193,7 +193,7 @@ export type TRendererStartupPhase =
           phase: 'failed';
           reason: 'load-failed' | 'renderer-gone' | 'timed-out';
       };
-export type TRendererStartupFailure = Extract<TRendererStartupPhase, {phase: 'failed'}>;
+export type TRendererStartupFailure = Extract<TRendererStartupPhase, { phase: 'failed' }>;
 export type TRendererStartupFailureReason = TRendererStartupFailure['reason'];
 
 export function decodeRendererStartupPhase(value: unknown): TRendererReportedStartupPhase | null {

@@ -1,4 +1,4 @@
-import {vi} from 'vitest';
+import { vi } from 'vitest';
 
 type TListener = (...args: unknown[]) => void;
 

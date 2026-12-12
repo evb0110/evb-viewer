@@ -1,7 +1,7 @@
-import {uniq} from 'es-toolkit/array';
-import {range} from 'es-toolkit/math';
-import type {TPdfViewMode, TPrintOrientation} from '@contracts/shared';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
+import { uniq } from 'es-toolkit/array';
+import { range } from 'es-toolkit/math';
+import type { TPdfViewMode, TPrintOrientation } from '@contracts/shared';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
 
 interface IPrintablePageMetric {
     width: number;

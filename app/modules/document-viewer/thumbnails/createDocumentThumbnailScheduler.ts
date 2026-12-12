@@ -1,4 +1,4 @@
-import {isAbortError} from '@contracts/isAbortError';
+import { isAbortError } from '@contracts/isAbortError';
 import type {
     IDocumentPageRenderRequest,
     IDocumentRenderLease,

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {useMultiSelection} from '@app/composables/useMultiSelection';
+import { describe, expect, it } from 'vitest';
+import { useMultiSelection } from '@app/composables/useMultiSelection';
 
 describe('useMultiSelection', () => {
     it('uses a fallback anchor for an initial shift range selection', () => {

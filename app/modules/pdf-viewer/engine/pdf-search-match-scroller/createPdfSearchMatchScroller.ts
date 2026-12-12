@@ -1,9 +1,9 @@
-import type {TPageIndex, TPageNumber} from '@contracts/pageNumbers';
+import type { TPageIndex, TPageNumber } from '@contracts/pageNumbers';
 
-import type {IPdfSearchExcerpt, ISearchMatchOptions} from '@contracts/search';
-import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import {pageIndexToPageNumber, requirePageIndex} from '@contracts/pageNumbers';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
+import type { IPdfSearchExcerpt, ISearchMatchOptions } from '@contracts/search';
+import type { TOcrIndexRotation } from '@contracts/ocrIndex';
+import { pageIndexToPageNumber, requirePageIndex } from '@contracts/pageNumbers';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 
 interface ICurrentSearchMatchWord {
     x: number;
@@ -28,7 +28,7 @@ interface ICurrentSearchMatch {
 interface ICurrentSearchPageMatches {
     searchQuery: string;
     searchOptions?: ISearchMatchOptions;
-    matches?: ReadonlyArray<{start: number}>;
+    matches?: ReadonlyArray<{ start: number }>;
 }
 
 interface ICurrentSearchMatchMarkerRect {
@@ -58,7 +58,7 @@ function clampRatio(value: number) {
     return Math.min(1, Math.max(0, value));
 }
 
-function isInSearchOrder(matches: ReadonlyArray<{start: number}>) {
+function isInSearchOrder(matches: ReadonlyArray<{ start: number }>) {
     return matches.every((match, index) => {
         const previous = matches[index - 1];
         return previous === undefined || match.start >= previous.start;
@@ -155,13 +155,13 @@ function resolveCurrentMatchTextAnchor(
     const expectedPageMatchCount = orderedMatches !== undefined && isInSearchOrder(orderedMatches) ? orderedMatches.length : undefined;
     return {
         text: excerpt.match,
-        ...(excerpt.before ? {prefix: excerpt.before} : {}),
-        ...(excerpt.after ? {suffix: excerpt.after} : {}),
-        ...(currentMatch.pageMatchIndex === undefined ? {} : {pageMatchIndex: currentMatch.pageMatchIndex}),
-        ...(currentMatch.matchIndex === undefined ? {} : {matchIndex: currentMatch.matchIndex}),
-        ...(pageMatches?.searchQuery ? {searchQuery: pageMatches.searchQuery} : {}),
-        ...(pageMatches?.searchOptions ? {searchOptions: pageMatches.searchOptions} : {}),
-        ...(expectedPageMatchCount === undefined ? {} : {expectedPageMatchCount}),
+        ...(excerpt.before ? { prefix: excerpt.before } : {}),
+        ...(excerpt.after ? { suffix: excerpt.after } : {}),
+        ...(currentMatch.pageMatchIndex === undefined ? {} : { pageMatchIndex: currentMatch.pageMatchIndex }),
+        ...(currentMatch.matchIndex === undefined ? {} : { matchIndex: currentMatch.matchIndex }),
+        ...(pageMatches?.searchQuery ? { searchQuery: pageMatches.searchQuery } : {}),
+        ...(pageMatches?.searchOptions ? { searchOptions: pageMatches.searchOptions } : {}),
+        ...(expectedPageMatchCount === undefined ? {} : { expectedPageMatchCount }),
         searchRange: {
             startOffset,
             endOffset,
@@ -189,7 +189,7 @@ export function createPdfSearchMatchScroller(deps: IPdfSearchMatchScrollerDeps) 
         const pageMatches = deps.getCurrentSearchPageMatches?.(pageIndex) ?? null;
         const markerRect = resolveCurrentMatchMarkerRect(currentMatch, pageIndex);
         const textAnchor = markerRect ? null : resolveCurrentMatchTextAnchor(currentMatch, pageIndex, pageMatches);
-        const navigationOptions = markerRect ? {markerRect} : textAnchor ? {textAnchor} : undefined;
+        const navigationOptions = markerRect ? { markerRect } : textAnchor ? { textAnchor } : undefined;
         if (deps.revealSearchNavigationTarget) {
             deps.revealSearchNavigationTarget(pageNumber, navigationOptions);
             return;

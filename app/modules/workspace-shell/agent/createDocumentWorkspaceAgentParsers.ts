@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { Ref } from 'vue';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     getAgentNumberInput,
     getAgentNumberArrayInput,
@@ -8,10 +8,10 @@ import {
     isAgentAnnotationTool,
     isAgentSidebarTab,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
-import type {IAgentOcrRunOptions} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-import {parseAgentOcrRunOptions} from '@contracts/agentOcr';
-import {parseAgentAnnotationRef} from '@contracts/agent';
-import {getAgentPageNumberInput, normalizeAgentPageNumber} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
+import type { IAgentOcrRunOptions } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
+import { parseAgentOcrRunOptions } from '@contracts/agentOcr';
+import { parseAgentAnnotationRef } from '@contracts/agent';
+import { getAgentPageNumberInput, normalizeAgentPageNumber } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 
 interface IDocumentWorkspaceAgentParsersOptions {
     totalPages: Ref<number>;

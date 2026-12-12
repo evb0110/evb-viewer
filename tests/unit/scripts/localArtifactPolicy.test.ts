@@ -1,7 +1,7 @@
-import {readFile} from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 interface ILocalArtifactPolicyModule {
     AGENT_INSTRUCTION_FILE_NAMES: string[];

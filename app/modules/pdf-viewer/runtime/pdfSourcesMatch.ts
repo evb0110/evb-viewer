@@ -1,6 +1,6 @@
-import type {TPdfSource} from '@app/types/pdfUi';
+import type { TPdfSource } from '@app/types/pdfUi';
 
-function isPdfPathSource(source: TPdfSource): source is Extract<TPdfSource, {kind: 'path'}> {
+function isPdfPathSource(source: TPdfSource): source is Extract<TPdfSource, { kind: 'path' }> {
     return !(source instanceof Blob);
 }
 

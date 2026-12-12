@@ -1,13 +1,13 @@
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {computed, ref} from 'vue';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IBookmarkItem} from '@app/types/pdfOutline';
-import {usePdfOutlineEditing} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineEditing';
-import {usePdfOutlineDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
-import {buildOutlineFromBookmarkEntries, resolveBookmarkPageTargets} from '@app/utils/pdfOutlineHelpers';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {cast} from '@tests/helpers/cast';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { computed, ref } from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IBookmarkItem } from '@app/types/pdfOutline';
+import { usePdfOutlineEditing } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineEditing';
+import { usePdfOutlineDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
+import { buildOutlineFromBookmarkEntries, resolveBookmarkPageTargets } from '@app/utils/pdfOutlineHelpers';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { cast } from '@tests/helpers/cast';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 
 function createBookmark(id: string, items: IBookmarkItem[] = []): IBookmarkItem {
     return {
@@ -140,9 +140,9 @@ const SOURCE_INTENT_OUTLINE: IPdfBookmarkEntry[] = [
     sourceIntentEntry('Remote', {
         originalAction: {
             dict: [
-                ['S', {name: 'GoToR'}],
-                ['F', {literal: encodeBytes('other.pdf')}],
-                ['D', [0, {name: 'FitH'}, null]],
+                ['S', { name: 'GoToR' }],
+                ['F', { literal: encodeBytes('other.pdf') }],
+                ['D', [0, { name: 'FitH' }, null]],
                 ['NewWindow', true],
             ],
         },
@@ -150,8 +150,8 @@ const SOURCE_INTENT_OUTLINE: IPdfBookmarkEntry[] = [
     sourceIntentEntry('Launch', {
         originalAction: {
             dict: [
-                ['S', {name: 'Launch'}],
-                ['F', {literal: encodeBytes('other.pdf')}],
+                ['S', { name: 'Launch' }],
+                ['F', { literal: encodeBytes('other.pdf') }],
             ],
         },
     }),
@@ -159,7 +159,7 @@ const SOURCE_INTENT_OUTLINE: IPdfBookmarkEntry[] = [
 
 describe('usePdfOutlineEditing', () => {
     beforeEach(() => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
     });
 
     // review-b6zk's pdfjs-head-false and pdfjs-head-true probes: the PDF.js
@@ -178,7 +178,7 @@ describe('usePdfOutlineEditing', () => {
                             num: 3,
                             gen: 0,
                         },
-                        {name: 'XYZ'},
+                        { name: 'XYZ' },
                         null,
                         800,
                         null,
@@ -286,7 +286,7 @@ describe('usePdfOutlineEditing', () => {
                 vi.fn(),
                 vi.fn(),
             );
-            dragging.handleBookmarkDragStart({id: '1'});
+            dragging.handleBookmarkDragStart({ id: '1' });
             dragging.handleBookmarkDrop(
                 {
                     targetId: '2',
@@ -297,7 +297,7 @@ describe('usePdfOutlineEditing', () => {
             );
         }
         held.resolve(undefined);
-        await expect(resolution).rejects.toMatchObject({name: 'AbortError'});
+        await expect(resolution).rejects.toMatchObject({ name: 'AbortError' });
         const saved = harness.editing.mapBookmarksForPersistence(harness.bookmarks.value);
         expect(saved.map((item) => item.title)).toEqual(
             operation === 'rename' ? ['renamed', 'second'] : operation === 'delete' ? ['second'] : ['second', 'first'],
@@ -322,7 +322,7 @@ describe('usePdfOutlineEditing', () => {
         };
         const item = {
             ...createBookmark('original'),
-            dest: [sourceTarget, {name: kind}, ...coordinates],
+            dest: [sourceTarget, { name: kind }, ...coordinates],
         };
         const harness = createEditingHarness([item, createBookmark('other')]);
         harness.editing.renameBookmark({

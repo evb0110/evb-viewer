@@ -1,6 +1,6 @@
-import {basename, extname} from 'path';
-import type {IPdfOptimizeOptions, IPdfOptimizeProgress, IDocumentMutationRevisionOptions} from '@contracts/electronApiDocuments';
-import {DOCUMENT_MENU_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import { basename, extname } from 'path';
+import type { IPdfOptimizeOptions, IPdfOptimizeProgress, IDocumentMutationRevisionOptions } from '@contracts/electronApiDocuments';
+import { DOCUMENT_MENU_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     ensureWorkingCopyDirectory,
@@ -9,27 +9,27 @@ import {
     requireDocumentFile,
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
 import {
     captureProtectedSignedOriginalIdentity,
     getProtectedSignedOriginal,
     isSameProtectedSignedOriginalPath,
 } from '@electron/features/documents/main/signedOriginalProtection';
-import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {addRecentFile} from '@electron/recentFiles';
-import {updateRecentFilesMenu} from '@electron/menu';
-import {te} from '@electron/te';
-import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
-import {createRequestId, parseRequestId, type TRequestId} from '@contracts/shared';
-import {createLogger} from '@electron/utils/createLogger';
-import {showSaveDialogWithExtension} from '@electron/features/documents/main/documentDialogCommon';
-import {normalizePdfOptimizeOptions, optimizePdfToFile} from '@electron/features/documents/main/pdfOptimization';
-import type {IDocumentsDialogContext, IDocumentsWebContentsContext} from '@electron/features/documents/documentsContexts';
+import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { addRecentFile } from '@electron/recentFiles';
+import { updateRecentFilesMenu } from '@electron/menu';
+import { te } from '@electron/te';
+import { createIpcProgressPump } from '@electron/utils/createIpcProgressPump';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
+import { createRequestId, parseRequestId, type TRequestId } from '@contracts/shared';
+import { createLogger } from '@electron/utils/createLogger';
+import { showSaveDialogWithExtension } from '@electron/features/documents/main/documentDialogCommon';
+import { normalizePdfOptimizeOptions, optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
+import type { IDocumentsDialogContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
 
 const logger = createLogger('documents-pdfOptimization');
 
@@ -49,7 +49,7 @@ export function createOptimizeProgressReporter(context: IDocumentsWebContentsCon
         getKey: (payload) => payload.requestId,
         isTerminal: (payload) => payload.phase === 'complete',
         onError: (error) => {
-            logger.debug('Failed to send PDF optimize progress', {error: getErrorMessage(error)});
+            logger.debug('Failed to send PDF optimize progress', { error: getErrorMessage(error) });
         },
     });
 

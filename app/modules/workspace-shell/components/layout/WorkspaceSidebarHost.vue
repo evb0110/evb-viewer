@@ -2,7 +2,7 @@
     <main
         ref="workspaceMainRef"
         class="workspace-main"
-        :class="{'is-overlay': isOverlay}"
+        :class="{ 'is-overlay': isOverlay }"
     >
         <div
             v-if="showSidebar && isOverlay"
@@ -70,15 +70,15 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties} from 'vue';
-import {useResizeObserver, useTimeoutFn} from '@vueuse/core';
-import {useOverlaySidebarDialog} from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
-import {SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS} from '@app/constants/timeouts';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {SIDEBAR} from '@app/constants/pdfLayout';
+import type { CSSProperties } from 'vue';
+import { useResizeObserver, useTimeoutFn } from '@vueuse/core';
+import { useOverlaySidebarDialog } from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
+import { SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS } from '@app/constants/timeouts';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { SIDEBAR } from '@app/constants/pdfLayout';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const {
     isActive = true,
     isOverlay,
@@ -109,18 +109,18 @@ const emit = defineEmits<{
 const workspaceMainRef = useTemplateRef<HTMLElement>('workspaceMainRef');
 const sidebarWrapperRef = useTemplateRef<HTMLElement>('sidebarWrapperRef');
 const isOverlayDialogActive = computed(() => isActive && isOverlay && showSidebar);
-const {handleOverlayKeydown} = useOverlaySidebarDialog({
+const { handleOverlayKeydown } = useOverlaySidebarDialog({
     isDialogActive: isOverlayDialogActive,
     workspaceMainRef,
     sidebarWrapperRef,
     onDismiss: () => emit('dismiss'),
 });
 const sidebarPresentationStyle = computed<CSSProperties>(() => {
-    const {width, ...rest} = sidebarWrapperStyle ?? {};
+    const { width, ...rest } = sidebarWrapperStyle ?? {};
     return showSidebar
         ? {
               ...rest,
-              ...(width !== undefined ? {width} : {}),
+              ...(width !== undefined ? { width } : {}),
           }
         : rest;
 });
@@ -131,7 +131,7 @@ const sidebarPresentationStyle = computed<CSSProperties>(() => {
  * out once per toggle instead of on every frame, and a closed panel cannot
  * measure as visible.
  */
-const sidebarContentStyle = computed<CSSProperties>(() => (showSidebar ? {width: `${String(sidebarContentWidth)}px`} : {}));
+const sidebarContentStyle = computed<CSSProperties>(() => (showSidebar ? { width: `${String(sidebarContentWidth)}px` } : {}));
 
 /**
  * A transition that never fires `transitionend` (a hidden host, a display
@@ -144,7 +144,7 @@ const sidebarContentStyle = computed<CSSProperties>(() => (showSidebar ? {width:
 // slide so the panel is covered behind a border rather than cut off raw.
 const isSliding = ref(false);
 let slideEndFallbackDelayMs = SIDEBAR_SLIDE_END_FALLBACK_MARGIN_MS;
-const {start: startSlideEndFallback, stop: stopSlideEndFallback} = useTimeoutFn(finishSlide, () => slideEndFallbackDelayMs, {
+const { start: startSlideEndFallback, stop: stopSlideEndFallback } = useTimeoutFn(finishSlide, () => slideEndFallbackDelayMs, {
     immediate: false,
 });
 
@@ -253,7 +253,7 @@ watch(
             },
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 </script>
 

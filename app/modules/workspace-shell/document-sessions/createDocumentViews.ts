@@ -1,11 +1,11 @@
-import type {Ref} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
+import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
 import {
     getPageIdentityDeltaNextPageCount,
     mapPageNumberThroughPageIdentityDelta,
     type IPageIdentityDelta,
 } from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     createPdfPageNavigationRequest,
     createPdfReloadWaiter,
@@ -13,20 +13,20 @@ import {
     type IDocumentViewerExpose,
     type usePageContextMenu,
 } from '@app/modules/pdf-viewer/public';
-import {whenDocumentOpeningPlaced, type IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import type {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import type {useWorkspaceSearchSidebar} from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
-import {remapViewNavigationHistoryState} from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
+import { whenDocumentOpeningPlaced, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import type { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
+import { remapViewNavigationHistoryState } from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {admitOpenedDocument, didFinishOpen, type TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import {finishOpeningReader, followOpeningReader} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TAnnotationTool} from '@app/types/annotations';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { admitOpenedDocument, didFinishOpen, type TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import { finishOpeningReader, followOpeningReader } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TAnnotationTool } from '@app/types/annotations';
 
 export type TViewShellState = ReturnType<typeof useWorkspaceViewerShellState>;
 
@@ -147,7 +147,7 @@ export const createDocumentViews = (controller: IWorkspaceDocumentController) =>
         run: () => Promise<TDocumentOpenOutcome>,
     ) {
         if (!port) {
-            return didFinishOpen(controller.runOpen(request, async () => admitOpenedDocument(await run()) && {presentation: null}));
+            return didFinishOpen(controller.runOpen(request, async () => admitOpenedDocument(await run()) && { presentation: null }));
         }
         const workspace = controller.getView(port.tabId)?.mountedWorkspace.value;
         const opening =

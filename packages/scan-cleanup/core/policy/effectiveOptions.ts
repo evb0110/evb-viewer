@@ -11,12 +11,12 @@ import type {
     TScanCleanupOutputMode,
     TScanCleanupOutputModeSetting,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {scanCleanupLeafBoundariesEncloseSplit} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
-import {resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {normalizeScanCleanupUserUnit, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import { resolveScanCleanupEffectiveOutputMode } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { scanCleanupLeafBoundariesEncloseSplit } from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
+import { resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { normalizeScanCleanupUserUnit, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import {
     SCAN_CLEANUP_MAX_BILEVEL_PIXELS,
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
@@ -98,11 +98,11 @@ function reusablePlanFromEvidence(evidence: IScanCleanupPagePlanEvidence) {
     // The certified cut and owned acquisition marks replay with the plan,
     // whether or not the crop is on: a render removes what the plan owned.
     return {
-        ...(evidence.automaticSplit === undefined ? {} : {automaticSplit: evidence.automaticSplit}),
-        ...(evidence.sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry: evidence.sourceCleanupGeometry}),
-        ...(Object.keys(automaticContentBoxes).length === 0 ? {} : {automaticContentBoxes}),
-        ...(Object.keys(automaticSkewDegrees).length === 0 ? {} : {automaticSkewDegrees}),
-        ...(Object.keys(resolvedTextToneDiagnostics).length === 0 ? {} : {resolvedTextToneDiagnostics}),
+        ...(evidence.automaticSplit === undefined ? {} : { automaticSplit: evidence.automaticSplit }),
+        ...(evidence.sourceCleanupGeometry === undefined ? {} : { sourceCleanupGeometry: evidence.sourceCleanupGeometry }),
+        ...(Object.keys(automaticContentBoxes).length === 0 ? {} : { automaticContentBoxes }),
+        ...(Object.keys(automaticSkewDegrees).length === 0 ? {} : { automaticSkewDegrees }),
+        ...(Object.keys(resolvedTextToneDiagnostics).length === 0 ? {} : { resolvedTextToneDiagnostics }),
     };
 }
 
@@ -111,7 +111,7 @@ export interface IScanCleanupExperimentalOptions {
     autoDewarpDepth?: number;
 }
 
-const DEFAULT_SCAN_CLEANUP_EXPERIMENTAL_OPTIONS: Readonly<IScanCleanupExperimentalOptions> = Object.freeze({autoDewarp: false});
+const DEFAULT_SCAN_CLEANUP_EXPERIMENTAL_OPTIONS: Readonly<IScanCleanupExperimentalOptions> = Object.freeze({ autoDewarp: false });
 
 export type TScanCleanupQualityPath = 'raster' | 'lossless';
 
@@ -149,7 +149,7 @@ export interface IEffectiveNativeScanCleanupOptionsV3 extends INativeScanCleanup
     manualZones: IScanCleanupManualZones;
 }
 
-export {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX};
+export { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX };
 
 /**
  * One canvas is shared by every output of the document, so it has to fit the
@@ -443,10 +443,10 @@ export function resolveEffectiveScanCleanupOptions({
     return {
         dpi,
         sourceDpi,
-        ...(sourceHasBilevelLayer ? {sourceHasBilevelLayer: true} : {}),
-        ...(sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi}),
+        ...(sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
+        ...(sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi }),
         requestedRenderDpi,
-        ...(renderCrop === undefined ? {} : {renderCrop}),
+        ...(renderCrop === undefined ? {} : { renderCrop }),
         binarization: options.binarization ?? 'auto',
         thickness: lossless ? 0 : options.thickness,
         // Auto Color is an abstention: detection found continuous-tone/color
@@ -457,8 +457,8 @@ export function resolveEffectiveScanCleanupOptions({
         despeckle: despeckleLevel !== 'off',
         despeckleLevel,
         outputMode,
-        ...(preferSoftAlphaForeground === undefined ? {} : {preferSoftAlphaForeground}),
-        ...(resolvedTextToneDiagnostics === undefined ? {} : {resolvedTextToneDiagnostics}),
+        ...(preferSoftAlphaForeground === undefined ? {} : { preferSoftAlphaForeground }),
+        ...(resolvedTextToneDiagnostics === undefined ? {} : { resolvedTextToneDiagnostics }),
         ocrMode: false,
         // Detection is durable page evidence, not merely a canvas hint. Reuse
         // it when the user left layout automatic so preview/final rendering do
@@ -466,14 +466,14 @@ export function resolveEffectiveScanCleanupOptions({
         // manual cutters always win and never replay automatic split cuts that
         // native cut certification could withdraw.
         layout,
-        ...(facingPairGeometry ? {facingPairGeometry: true} : {}),
+        ...(facingPairGeometry ? { facingPairGeometry: true } : {}),
         manualSplit: pageOverride.manualSplit,
-        ...(effectiveAutomaticSplit === undefined ? {} : {automaticSplit: effectiveAutomaticSplit}),
-        ...(pageOverride.manualSkewDegrees === undefined ? {} : {manualSkewDegrees: pageOverride.manualSkewDegrees}),
+        ...(effectiveAutomaticSplit === undefined ? {} : { automaticSplit: effectiveAutomaticSplit }),
+        ...(pageOverride.manualSkewDegrees === undefined ? {} : { manualSkewDegrees: pageOverride.manualSkewDegrees }),
         manualContentBoxes: pageOverride.manualContentBoxes ?? {},
-        ...(effectiveAutomaticContentBoxes === undefined ? {} : {automaticContentBoxes: effectiveAutomaticContentBoxes}),
-        ...(effectiveAutomaticSkewDegrees === undefined ? {} : {automaticSkewDegrees: effectiveAutomaticSkewDegrees}),
-        ...(replayedSourceGeometry === undefined ? {} : {sourceCleanupGeometry: replayedSourceGeometry}),
+        ...(effectiveAutomaticContentBoxes === undefined ? {} : { automaticContentBoxes: effectiveAutomaticContentBoxes }),
+        ...(effectiveAutomaticSkewDegrees === undefined ? {} : { automaticSkewDegrees: effectiveAutomaticSkewDegrees }),
+        ...(replayedSourceGeometry === undefined ? {} : { sourceCleanupGeometry: replayedSourceGeometry }),
         manualZones: pageOverride.manualZones ?? {
             picture: [],
             fill: [],
@@ -482,11 +482,11 @@ export function resolveEffectiveScanCleanupOptions({
         matchPageSize: options.matchPageSize,
         pageAlignment: options.pageAlignment,
         placementOverrides: pageOverride.placementOverrides ?? {},
-        ...(placementAnchors === undefined ? {} : {placementAnchors}),
-        margins: {...resolveScanCleanupMarginsMm(options.marginsMm, pageOverride)},
+        ...(placementAnchors === undefined ? {} : { placementAnchors }),
+        margins: { ...resolveScanCleanupMarginsMm(options.marginsMm, pageOverride) },
         experimental: {
             autoDewarp: dewarpRequested,
-            ...(dewarpRequested && experimental.autoDewarpDepth !== undefined ? {autoDewarpDepth: experimental.autoDewarpDepth} : {}),
+            ...(dewarpRequested && experimental.autoDewarpDepth !== undefined ? { autoDewarpDepth: experimental.autoDewarpDepth } : {}),
         },
         rotationDegrees: pageOverride.rotationDegrees,
         excluded: pageOverride.excluded,

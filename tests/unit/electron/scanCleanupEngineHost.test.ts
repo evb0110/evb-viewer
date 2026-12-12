@@ -1,19 +1,19 @@
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {Worker} from 'node:worker_threads';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { Worker } from 'node:worker_threads';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     getScanCleanupScratchOwnerPid,
     SCAN_CLEANUP_IPC_PREFIX,
     sweepStaleScanCleanupScratchDirs,
 } from '@evb/scan-cleanup/core/scratchCleanup';
-import {readPnmSize} from '@ocr-core/ppmRaster';
-import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { readPnmSize } from '@ocr-core/ppmRaster';
+import { decodeNativeScanCleanupOutputMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { createOcrScanCleanupOptions, readOcrScanCleanupGeometry } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertScanCleanupEngineLinearMemoryWithinBound,
     decideScanCleanupEngineWorkerRecycling,
@@ -32,7 +32,7 @@ import {
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {getAppTempDir} from '@electron/utils/appTempDir';
+import { getAppTempDir } from '@electron/utils/appTempDir';
 import {
     createScanCleanupEngineHostAdapter,
     type IScanCleanupEngineHostAdapterWorkerFactories,
@@ -51,9 +51,9 @@ import {
     type IScanCleanupEngineWorkerData,
     type TScanCleanupEngineWorkerReply,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
-import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {isAbortError} from '@electron/utils/abort';
+import { prepareOcrPageRasterFile } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { isAbortError } from '@electron/utils/abort';
 import {
     createDesktopEngineHostController,
     type IDesktopEngineHostController,
@@ -69,7 +69,7 @@ import {
     type IDesktopEngineGroupLaneInstance,
     type TDesktopEngineHostEvent,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -105,7 +105,7 @@ class FakeEngineWorker extends EventEmitter {
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = 41_000;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -151,7 +151,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -159,8 +159,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -170,7 +170,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -181,7 +181,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -191,15 +191,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -207,9 +207,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -217,7 +217,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -281,7 +281,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
     const activeControllers: IDesktopEngineHostController[] = [];
 
     function installAdapterTransport(workerFactories?: IScanCleanupEngineHostAdapterWorkerFactories) {
-        const adapter = createScanCleanupEngineHostAdapter(workerFactories ? {workerFactories} : {});
+        const adapter = createScanCleanupEngineHostAdapter(workerFactories ? { workerFactories } : {});
         const bundleDir = join(process.cwd(), 'dist-electron');
         const children: InProcessScanCleanupUtilityChild[] = [];
         const controller = createDesktopEngineHostController({
@@ -296,7 +296,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         });
         activeControllers.push(controller);
         setScanCleanupEngineLaneOpenerForTests((start, options) => controller.openLane(start, options));
-        return {controller, children};
+        return { controller, children };
     }
 
     async function makeTempDir() {
@@ -319,7 +319,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         setScanCleanupEngineSystemMemoryInfoReaderForTests(null);
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
-        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
     });
 
     it('rejects with ENGINE_UNAVAILABLE when worker compiled digest mismatches main hashFileSha256 (D02)', async () => {
@@ -347,7 +347,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let thrown: unknown;
@@ -362,8 +362,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'out.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'out.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -403,7 +403,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let hostThrown: unknown;
@@ -413,8 +413,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'host-exit.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'host-exit.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -434,8 +434,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
         expect(broker.getSnapshot().active).toBe(0);
 
         // Oversized requestJson (>128 KiB) and spilled reportFile round-trip cleanly across bounded host IPC.
-        const largeRequestJson = JSON.stringify({padding: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512)});
-        const largeDetailsJson = JSON.stringify({report: 'y'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512)});
+        const largeRequestJson = JSON.stringify({ padding: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512) });
+        const largeDetailsJson = JSON.stringify({ report: 'y'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 512) });
         let observedSpillRequestPath: string | undefined;
         let observedSpillReportPath: string | undefined;
         installAdapterTransport({
@@ -468,7 +468,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 bytesWritten: Buffer.byteLength(reportPayload, 'utf8'),
                             },
                             linearMemoryBytes: 4 * MIB,
-                            timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                            timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                         },
                     } satisfies TScanCleanupEngineWorkerReply);
                 });
@@ -488,7 +488,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const spillResult = await runScanCleanupEngineCall(
@@ -540,7 +540,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let displacedThrown: unknown;
@@ -578,7 +578,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await withScanCleanupEngineSession(brokerRun, async (sessionBrokerRun) => {
@@ -594,8 +594,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: cleanOut, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: cleanOut, encoding: 'pnm' }],
                         },
                         {
                             brokerRun: sessionBrokerRun,
@@ -615,7 +615,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     expect(cleanResult.linearMemoryBytes).toBeGreaterThan(0);
                     expect(cleanResult.linearMemoryBytes).toBeLessThanOrEqual(SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES);
                     expect(progressStages.length).toBeGreaterThan(0);
-                    expect(readPnmSize(await readFile(cleanOut))).toEqual({width: 320, height: 240});
+                    expect(readPnmSize(await readFile(cleanOut))).toEqual({ width: 320, height: 240 });
 
                     // Second call inside the same session with linear memory <= 256 MiB reuses the warm worker.
                     const skewOut = join(dir, 'skew.pnm');
@@ -632,8 +632,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: skewOut, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: skewOut, encoding: 'pnm' }],
                         },
                         {
                             brokerRun: sessionBrokerRun,
@@ -660,8 +660,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: polarityOut, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: polarityOut, encoding: 'pnm' }],
                         },
                         {
                             brokerRun: sessionBrokerRun,
@@ -698,7 +698,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let thrown: unknown;
@@ -713,8 +713,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: largeInputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: abortOutPath, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: largeInputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: abortOutPath, encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -751,7 +751,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let thrown: unknown;
@@ -766,8 +766,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: largeInputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: timeoutOutPath, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: largeInputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: timeoutOutPath, encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -903,7 +903,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                     },
                                 ],
                                 linearMemoryBytes: 8 * MIB,
-                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                             },
                         } satisfies TScanCleanupEngineWorkerReply);
                     },
@@ -934,7 +934,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) =>
                     runScanCleanupEngineCall(
@@ -942,8 +942,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 's1-out.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 's1-out.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -1006,7 +1006,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                     },
                                 ],
                                 linearMemoryBytes: 8 * MIB,
-                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                             },
                         } satisfies TScanCleanupEngineWorkerReply);
                     },
@@ -1034,7 +1034,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) =>
                     runScanCleanupEngineCall(
@@ -1042,8 +1042,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 's1-unproven.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 's1-unproven.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -1083,7 +1083,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 for (const aliasPath of [inputPath, hardLinkPath, symlinkPath]) {
@@ -1094,8 +1094,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 operation: 'render-page',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: inputPath}],
-                                outputs: [{outputIndex: 0, role: 'composite', path: aliasPath, encoding: 'pnm'}],
+                                attachments: [{ role: 'input', path: inputPath }],
+                                outputs: [{ outputIndex: 0, role: 'composite', path: aliasPath, encoding: 'pnm' }],
                             },
                             {
                                 brokerRun,
@@ -1151,7 +1151,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let thrown: unknown;
@@ -1161,8 +1161,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: preExistingDest, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: preExistingDest, encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -1280,7 +1280,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 // 1. Commented 160 MP P6 + 90 MP analysis attachment refused before dispatch.
@@ -1292,10 +1292,10 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             planesMode: 'raw',
                             requestJson: '{}',
                             attachments: [
-                                {role: 'input', path: commentedP6Path},
-                                {role: 'analysis', path: analysisP5Path},
+                                { role: 'input', path: commentedP6Path },
+                                { role: 'analysis', path: analysisP5Path },
                             ],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'out-1.pnm'), encoding: 'pnm'}],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'out-1.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -1317,8 +1317,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                             operation: 'render-page',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: corruptRasterPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'out-2.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: corruptRasterPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'out-2.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -1342,8 +1342,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 operation: 'render-page',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: hugeRasterPath}],
-                                outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'out-3.pnm'), encoding: 'pnm'}],
+                                attachments: [{ role: 'input', path: hugeRasterPath }],
+                                outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'out-3.pnm'), encoding: 'pnm' }],
                             },
                             {
                                 brokerRun,
@@ -1384,7 +1384,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) =>
                     runScanCleanupEngineCall(
@@ -1397,16 +1397,16 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
+                            attachments: [{ role: 'input', path: inputPath }],
                             outputs: [
-                                {outputIndex: 0, role: 'composite', path: leftNewPath, encoding: 'pnm'},
-                                {outputIndex: 1, role: 'composite', path: rightDirPath, encoding: 'pnm'},
+                                { outputIndex: 0, role: 'composite', path: leftNewPath, encoding: 'pnm' },
+                                { outputIndex: 1, role: 'composite', path: rightDirPath, encoding: 'pnm' },
                             ],
                         },
-                        {brokerRun, cpuTokens: 1, exclusivePage: true, signal: new AbortController().signal, timeoutMs: 30_000},
+                        { brokerRun, cpuTokens: 1, exclusivePage: true, signal: new AbortController().signal, timeoutMs: 30_000 },
                     ),
             ),
-        ).rejects.toMatchObject({code: 'EISDIR'});
+        ).rejects.toMatchObject({ code: 'EISDIR' });
         expect(existsSync(leftNewPath)).toBe(false);
         expect((await readdir(dir)).some((name) => name.includes('.partial-'))).toBe(false);
         expect(broker.getSnapshot().active).toBe(0);
@@ -1421,7 +1421,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) =>
                     runScanCleanupEngineCall(
@@ -1434,16 +1434,16 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
+                            attachments: [{ role: 'input', path: inputPath }],
                             outputs: [
-                                {outputIndex: 0, role: 'composite', path: leftPreExistingPath, encoding: 'pnm'},
-                                {outputIndex: 1, role: 'composite', path: rightDirPath, encoding: 'pnm'},
+                                { outputIndex: 0, role: 'composite', path: leftPreExistingPath, encoding: 'pnm' },
+                                { outputIndex: 1, role: 'composite', path: rightDirPath, encoding: 'pnm' },
                             ],
                         },
-                        {brokerRun, cpuTokens: 1, exclusivePage: true, signal: new AbortController().signal, timeoutMs: 30_000},
+                        { brokerRun, cpuTokens: 1, exclusivePage: true, signal: new AbortController().signal, timeoutMs: 30_000 },
                     ),
             ),
-        ).rejects.toMatchObject({code: 'EISDIR'});
+        ).rejects.toMatchObject({ code: 'EISDIR' });
         expect(existsSync(leftPreExistingPath)).toBe(true);
         expect(broker.getSnapshot().active).toBe(0);
     });
@@ -1480,7 +1480,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         expect(getScanCleanupScratchOwnerPid(`${SCAN_CLEANUP_IPC_PREFIX}999999-abc123`)).toBe(999999);
         const orphanRoot = await makeTempDir();
         const orphanDir = join(orphanRoot, `${SCAN_CLEANUP_IPC_PREFIX}999999-orphan`);
-        await mkdir(orphanDir, {recursive: true});
+        await mkdir(orphanDir, { recursive: true });
         await writeFile(join(orphanDir, 'report.json'), '{}');
         const swept = await sweepStaleScanCleanupScratchDirs(orphanRoot, {
             isProcessAlive: () => false,
@@ -1501,7 +1501,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
             single: () => {
                 const fake = new FakeEngineWorker(
                     (message: unknown) => {
-                        const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                        const msg = message as IScanCleanupEngineWorkerCallMessage & { reportStagePath?: string };
                         if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
                             capturedSpillDir = dirname(msg.reportStagePath);
                             capturedRequestJsonPath = msg.requestJsonPath ?? '';
@@ -1534,7 +1534,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) => {
                     const wrappedBrokerRun = {
@@ -1548,10 +1548,10 @@ describe('scan-cleanup Wasm engine Host A', () => {
                         {
                             operation: 'plan-analysis',
                             planesMode: 'raw',
-                            requestJson: JSON.stringify({pad: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
-                            attachments: [{role: 'input', path: inputPath}],
+                            requestJson: JSON.stringify({ pad: 'x'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16) }),
+                            attachments: [{ role: 'input', path: inputPath }],
                         },
-                        {brokerRun: wrappedBrokerRun, cpuTokens: 1, exclusivePage: false, signal: abortB2.signal},
+                        { brokerRun: wrappedBrokerRun, cpuTokens: 1, exclusivePage: false, signal: abortB2.signal },
                     );
                     await callDispatched.promise;
                     expect(capturedSpillDir).toContain(`${SCAN_CLEANUP_IPC_PREFIX}${process.pid}-`);
@@ -1574,10 +1574,10 @@ describe('scan-cleanup Wasm engine Host A', () => {
         installAdapterTransport({
             single: () => {
                 const fake = new FakeEngineWorker((message: unknown, self) => {
-                    const msg = message as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    const msg = message as IScanCleanupEngineWorkerCallMessage & { reportStagePath?: string };
                     if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
-                        const reportJson = JSON.stringify({pageMetadataJson: '{}', detailsJson: '{}', outputMetadataJsons: []});
-                        void mkdir(dirname(msg.reportStagePath), {recursive: true, mode: 0o700})
+                        const reportJson = JSON.stringify({ pageMetadataJson: '{}', detailsJson: '{}', outputMetadataJsons: [] });
+                        void mkdir(dirname(msg.reportStagePath), { recursive: true, mode: 0o700 })
                             .then(() => writeFile(msg.reportStagePath!, reportJson, 'utf8'))
                             .then(() => {
                                 self.emit('message', {
@@ -1591,8 +1591,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                         detailsJson: '',
                                         outputs: [],
                                         linearMemoryBytes: 64 * 1024,
-                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
-                                        reportFile: {path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8')},
+                                        timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
+                                        reportFile: { path: msg.reportStagePath!, bytesWritten: Buffer.byteLength(reportJson, 'utf8') },
                                     },
                                 } satisfies TScanCleanupEngineWorkerReply);
                                 // Abort immediately after reply so the signal is aborted before no-output commit returns.
@@ -1616,7 +1616,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
@@ -1626,9 +1626,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 operation: 'plan-analysis',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: inputPath}],
+                                attachments: [{ role: 'input', path: inputPath }],
                             },
-                            {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: abortB3.signal},
+                            { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: abortB3.signal },
                         ),
                     ).rejects.toSatisfy((err: unknown) => isAbortError(err));
                 }),
@@ -1647,20 +1647,20 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const callPromise = runScanCleanupEngineCall(
                     {
                         operation: 'plan-analysis',
                         planesMode: 'raw',
-                        requestJson: JSON.stringify({pad: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
-                        attachments: [{role: 'input', path: inputPath}],
+                        requestJson: JSON.stringify({ pad: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16) }),
+                        attachments: [{ role: 'input', path: inputPath }],
                     },
-                    {brokerRun, cpuTokens: 1, exclusivePage: false, signal: b4Signal},
+                    { brokerRun, cpuTokens: 1, exclusivePage: false, signal: b4Signal },
                 );
                 await shutdownScanCleanupEngineClient();
-                await expect(callPromise).rejects.toMatchObject({code: 'ENGINE_UNAVAILABLE'});
+                await expect(callPromise).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE' });
             },
         );
         expect(openedAfterShutdown).toBe(0);
@@ -1678,7 +1678,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         installAdapterTransport({
             single: () => {
                 const fake = new FakeEngineWorker((rawMessage, self) => {
-                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & { reportStagePath?: string };
                     if (msg.type === 'call') {
                         if (typeof msg.reportStagePath === 'string') {
                             observedSpillDirs.push(dirname(msg.reportStagePath));
@@ -1694,7 +1694,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 detailsJson: '{}',
                                 outputs: [],
                                 linearMemoryBytes: 8 * MIB,
-                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                             },
                         } satisfies TScanCleanupEngineWorkerReply);
                     }
@@ -1723,7 +1723,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
@@ -1732,19 +1732,19 @@ describe('scan-cleanup Wasm engine Host A', () => {
                         await runScanCleanupEngineCall(
                             {
                                 operation: 'plan-analysis',
-                                requestJson: JSON.stringify({inline: i}),
-                                attachments: [{role: 'input', path: inputPath}],
+                                requestJson: JSON.stringify({ inline: i }),
+                                attachments: [{ role: 'input', path: inputPath }],
                             },
-                            {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                            { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                         );
                     }
                     expect(await listPidIpcDirs()).toEqual(beforeDirs);
 
                     // Oversized requests lazily create ONE private 0o700 PID-owned root and reuse it.
-                    const largeJson = JSON.stringify({pad: 'a'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64)});
+                    const largeJson = JSON.stringify({ pad: 'a'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64) });
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: largeJson},
-                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                        { operation: 'plan-analysis', requestJson: largeJson },
+                        { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                     );
                     const dirsAfterFirstSpill = await listPidIpcDirs();
                     expect(dirsAfterFirstSpill.length).toBe(beforeDirs.length + 1);
@@ -1758,8 +1758,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     expect(await readdir(spillRoot)).toEqual([]);
 
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: largeJson},
-                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                        { operation: 'plan-analysis', requestJson: largeJson },
+                        { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                     );
                     // Same PID-owned spill root reused across calls (no second directory created).
                     expect(observedSpillDirs.at(-1)).toBe(spillRoot);
@@ -1785,9 +1785,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 faulted: false,
                 hasMoreWorkInChunk: true,
                 underMemoryPressure: false,
-                systemMemoryInfo: {totalBytes: 4 * GIB, availableBytes: 1800 * MIB, freeBytes: 1800 * MIB},
+                systemMemoryInfo: { totalBytes: 4 * GIB, availableBytes: 1800 * MIB, freeBytes: 1800 * MIB },
             }),
-        ).toMatchObject({recycle: false, reason: 'keep-warm'});
+        ).toMatchObject({ recycle: false, reason: 'keep-warm' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1796,9 +1796,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 faulted: false,
                 hasMoreWorkInChunk: true,
                 underMemoryPressure: false,
-                systemMemoryInfo: {totalBytes: 4 * GIB, availableBytes: 900 * MIB, freeBytes: 900 * MIB},
+                systemMemoryInfo: { totalBytes: 4 * GIB, availableBytes: 900 * MIB, freeBytes: 900 * MIB },
             }),
-        ).toMatchObject({recycle: true, reason: 'insufficient-headroom'});
+        ).toMatchObject({ recycle: true, reason: 'insufficient-headroom' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1807,9 +1807,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 faulted: false,
                 hasMoreWorkInChunk: true,
                 underMemoryPressure: false,
-                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+                systemMemoryInfo: { totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB },
             }),
-        ).toMatchObject({recycle: true, reason: 'outlier'});
+        ).toMatchObject({ recycle: true, reason: 'outlier' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1818,9 +1818,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 faulted: false,
                 hasMoreWorkInChunk: false,
                 underMemoryPressure: false,
-                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+                systemMemoryInfo: { totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB },
             }),
-        ).toMatchObject({recycle: true, reason: 'no-more-work'});
+        ).toMatchObject({ recycle: true, reason: 'no-more-work' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1830,9 +1830,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 hasMoreWorkInChunk: true,
                 atPhaseBoundary: true,
                 underMemoryPressure: false,
-                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+                systemMemoryInfo: { totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB },
             }),
-        ).toMatchObject({recycle: true, reason: 'phase-boundary'});
+        ).toMatchObject({ recycle: true, reason: 'phase-boundary' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1841,9 +1841,9 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 faulted: false,
                 hasMoreWorkInChunk: true,
                 underMemoryPressure: true,
-                systemMemoryInfo: {totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB},
+                systemMemoryInfo: { totalBytes: 16 * GIB, availableBytes: 10 * GIB, freeBytes: 10 * GIB },
             }),
-        ).toMatchObject({recycle: true, reason: 'memory-pressure'});
+        ).toMatchObject({ recycle: true, reason: 'memory-pressure' });
 
         expect(
             decideScanCleanupEngineWorkerRecycling({
@@ -1854,7 +1854,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 underMemoryPressure: false,
                 systemMemoryInfo: null,
             }),
-        ).toMatchObject({recycle: true, reason: 'unknown-headroom'});
+        ).toMatchObject({ recycle: true, reason: 'unknown-headroom' });
 
         // 2. End-to-end warm reuse within chunk, broker parked-memory accounting, phase-boundary retirement,
         //    low-headroom retirement, outlier retirement, and broker memory-pressure eviction.
@@ -1878,7 +1878,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 detailsJson: '{}',
                                 outputs: [],
                                 linearMemoryBytes: reportedLinearMemoryBytes,
-                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                             },
                         } satisfies TScanCleanupEngineWorkerReply);
                     }
@@ -1913,13 +1913,13 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
                     // Page 1 grows to 530 MiB with ample headroom and more pages in chunk -> stays warm & attached in broker.
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -1934,7 +1934,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
 
                     // Page 2 reuses the exact warm 530 MiB worker (no respawn!).
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -1947,7 +1947,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     expect(getScanCleanupEngineStatsForTests().totalWorkersRecycled).toBe(0);
 
                     // Explicit phase boundary before PDF.js raster production retires the grown worker and frees broker accounting.
-                    await releaseScanCleanupEngineLeaseWorkers(sessionRun, {grownOnly: true});
+                    await releaseScanCleanupEngineLeaseWorkers(sessionRun, { grownOnly: true });
                     expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
                     expect(broker.getSnapshot().parked.tokens).toBe(0);
 
@@ -1958,7 +1958,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                         freeBytes: 800 * MIB,
                     }));
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -1978,7 +1978,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     }));
                     reportedLinearMemoryBytes = outlierBytes;
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -1993,7 +1993,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     // Broker memory pressure (competing job waiting on memory) evicts idle warm workers.
                     reportedLinearMemoryBytes = grownBytes;
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -2011,7 +2011,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 kind: 'competing-heavy',
                                 priority: 'user',
                                 memoryAdmissionTimeoutMs: null,
-                                resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
+                                resources: { cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1 },
                                 signal: pressureAbort.signal,
                             },
                             async () => undefined,
@@ -2068,7 +2068,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 detailsJson: '{}',
                                 outputs: [],
                                 linearMemoryBytes: 530 * MIB,
-                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                             },
                         } satisfies TScanCleanupEngineWorkerReply);
                     },
@@ -2105,13 +2105,13 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 1024 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 1024 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
                     await runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
-                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                        { operation: 'plan-analysis', requestJson: '{}' },
+                        { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                     );
                     expect(workerIndex).toBe(1);
 
@@ -2124,7 +2124,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                                 kind: 'competing-heavy',
                                 priority: 'user',
                                 memoryAdmissionTimeoutMs: null,
-                                resources: {cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1},
+                                resources: { cpuTokens: 1, estimatedResidentBytes: 1536 * MIB, nativeProcesses: 0, ioWeight: 1 },
                                 signal: pressureAbort.signal,
                             },
                             async () => undefined,
@@ -2135,8 +2135,8 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     await competing;
 
                     const nextCall = runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
-                        {brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                        { operation: 'plan-analysis', requestJson: '{}' },
+                        { brokerRun: sessionRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                     );
                     await new Promise<void>((resolve) => setImmediate(resolve));
                     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -2151,7 +2151,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
                     const pressureAbort2 = new AbortController();
                     let competing2: Promise<unknown> = Promise.resolve();
                     const preflightCall = runScanCleanupEngineCall(
-                        {operation: 'plan-analysis', requestJson: '{}'},
+                        { operation: 'plan-analysis', requestJson: '{}' },
                         {
                             brokerRun: sessionRun,
                             cpuTokens: 1,
@@ -2202,7 +2202,7 @@ describe('scan-cleanup Wasm engine Host A', () => {
         installAdapterTransport({
             single: () => {
                 const fake = new FakeEngineWorker((rawMessage) => {
-                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & {reportStagePath?: string};
+                    const msg = rawMessage as IScanCleanupEngineWorkerCallMessage & { reportStagePath?: string };
                     if (msg.type === 'call' && typeof msg.reportStagePath === 'string') {
                         capturedSpillDir = dirname(msg.reportStagePath);
                         capturedRequestPath = msg.requestJsonPath ?? '';
@@ -2225,17 +2225,17 @@ describe('scan-cleanup Wasm engine Host A', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const callPromise = runScanCleanupEngineCall(
                     {
                         operation: 'plan-analysis',
                         planesMode: 'raw',
-                        requestJson: JSON.stringify({pad: 's'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16)}),
-                        attachments: [{role: 'input', path: inputPath}],
+                        requestJson: JSON.stringify({ pad: 's'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 16) }),
+                        attachments: [{ role: 'input', path: inputPath }],
                     },
-                    {brokerRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal},
+                    { brokerRun, cpuTokens: 1, exclusivePage: false, signal: new AbortController().signal },
                 );
                 await callDispatched.promise;
                 expect(existsSync(capturedSpillDir)).toBe(true);

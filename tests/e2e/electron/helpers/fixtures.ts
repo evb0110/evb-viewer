@@ -1,9 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {createHash, randomUUID} from 'node:crypto';
-import {copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename, dirname, join, resolve} from 'node:path';
-import {deflateSync} from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import {
     PDFArray,
     PDFDict,
@@ -27,21 +27,21 @@ import {
     decodePDFRawStream,
 } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createCanvas} from '@napi-rs/canvas';
-import {FIXTURE_SANS_FONT_FAMILY, FIXTURE_SERIF_FONT_FAMILY} from '@tests/e2e/electron/helpers/fixtureFonts';
-import {getE2ERunId} from '@scripts/electron-run/electronRunRunId';
-import {getCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {MAX_EAGER_PDF_CONFORMANCE_BYTES} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { createCanvas } from '@napi-rs/canvas';
+import { FIXTURE_SANS_FONT_FAMILY, FIXTURE_SERIF_FONT_FAMILY } from '@tests/e2e/electron/helpers/fixtureFonts';
+import { getE2ERunId } from '@scripts/electron-run/electronRunRunId';
+import { getCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { MAX_EAGER_PDF_CONFORMANCE_BYTES } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 const FIXTURE_ROOT_DIR = resolve(process.cwd(), '.devkit', 'tmp', 'e2e-fixtures');
 
 /** Imported objects whose raw dictionaries carry more than the editable model. */
-function getAnnotationAuthor(annotation: {titleObj?: {str?: string | null}; title?: string}) {
+function getAnnotationAuthor(annotation: { titleObj?: { str?: string | null }; title?: string }) {
     const withObj = annotation.titleObj?.str?.trim();
     if (withObj) {
         return withObj;
@@ -95,7 +95,7 @@ export async function createAnnotationFidelityFixtureBytes() {
         },
         Contents: PDFString.of('Foreign discussion'),
         VendorKey: PDFString.of('retain me'),
-        AP: {N: appearance('q /GS0 gs 1 0 0 RG [3 2] 0 d 15 20 50 35 re S Q\n')},
+        AP: { N: appearance('q /GS0 gs 1 0 0 RG [3 2] 0 d 15 20 50 35 re S Q\n') },
     });
     const popup = annot({
         Subtype: 'Popup',
@@ -116,7 +116,7 @@ export async function createAnnotationFidelityFixtureBytes() {
         C: [0, 0, 1],
         CA: 1,
         Border: [0, 0, 2],
-        AP: {N: appearance('q 0 0 1 RG 100 20 55 35 re S Q\n')},
+        AP: { N: appearance('q 0 0 1 RG 100 20 55 35 re S Q\n') },
     });
     const arrow = annot({
         Subtype: 'Line',
@@ -130,7 +130,7 @@ export async function createAnnotationFidelityFixtureBytes() {
         Border: [0, 0, 2],
         CreationDate: PDFString.of('D:20260101000000Z'),
         M: PDFString.of('D:20260102000000Z'),
-        AP: {N: appearance('q 1 0 0 RG 0 1 0 rg 20 80 m 160 80 l S 160 80 m 150 85 l 150 75 l h B Q\n')},
+        AP: { N: appearance('q 1 0 0 RG 0 1 0 rg 20 80 m 160 80 l S 160 80 m 150 85 l 150 75 l h B Q\n') },
     });
     const markup = annot({
         Subtype: 'Highlight',
@@ -141,16 +141,16 @@ export async function createAnnotationFidelityFixtureBytes() {
         CA: 1,
         Contents: PDFString.of('Skewed original comment'),
         CreationDate: PDFString.of('D:20260101000000Z'),
-        AP: {N: appearance('q 1 0 0 rg 20 140 m 120 160 l 120 150 l 20 130 l h f Q\n')},
+        AP: { N: appearance('q 1 0 0 rg 20 140 m 120 160 l 120 150 l 20 130 l h f Q\n') },
     });
     page.node.set(PDFName.of('Annots'), context.obj([foreign, popup, reply, sibling, arrow, markup]));
-    return document.save({useObjectStreams: false});
+    return document.save({ useObjectStreams: false });
 }
 
 export async function readAnnotationFidelitySnapshot(bytes: Uint8Array, pageIndex = 0) {
     const document = await PDFDocument.load(bytes);
     const annots = document.getPage(pageIndex).node.lookup(PDFName.of('Annots'), PDFArray);
-    return Array.from({length: annots.size()}, (_, index) => {
+    return Array.from({ length: annots.size() }, (_, index) => {
         const dict = annots.lookup(index, PDFDict);
         const ap = dict.lookupMaybe(PDFName.of('AP'), PDFDict);
         const normalObject = ap?.lookupMaybe(PDFName.of('N'), PDFStream);
@@ -319,7 +319,7 @@ function getRunFixtureDir(owner: string, runId = getE2ERunId()) {
 }
 
 function ensureFixtureDir(sessionName = getCurrentSessionName()) {
-    mkdirSync(getFixtureDir(sessionName), {recursive: true});
+    mkdirSync(getFixtureDir(sessionName), { recursive: true });
 }
 
 export function cleanupSessionFixtures(sessionName = getCurrentSessionName()) {
@@ -377,13 +377,13 @@ function resolveLargePdfFixturePath() {
 // writes a private file beside the cache entry and renames it into place, so
 // a reader sees either no entry or a complete one.
 function publishFixtureCacheEntry(cachePath: string, write: (temporaryPath: string) => void) {
-    mkdirSync(dirname(cachePath), {recursive: true});
+    mkdirSync(dirname(cachePath), { recursive: true });
     const temporaryPath = `${cachePath}.${process.pid}.${randomUUID()}.tmp`;
     try {
         write(temporaryPath);
         renameSync(temporaryPath, cachePath);
     } finally {
-        rmSync(temporaryPath, {force: true});
+        rmSync(temporaryPath, { force: true });
     }
 }
 
@@ -411,7 +411,7 @@ function provisionLargePdfFixture(label: string, targetBytes: number, pageCount?
                         `--bytes=${targetBytes}`,
                         ...(pageCount === undefined ? [] : [`--pages=${pageCount}`]),
                     ],
-                    {stdio: 'pipe'},
+                    { stdio: 'pipe' },
                 );
             });
         }
@@ -528,7 +528,7 @@ export function createDenseTextFixturePdf(
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
         const operations = ['BT /F1 10 Tf'];
         for (let line = 0; line < DENSE_TEXT_FIXTURE_LINES_PER_PAGE; line += 1) {
-            const words = Array.from({length: DENSE_TEXT_FIXTURE_WORDS_PER_LINE}, (_value, word) => wordAt(pageNumber, line, word));
+            const words = Array.from({ length: DENSE_TEXT_FIXTURE_WORDS_PER_LINE }, (_value, word) => wordAt(pageNumber, line, word));
             operations.push(`1 0 0 1 36 ${760 - line * 24} Tm (${words.join(' ')}) Tj`);
         }
         operations.push('ET');
@@ -730,7 +730,7 @@ export async function createAnnotatedLinkFixturePdf(filename: string, pageCount 
     );
 
     page.node.set(PDFName.of('Annots'), doc.context.obj([linkRef, annotationRef]));
-    writeFileSync(filePath, await doc.save({useObjectStreams: false}));
+    writeFileSync(filePath, await doc.save({ useObjectStreams: false }));
     return filePath;
 }
 
@@ -760,7 +760,7 @@ export async function createTextMarkupAcceptanceFixturePdf(filename: string, pag
                 label: 'third line',
                 y: 620,
             },
-        ].forEach(({label, y}) => {
+        ].forEach(({ label, y }) => {
             page.drawText(`${label} ${pageNumber}`, {
                 x: 72,
                 y,
@@ -843,8 +843,8 @@ export function fixtureBookmark(title: string, pageIndex: number, items: IPdfBoo
 
 /** Writes catalog metadata into a fixture through the app's own writer. */
 async function writeFixtureCatalog(filePath: string, catalog: Pick<IPdfNativeMutationSet, 'bookmarks' | 'pageLabels'>) {
-    const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-    const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+    const { resolveNativePageOpsPath } = await import('@electron/features/page-ops/public/nativePageOpsPath');
+    const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
     const pageOps = resolveNativePageOpsPath();
     if (!pageOps) {
         throw new Error(`pdf-page-ops is required to write fixture catalog metadata: ${filePath}`);
@@ -859,7 +859,7 @@ async function writeFixtureCatalog(filePath: string, catalog: Pick<IPdfNativeMut
             modifiedAt: 'D:20260101000000Z',
             mode: 'staged',
         },
-        {commandLabel: 'pdf-page-ops E2E fixture catalog'},
+        { commandLabel: 'pdf-page-ops E2E fixture catalog' },
     );
 }
 
@@ -922,7 +922,7 @@ export async function createCompactPageLabelsFixturePdf(filename: string, pageCo
         });
     }
 
-    const {context} = doc;
+    const { context } = doc;
     const pageLabels = context.register(
         context.obj({
             Nums: [
@@ -989,18 +989,18 @@ export async function createPageLabelRangesFixturePdf(filename: string, pageCoun
         });
     }
 
-    const {context} = doc;
+    const { context } = doc;
     const nums = ranges.flatMap((range) => [
         range.startPage - 1,
         context.register(
             context.obj({
-                ...(range.prefix === undefined ? {} : {P: PDFString.of(range.prefix)}),
+                ...(range.prefix === undefined ? {} : { P: PDFString.of(range.prefix) }),
                 S: PDFName.of(range.style),
                 St: PDFNumber.of(range.startNumber),
             }),
         ),
     ]);
-    doc.catalog.set(PDFName.of('PageLabels'), context.register(context.obj({Nums: nums})));
+    doc.catalog.set(PDFName.of('PageLabels'), context.register(context.obj({ Nums: nums })));
     writeFileSync(filePath, await doc.save());
     return filePath;
 }
@@ -1010,10 +1010,10 @@ export async function createLargeScannedFixturePdf(
     pageCount = 431,
     attachmentSizeBytes = 28 * 1024 * 1024,
     rasterScale = 1,
-    options: {runOwner?: string} = {},
+    options: { runOwner?: string } = {},
 ) {
     const fixtureDir = options.runOwner ? getRunFixtureDir(options.runOwner) : getFixtureDir();
-    mkdirSync(fixtureDir, {recursive: true});
+    mkdirSync(fixtureDir, { recursive: true });
     const filePath = join(fixtureDir, filename);
     const cacheKey = createHash('sha256').update(`large-scanned-v4:${pageCount}:${attachmentSizeBytes}:${rasterScale}`).digest('hex');
     const cachePath = join(FIXTURE_CACHE_DIR, `${cacheKey}.pdf`);
@@ -1229,7 +1229,7 @@ export async function createCanonicalAnnotationSurfaceFixturePdf(
                 ySkew: degrees(0),
             }),
             {
-                Resources: {XObject: {[stampImageName]: stampImage.ref}},
+                Resources: { XObject: { [stampImageName]: stampImage.ref } },
                 BBox: context.obj([0, 0, 80, 70]),
             },
         ),
@@ -1238,7 +1238,7 @@ export async function createCanonicalAnnotationSurfaceFixturePdf(
         Subtype: PDFName.of('Stamp'),
         Rect: [500, 510, 580, 580],
         NM: PDFHexString.fromText('surface-stamp'),
-        AP: context.obj({N: stampAppearance}),
+        AP: context.obj({ N: stampAppearance }),
         Name: PDFName.of('Approved'),
     });
     const link = annotation({
@@ -1320,7 +1320,7 @@ function getPdfStringValue(value: unknown) {
 }
 
 export async function readPdfTextAnnotationRecords(filePath: string): Promise<IPdfTextAnnotationRecord[]> {
-    const document = await PDFDocument.load(readFileSync(filePath), {updateMetadata: false});
+    const document = await PDFDocument.load(readFileSync(filePath), { updateMetadata: false });
     const records: IPdfTextAnnotationRecord[] = [];
 
     for (let pageIndex = 0; pageIndex < document.getPageCount(); pageIndex += 1) {
@@ -1405,7 +1405,7 @@ export async function readPdfPageSnapshots(filePath: string | Uint8Array): Promi
 
 export async function readPdfMetadataWithQpdf(filePath: string) {
     await runDesktopQpdfWasm(
-        {command: 'check', inputPath: filePath},
+        { command: 'check', inputPath: filePath },
         {
             commandLabel: 'qpdf metadata matrix check',
             maxStderrBytes: 32 * 1024,
@@ -1414,7 +1414,7 @@ export async function readPdfMetadataWithQpdf(filePath: string) {
         },
     );
     const result = await runDesktopQpdfWasm(
-        {command: 'inspect', inspect: {kind: 'json', inputPath: filePath}},
+        { command: 'inspect', inspect: { kind: 'json', inputPath: filePath } },
         {
             commandLabel: 'qpdf metadata matrix JSON',
             maxStderrBytes: 64 * 1024,
@@ -1430,7 +1430,7 @@ export async function readPdfMetadataWithQpdf(filePath: string) {
     }
     return JSON.parse(result.stdout) as {
         outlines: IQpdfMetadataOutline[];
-        pagelabels: Array<{label?: Record<string, unknown>}>;
+        pagelabels: Array<{ label?: Record<string, unknown> }>;
     };
 }
 
@@ -1477,7 +1477,7 @@ function generateDjvuFixture(targetPath = getGeneratedDjvuFixturePath()) {
         return targetPath;
     }
 
-    mkdirSync(dirname(targetPath), {recursive: true});
+    mkdirSync(dirname(targetPath), { recursive: true });
     const workDir = mkdtempSync(join(tmpdir(), 'evb-djvu-fixture-'));
     const pagePbmPath = join(workDir, 'page.pbm');
     const pageDjvuPath = join(workDir, 'page.djvu');
@@ -1485,8 +1485,8 @@ function generateDjvuFixture(targetPath = getGeneratedDjvuFixturePath()) {
 
     try {
         writeFileSync(pagePbmPath, createGeneratedDjvuPagePbm());
-        execFileSync('cjb2', ['-dpi', String(GENERATED_DJVU_FIXTURE_DPI), pagePbmPath, pageDjvuPath], {stdio: 'pipe'});
-        execFileSync('djvm', ['-create', outputPath, ...Array.from({length: GENERATED_DJVU_FIXTURE_PAGE_COUNT}, () => pageDjvuPath)], {
+        execFileSync('cjb2', ['-dpi', String(GENERATED_DJVU_FIXTURE_DPI), pagePbmPath, pageDjvuPath], { stdio: 'pipe' });
+        execFileSync('djvm', ['-create', outputPath, ...Array.from({ length: GENERATED_DJVU_FIXTURE_PAGE_COUNT }, () => pageDjvuPath)], {
             stdio: 'pipe',
         });
 

@@ -1,7 +1,10 @@
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {PDF_IMAGE_COMBINE_HOST_MAX_PARALLEL_WORKERS, resolveHostWasmParallelWorkerCount} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import type { IJobResourceVector } from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import {
+    PDF_IMAGE_COMBINE_HOST_MAX_PARALLEL_WORKERS,
+    resolveHostWasmParallelWorkerCount,
+} from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 export const PDF_IMAGE_COMBINE_BINARY = 'evb-pdf-image-combine';
 export const PDF_IMAGE_COMBINE_THREADS_ENV = 'EVB_PDF_COMBINE_THREADS';
@@ -56,7 +59,7 @@ export function resolvePdfImageCombineLeaseResources(input: {
     reserveResidentBytes?: number;
     liveMemoryHeadroomBytes?: number;
     ioWeight?: number;
-}): {workerCount: number; resources: IJobResourceVector} {
+}): { workerCount: number; resources: IJobResourceVector } {
     const reserveCpu = input.reserveCpuTokens ?? 0;
     const reserveBytes = input.reserveResidentBytes ?? 0;
     const cpuBudget = Math.max(1, Math.floor(input.capacity.cpuTokens) - reserveCpu);
@@ -72,7 +75,7 @@ export function resolvePdfImageCombineLeaseResources(input: {
         pageCount: input.pageCount,
         cpuBudget,
         memoryBudgetBytes,
-        ...(input.logicalCpus === undefined ? {} : {logicalCpus: input.logicalCpus}),
+        ...(input.logicalCpus === undefined ? {} : { logicalCpus: input.logicalCpus }),
     });
     return {
         workerCount,
@@ -108,7 +111,7 @@ export async function runWithAdmittedExecutionTimeout<T>(
         timeoutController.abort(options.signal?.reason);
     };
     if (options.signal) {
-        options.signal.addEventListener('abort', onCallerAbort, {once: true});
+        options.signal.addEventListener('abort', onCallerAbort, { once: true });
     }
     const timeoutHandle = setTimeout(() => {
         timedOut = true;
@@ -129,7 +132,7 @@ export async function runWithAdmittedExecutionTimeout<T>(
             // walks `cause` chains and callers distinguish timeouts from user aborts.
             throw isAbortError(error)
                 ? new Error(`${options.label} timed out after ${options.timeoutMs}ms`)
-                : new Error(`${options.label} timed out after ${options.timeoutMs}ms`, {cause: error});
+                : new Error(`${options.label} timed out after ${options.timeoutMs}ms`, { cause: error });
         }
         throw error;
     } finally {

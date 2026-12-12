@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {PDF_NATIVE_MUTATION_LIMITS, normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
-import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {IPdfNativeTextBoxMutation} from '@contracts/electronApiDocuments';
+import { describe, expect, it } from 'vitest';
+import { PDF_NATIVE_MUTATION_LIMITS, normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
+import { splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { IPdfNativeTextBoxMutation } from '@contracts/electronApiDocuments';
 
 const textBox: IPdfNativeTextBoxMutation = {
     pageIndex: requirePageIndex(0),
@@ -67,24 +67,26 @@ describe('native PDF text-box mutation contracts', () => {
 
     it('preserves finite f32 endpoints in a text-box rectangle', () => {
         const rect = [-3.4028234663852886e38, 20, 3.4028234663852886e38, 60];
-        expect(normalizePdfNativeMutationSet({textBoxes: [{...textBox, rect}]}, 'mutations').textBoxes?.[0]?.rect).toEqual(rect);
+        expect(normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, rect }] }, 'mutations').textBoxes?.[0]?.rect).toEqual(rect);
     });
 
     it.each([3.5e38, '100'])('rejects invalid text-box coordinate %j at rect[2]', (right) => {
-        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, rect: [10, 20, right, 60]}]}, 'mutations')).toThrow(
+        expect(() => normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, rect: [10, 20, right, 60] }] }, 'mutations')).toThrow(
             'rect[2] must be a finite number',
         );
     });
 
     it('rejects text-box rotation outside the four quarter turns', () => {
-        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, rotation: 45}]}, 'mutations')).toThrow(
+        expect(() => normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, rotation: 45 }] }, 'mutations')).toThrow(
             'rotation must be 0, 90, 180, or 270',
         );
     });
 
     it('keeps an epoch-zero modification timestamp and rejects a negative fraction before truncation', () => {
-        expect(normalizePdfNativeMutationSet({textBoxes: [{...textBox, modifiedAt: 0}]}, 'mutations').textBoxes?.[0]?.modifiedAt).toBe(0);
-        expect(() => normalizePdfNativeMutationSet({textBoxes: [{...textBox, modifiedAt: -0.5}]}, 'mutations')).toThrow(
+        expect(normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, modifiedAt: 0 }] }, 'mutations').textBoxes?.[0]?.modifiedAt).toBe(
+            0,
+        );
+        expect(() => normalizePdfNativeMutationSet({ textBoxes: [{ ...textBox, modifiedAt: -0.5 }] }, 'mutations')).toThrow(
             'modifiedAt must be a finite positive timestamp or null',
         );
     });
@@ -140,7 +142,7 @@ describe('native PDF text-box mutation contracts', () => {
     it('uses the canonical continuation family for bounded text-box chunks', () => {
         const normalized = normalizePdfNativeMutationSet(
             {
-                textBoxes: Array.from({length: PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1}, (_, index) => ({
+                textBoxes: Array.from({ length: PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1 }, (_, index) => ({
                     ...textBox,
                     stableKey: `text-box-${index}`,
                 })),
@@ -173,7 +175,7 @@ describe('native PDF text-box mutation contracts', () => {
             }),
         ).toThrow('only one of textBoxes or freeTextEditors');
 
-        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({freeTextEditors: [textBox]});
+        const chunks = splitPdfNativeMutationSetIntoBoundedChunks({ freeTextEditors: [textBox] });
         expect(chunks).toHaveLength(1);
         expect(chunks[0]?.textBoxes).toEqual([textBox]);
         expect(normalizePdfNativeMutationSet(chunks[0], 'mutations').textBoxes).toEqual([textBox]);
@@ -181,7 +183,7 @@ describe('native PDF text-box mutation contracts', () => {
 });
 
 it('keeps exact source primitives and separates appearance batch limits from Save admission', async () => {
-    const {normalizePdfNativeTextBoxAppearanceRequest, PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} =
+    const { normalizePdfNativeTextBoxAppearanceRequest, PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } =
         await import('@contracts/nativePdfMutations');
     const source = {
         version: 1,
@@ -221,16 +223,16 @@ it('keeps exact source primitives and separates appearance batch limits from Sav
         }),
     ).toThrow(TypeError);
     const large = 'W'.repeat(PDF_NATIVE_MUTATION_LIMITS.textBoxTextBytes);
-    const boxes = Array.from({length: PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.totalTextBytes / large.length + 1}, (_, index) => ({
+    const boxes = Array.from({ length: PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.totalTextBytes / large.length + 1 }, (_, index) => ({
         ...textBox,
         stableKey: `large-${index}`,
         text: large,
     }));
-    expect(normalizePdfNativeMutationSet({textBoxes: boxes}, 'mutations').textBoxes).toHaveLength(boxes.length);
+    expect(normalizePdfNativeMutationSet({ textBoxes: boxes }, 'mutations').textBoxes).toHaveLength(boxes.length);
     expect(() =>
         normalizePdfNativeTextBoxAppearanceRequest({
             ...request,
-            textBoxes: boxes.map((textBox) => ({textBox})),
+            textBoxes: boxes.map((textBox) => ({ textBox })),
         }),
     ).toThrow('1 MiB');
 });
@@ -243,14 +245,14 @@ it('retains explicit original paint provenance transport without changing text',
             textBoxes: [
                 {
                     ...textBox,
-                    originalAppearance: {sourceAnnotationId: '17R0'},
+                    originalAppearance: { sourceAnnotationId: '17R0' },
                 },
             ],
         },
         'mutations',
     );
     expect(mutations.originalAppearanceSource).toBe(source);
-    expect(mutations.textBoxes?.[0]?.originalAppearance).toEqual({sourceAnnotationId: '17R0'});
+    expect(mutations.textBoxes?.[0]?.originalAppearance).toEqual({ sourceAnnotationId: '17R0' });
     expect(() =>
         normalizePdfNativeMutationSet(
             {
@@ -273,7 +275,7 @@ it('retains explicit original paint provenance transport without changing text',
                 textBoxes: [
                     {
                         ...textBox,
-                        originalAppearance: {sourceAnnotationId: 'not-a-ref'},
+                        originalAppearance: { sourceAnnotationId: 'not-a-ref' },
                     },
                 ],
             },
@@ -283,10 +285,10 @@ it('retains explicit original paint provenance transport without changing text',
 });
 
 it('carries the immutable source only on chunks that restore original source graphs', () => {
-    const textBoxes = Array.from({length: PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1}, (_, index) => ({
+    const textBoxes = Array.from({ length: PDF_NATIVE_MUTATION_LIMITS.textBoxes + 1 }, (_, index) => ({
         ...textBox,
         stableKey: `source-box-${index}`,
-        ...(index === PDF_NATIVE_MUTATION_LIMITS.textBoxes ? {originalAppearance: {sourceAnnotationId: '17R'}} : {}),
+        ...(index === PDF_NATIVE_MUTATION_LIMITS.textBoxes ? { originalAppearance: { sourceAnnotationId: '17R' } } : {}),
     }));
     const source = '/managed/original.pdf';
     const mutations = normalizePdfNativeMutationSet(
@@ -300,8 +302,8 @@ it('carries the immutable source only on chunks that restore original source gra
     expect(chunks).toHaveLength(2);
     expect(chunks[0]?.originalAppearanceSource).toBeUndefined();
     expect(chunks[1]?.originalAppearanceSource).toBe(source);
-    expect(chunks[1]?.textBoxes?.[0]?.originalAppearance).toEqual({sourceAnnotationId: '17R'});
-    expect(() => splitPdfNativeMutationSetIntoBoundedChunks({textBoxes: [mutations.textBoxes!.at(-1)!]})).toThrow(
+    expect(chunks[1]?.textBoxes?.[0]?.originalAppearance).toEqual({ sourceAnnotationId: '17R' });
+    expect(() => splitPdfNativeMutationSetIntoBoundedChunks({ textBoxes: [mutations.textBoxes!.at(-1)!] })).toThrow(
         'immutable document source',
     );
 });

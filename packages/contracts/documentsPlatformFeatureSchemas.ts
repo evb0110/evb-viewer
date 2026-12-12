@@ -1,4 +1,4 @@
-import {PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA} from '@contracts/nativePdfSaveReport';
+import { PDF_NATIVE_ANNOTATION_DELETE_EFFECTS_SCHEMA } from '@contracts/nativePdfSaveReport';
 import {
     PDF_PRINT_LAYOUT_MAX_WARNING_SAMPLES,
     type IPdfPrintLayoutReportWire,
@@ -17,10 +17,10 @@ import {
     PDF_OPTIMIZE_PROGRESS_SCHEMA,
     PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA,
 } from '@contracts/electronApiDocuments';
-import {INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
+import { INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA } from '@contracts/browserPageOpsWriters';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
 import {
     PDF_OPENING_GEOMETRY_SCHEMA,
     PDF_NATIVE_PAGE_GEOMETRY_SCHEMA,
@@ -30,30 +30,30 @@ import {
     PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
     PDF_VIEWER_DATA_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
-import {PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
-import {PDF_VIEWER_DATA_SCHEMA} from '@contracts/pdfViewerData';
+import { PDF_PAGE_IMAGE_RESULT_SCHEMA } from '@contracts/pdfPageImage';
+import { PDF_VIEWER_DATA_SCHEMA } from '@contracts/pdfViewerData';
 import {
     normalizePdfNativeAnnotationIdentityBindings,
     normalizePdfNativeModifiedAt,
     normalizePdfNativeMutationSet,
 } from '@contracts/nativePdfMutations';
-import {PDF_PAGE_LABEL_STYLE_VALUES} from '@contracts/pdfPageLabels';
-import {OPEN_FILE_RESULT_SCHEMA} from '@contracts/pdfOpenFileSchemas';
-import {PDF_VALIDATION_RESULT_SCHEMA} from '@contracts/pdfConformance';
-import {PDF_DATA_PRINT_OPTIONS_SCHEMA, PDF_PATH_PRINT_OPTIONS_SCHEMA} from '@contracts/pdfPathPrintOptions';
-import {PDF_VALIDATION_PATH_ARGS_SCHEMA} from '@contracts/pdfValidationPathArgs';
+import { PDF_PAGE_LABEL_STYLE_VALUES } from '@contracts/pdfPageLabels';
+import { OPEN_FILE_RESULT_SCHEMA } from '@contracts/pdfOpenFileSchemas';
+import { PDF_VALIDATION_RESULT_SCHEMA } from '@contracts/pdfConformance';
+import { PDF_DATA_PRINT_OPTIONS_SCHEMA, PDF_PATH_PRINT_OPTIONS_SCHEMA } from '@contracts/pdfPathPrintOptions';
+import { PDF_VALIDATION_PATH_ARGS_SCHEMA } from '@contracts/pdfValidationPathArgs';
 import {
     PDF_REVISION_OPTIONS_SCHEMA,
     PDF_SAVE_AS_OPTIONS_SCHEMA,
     PDF_NATIVE_STAGED_COMMIT_OPTIONS_SCHEMA,
 } from '@contracts/documentsPersistenceSchemas';
-import {TYPED_STAGED_ARTIFACT_SCHEMA} from '@contracts/stagedArtifacts';
-import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {parseLeaseId, parseRequestId, type TRequestId} from '@contracts/shared';
-import {parseEpochMs} from '@contracts/timestamps';
+import { TYPED_STAGED_ARTIFACT_SCHEMA } from '@contracts/stagedArtifacts';
+import { isNativeErrorEnvelope } from '@contracts/nativeErrors';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { parseLeaseId, parseRequestId, type TRequestId } from '@contracts/shared';
+import { parseEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
-import {isPlainObject} from 'es-toolkit/predicate';
+import { isPlainObject } from 'es-toolkit/predicate';
 
 function fail(message: string): never {
     throw new Error(message);
@@ -187,7 +187,7 @@ const openDocumentDirectBatchArgs = v.pipe(
     v.strictTuple([v.array(documentRefSchema), optionalRequestIdSchema, v.optional(optionsForceCombineSchema)]),
     v.transform(
         (args) =>
-            args as [TDocumentRef[], (TRequestId | undefined)?, ({forceCombine?: boolean; matchImagePageWidths?: boolean} | undefined)?],
+            args as [TDocumentRef[], (TRequestId | undefined)?, ({ forceCombine?: boolean; matchImagePageWidths?: boolean } | undefined)?],
     ),
 );
 const createWorkingCopyFromDataArgs = v.strictTuple([v.string(), uint8ArraySchema, optionalDocumentRefSchema, optionalPasswordSchema]);
@@ -284,7 +284,7 @@ const replaceWorkingCopyFromStagedNativeMutationArgs = v.strictTuple([
 ]);
 
 const printPdfDataArgs = v.strictTuple([uint8ArraySchema, optionalFileNameSchema, optionalDataPrintOptionsSchema]);
-const pdfConformanceOptionsSchema = v.object({purpose: v.exactOptional(v.picklist(['full', 'save-restrictions']))});
+const pdfConformanceOptionsSchema = v.object({ purpose: v.exactOptional(v.picklist(['full', 'save-restrictions'])) });
 const optionalPdfConformanceOptionsSchema = v.optional(
     v.pipe(
         v.nullish(pdfConformanceOptionsSchema),
@@ -556,7 +556,7 @@ const nativeSaveResultSchema = v.object({
     identityBindings: v.exactOptional(
         v.pipe(
             v.unknown(),
-            v.transform((value) => normalizePdfNativeAnnotationIdentityBindings(value, 'identityBindings', {errorKind: 'error'})),
+            v.transform((value) => normalizePdfNativeAnnotationIdentityBindings(value, 'identityBindings', { errorKind: 'error' })),
         ),
     ),
     error: v.exactOptional(nativeErrorEnvelopeSchema),
@@ -584,7 +584,7 @@ const pdfPageLabelRangesResult = v.array(
     }),
 );
 
-const cancellationResult = v.object({canceled: v.boolean()});
+const cancellationResult = v.object({ canceled: v.boolean() });
 const revisionResult = revisionInfoSchema;
 const nullableDocumentRefResult = v.nullable(documentRefSchema);
 const nullableStringResult = v.nullable(v.string());
@@ -717,6 +717,6 @@ export type TDocumentSaveFailureReason =
             ? TReason
             : never
         : never;
-export type IDocumentSaveSuccessResult = Extract<TDocumentSaveResult, {ok: true}>;
-export type IDocumentSaveFailureResult = Extract<TDocumentSaveResult, {ok: false}>;
+export type IDocumentSaveSuccessResult = Extract<TDocumentSaveResult, { ok: true }>;
+export type IDocumentSaveFailureResult = Extract<TDocumentSaveResult, { ok: false }>;
 export type IApplicationMenuDocumentState = Extract<v.InferOutput<typeof menuDocumentStateSchema>, Record<string, unknown>>;

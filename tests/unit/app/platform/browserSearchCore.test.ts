@@ -1,12 +1,12 @@
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 import type * as TExtractBrowserSearchPageTextModule from '@app/platform/browser-api/extractBrowserSearchPageText';
 import type * as TLoadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
-import type {IBrowserPageOpsWorkerRequestMap} from '@contracts/browserPageOpsWorker';
-import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT, EXPECTED_VISIBLE_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import type { IBrowserPageOpsWorkerRequestMap } from '@contracts/browserPageOpsWorker';
+import { buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -23,10 +23,10 @@ const mocks = vi.hoisted(() => ({
     yieldToBrowser: vi.fn(),
 }));
 
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({runBrowserPageOpsWorkerRequest: mocks.pageOps}));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({ runBrowserPageOpsWorkerRequest: mocks.pageOps }));
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
-        stat: async () => ({size: 1}),
+        stat: async () => ({ size: 1 }),
         read: async () => Uint8Array.of(1),
         readableBlob: mocks.readableBlob,
         readableRevision: mocks.readableRevision,
@@ -55,12 +55,12 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 }
 
 class RangeBlob extends Blob {
-    public readonly log: {slices: Array<{start: number; end: number}>; wholeReads: number; bytesRead: number};
+    public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number };
 
     public constructor(
         private readonly length: number,
         private readonly readAt: (start: number, end: number) => Uint8Array,
-        log: {slices: Array<{start: number; end: number}>; wholeReads: number; bytesRead: number} = {
+        log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number } = {
             slices: [],
             wholeReads: 0,
             bytesRead: 0,
@@ -78,7 +78,7 @@ class RangeBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
     }
 
@@ -98,7 +98,7 @@ function createRangeBlob(bytes: Uint8Array) {
 }
 
 async function stubRealPageOpsWasmAndLoader() {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
     vi.stubGlobal(
@@ -116,7 +116,7 @@ async function stubRealPageOpsWasmAndLoader() {
             }
         },
     );
-    const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+    const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
     const actualLoader = await vi.importActual<typeof TLoadBrowserPdfDocumentModule>('@app/platform/browser-api/loadBrowserPdfDocument');
     const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
         '@app/platform/browser-api/extractBrowserSearchPageText',
@@ -132,7 +132,7 @@ async function stubRealPageOpsWasmAndLoader() {
     mocks.loadBrowserPdfDocument.mockImplementation(actualLoader.loadBrowserPdfDocument);
     mocks.extractBrowserSearchPageData.mockImplementation(actualExtract.extractBrowserSearchPageData);
     type TSearchOperation = 'readViewerData' | 'ocrTextVisibility' | 'readPageCropStatuses';
-    type TSearchRequest = {[K in TSearchOperation]: [K, IBrowserPageOpsWorkerRequestMap[K]]}[TSearchOperation];
+    type TSearchRequest = { [K in TSearchOperation]: [K, IBrowserPageOpsWorkerRequestMap[K]] }[TSearchOperation];
     mocks.pageOps.mockImplementation(async (...[type, payload]: TSearchRequest) => {
         if (type === 'readViewerData') {
             const kind = payload.query.kind;
@@ -146,7 +146,7 @@ async function stubRealPageOpsWasmAndLoader() {
         counts[type] += 1;
         return tryRunBrowserPageOpsWithWasm(type, payload);
     });
-    return {counts};
+    return { counts };
 }
 
 async function createGeneratedVectorPdf(pageCount: number) {
@@ -177,16 +177,16 @@ describe('browserSearchCore', () => {
             instance: 1,
         });
         mocks.destroyDocument.mockResolvedValue(undefined);
-        mocks.extractBrowserSearchPageData.mockResolvedValue({text: 'alpha'});
-        mocks.getPage.mockResolvedValue({cleanup: vi.fn()});
+        mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'alpha' });
+        mocks.getPage.mockResolvedValue({ cleanup: vi.fn() });
         mocks.loadBrowserPdfDocument.mockResolvedValue({
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
             numPages: 1,
         });
         mocks.yieldToBrowser.mockResolvedValue(undefined);
-        mocks.pageOps.mockResolvedValue({pages: []});
+        mocks.pageOps.mockResolvedValue({ pages: [] });
     });
 
     afterEach(() => {
@@ -203,11 +203,11 @@ describe('browserSearchCore', () => {
         });
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'ש ל ו ם',
-            words: [{text: 'ש', x: 10, y: 10, width: 10, height: 10}],
+            words: [{ text: 'ש', x: 10, y: 10, width: 10, height: 10 }],
             pageWidth: 612,
             pageHeight: 792,
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'readPageCropStatuses') {
                 return {
                     pages: (payload.pages ?? []).map((pageNumber) => ({
@@ -233,10 +233,10 @@ describe('browserSearchCore', () => {
             };
         });
         const signal = new AbortController().signal;
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const document = await loadBrowserSearchDocument('/tmp/rtl.pdf');
         try {
-            const page = await document.extractPage(1, {signal});
+            const page = await document.extractPage(1, { signal });
             expect(page).toEqual({
                 pageNumber: 1,
                 text: 'שלום',
@@ -244,7 +244,7 @@ describe('browserSearchCore', () => {
             expect(mocks.readableRevision).toHaveBeenCalledTimes(1);
             expect(mocks.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
             const [loaderSource, loaderOptions] = mocks.loadBrowserPdfDocument.mock.calls[0]!;
-            expect(loaderSource).toMatchObject({token: 'drt1:browser:rev-1'});
+            expect(loaderSource).toMatchObject({ token: 'drt1:browser:rev-1' });
             expect(mocks.readableBlob).not.toHaveBeenCalled();
             expect(loaderOptions).not.toHaveProperty('onRangeBytesLoaded');
             expect(mocks.getPage).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe('browserSearchCore', () => {
                     pages: [1],
                     withEvbOcrText: true,
                 },
-                {signal},
+                { signal },
             );
             expect(mocks.pageOps).toHaveBeenCalledWith(
                 'readPageCropStatuses',
@@ -264,7 +264,7 @@ describe('browserSearchCore', () => {
                     source: pinnedBlob,
                     pages: [1],
                 },
-                {signal},
+                { signal },
             );
             const source: Blob = mocks.pageOps.mock.calls[0]![1].source;
             expect(new Uint8Array(await source.arrayBuffer())).toEqual(Uint8Array.of(1));
@@ -274,20 +274,22 @@ describe('browserSearchCore', () => {
     });
 
     it('shares a refreshed file across visibility and crop reads while bounding both to the requested window', async () => {
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
-        const {EVB_LAYER_WINDOW_PAGES} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
+        const { EVB_LAYER_WINDOW_PAGES } = await import('@app/platform/browser-api/browserOcrTextCatalog');
         const pageCount = 1_000_000;
         const original = new Blob(['old']);
         const refreshed = new Blob(['new']);
-        const revision = {token: 'drt1:browser:file', byteRevision: 1, instance: 1};
-        mocks.readableRevision.mockResolvedValueOnce({...revision, blob: original}).mockResolvedValueOnce({...revision, blob: refreshed});
+        const revision = { token: 'drt1:browser:file', byteRevision: 1, instance: 1 };
+        mocks.readableRevision
+            .mockResolvedValueOnce({ ...revision, blob: original })
+            .mockResolvedValueOnce({ ...revision, blob: refreshed });
         mocks.loadBrowserPdfDocument.mockResolvedValue({
             numPages: pageCount,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
             getPage: mocks.getPage,
         });
         const requests: string[] = [];
-        mocks.pageOps.mockImplementation(async (type: string, {source, pages}: {source: Blob; pages: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, { source, pages }: { source: Blob; pages: number[] }) => {
             if (source === original) {
                 throw new DOMException('File expired', 'NotReadableError');
             }
@@ -298,23 +300,23 @@ describe('browserSearchCore', () => {
             return {
                 pages:
                     type === 'readPageCropStatuses'
-                        ? [{pageNumber: pageCount, cropStatus: 'uncropped'}]
+                        ? [{ pageNumber: pageCount, cropStatus: 'uncropped' }]
                         : [
                               {
                                   pageNumber: pageCount,
                                   paintedText: false,
                                   evbOcrLayer: true,
-                                  evbOcrLines: [{text: 'last page', words: []}],
+                                  evbOcrLines: [{ text: 'last page', words: [] }],
                               },
                           ],
             };
         });
         const pdf = await loadBrowserSearchDocument('/tmp/refresh.pdf');
         try {
-            await expect(pdf.extractPage(pageCount)).resolves.toEqual({pageNumber: pageCount, text: 'last page'});
+            await expect(pdf.extractPage(pageCount)).resolves.toEqual({ pageNumber: pageCount, text: 'last page' });
             expect(requests).toEqual(['ocrTextVisibility', 'readPageCropStatuses']);
             expect(mocks.readableRevision).toHaveBeenCalledTimes(2);
-            expect(mocks.readableRevision).toHaveBeenLastCalledWith('/tmp/refresh.pdf', {token: revision.token});
+            expect(mocks.readableRevision).toHaveBeenLastCalledWith('/tmp/refresh.pdf', { token: revision.token });
             expect(mocks.readableBlob).not.toHaveBeenCalled();
             expect(mocks.getPage).not.toHaveBeenCalled();
         } finally {
@@ -326,7 +328,7 @@ describe('browserSearchCore', () => {
         {
             label: 'effective CropBox is active',
             cropStatuses: async () => ({
-                pages: [{pageNumber: 1, cropStatus: 'cropped'}],
+                pages: [{ pageNumber: 1, cropStatus: 'cropped' }],
             }),
         },
         {
@@ -335,9 +337,9 @@ describe('browserSearchCore', () => {
                 throw new Error('page geometry unavailable');
             },
         },
-    ])('keeps clipped positioned text instead of unpositioned EVB lines when $label', async ({cropStatuses}) => {
+    ])('keeps clipped positioned text instead of unpositioned EVB lines when $label', async ({ cropStatuses }) => {
         // Zero hidden items reported (`croppedText` undefined) because PDF.js can discard cropped glyphs before items exist.
-        mocks.extractBrowserSearchPageData.mockResolvedValue({text: 'שלום גלוי'});
+        mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'שלום גלוי' });
         mocks.pageOps.mockImplementation(async (type: string) => {
             if (type === 'readPageCropStatuses') {
                 return cropStatuses();
@@ -348,12 +350,12 @@ describe('browserSearchCore', () => {
                         pageNumber: 1,
                         paintedText: false,
                         evbOcrLayer: true,
-                        evbOcrLines: [{text: 'שלום גלוי מוסתר', words: []}],
+                        evbOcrLines: [{ text: 'שלום גלוי מוסתר', words: [] }],
                     },
                 ],
             };
         });
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const document = await loadBrowserSearchDocument('/tmp/cropped-rtl.pdf');
         try {
             await expect(document.extractPage(1)).resolves.toEqual({
@@ -367,16 +369,16 @@ describe('browserSearchCore', () => {
     });
 
     it('stops at the canceled search instead of returning the EVB read', async () => {
-        mocks.extractBrowserSearchPageData.mockResolvedValue({text: 'ש ל ו ם'});
+        mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'ש ל ו ם' });
         let continueSearch = true;
         mocks.pageOps.mockImplementation(async () => {
             continueSearch = false;
-            return {pages: []};
+            return { pages: [] };
         });
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const document = await loadBrowserSearchDocument('/tmp/rtl.pdf');
         try {
-            await expect(document.extractPage(1, {shouldContinue: () => continueSearch})).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
+            await expect(document.extractPage(1, { shouldContinue: () => continueSearch })).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
         } finally {
             await document.destroy();
         }
@@ -389,7 +391,7 @@ describe('browserSearchCore', () => {
         const extractSpy = vi.fn(actualExtract.extractBrowserSearchPageData);
         mocks.extractBrowserSearchPageData.mockImplementation(extractSpy);
 
-        const {RECENT_WORD_GEOMETRY_MAX_PAGES, streamBrowserSearchDocumentPages} =
+        const { RECENT_WORD_GEOMETRY_MAX_PAGES, streamBrowserSearchDocumentPages } =
             await import('@app/platform/browser-api/browserSearchCore');
         const totalPages = RECENT_WORD_GEOMETRY_MAX_PAGES + 8;
         const pageCleanups: ReturnType<typeof vi.fn>[] = [];
@@ -411,7 +413,7 @@ describe('browserSearchCore', () => {
                             hasEOL: false,
                         },
                     ],
-                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                     lang: null,
                 }),
             };
@@ -420,10 +422,10 @@ describe('browserSearchCore', () => {
             numPages: totalPages,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         }));
 
-        const extracted: Array<{pageNumber: number; text: string; words: unknown; pageWidth: unknown; pageHeight: unknown}> = [];
+        const extracted: Array<{ pageNumber: number; text: string; words: unknown; pageWidth: unknown; pageHeight: unknown }> = [];
         for await (const page of streamBrowserSearchDocumentPages('/tmp/multi-page.pdf')) {
             extracted.push({
                 pageNumber: page.pageNumber,
@@ -439,7 +441,7 @@ describe('browserSearchCore', () => {
         }
 
         expect(extracted).toHaveLength(totalPages);
-        expect(extracted[0]).toEqual({pageNumber: 1, text: 'page 1', words: undefined, pageWidth: undefined, pageHeight: undefined});
+        expect(extracted[0]).toEqual({ pageNumber: 1, text: 'page 1', words: undefined, pageWidth: undefined, pageHeight: undefined });
         expect(extracted[totalPages - 1]).toEqual({
             pageNumber: totalPages,
             text: `page ${totalPages}`,
@@ -462,12 +464,12 @@ describe('browserSearchCore', () => {
             numPages: 40,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
         let extractedPages = 0;
         mocks.extractBrowserSearchPageData.mockImplementation(async () => {
             extractedPages += 1;
-            return {text: `page ${extractedPages}`};
+            return { text: `page ${extractedPages}` };
         });
         let revisionChecks = 0;
         mocks.assertDocumentRevisionCurrent.mockImplementation(async () => {
@@ -477,7 +479,7 @@ describe('browserSearchCore', () => {
             }
         });
 
-        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const { streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
         const seenPages: number[] = [];
         const readAll = async () => {
             for await (const page of streamBrowserSearchDocumentPages('/tmp/drifted.pdf')) {
@@ -498,26 +500,26 @@ describe('browserSearchCore', () => {
             numPages: 2,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'Alpha',
-            words: [{text: 'Alpha', x: 10, y: 90, width: 30, height: 10}],
+            words: [{ text: 'Alpha', x: 10, y: 90, width: 30, height: 10 }],
             pageWidth: 200,
             pageHeight: 200,
         });
 
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/cached-drift.pdf');
         try {
-            await expect(doc.extractPage(1)).resolves.toEqual({pageNumber: 1, text: 'Alpha'});
+            await expect(doc.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: 'Alpha' });
             expect(mocks.getPage).toHaveBeenCalledTimes(1);
             expect(doc.canExtractWordBoxes(1)).toBe(true);
 
             // Simulate revision drift before requesting the cached word boxes.
             mocks.assertDocumentRevisionCurrent.mockRejectedValue(new Error('Document revision changed'));
 
-            await expect(doc.extractPage(1, {includeWordBoxes: true})).rejects.toThrow('Document revision changed');
+            await expect(doc.extractPage(1, { includeWordBoxes: true })).rejects.toThrow('Document revision changed');
             expect(mocks.getPage).toHaveBeenCalledTimes(1);
             expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
             expect(doc.canExtractWordBoxes(1)).toBe(false);
@@ -537,9 +539,9 @@ describe('browserSearchCore', () => {
             numPages: 2,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'readPageCropStatuses') {
                 return {
                     pages: (payload.pages ?? []).map((pageNumber) => ({
@@ -553,16 +555,16 @@ describe('browserSearchCore', () => {
                     pageNumber,
                     paintedText: false,
                     evbOcrLayer: true,
-                    evbOcrLines: [{text: `שלום ${pageNumber}`, words: []}],
+                    evbOcrLines: [{ text: `שלום ${pageNumber}`, words: [] }],
                 })),
             };
         });
 
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         // Case 1: drift after page 1 populated the EVB window and crop status caches.
         const doc1 = await loadBrowserSearchDocument('/tmp/evb-drift-cached.pdf');
         try {
-            await expect(doc1.extractPage(1)).resolves.toEqual({pageNumber: 1, text: 'שלום 1'});
+            await expect(doc1.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: 'שלום 1' });
             mocks.assertDocumentRevisionCurrent.mockRejectedValue(new Error('EVB revision drifted after cache fill'));
             await expect(doc1.extractPage(2)).rejects.toThrow('EVB revision drifted after cache fill');
             expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
@@ -575,7 +577,7 @@ describe('browserSearchCore', () => {
         mocks.assertDocumentRevisionCurrent.mockResolvedValue(undefined);
         mocks.destroyDocument.mockClear();
         let cropReadObserved = false;
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'readPageCropStatuses') {
                 cropReadObserved = true;
                 mocks.assertDocumentRevisionCurrent.mockRejectedValue(new Error('Revision drifted during crop read'));
@@ -591,7 +593,7 @@ describe('browserSearchCore', () => {
                     pageNumber,
                     paintedText: false,
                     evbOcrLayer: true,
-                    evbOcrLines: [{text: `שלום ${pageNumber}`, words: []}],
+                    evbOcrLines: [{ text: `שלום ${pageNumber}`, words: [] }],
                 })),
             };
         });
@@ -618,9 +620,9 @@ describe('browserSearchCore', () => {
             numPages: 2,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'readPageCropStatuses') {
                 return {
                     pages: (payload.pages ?? []).map((pageNumber) => ({
@@ -635,22 +637,22 @@ describe('browserSearchCore', () => {
                         pageNumber: 2,
                         paintedText: false,
                         evbOcrLayer: true,
-                        evbOcrLines: [{text: 'שלום', words: []}],
+                        evbOcrLines: [{ text: 'שלום', words: [] }],
                     },
                 ],
             };
         });
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'Alpha',
-            words: [{text: 'Alpha', x: 10, y: 90, width: 30, height: 10}],
+            words: [{ text: 'Alpha', x: 10, y: 90, width: 30, height: 10 }],
             pageWidth: 200,
             pageHeight: 200,
         });
 
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/post-destroy.pdf');
-        await expect(doc.extractPage(1)).resolves.toEqual({pageNumber: 1, text: 'Alpha'});
-        await expect(doc.extractPage(2)).resolves.toEqual({pageNumber: 2, text: 'שלום'});
+        await expect(doc.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: 'Alpha' });
+        await expect(doc.extractPage(2)).resolves.toEqual({ pageNumber: 2, text: 'שלום' });
         expect(doc.canExtractWordBoxes(1)).toBe(true);
 
         await Promise.all([doc.destroy(), doc.destroy()]);
@@ -660,13 +662,13 @@ describe('browserSearchCore', () => {
         const pageCallsBefore = mocks.getPage.mock.calls.length;
         const pageOpsCallsBefore = mocks.pageOps.mock.calls.length;
         await expect(doc.extractPage(1)).rejects.toThrow('Browser search document has already been destroyed');
-        await expect(doc.extractPage(1, {includeWordBoxes: true})).rejects.toThrow('Browser search document has already been destroyed');
+        await expect(doc.extractPage(1, { includeWordBoxes: true })).rejects.toThrow('Browser search document has already been destroyed');
         await expect(doc.extractPage(2)).rejects.toThrow('Browser search document has already been destroyed');
         expect(mocks.getPage).toHaveBeenCalledTimes(pageCallsBefore);
         expect(mocks.pageOps).toHaveBeenCalledTimes(pageOpsCallsBefore);
 
         // In-flight extractPage aborted cleanly when destroy() is called mid-extraction.
-        mocks.pageOps.mockResolvedValue({pages: []});
+        mocks.pageOps.mockResolvedValue({ pages: [] });
         const actualExtract = await vi.importActual<typeof TExtractBrowserSearchPageTextModule>(
             '@app/platform/browser-api/extractBrowserSearchPageText',
         );
@@ -690,8 +692,12 @@ describe('browserSearchCore', () => {
     });
 
     it('bounds recentWordGeometry retention by page count, word count, and byte budget', async () => {
-        const {RECENT_WORD_GEOMETRY_MAX_BYTES, RECENT_WORD_GEOMETRY_MAX_PAGES, RECENT_WORD_GEOMETRY_MAX_WORDS, loadBrowserSearchDocument} =
-            await import('@app/platform/browser-api/browserSearchCore');
+        const {
+            RECENT_WORD_GEOMETRY_MAX_BYTES,
+            RECENT_WORD_GEOMETRY_MAX_PAGES,
+            RECENT_WORD_GEOMETRY_MAX_WORDS,
+            loadBrowserSearchDocument,
+        } = await import('@app/platform/browser-api/browserSearchCore');
 
         // 1) Page-count eviction: extracting MAX_PAGES + 3 pages evicts page 1 while keeping the newest page cached.
         const totalPages = RECENT_WORD_GEOMETRY_MAX_PAGES + 3;
@@ -699,12 +705,12 @@ describe('browserSearchCore', () => {
             numPages: totalPages,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.getPage.mockImplementation(async (pageNumber: number) => ({pageNumber, cleanup: vi.fn()}));
-        mocks.extractBrowserSearchPageData.mockImplementation(async (page: {pageNumber: number}) => ({
+        mocks.getPage.mockImplementation(async (pageNumber: number) => ({ pageNumber, cleanup: vi.fn() }));
+        mocks.extractBrowserSearchPageData.mockImplementation(async (page: { pageNumber: number }) => ({
             text: `page ${page.pageNumber}`,
-            words: [{text: `page${page.pageNumber}`, x: 1, y: 1, width: 10, height: 10}],
+            words: [{ text: `page${page.pageNumber}`, x: 1, y: 1, width: 10, height: 10 }],
             pageWidth: 200,
             pageHeight: 200,
         }));
@@ -717,12 +723,12 @@ describe('browserSearchCore', () => {
             expect(mocks.getPage).toHaveBeenCalledTimes(totalPages);
 
             // Newest page hits cache (no extra getPage).
-            const latest = await docPages.extractPage(totalPages, {includeWordBoxes: true});
+            const latest = await docPages.extractPage(totalPages, { includeWordBoxes: true });
             expect(latest.words).toHaveLength(1);
             expect(mocks.getPage).toHaveBeenCalledTimes(totalPages);
 
             // Evicted page 1 misses cache and re-reads cleanly from the single open document.
-            const oldest = await docPages.extractPage(1, {includeWordBoxes: true});
+            const oldest = await docPages.extractPage(1, { includeWordBoxes: true });
             expect(oldest.words).toHaveLength(1);
             expect(mocks.getPage).toHaveBeenCalledTimes(totalPages + 1);
             expect(mocks.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
@@ -734,12 +740,12 @@ describe('browserSearchCore', () => {
         mocks.getPage.mockClear();
         const halfPlusWords = Math.floor(RECENT_WORD_GEOMETRY_MAX_WORDS / 2) + 10;
         const makeWords = (count: number) =>
-            Array.from({length: count}, (_, index) => ({text: `w${index}`, x: 1, y: 1, width: 5, height: 5}));
+            Array.from({ length: count }, (_, index) => ({ text: `w${index}`, x: 1, y: 1, width: 5, height: 5 }));
         const wordsByPage = new Map<number, ReturnType<typeof makeWords>>([
             [1, makeWords(halfPlusWords)],
             [2, makeWords(halfPlusWords)],
         ]);
-        mocks.extractBrowserSearchPageData.mockImplementation(async (page: {pageNumber: number}) => ({
+        mocks.extractBrowserSearchPageData.mockImplementation(async (page: { pageNumber: number }) => ({
             text: `dense ${page.pageNumber}`,
             words: wordsByPage.get(page.pageNumber) ?? [],
             pageWidth: 200,
@@ -752,11 +758,11 @@ describe('browserSearchCore', () => {
             expect(mocks.getPage).toHaveBeenCalledTimes(2);
 
             // Page 2 fits in cache.
-            await docWords.extractPage(2, {includeWordBoxes: true});
+            await docWords.extractPage(2, { includeWordBoxes: true });
             expect(mocks.getPage).toHaveBeenCalledTimes(2);
 
             // Page 1 was evicted by word ceiling and must re-extract.
-            await docWords.extractPage(1, {includeWordBoxes: true});
+            await docWords.extractPage(1, { includeWordBoxes: true });
             expect(mocks.getPage).toHaveBeenCalledTimes(3);
         } finally {
             await docWords.destroy();
@@ -765,9 +771,9 @@ describe('browserSearchCore', () => {
         // 3) Byte-budget eviction: two pages whose combined text exceeds RECENT_WORD_GEOMETRY_MAX_BYTES evict page 1.
         mocks.getPage.mockClear();
         const largeText = 'a'.repeat(Math.floor(RECENT_WORD_GEOMETRY_MAX_BYTES / 2) + 1024);
-        mocks.extractBrowserSearchPageData.mockImplementation(async (page: {pageNumber: number}) => ({
+        mocks.extractBrowserSearchPageData.mockImplementation(async (page: { pageNumber: number }) => ({
             text: `${page.pageNumber}:${largeText}`,
-            words: [{text: 'a', x: 1, y: 1, width: 5, height: 5}],
+            words: [{ text: 'a', x: 1, y: 1, width: 5, height: 5 }],
             pageWidth: 200,
             pageHeight: 200,
         }));
@@ -777,10 +783,10 @@ describe('browserSearchCore', () => {
             await docBytes.extractPage(2);
             expect(mocks.getPage).toHaveBeenCalledTimes(2);
 
-            await docBytes.extractPage(2, {includeWordBoxes: true});
+            await docBytes.extractPage(2, { includeWordBoxes: true });
             expect(mocks.getPage).toHaveBeenCalledTimes(2);
 
-            await docBytes.extractPage(1, {includeWordBoxes: true});
+            await docBytes.extractPage(1, { includeWordBoxes: true });
             expect(mocks.getPage).toHaveBeenCalledTimes(3);
         } finally {
             await docBytes.destroy();
@@ -788,16 +794,16 @@ describe('browserSearchCore', () => {
     });
 
     it('handles pre-abort, post-open document abort, and call supersession cleanly', async () => {
-        const {loadBrowserSearchDocument, streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument, streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
 
         // 1) Pre-aborted load or stream fails immediately without opening revision or document.
         const preAborted = new AbortController();
         preAborted.abort();
-        await expect(loadBrowserSearchDocument('/tmp/pre-aborted.pdf', {signal: preAborted.signal})).rejects.toThrow(
+        await expect(loadBrowserSearchDocument('/tmp/pre-aborted.pdf', { signal: preAborted.signal })).rejects.toThrow(
             'ERR_BROWSER_SEARCH_CANCELED',
         );
         const readStream = async () => {
-            for await (const _page of streamBrowserSearchDocumentPages('/tmp/pre-aborted.pdf', {shouldContinue: () => false})) {
+            for await (const _page of streamBrowserSearchDocumentPages('/tmp/pre-aborted.pdf', { shouldContinue: () => false })) {
                 // unreachable
             }
         };
@@ -810,13 +816,13 @@ describe('browserSearchCore', () => {
         const cropFirstGate = Promise.withResolvers<void>();
         let evbCalls = 0;
         let cropCalls = 0;
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}, opts?: {signal?: AbortSignal}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }, opts?: { signal?: AbortSignal }) => {
             if (type === 'ocrTextVisibility') {
                 evbCalls += 1;
                 if (evbCalls === 1) {
                     evbFirstGate.resolve();
                     return new Promise<never>((_resolve, reject) => {
-                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {once: true});
+                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
                     });
                 }
                 return {
@@ -824,7 +830,7 @@ describe('browserSearchCore', () => {
                         pageNumber,
                         paintedText: false,
                         evbOcrLayer: true,
-                        evbOcrLines: [{text: 'superseded-evb-ok', words: []}],
+                        evbOcrLines: [{ text: 'superseded-evb-ok', words: [] }],
                     })),
                 };
             }
@@ -833,7 +839,7 @@ describe('browserSearchCore', () => {
                 if (cropCalls === 1) {
                     cropFirstGate.resolve();
                     return new Promise<never>((_resolve, reject) => {
-                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {once: true});
+                        opts?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
                     });
                 }
                 return {
@@ -843,53 +849,53 @@ describe('browserSearchCore', () => {
                     })),
                 };
             }
-            return {pages: []};
+            return { pages: [] };
         });
 
         const doc = await loadBrowserSearchDocument('/tmp/supersede.pdf');
         try {
             const firstEvbAbort = new AbortController();
-            const firstEvbCall = doc.extractPage(1, {signal: firstEvbAbort.signal});
+            const firstEvbCall = doc.extractPage(1, { signal: firstEvbAbort.signal });
             await evbFirstGate.promise;
             firstEvbAbort.abort();
             await expect(firstEvbCall).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
 
             const firstCropAbort = new AbortController();
-            const secondCall = doc.extractPage(1, {signal: firstCropAbort.signal});
+            const secondCall = doc.extractPage(1, { signal: firstCropAbort.signal });
             await cropFirstGate.promise;
-            const thirdCall = doc.extractPage(1, {signal: new AbortController().signal});
+            const thirdCall = doc.extractPage(1, { signal: new AbortController().signal });
             firstCropAbort.abort();
             await expect(secondCall).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
-            await expect(thirdCall).resolves.toEqual({pageNumber: 1, text: 'superseded-evb-ok'});
+            await expect(thirdCall).resolves.toEqual({ pageNumber: 1, text: 'superseded-evb-ok' });
             expect(mocks.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         } finally {
             await doc.destroy();
         }
 
         // 3) Aborting call 1 during getPage cleans up the late page and allows call 2 to succeed on the same open document.
-        mocks.pageOps.mockResolvedValue({pages: []});
+        mocks.pageOps.mockResolvedValue({ pages: [] });
         const latePageCleanup = vi.fn();
-        const latePageResolver = Promise.withResolvers<{cleanup: ReturnType<typeof vi.fn>}>();
+        const latePageResolver = Promise.withResolvers<{ cleanup: ReturnType<typeof vi.fn> }>();
         let getPageAttempts = 0;
         mocks.getPage.mockImplementation(async () => {
             getPageAttempts += 1;
             if (getPageAttempts === 1) {
                 return latePageResolver.promise;
             }
-            return {cleanup: vi.fn()};
+            return { cleanup: vi.fn() };
         });
-        mocks.extractBrowserSearchPageData.mockResolvedValue({text: 'fresh-page'});
+        mocks.extractBrowserSearchPageData.mockResolvedValue({ text: 'fresh-page' });
         const docSupersedePage = await loadBrowserSearchDocument('/tmp/supersede-page.pdf');
         try {
             const firstPageAbort = new AbortController();
-            const firstPageCall = docSupersedePage.extractPage(1, {signal: firstPageAbort.signal});
+            const firstPageCall = docSupersedePage.extractPage(1, { signal: firstPageAbort.signal });
             await vi.waitFor(() => expect(getPageAttempts).toBe(1));
             firstPageAbort.abort();
             await expect(firstPageCall).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
-            latePageResolver.resolve({cleanup: latePageCleanup});
+            latePageResolver.resolve({ cleanup: latePageCleanup });
             await vi.waitFor(() => expect(latePageCleanup).toHaveBeenCalledTimes(1));
 
-            await expect(docSupersedePage.extractPage(1, {signal: new AbortController().signal})).resolves.toEqual({
+            await expect(docSupersedePage.extractPage(1, { signal: new AbortController().signal })).resolves.toEqual({
                 pageNumber: 1,
                 text: 'fresh-page',
             });
@@ -898,38 +904,38 @@ describe('browserSearchCore', () => {
         }
 
         // 4) Aborting the document-level loadOptions.signal cancels subsequent cache hits too.
-        mocks.pageOps.mockResolvedValue({pages: []});
+        mocks.pageOps.mockResolvedValue({ pages: [] });
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: 'Cached',
-            words: [{text: 'Cached', x: 1, y: 1, width: 10, height: 10}],
+            words: [{ text: 'Cached', x: 1, y: 1, width: 10, height: 10 }],
             pageWidth: 200,
             pageHeight: 200,
         });
         const docAbort = new AbortController();
-        const docWithSignal = await loadBrowserSearchDocument('/tmp/doc-signal.pdf', {signal: docAbort.signal});
+        const docWithSignal = await loadBrowserSearchDocument('/tmp/doc-signal.pdf', { signal: docAbort.signal });
         try {
-            await expect(docWithSignal.extractPage(1)).resolves.toEqual({pageNumber: 1, text: 'Cached'});
+            await expect(docWithSignal.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: 'Cached' });
             docAbort.abort();
-            await expect(docWithSignal.extractPage(1, {includeWordBoxes: true})).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
+            await expect(docWithSignal.extractPage(1, { includeWordBoxes: true })).rejects.toThrow('ERR_BROWSER_SEARCH_CANCELED');
         } finally {
             await docWithSignal.destroy();
         }
     });
 
     it('enforces overBudget on regular extraction, cached word geometry, pure-EVB lookups, and stops streaming immediately', async () => {
-        const {loadBrowserSearchDocument, streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument, streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
 
         // 1) Cached word geometry hit exceeding tighter maxOutputBytes returns overBudget.
         mocks.extractBrowserSearchPageData.mockResolvedValue({
             text: '0123456789',
-            words: [{text: '0123456789', x: 1, y: 1, width: 50, height: 10}],
+            words: [{ text: '0123456789', x: 1, y: 1, width: 50, height: 10 }],
             pageWidth: 200,
             pageHeight: 200,
         });
         const doc = await loadBrowserSearchDocument('/tmp/over-budget-cache.pdf');
         try {
-            await expect(doc.extractPage(1)).resolves.toEqual({pageNumber: 1, text: '0123456789'});
-            await expect(doc.extractPage(1, {includeWordBoxes: true, maxOutputBytes: 4})).resolves.toEqual({
+            await expect(doc.extractPage(1)).resolves.toEqual({ pageNumber: 1, text: '0123456789' });
+            await expect(doc.extractPage(1, { includeWordBoxes: true, maxOutputBytes: 4 })).resolves.toEqual({
                 pageNumber: 1,
                 text: '',
                 overBudget: true,
@@ -939,9 +945,9 @@ describe('browserSearchCore', () => {
         }
 
         // 2) Pure-EVB page exceeding maxOutputBytes returns overBudget and disables wordBoxSupport.
-        mocks.pageOps.mockImplementation(async (type: string, payload: {pages?: number[]}) => {
+        mocks.pageOps.mockImplementation(async (type: string, payload: { pages?: number[] }) => {
             if (type === 'readPageCropStatuses') {
-                return {pages: (payload.pages ?? []).map((pageNumber) => ({pageNumber, cropStatus: 'uncropped'}))};
+                return { pages: (payload.pages ?? []).map((pageNumber) => ({ pageNumber, cropStatus: 'uncropped' })) };
             }
             return {
                 pages: [
@@ -949,14 +955,14 @@ describe('browserSearchCore', () => {
                         pageNumber: 1,
                         paintedText: false,
                         evbOcrLayer: true,
-                        evbOcrLines: [{text: 'שלום עולם', words: []}],
+                        evbOcrLines: [{ text: 'שלום עולם', words: [] }],
                     },
                 ],
             };
         });
         const evbDoc = await loadBrowserSearchDocument('/tmp/over-budget-evb.pdf');
         try {
-            await expect(evbDoc.extractPage(1, {maxOutputBytes: 4})).resolves.toEqual({
+            await expect(evbDoc.extractPage(1, { maxOutputBytes: 4 })).resolves.toEqual({
                 pageNumber: 1,
                 text: '',
                 overBudget: true,
@@ -967,27 +973,27 @@ describe('browserSearchCore', () => {
         }
 
         // 3) Streaming stops immediately on overBudget without reading subsequent pages and destroys cleanly.
-        mocks.pageOps.mockResolvedValue({pages: []});
+        mocks.pageOps.mockResolvedValue({ pages: [] });
         mocks.getPage.mockClear();
         mocks.destroyDocument.mockClear();
         mocks.loadBrowserPdfDocument.mockResolvedValue({
             numPages: 5,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
-        mocks.getPage.mockImplementation(async (pageNumber: number) => ({pageNumber, cleanup: vi.fn()}));
-        mocks.extractBrowserSearchPageData.mockImplementation(async (page: {pageNumber: number}) =>
-            page.pageNumber === 2 ? {text: '', overBudget: true} : {text: `ok ${page.pageNumber}`},
+        mocks.getPage.mockImplementation(async (pageNumber: number) => ({ pageNumber, cleanup: vi.fn() }));
+        mocks.extractBrowserSearchPageData.mockImplementation(async (page: { pageNumber: number }) =>
+            page.pageNumber === 2 ? { text: '', overBudget: true } : { text: `ok ${page.pageNumber}` },
         );
 
-        const streamed: Array<{pageNumber: number; text: string; overBudget?: true; pageCount: number}> = [];
-        for await (const page of streamBrowserSearchDocumentPages('/tmp/over-budget-stream.pdf', {maxOutputBytes: 16})) {
+        const streamed: Array<{ pageNumber: number; text: string; overBudget?: true; pageCount: number }> = [];
+        for await (const page of streamBrowserSearchDocumentPages('/tmp/over-budget-stream.pdf', { maxOutputBytes: 16 })) {
             streamed.push(page);
         }
         expect(streamed).toEqual([
-            {pageNumber: 1, text: 'ok 1', pageCount: 5},
-            {pageNumber: 2, text: '', overBudget: true, pageCount: 5},
+            { pageNumber: 1, text: 'ok 1', pageCount: 5 },
+            { pageNumber: 2, text: '', overBudget: true, pageCount: 5 },
         ]);
         expect(mocks.getPage).toHaveBeenCalledTimes(2);
         expect(mocks.destroyDocument).toHaveBeenCalledTimes(1);
@@ -1005,12 +1011,12 @@ describe('browserSearchCore', () => {
             const neverSettling = () => new Promise<never>(() => {});
             const pageEntered = Promise.withResolvers<void>();
             mocks.loadBrowserPdfDocument.mockImplementation(
-                async (_stored: unknown, opts?: {onRangeReadFailure?: (error: Error) => void}) => {
+                async (_stored: unknown, opts?: { onRangeReadFailure?: (error: Error) => void }) => {
                     fireRangeFailure = opts?.onRangeReadFailure;
                     return {
                         numPages: 1,
                         cleanup: mocks.cleanupDocument,
-                        loadingTask: {destroy: destroyTask},
+                        loadingTask: { destroy: destroyTask },
                         getPage: async () => ({
                             view: [0, 0, 200, 200],
                             cleanup: vi.fn(),
@@ -1039,18 +1045,18 @@ describe('browserSearchCore', () => {
             const rangeError = new Error(`post-open range read failed during ${mode}`);
             let pendingOp: Promise<unknown>;
             if (mode === 'catalogStream') {
-                const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
-                const {requireDocumentRef} = await import('@contracts/documentRef');
-                const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
+                const { readBrowserDocumentTextSnapshot } = await import('@app/platform/browser-api/browserOcrTextCatalog');
+                const { requireDocumentRef } = await import('@contracts/documentRef');
+                const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
                 pendingOp = readBrowserDocumentTextSnapshot(
                     requireDocumentRef('browser://documents/test/post-open-catalog.pdf'),
                     requireDocumentRevisionToken('drt1:browser:rev-1'),
                     1,
                 );
             } else {
-                const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+                const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
                 const doc = await loadBrowserSearchDocument(`/tmp/post-open-${mode}.pdf`);
-                pendingOp = doc.extractPage(1, {includeWordBoxes: mode === 'wordBoxes'}).finally(() => doc.destroy());
+                pendingOp = doc.extractPage(1, { includeWordBoxes: mode === 'wordBoxes' }).finally(() => doc.destroy());
             }
 
             await pageEntered.promise;
@@ -1086,7 +1092,7 @@ describe('browserSearchCore', () => {
                               hasEOL: false,
                           },
                       ],
-                      styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                      styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                       lang: null,
                   }
                 : {
@@ -1101,7 +1107,7 @@ describe('browserSearchCore', () => {
                               hasEOL: false,
                           },
                       ],
-                      styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                      styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                       lang: null,
                   },
         );
@@ -1115,29 +1121,29 @@ describe('browserSearchCore', () => {
             numPages: 2,
             getPage: mocks.getPage,
             cleanup: mocks.cleanupDocument,
-            loadingTask: {destroy: mocks.destroyDocument},
+            loadingTask: { destroy: mocks.destroyDocument },
         });
 
-        const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
         const doc = await loadBrowserSearchDocument('/tmp/reuse-word-boxes.pdf');
         try {
             const textOnly = await doc.extractPage(1);
-            expect(textOnly).toEqual({pageNumber: 1, text: 'Alpha'});
+            expect(textOnly).toEqual({ pageNumber: 1, text: 'Alpha' });
             expect(doc.canExtractWordBoxes(1)).toBe(true);
 
-            const withBoxes = await doc.extractPage(1, {includeWordBoxes: true});
+            const withBoxes = await doc.extractPage(1, { includeWordBoxes: true });
             expect(withBoxes).toEqual({
                 pageNumber: 1,
                 text: 'Alpha',
                 pageWidth: 200,
                 pageHeight: 200,
-                words: [{text: 'Alpha', x: 10, y: 90, width: 30, height: 10}],
+                words: [{ text: 'Alpha', x: 10, y: 90, width: 30, height: 10 }],
             });
             expect(mocks.getPage).toHaveBeenCalledTimes(1);
             expect(getTextContent).toHaveBeenCalledTimes(1);
 
             const rtlPage = await doc.extractPage(2);
-            expect(rtlPage).toEqual({pageNumber: 2, text: 'שלום'});
+            expect(rtlPage).toEqual({ pageNumber: 2, text: 'שלום' });
             expect(doc.canExtractWordBoxes(2)).toBe(false);
         } finally {
             await doc.destroy();
@@ -1147,25 +1153,25 @@ describe('browserSearchCore', () => {
     it('keeps readable pages around unsupported text in Rust browser search and catalog', async () => {
         await stubRealPageOpsWasmAndLoader();
         const blob = createRangeBlob(await buildPdfWithUnsupportedText());
-        const {requireDocumentRef} = await import('@contracts/documentRef');
-        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
+        const { requireDocumentRef } = await import('@contracts/documentRef');
+        const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
         const ref = requireDocumentRef('browser://documents/test/partial.pdf');
         const token = requireDocumentRevisionToken('drt1:browser:partial');
-        mocks.readableRevision.mockResolvedValue({blob, token, byteRevision: 1, instance: 1});
-        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
-        const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+        mocks.readableRevision.mockResolvedValue({ blob, token, byteRevision: 1, instance: 1 });
+        const { streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
+        const { readBrowserDocumentTextSnapshot } = await import('@app/platform/browser-api/browserOcrTextCatalog');
         const pages = [];
         for await (const page of streamBrowserSearchDocumentPages(ref)) {
             pages.push(page);
         }
-        expect(pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT.map((page) => ({...page, pageCount: 5})));
+        expect(pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT.map((page) => ({ ...page, pageCount: 5 })));
         const snapshot = await readBrowserDocumentTextSnapshot(ref, token, 5);
         expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.filter((page) => page.pageNumber !== 4));
         expect(blob.log.wholeReads).toBe(0);
     });
 
     it('measures bounded Rust op54 read/request counts on a 40-page generated vector PDF with zero whole-blob reads and single open', async () => {
-        const {counts} = await stubRealPageOpsWasmAndLoader();
+        const { counts } = await stubRealPageOpsWasmAndLoader();
         const totalPages = 40;
         const pdfBytes = await createGeneratedVectorPdf(totalPages);
         const rangeBlob = createRangeBlob(pdfBytes);
@@ -1178,11 +1184,11 @@ describe('browserSearchCore', () => {
             instance: 1,
         });
 
-        const {loadBrowserSearchDocument, streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+        const { loadBrowserSearchDocument, streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
 
-        const streamedPages: Array<{pageNumber: number; text: string; words: unknown}> = [];
+        const streamedPages: Array<{ pageNumber: number; text: string; words: unknown }> = [];
         for await (const page of streamBrowserSearchDocumentPages('browser://documents/test/vector-40.pdf')) {
-            streamedPages.push({pageNumber: page.pageNumber, text: page.text, words: page.words});
+            streamedPages.push({ pageNumber: page.pageNumber, text: page.text, words: page.words });
         }
 
         expect(streamedPages).toHaveLength(totalPages);
@@ -1209,14 +1215,14 @@ describe('browserSearchCore', () => {
             expect(counts.text).toBe(textBefore + 1);
             expect(doc.canExtractWordBoxes(1)).toBe(true);
 
-            const page1WithBoxes = await doc.extractPage(1, {includeWordBoxes: true});
+            const page1WithBoxes = await doc.extractPage(1, { includeWordBoxes: true });
             expect(page1WithBoxes.words?.length).toBeGreaterThan(0);
             expect(counts.text).toBe(textBefore + 1);
 
             await doc.extractPage(2);
             const textBeforeDrift = counts.text;
             mocks.assertDocumentRevisionCurrent.mockRejectedValueOnce(new Error('Vector revision drifted'));
-            await expect(doc.extractPage(2, {includeWordBoxes: true})).rejects.toThrow('Vector revision drifted');
+            await expect(doc.extractPage(2, { includeWordBoxes: true })).rejects.toThrow('Vector revision drifted');
             expect(counts.text).toBe(textBeforeDrift);
         } finally {
             await doc.destroy();
@@ -1225,7 +1231,7 @@ describe('browserSearchCore', () => {
     });
 
     it('measures bounded Rust op54 read/request counts on public scan/EVB fixtures with zero whole-blob reads', async () => {
-        const {counts} = await stubRealPageOpsWasmAndLoader();
+        const { counts } = await stubRealPageOpsWasmAndLoader();
         const rtlOcrBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf')));
         const rtlBlob = createRangeBlob(rtlOcrBytes);
         mocks.readableBlob.mockResolvedValue(rtlBlob);
@@ -1236,10 +1242,10 @@ describe('browserSearchCore', () => {
             instance: 1,
         });
 
-        const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
-        const rtlPages: Array<{pageNumber: number; text: string; words: unknown}> = [];
+        const { streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
+        const rtlPages: Array<{ pageNumber: number; text: string; words: unknown }> = [];
         for await (const page of streamBrowserSearchDocumentPages('browser://documents/test/saved-rtl-ocr.pdf')) {
-            rtlPages.push({pageNumber: page.pageNumber, text: page.text, words: page.words});
+            rtlPages.push({ pageNumber: page.pageNumber, text: page.text, words: page.words });
         }
 
         expect(rtlPages.length).toBeGreaterThan(0);
@@ -1266,10 +1272,10 @@ describe('browserSearchCore', () => {
             byteRevision: 1,
             instance: 1,
         });
-        const countsBeforeCcitt = {...counts};
-        const ccittPages: Array<{pageNumber: number; text: string; words: unknown}> = [];
+        const countsBeforeCcitt = { ...counts };
+        const ccittPages: Array<{ pageNumber: number; text: string; words: unknown }> = [];
         for await (const page of streamBrowserSearchDocumentPages('browser://documents/test/searchable-ccitt.pdf')) {
-            ccittPages.push({pageNumber: page.pageNumber, text: page.text, words: page.words});
+            ccittPages.push({ pageNumber: page.pageNumber, text: page.text, words: page.words });
         }
         expect(ccittPages.length).toBeGreaterThan(0);
         expect(ccittPages.every((page) => page.words === undefined)).toBe(true);

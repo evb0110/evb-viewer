@@ -1,6 +1,10 @@
-import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import type {IPageGeometry, TPdfViewMode, TPrintOrientation} from '@contracts/shared';
-import type {IBrowserPageOpsWorkerResultMap, IBrowserPdfCombineCatalog, IBrowserPdfConformanceFacts} from '@contracts/browserPageOpsWorker';
+import { type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import type { IPageGeometry, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
+import type {
+    IBrowserPageOpsWorkerResultMap,
+    IBrowserPdfCombineCatalog,
+    IBrowserPdfConformanceFacts,
+} from '@contracts/browserPageOpsWorker';
 import type {
     IClassifyPageImagesReport,
     IInspectPdfOptimizeReport,
@@ -9,13 +13,13 @@ import type {
     IReplacePageImagesInstructions,
     ISplitPagesInstructions,
 } from '@contracts/browserPageOpsWriters';
-import {isBrowserPageOpsWasmFailure, tryRunBrowserPageOpsWithWasm} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import { isBrowserPageOpsWasmFailure, tryRunBrowserPageOpsWithWasm } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     runBrowserPageOpsWorkerRequest,
     type IRunBrowserPageOpsWorkerRequestOptions,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
-import type {IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 
 async function requireBrowserPageOpsWasmResult<T>(operation: string, run: () => Promise<unknown>): Promise<T> {
     const result = await run();
@@ -28,8 +32,8 @@ async function requireBrowserPageOpsWasmResult<T>(operation: string, run: () => 
 }
 
 export function parsePdfAnnotations(source: Blob, observeIdentity?: TObserveWasmIdentity) {
-    return requireBrowserPageOpsWasmResult<{data: Uint8Array}>('annotation parsing', () =>
-        tryRunBrowserPageOpsWithWasm('parseAnnotations', {source}, undefined, observeIdentity),
+    return requireBrowserPageOpsWasmResult<{ data: Uint8Array }>('annotation parsing', () =>
+        tryRunBrowserPageOpsWithWasm('parseAnnotations', { source }, undefined, observeIdentity),
     );
 }
 
@@ -54,13 +58,13 @@ export function getPageGeometryFromPdfBytes(
 
 export function readPdfCatalog(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfCombineCatalog> {
     return requireBrowserPageOpsWasmResult('catalog inspection', () =>
-        tryRunBrowserPageOpsWithWasm('readCatalog', {source}, undefined, observeIdentity),
+        tryRunBrowserPageOpsWithWasm('readCatalog', { source }, undefined, observeIdentity),
     );
 }
 
 export function readPdfConformance(source: Blob, observeIdentity?: TObserveWasmIdentity): Promise<IBrowserPdfConformanceFacts> {
     return requireBrowserPageOpsWasmResult('conformance inspection', () =>
-        tryRunBrowserPageOpsWithWasm('conformance', {source}, undefined, observeIdentity),
+        tryRunBrowserPageOpsWithWasm('conformance', { source }, undefined, observeIdentity),
     );
 }
 
@@ -82,7 +86,7 @@ export function layoutPdfForPrint(
                 viewMode: options.viewMode,
                 orientation: options.orientation,
             },
-            options.signal ? {signal: options.signal} : {},
+            options.signal ? { signal: options.signal } : {},
         ),
     );
 }
@@ -94,7 +98,7 @@ export function layoutPdfForPrint(
  */
 export async function preparePdfPrintAppearances(
     source: Blob,
-    options: {signal?: AbortSignal} = {},
+    options: { signal?: AbortSignal } = {},
 ): Promise<{
     blob: Blob;
     pageCount: number;
@@ -104,10 +108,10 @@ export async function preparePdfPrintAppearances(
     const result = await requireBrowserPageOpsWasmResult<TWriterResult<'printAppearances'>>('print appearances', () =>
         runBrowserPageOpsWorkerRequest(
             'printAppearances',
-            {source},
+            { source },
             {
                 requireWorker: true,
-                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
             },
         ),
     );
@@ -115,7 +119,7 @@ export async function preparePdfPrintAppearances(
     const suffixPart: BlobPart =
         result.data.buffer instanceof ArrayBuffer ? (result.data as Uint8Array<ArrayBuffer>) : new Uint8Array(result.data);
     return {
-        blob: changed ? new Blob([source, suffixPart], {type: 'application/pdf'}) : source,
+        blob: changed ? new Blob([source, suffixPart], { type: 'application/pdf' }) : source,
         pageCount: result.pageCount,
         report: result.report,
         changed,
@@ -131,7 +135,7 @@ type TWriterResult<
         | 'classifyPageImages'
         | 'inspectPdfOptimize'
         | 'sha256SourceFile',
-> = Exclude<IBrowserPageOpsWorkerResultMap[K], {status: 'failed'}>;
+> = Exclude<IBrowserPageOpsWorkerResultMap[K], { status: 'failed' }>;
 
 type TPassOptions = Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'timeoutMs' | 'requireWorker'>;
 
@@ -188,13 +192,13 @@ export function overlayPdfTextLayers(
 /** What an image pass appended: `length` bytes in its store file, or `data` when it named none. */
 export type TAppendedPdfRevision<K extends 'recompressImages' | 'replacePageImages'> = Extract<
     IBrowserPageOpsWorkerResultMap[K],
-    {status: 'written'}
+    { status: 'written' }
 >;
 
-async function requireAppendedRevision<TResult extends {status: string}>(
+async function requireAppendedRevision<TResult extends { status: string }>(
     operation: string,
-    run: Promise<TResult | IBrowserPageOpsWasmFailure | {status: 'storage-full'}>,
-): Promise<Extract<TResult, {status: 'written'}>> {
+    run: Promise<TResult | IBrowserPageOpsWasmFailure | { status: 'storage-full' }>,
+): Promise<Extract<TResult, { status: 'written' }>> {
     const result = await run;
     if (result.status === 'storage-full') {
         throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
@@ -204,7 +208,7 @@ async function requireAppendedRevision<TResult extends {status: string}>(
             operation,
         });
     }
-    return result as Extract<TResult, {status: 'written'}>;
+    return result as Extract<TResult, { status: 'written' }>;
 }
 
 /**
@@ -221,7 +225,7 @@ export function recompressPdfImages(
 ): Promise<TAppendedPdfRevision<'recompressImages'>> {
     return requireAppendedRevision(
         'image recompression',
-        runBrowserPageOpsWorkerRequest('recompressImages', {source, instructions, output}, {...options, requireWorker: true}),
+        runBrowserPageOpsWorkerRequest('recompressImages', { source, instructions, output }, { ...options, requireWorker: true }),
     );
 }
 
@@ -250,8 +254,8 @@ export function classifyPdfPageImages(
 
 /** The document's page count, read from its page tree by range. */
 export async function readPdfPageCount(source: Blob, options: Pick<TPassOptions, 'signal'> = {}): Promise<number> {
-    const result = await requireBrowserPageOpsWasmResult<{pageCount: number}>('page count', () =>
-        runBrowserPageOpsWorkerRequest('readPageSizes', {source}, {...options, requireWorker: true}),
+    const result = await requireBrowserPageOpsWasmResult<{ pageCount: number }>('page count', () =>
+        runBrowserPageOpsWorkerRequest('readPageSizes', { source }, { ...options, requireWorker: true }),
     );
     return result.pageCount;
 }
@@ -263,7 +267,7 @@ export async function readPdfPageCount(source: Blob, options: Pick<TPassOptions,
  */
 export function inspectPdfOptimize(source: Blob, options: Omit<TPassOptions, 'requireWorker'> = {}): Promise<IInspectPdfOptimizeReport> {
     return requireBrowserPageOpsWasmResult('optimize inspection', () =>
-        runBrowserPageOpsWorkerRequest('inspectPdfOptimize', {source}, {...options, requireWorker: true}),
+        runBrowserPageOpsWorkerRequest('inspectPdfOptimize', { source }, { ...options, requireWorker: true }),
     );
 }
 
@@ -277,7 +281,7 @@ export function sha256PdfSourceFile(
     options: Omit<TPassOptions, 'requireWorker'> & Pick<IRunBrowserPageOpsWorkerRequestOptions, 'onEngineIdentity'> = {},
 ): Promise<TWriterResult<'sha256SourceFile'>> {
     return requireBrowserPageOpsWasmResult('source hashing', () =>
-        runBrowserPageOpsWorkerRequest('sha256SourceFile', {source}, {...options, requireWorker: true}),
+        runBrowserPageOpsWorkerRequest('sha256SourceFile', { source }, { ...options, requireWorker: true }),
     );
 }
 
@@ -297,8 +301,8 @@ export function replacePdfPageImages(
         'page image replacement',
         runBrowserPageOpsWorkerRequest(
             'replacePageImages',
-            {source, replacementPdfs, instructions, output},
-            {...options, requireWorker: true},
+            { source, replacementPdfs, instructions, output },
+            { ...options, requireWorker: true },
         ),
     );
 }
@@ -334,7 +338,7 @@ export function createOrderedPdfMerge(options: {
         const result = await runBrowserPageOpsWorkerRequest(
             'pageStructure',
             {
-                edit: {kind: 'merge'},
+                edit: { kind: 'merge' },
                 sources: mergeSources,
                 output,
             },
@@ -342,8 +346,8 @@ export function createOrderedPdfMerge(options: {
                 signal: options.signal,
                 dedicated: true,
                 requireWorker: true,
-                ...(options.admissionPriority === undefined ? {} : {admissionPriority: options.admissionPriority}),
-                ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
+                ...(options.admissionPriority === undefined ? {} : { admissionPriority: options.admissionPriority }),
+                ...(options.onEngineIdentity === undefined ? {} : { onEngineIdentity: options.onEngineIdentity }),
             },
         );
         if (result.status === 'storage-full') {

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     composeOcrAffines,
     createPpmRaster,
@@ -24,9 +24,9 @@ describe('ppmRaster shared header and row-packing primitives', () => {
     });
 
     it.each([
-        {format: 'P5', channels: 1 as const, bytes: [77, 149, 29]},
-        {format: 'P6', channels: 3 as const, bytes: [255, 0, 0, 0, 255, 0, 0, 0, 255]},
-    ])('packs a $format subrange without touching the neighboring bytes', ({channels, bytes}) => {
+        { format: 'P5', channels: 1 as const, bytes: [77, 149, 29] },
+        { format: 'P6', channels: 3 as const, bytes: [255, 0, 0, 0, 255, 0, 0, 0, 255] },
+    ])('packs a $format subrange without touching the neighboring bytes', ({ channels, bytes }) => {
         const rgba = Uint8ClampedArray.of(21, 22, 23, 24, 255, 0, 0, 33, 0, 255, 0, 66, 0, 0, 255, 99, 71, 72, 73, 74);
         const target = new Uint8Array(bytes.length + 2).fill(123);
 
@@ -56,8 +56,8 @@ describe('ppmRaster shared header and row-packing primitives', () => {
 
     it('rejects a valid PGM preceded by a stray byte', () => {
         const pgm = new TextEncoder().encode('P5\n1 1\n255\n\x00');
-        expect(parsePnmHeader(pgm)).toMatchObject({width: 1, height: 1});
-        expect(readPnmSize(pgm)).toEqual({width: 1, height: 1});
+        expect(parsePnmHeader(pgm)).toMatchObject({ width: 1, height: 1 });
+        expect(readPnmSize(pgm)).toEqual({ width: 1, height: 1 });
 
         const prefixed = Uint8Array.of(88, ...pgm);
         expect(parsePnmHeader(prefixed)).toBeNull();
@@ -70,13 +70,18 @@ describe('ppmRaster shared header and row-packing primitives', () => {
     });
 
     it.each([
-        {label: 'a P5 with a gray sample', header: 'P5\n3 1\n255\n', pixels: [0, 127, 255], bilevel: false},
-        {label: 'a P5 with black and white samples', header: 'P5\n2 1\n255\n', pixels: [0, 255], bilevel: true},
-        {label: 'a P5 with a two-digit width', header: 'P5\n10 1\n255\n', pixels: [0, 255, 0, 255, 0, 255, 0, 255, 0, 255], bilevel: true},
-        {label: 'a P4 with packed bits and no max value', header: 'P4\n2 1\n', pixels: [0b10000000], bilevel: true},
-        {label: 'an all-white P6', header: 'P6\n1 1\n255\n', pixels: [255, 255, 255], bilevel: false},
-        {label: 'a 16-bit P5', header: 'P5\n2 1\n65535\n', pixels: [0, 0, 255, 255], bilevel: false},
-    ])('classifies $label as bilevel=$bilevel', ({header, pixels, bilevel}) => {
+        { label: 'a P5 with a gray sample', header: 'P5\n3 1\n255\n', pixels: [0, 127, 255], bilevel: false },
+        { label: 'a P5 with black and white samples', header: 'P5\n2 1\n255\n', pixels: [0, 255], bilevel: true },
+        {
+            label: 'a P5 with a two-digit width',
+            header: 'P5\n10 1\n255\n',
+            pixels: [0, 255, 0, 255, 0, 255, 0, 255, 0, 255],
+            bilevel: true,
+        },
+        { label: 'a P4 with packed bits and no max value', header: 'P4\n2 1\n', pixels: [0b10000000], bilevel: true },
+        { label: 'an all-white P6', header: 'P6\n1 1\n255\n', pixels: [255, 255, 255], bilevel: false },
+        { label: 'a 16-bit P5', header: 'P5\n2 1\n65535\n', pixels: [0, 0, 255, 255], bilevel: false },
+    ])('classifies $label as bilevel=$bilevel', ({ header, pixels, bilevel }) => {
         expect(isBilevelPnm(Uint8Array.of(...new TextEncoder().encode(header), ...pixels))).toBe(bilevel);
     });
 

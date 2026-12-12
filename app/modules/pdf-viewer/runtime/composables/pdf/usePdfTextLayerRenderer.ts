@@ -1,23 +1,23 @@
-import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
-import type {IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport} from '@app/types/pdfDocument';
-import {isAbortError} from '@contracts/isAbortError';
-import {pageNumberToPageIndex, requirePageNumber, type TPageIndex, type TPageNumber} from '@contracts/pageNumbers';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {watch, type MaybeRefOrGetter} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import type {IPdfPageMatches, IPdfSearchMatch} from '@app/types/pdfUi';
-import type {IOcrWord} from '@contracts/shared';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {buildOcrWordKey} from '@contracts/ocrText';
-import {usePdfSearchHighlight} from '@app/modules/pdf-viewer/runtime/composables/usePdfSearchHighlight';
+import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { readPdfPageDocumentTeardownSignal } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import type { IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport } from '@app/types/pdfDocument';
+import { isAbortError } from '@contracts/isAbortError';
+import { pageNumberToPageIndex, requirePageNumber, type TPageIndex, type TPageNumber } from '@contracts/pageNumbers';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { watch, type MaybeRefOrGetter } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
+import type { IOcrWord } from '@contracts/shared';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { buildOcrWordKey } from '@contracts/ocrText';
+import { usePdfSearchHighlight } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearchHighlight';
 import {
     setupTextLayer,
     syncTextLayerSelectionHost,
     teardownTextLayer,
 } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
-import {isOcrDebugEnabled, usePdfWordBoxes} from '@app/modules/pdf-viewer/runtime/composables/usePdfWordBoxes';
-import {useOcrTextContent} from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
+import { isOcrDebugEnabled, usePdfWordBoxes } from '@app/modules/pdf-viewer/runtime/composables/usePdfWordBoxes';
+import { useOcrTextContent } from '@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent';
 import {
     pdfViewportScrollActivity,
     type IPdfViewportScrollActivity,
@@ -27,23 +27,23 @@ import type {
     TPageMatchEntry,
     TTextLayerTextContentSource,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfTextLayerRendererTypes';
-import {getHighlightMode} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightCss';
+import { getHighlightMode } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightCss';
 import {
     clearTextLayerIndexCache,
     clearTextLayerTextMapping,
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
-import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
-import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
-import {guardAsync} from '@app/utils/asyncGuard';
-import {createPdfStructTreeLayer, type IPdfStructTreeLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer';
-import {createPdfTextLayer, type IPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
-import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfTextItems';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
+import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
+import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
+import { guardAsync } from '@app/utils/asyncGuard';
+import { createPdfStructTreeLayer, type IPdfStructTreeLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer';
+import { createPdfTextLayer, type IPdfTextLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import { isEligibleForStructTreeLinkOwnership } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
+import { PDF_PAGE_SCALE_CSS_VARS } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream } from '@pdf-core/pdfTextItems';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
@@ -82,9 +82,9 @@ export const usePdfTextLayerRenderer = (deps: {
     const scrollActivity = deps.scrollActivity ?? pdfViewportScrollActivity;
     const activeDeferredStructTreeControllers = new Set<AbortController>();
     const deferredTextLayerWakers = new Map<number, Set<() => void>>();
-    const {clearHighlights, highlightPage} = usePdfSearchHighlight();
-    const {renderPageWordBoxes, clearWordBoxes, clearOcrDebugBoxes, renderOcrDebugBoxes} = usePdfWordBoxes();
-    const {getOcrTextContent, hasPageOcrData, peekPageOcrData} = useOcrTextContent();
+    const { clearHighlights, highlightPage } = usePdfSearchHighlight();
+    const { renderPageWordBoxes, clearWordBoxes, clearOcrDebugBoxes, renderOcrDebugBoxes } = usePdfWordBoxes();
+    const { getOcrTextContent, hasPageOcrData, peekPageOcrData } = useOcrTextContent();
 
     const pageHighlightState: IPageHighlightSignatureState = {
         signatureByPage: new Map<number, string>(),
@@ -139,7 +139,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 }
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     tryOnScopeDispose(() => {
@@ -705,7 +705,7 @@ export const usePdfTextLayerRenderer = (deps: {
         current.pdfPage = next.pdfPage;
         current.documentRevisionToken = next.documentRevisionToken;
         current.viewport = next.viewport;
-        current.textLayer.update({viewport: next.viewport});
+        current.textLayer.update({ viewport: next.viewport });
         cleanupTextLayerDom(staged);
         return true;
     }
@@ -782,7 +782,7 @@ export const usePdfTextLayerRenderer = (deps: {
             const pageWakers = deferredTextLayerWakers.get(pageNumber) ?? new Set<() => void>();
             pageWakers.add(wake);
             deferredTextLayerWakers.set(pageNumber, pageWakers);
-            signal?.addEventListener('abort', onExternalAbort, {once: true});
+            signal?.addEventListener('abort', onExternalAbort, { once: true });
 
             scrollActivity.waitUntilSettled(viewportContainer, localAbort.signal).then(
                 () => {
@@ -828,7 +828,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 continue;
             }
             const enableLinkOwnership = isEligibleForStructTreeLinkOwnership(anchor);
-            void Promise.resolve(structTreeLayer.getAriaAttributes(annotationId, {enableLinkOwnership}))
+            void Promise.resolve(structTreeLayer.getAriaAttributes(annotationId, { enableLinkOwnership }))
                 .then((ariaAttributes) => {
                     if (
                         !ariaAttributes ||
@@ -879,7 +879,7 @@ export const usePdfTextLayerRenderer = (deps: {
         structTreeDom: HTMLElement;
     } | null> {
         const pdfPage = pageOverride ?? record.pdfPage;
-        const {viewport} = record;
+        const { viewport } = record;
         if (typeof pdfPage.getStructTree !== 'function') {
             return null;
         }
@@ -907,7 +907,7 @@ export const usePdfTextLayerRenderer = (deps: {
     }
 
     function isCancellationError(error: unknown) {
-        const name = error && typeof error === 'object' ? (error as {name?: unknown}).name : undefined;
+        const name = error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
         return isAbortError(error) || name === 'RenderingCancelledException';
     }
 
@@ -971,13 +971,13 @@ export const usePdfTextLayerRenderer = (deps: {
         textLayerDiv: HTMLElement,
         viewport: ReturnType<IPdfPage['getViewport']>,
         signal?: AbortSignal,
-        renderOptions?: {eagerTextLayer?: boolean | undefined},
+        renderOptions?: { eagerTextLayer?: boolean | undefined },
     ) {
         throwIfAborted(signal);
 
         const rendered = renderedTextLayers.get(textLayerDiv);
         if (rendered?.textLayer && canReuseTextLayer(pdfPage, textLayerDiv)) {
-            rendered.textLayer.update({viewport});
+            rendered.textLayer.update({ viewport });
             rendered.viewport = viewport;
             syncTextLayerSelectionHost(textLayerDiv);
             return;
@@ -1017,7 +1017,7 @@ export const usePdfTextLayerRenderer = (deps: {
     }
 
     async function resolveTextContentSource(record: IRenderedTextLayer, signal?: AbortSignal): Promise<TTextLayerTextContentSource> {
-        const {pdfPage, viewport, workingCopyPath, documentRevisionToken} = record;
+        const { pdfPage, viewport, workingCopyPath, documentRevisionToken } = record;
         const pageNumber = requirePageNumber(pdfPage.pageNumber);
         if (!workingCopyPath || !documentRevisionToken) {
             return getPdfTextContentSource(pdfPage);
@@ -1044,7 +1044,7 @@ export const usePdfTextLayerRenderer = (deps: {
         // Native PDF text wins; OCR text stands in only for a page without any.
         const pageTextContent = await pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS).catch((error: unknown) => {
             if (error instanceof UnsupportedPdfPageTextError) {
-                return {items: [], styles: {}, lang: null};
+                return { items: [], styles: {}, lang: null };
             }
             throw error;
         });
@@ -1071,9 +1071,9 @@ export const usePdfTextLayerRenderer = (deps: {
         record: IRenderedTextLayer,
         textLayerDiv: HTMLElement,
         signal?: AbortSignal,
-        renderOptions?: {eagerTextLayer?: boolean | undefined},
+        renderOptions?: { eagerTextLayer?: boolean | undefined },
     ) {
-        const {pdfPage, viewport} = record;
+        const { pdfPage, viewport } = record;
         const wasConnected = isElementConnected(textLayerDiv);
 
         // Connected layer promotions already show their page canvas. Defer
@@ -1110,7 +1110,7 @@ export const usePdfTextLayerRenderer = (deps: {
         const abortTextLayer = () => {
             textLayer.cancel();
         };
-        signal?.addEventListener('abort', abortTextLayer, {once: true});
+        signal?.addEventListener('abort', abortTextLayer, { once: true });
         try {
             await textLayer.render();
         } finally {
@@ -1148,7 +1148,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 const onAbort = () => {
                     rejectHold(createAbortError());
                 };
-                signal?.addEventListener('abort', onAbort, {once: true});
+                signal?.addEventListener('abort', onAbort, { once: true });
                 void heldTextLayerPublication.then(
                     () => {
                         signal?.removeEventListener('abort', onAbort);
@@ -1304,7 +1304,7 @@ export const usePdfTextLayerRenderer = (deps: {
             return;
         }
 
-        const {viewport, rawDims} = context.renderResult;
+        const { viewport, rawDims } = context.renderResult;
         scheduleRenderOcrDebugBoxes(
             context.container,
             pageNumber,

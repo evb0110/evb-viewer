@@ -1,6 +1,6 @@
-import type {IDjvuLibreDocument} from '@djvu-core/djvuLibreEngine';
-import type {INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
-import {encodeRgbPngFastWithWasm} from '@app/platform/browser-api/browserRasterIoWasm';
+import type { IDjvuLibreDocument } from '@djvu-core/djvuLibreEngine';
+import type { INativeWasmTool } from '@app/platform/browser/nativeWasmTool';
+import { encodeRgbPngFastWithWasm } from '@app/platform/browser-api/browserRasterIoWasm';
 
 export interface IBrowserDjvuPagePng {
     width: number;
@@ -31,7 +31,7 @@ export async function encodeBrowserDjvuPagePng(
             mode: 'color',
             pixelFormat: 'rgb',
         },
-        ({present, width, height, bytes}) => {
+        ({ present, width, height, bytes }) => {
             if (!present || width <= 0 || height <= 0 || bytes.byteLength !== width * height * 3) {
                 return null;
             }

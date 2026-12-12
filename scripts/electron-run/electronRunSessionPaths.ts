@@ -1,6 +1,6 @@
-import {isAbsolute, join} from 'node:path';
-import {getAppTempNamespacePath, getAppTempUserId} from '@node-runtime/appTempNamespace';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { isAbsolute, join } from 'node:path';
+import { getAppTempNamespacePath, getAppTempUserId } from '@node-runtime/appTempNamespace';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 let currentSessionName = 'default';
 

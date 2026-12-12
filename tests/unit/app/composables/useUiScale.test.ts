@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IHostEnvironmentSnapshot} from '@contracts/hostPlatformFeature';
-import type {TRefStore} from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import {installNuxtStateTestStubs} from '@tests/unit/app/composables/installNuxtStateTestStubs';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IHostEnvironmentSnapshot } from '@contracts/hostPlatformFeature';
+import type { TRefStore } from '@tests/unit/app/composables/installNuxtStateTestStubs';
+import { installNuxtStateTestStubs } from '@tests/unit/app/composables/installNuxtStateTestStubs';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 /**
  * Windows reports its own display scaling and then scales the app on top of it,
@@ -29,7 +29,7 @@ const platformApi = createElectronPlatformApiFixture({
         },
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
@@ -40,7 +40,7 @@ vi.mock('@app/utils/browserLogger', () => ({
     },
 }));
 
-const {useUiScale} = await import('@app/composables/useUiScale');
+const { useUiScale } = await import('@app/composables/useUiScale');
 
 const cookieStore: TRefStore = new Map();
 const stateStore: TRefStore = new Map();
@@ -89,20 +89,20 @@ describe('useUiScale', () => {
 
         uiScale.setHostSnapshot(windowsSnapshot(2));
 
-        uiScale.setPreferenceFromSettings({uiScale: 'compact'});
+        uiScale.setPreferenceFromSettings({ uiScale: 'compact' });
         expect(uiScale.effectiveScale.value).toBe(0.9);
 
-        uiScale.setPreferenceFromSettings({uiScale: 'large'});
+        uiScale.setPreferenceFromSettings({ uiScale: 'large' });
         expect(uiScale.effectiveScale.value).toBe(1.25);
 
-        uiScale.setPreferenceFromSettings({uiScale: 'auto'});
+        uiScale.setPreferenceFromSettings({ uiScale: 'auto' });
         expect(uiScale.effectiveScale.value).toBe(0.85);
     });
 
     it('starts from the desktop host environment before any IPC answers', () => {
         Object.defineProperty(window, 'electronAPI', {
             configurable: true,
-            value: {startupHostEnvironment: windowsSnapshot(2)},
+            value: { startupHostEnvironment: windowsSnapshot(2) },
         });
         try {
             const uiScale = useUiScale();

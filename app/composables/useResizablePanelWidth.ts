@@ -1,7 +1,7 @@
-import type {Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
+import type { Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
 
 /**
  * The panel edge its sash sits on. An `end` sash (a panel docked at the start
@@ -46,7 +46,7 @@ export function useResizablePanelWidth(options: {
     edge: TResizablePanelEdge;
     onDragResize?: (change: IResizablePanelDragChange) => void;
 }) {
-    const {width, bounds, edge, onDragResize} = options;
+    const { width, bounds, edge, onDragResize } = options;
     const containerWidth = ref(Number.POSITIVE_INFINITY);
     const effectiveMaxWidth = computed(() => resolvePanelEffectiveMaxWidth(containerWidth.value, bounds));
     const presentedWidth = computed(() => clamp(width.value, bounds.minWidth, effectiveMaxWidth.value));

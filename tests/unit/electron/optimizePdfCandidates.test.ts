@@ -1,17 +1,17 @@
-import {randomFillSync, randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfOptimizeOptions} from '@contracts/electronApiDocuments';
-import {createRequestId} from '@contracts/shared';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import type {IOpenPdfRasterJobOptions, IPdfRasterJob, IPdfRasterPageRequest} from '@electron/pdf/pdfRasterHost';
-import type {IPdfOptimizeCandidateFile} from '@electron/features/documents/main/pdfOptimization';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
+import { randomFillSync, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfOptimizeOptions } from '@contracts/electronApiDocuments';
+import { createRequestId } from '@contracts/shared';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import type { IOpenPdfRasterJobOptions, IPdfRasterJob, IPdfRasterPageRequest } from '@electron/pdf/pdfRasterHost';
+import type { IPdfOptimizeCandidateFile } from '@electron/features/documents/main/pdfOptimization';
+import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
 
 interface IOptimizeCall {
     sourcePath: string;
@@ -47,17 +47,17 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-    app: {isPackaged: false, isReady: () => true, getPath: () => state.tempRoot, on: vi.fn()},
-    BrowserWindow: {fromWebContents: () => null},
+    app: { isPackaged: false, isReady: () => true, getPath: () => state.tempRoot, on: vi.fn() },
+    BrowserWindow: { fromWebContents: () => null },
     dialog: {},
 }));
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: () => state.tempRoot}));
-vi.mock('@electron/te', () => ({te: (key: string) => key}));
-vi.mock('@electron/recentFiles', () => ({addRecentFile: mocks.addRecentFile}));
-vi.mock('@electron/menu', () => ({updateRecentFilesMenu: mocks.updateRecentFilesMenu}));
-vi.mock('@electron/file-access/openPathCapabilities', () => ({allowOpenPath: mocks.allowOpenPath}));
-vi.mock('@electron/utils/pathValidator', () => ({isReservedTempPath: () => false}));
-vi.mock('@electron/file-access/documentPublication', () => ({assertDestinationWritable: async () => undefined}));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => state.tempRoot }));
+vi.mock('@electron/te', () => ({ te: (key: string) => key }));
+vi.mock('@electron/recentFiles', () => ({ addRecentFile: mocks.addRecentFile }));
+vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: mocks.updateRecentFilesMenu }));
+vi.mock('@electron/file-access/openPathCapabilities', () => ({ allowOpenPath: mocks.allowOpenPath }));
+vi.mock('@electron/utils/pathValidator', () => ({ isReservedTempPath: () => false }));
+vi.mock('@electron/file-access/documentPublication', () => ({ assertDestinationWritable: async () => undefined }));
 vi.mock('@electron/features/documents/main/documentDialogCommon', () => ({
     showSaveDialogWithExtension: async () => {
         state.dialogCalls += 1;
@@ -83,8 +83,8 @@ vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
             other: 20,
         },
         isPartial: false,
-        imageSummary: {imageCount: 2, jpegCount: 2, flateOrRawCount: 0, monochromeCount: 0, minDpi: 300, maxDpi: 300, medianDpi: 300},
-        pageSummary: {scannedEligiblePages: 2, mixedPages: 0, vectorOrTextOnlyPages: 0},
+        imageSummary: { imageCount: 2, jpegCount: 2, flateOrRawCount: 0, monochromeCount: 0, minDpi: 300, maxDpi: 300, medianDpi: 300 },
+        pageSummary: { scannedEligiblePages: 2, mixedPages: 0, vectorOrTextOnlyPages: 0 },
     }),
 }));
 vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
@@ -94,9 +94,9 @@ vi.mock('@electron/features/documents/main/pdfOptimization', () => ({
         sourcePath: string,
         candidatePath: string,
         options: IPdfOptimizeOptions,
-        optimizeOptions: {signal?: AbortSignal; cancelGroup?: string},
+        optimizeOptions: { signal?: AbortSignal; cancelGroup?: string },
     ) => {
-        const call = {sourcePath, candidatePath, options, signal: optimizeOptions.signal, cancelGroup: optimizeOptions.cancelGroup};
+        const call = { sourcePath, candidatePath, options, signal: optimizeOptions.signal, cancelGroup: optimizeOptions.cancelGroup };
         state.optimizeCalls.push(call);
         if (state.optimizeImpl) {
             return state.optimizeImpl(call);
@@ -110,14 +110,14 @@ vi.mock('@electron/utils/atomicReplace', () => ({
     atomicReplace: async (sourcePath: string, targetPath: string) => {
         state.atomicReplaceSources.push(sourcePath);
         if (dirname(sourcePath) !== dirname(targetPath)) {
-            throw Object.assign(new Error('EXDEV: cross-device link not permitted'), {code: 'EXDEV'});
+            throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
         }
         await rename(sourcePath, targetPath);
     },
 }));
 vi.mock('@electron/file-access/documentStore', async () => {
-    const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
-    const staleError = () => Object.assign(new Error('stale revision'), {code: 'STALE_REVISION'});
+    const { enqueueWorkingCopyMutation } = await import('@electron/file-access/workingCopyMutationQueue');
+    const staleError = () => Object.assign(new Error('stale revision'), { code: 'STALE_REVISION' });
     return {
         WorkingCopyMaterializationError: class extends Error {},
         ensureWorkingCopyDirectory: async (path: string) => state.openRefs.has(path),
@@ -127,12 +127,12 @@ vi.mock('@electron/file-access/documentStore', async () => {
             }
             return {
                 ref: path,
-                doc: {state: () => ({destination: state.sourceFile})},
+                doc: { state: () => ({ destination: state.sourceFile }) },
                 admission: {},
             };
         },
-        getWorkingCopyRevision: async () => ({token: state.revision}),
-        normalizeExpectedDocumentRevisionToken: (options?: {expectedDocumentRevisionToken?: string | null}) =>
+        getWorkingCopyRevision: async () => ({ token: state.revision }),
+        normalizeExpectedDocumentRevisionToken: (options?: { expectedDocumentRevisionToken?: string | null }) =>
             options?.expectedDocumentRevisionToken ?? null,
         assertWorkingCopyRevisionCurrent: async (_path: string, token: string) => {
             if (token !== state.revision) {
@@ -168,20 +168,20 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
         openPdfRasterJob: async (options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> => {
             state.rasterOpens.push(options);
             const stagedDir = join(options.scratchRoot ?? state.tempRoot, `preview-${state.rasterOpens.length}`);
-            await mkdir(stagedDir, {recursive: true});
+            await mkdir(stagedDir, { recursive: true });
             return {
                 stagedDir,
-                probePage: async (request: {page: number}) => {
+                probePage: async (request: { page: number }) => {
                     if (request.page > 2) {
                         throw new actual.PdfRasterHostError('probe', 'PAGE_OUT_OF_RANGE', 'no such page');
                     }
-                    return {seq: 1, page: request.page, view: [0, 0, 612, 792], userUnit: 1, rotate: 0};
+                    return { seq: 1, page: request.page, view: [0, 0, 612, 792], userUnit: 1, rotate: 0 };
                 },
                 renderPage: async (request: IPdfRasterPageRequest) => {
                     state.renderRequests.push(request);
                     await state.holdRender?.(request);
                     request.signal?.throwIfAborted();
-                    const {widthPx, heightPx} = resolvePdfRasterDimensions(
+                    const { widthPx, heightPx } = resolvePdfRasterDimensions(
                         {
                             widthPoints: request.box.widthPoints,
                             heightPoints: request.box.heightPoints,
@@ -199,12 +199,12 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     }
                     const outputPath = join(stagedDir, `page-${request.page}.ppm`);
                     await writeFile(outputPath, encodePnm(widthPx, heightPx, 3, pixels));
-                    return {seq: 1, page: request.page, outputPath, width: widthPx, height: heightPx, channels: 3};
+                    return { seq: 1, page: request.page, outputPath, width: widthPx, height: heightPx, channels: 3 };
                 },
                 close: async () => {
                     await state.holdClose?.(stagedDir);
-                    await rm(stagedDir, {recursive: true, force: true});
-                    return {terminationProven: true, closeDurationMs: 0, scratchRemoved: true, stagedDir};
+                    await rm(stagedDir, { recursive: true, force: true });
+                    return { terminationProven: true, closeDurationMs: 0, scratchRemoved: true, stagedDir };
                 },
                 cleanupStagedOutputs: async () => undefined,
             } as unknown as IPdfRasterJob;
@@ -212,7 +212,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
     };
 });
 
-const VALID = {isValid: true, tool: 'qpdf', errors: [], warnings: []} as const;
+const VALID = { isValid: true, tool: 'qpdf', errors: [], warnings: [] } as const;
 const DIAGNOSTICS = {
     replacedPages: 1,
     recompressedImages: 1,
@@ -254,12 +254,12 @@ const DOC = '/documents/doc-1/document.pdf';
 const DOC_2 = '/documents/doc-2/document.pdf';
 
 function revisionOptions(token: string) {
-    return {expectedDocumentRevisionToken: requireDocumentRevisionToken(token)};
+    return { expectedDocumentRevisionToken: requireDocumentRevisionToken(token) };
 }
 
 function context(senderId = 1): IDocumentsDialogContext {
     return {
-        sender: {id: senderId} as IDocumentsDialogContext['sender'],
+        sender: { id: senderId } as IDocumentsDialogContext['sender'],
         senderId,
         parentWindow: null,
     };
@@ -273,7 +273,7 @@ async function prepareReady(senderId = 1, path = DOC) {
     const result = await prepareOptimizedPdfCandidate(
         context(senderId),
         path,
-        {preset: 'balancedScanned'},
+        { preset: 'balancedScanned' },
         undefined,
         revisionOptions(state.revision),
     );
@@ -307,7 +307,7 @@ beforeEach(async () => {
 afterEach(async () => {
     await releaseOptimizePdfStateForSender(1);
     await releaseOptimizePdfStateForSender(2);
-    await rm(state.tempRoot, {recursive: true, force: true});
+    await rm(state.tempRoot, { recursive: true, force: true });
 });
 
 describe('desktop Optimize candidates', () => {
@@ -326,7 +326,7 @@ describe('desktop Optimize candidates', () => {
             height: 768,
         });
         expect(state.rasterOpens).toHaveLength(1);
-        expect(state.renderRequests).toMatchObject([{page: 2, annotations: 'disable'}]);
+        expect(state.renderRequests).toMatchObject([{ page: 2, annotations: 'disable' }]);
         expect(state.pins.size).toBe(0);
         expect(await readdir(state.tempRoot)).toEqual(['source.pdf']);
         expect(state.optimizeCalls).toHaveLength(0);
@@ -352,11 +352,11 @@ describe('desktop Optimize candidates', () => {
             };
 
             const capture = capturePdfOptimizeDraftSample(context(), DOC, 1, request, revision);
-            const {signal} = await rendering.promise;
-            expect(cancelPdfOptimizeDraftSample(context(2), request)).toEqual({canceled: false});
+            const { signal } = await rendering.promise;
+            expect(cancelPdfOptimizeDraftSample(context(2), request)).toEqual({ canceled: false });
             expect(signal?.aborted).toBe(false);
             if (kind === 'request') {
-                expect(cancelPdfOptimizeDraftSample(context(), request)).toEqual({canceled: true});
+                expect(cancelPdfOptimizeDraftSample(context(), request)).toEqual({ canceled: true });
             } else if (kind === 'document') {
                 await discardOptimizedPdfCandidatesForDocument(1, DOC);
             } else {
@@ -379,7 +379,7 @@ describe('desktop Optimize candidates', () => {
         const [candidate] = getOptimizePdfCandidateStateForTests().candidates;
 
         const closed = await saveOptimizedPdfCandidate(context(), DOC, ready.candidateId);
-        expect(closed).toMatchObject({outcome: 'cancelled', path: null, optimizedBytes: 9});
+        expect(closed).toMatchObject({ outcome: 'cancelled', path: null, optimizedBytes: 9 });
         expect(existsSync(candidate!.stagedPath)).toBe(true);
         expect(getOptimizePdfCandidateStateForTests().candidates).toHaveLength(1);
 
@@ -390,7 +390,7 @@ describe('desktop Optimize candidates', () => {
         state.dialogImpl = async () => targetPath;
         const saved = await saveOptimizedPdfCandidate(context(), DOC, ready.candidateId, revisionOptions('drt1:r1'));
 
-        expect(saved).toMatchObject({outcome: 'saved', path: targetPath, validation: VALID, diagnostics: DIAGNOSTICS});
+        expect(saved).toMatchObject({ outcome: 'saved', path: targetPath, validation: VALID, diagnostics: DIAGNOSTICS });
         expect(await readFile(targetPath, 'utf8')).toBe('optimized');
         expect(dirname(state.atomicReplaceSources[0]!)).toBe(targetDir);
         expect(existsSync(candidate!.stagedPath)).toBe(false);

@@ -1,14 +1,14 @@
-import {readFile, mkdir, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {Page} from 'playwright';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
-import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {lifecycle, openPdfFromChooser, readDownloadBytes} from './documentLifecycleTestHelpers';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { Page } from 'playwright';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
+import { getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { lifecycle, openPdfFromChooser, readDownloadBytes } from './documentLifecycleTestHelpers';
 
 async function openOcrEngineFixture(page: Page) {
     const worker = (entry: string) =>
@@ -64,9 +64,9 @@ async function openOcrEngineFixture(page: Page) {
         }),
     );
     await page.route(`${lifecycle.origin}/browserPageOps.worker.ts`, (route) =>
-        route.fulfill({contentType: 'text/javascript', body: pageWorkerBundle.outputFiles[0]!.text}),
+        route.fulfill({ contentType: 'text/javascript', body: pageWorkerBundle.outputFiles[0]!.text }),
     );
-    await page.goto(url, {waitUntil: 'domcontentloaded'});
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(Reflect.get(window, '__evbOcrEngineTestApi')));
 }
 
@@ -105,7 +105,7 @@ describe('browser OCR progress', () => {
                 mimeType: 'image/png',
                 buffer: await readFile(join(process.cwd(), 'tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png')),
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await page
                 .getByRole('button', {
                     name: 'OCR',
@@ -113,11 +113,11 @@ describe('browser OCR progress', () => {
                 })
                 .click();
             const dialog = page.getByRole('dialog');
-            await dialog.getByText('Hebrew', {exact: true}).click({timeout: 15_000});
-            await dialog.getByText('English', {exact: true}).click({timeout: 15_000});
+            await dialog.getByText('Hebrew', { exact: true }).click({ timeout: 15_000 });
+            await dialog.getByText('English', { exact: true }).click({ timeout: 15_000 });
             const ocrStartedAt = Date.now();
-            await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
-            await dialog.waitFor({state: 'hidden'});
+            await dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+            await dialog.waitFor({ state: 'hidden' });
             const completionText = 'OCR complete - PDF is now searchable';
             let terminalText = '';
             try {
@@ -131,7 +131,7 @@ describe('browser OCR progress', () => {
                         return ocrChip === null && document.body.innerText.includes(expected);
                     },
                     completionText,
-                    {timeout: 90_000},
+                    { timeout: 90_000 },
                 );
             } finally {
                 terminalText = await page.locator('body').innerText();
@@ -155,7 +155,7 @@ describe('browser OCR progress', () => {
             const saved = await readDownloadBytes(await download);
             const evidence = process.env.EVB_HEBREW_OCR_EVIDENCE_DIR;
             if (evidence) {
-                await mkdir(evidence, {recursive: true});
+                await mkdir(evidence, { recursive: true });
                 await writeFile(join(evidence, 'hebrew-saved.pdf'), saved);
             }
             // A fresh page proves search reads the downloaded PDF's OCR layer.
@@ -192,7 +192,7 @@ describe('browser OCR progress', () => {
                 await expect.poll(() => searchPage.locator('.document-search-results').innerText()).toContain('1 result for “הַקְדְשָה”');
             } finally {
                 if (evidence) {
-                    await searchPage.screenshot({path: join(evidence, 'saved-hebrew-search.png')});
+                    await searchPage.screenshot({ path: join(evidence, 'saved-hebrew-search.png') });
                 }
             }
         } finally {
@@ -212,37 +212,41 @@ describe('browser OCR progress', () => {
                 outputBase: '/work/out',
                 languages: ['eng'],
                 dpi,
-                options: {qualityProfile: poorScan ? 'poor-scan' : 'balanced'},
+                options: { qualityProfile: poorScan ? 'poor-scan' : 'balanced' },
             });
         try {
             await page.route('**/eng.traineddata', (route) =>
-                route.fulfill({path: join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata')}),
+                route.fulfill({ path: join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata') }),
             );
-            await page.route('**/ocr-pixels.pdf', (route) => route.fulfill({path: fixturePath}));
+            await page.route('**/ocr-pixels.pdf', (route) => route.fulfill({ path: fixturePath }));
             await openOcrEngineFixture(page);
             const outputs = await page.evaluate(
-                async ({renderDpi, balancedPass, poorScanPass}) => {
-                    const {loadBrowserPdfDocument, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel} = Reflect.get(
+                async ({ renderDpi, balancedPass, poorScanPass }) => {
+                    const { loadBrowserPdfDocument, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel } = Reflect.get(
                         window,
                         '__evbOcrEngineTestApi',
                     ) as {
                         loadBrowserPdfDocument: typeof import('@app/platform/browser-api/loadBrowserPdfDocument').loadBrowserPdfDocument;
-                        renderBrowserOcrRaster: (pageSource: unknown, targetDpi: number, signal: AbortSignal) => Promise<{image: unknown}>;
-                        runBrowserOcrEngine: (
-                            request: {image: unknown; passes: unknown[]},
+                        renderBrowserOcrRaster: (
+                            pageSource: unknown,
+                            targetDpi: number,
                             signal: AbortSignal,
-                        ) => Promise<{passes: Array<{outputs: Uint8Array[]}>}>;
-                        ensureBrowserOcrModel: (lang: string, options: {signal: AbortSignal}) => Promise<unknown>;
+                        ) => Promise<{ image: unknown }>;
+                        runBrowserOcrEngine: (
+                            request: { image: unknown; passes: unknown[] },
+                            signal: AbortSignal,
+                        ) => Promise<{ passes: Array<{ outputs: Uint8Array[] }> }>;
+                        ensureBrowserOcrModel: (lang: string, options: { signal: AbortSignal }) => Promise<unknown>;
                     };
                     const signal = new AbortController().signal;
-                    await ensureBrowserOcrModel('eng', {signal});
-                    const pdf = await loadBrowserPdfDocument(await (await fetch('/ocr-pixels.pdf')).blob(), {signal});
+                    await ensureBrowserOcrModel('eng', { signal });
+                    const pdf = await loadBrowserPdfDocument(await (await fetch('/ocr-pixels.pdf')).blob(), { signal });
                     const output: string[] = [];
                     try {
                         const source = await pdf.getPage(1);
                         for (let index = 0; index < 4; index += 1) {
                             const originalCanvas = globalThis.OffscreenCanvas;
-                            let raster: {image: unknown};
+                            let raster: { image: unknown };
                             try {
                                 if (index === 0) {
                                     Reflect.set(globalThis, 'OffscreenCanvas', undefined);

@@ -1,5 +1,5 @@
-import type {ComputedRef, Ref} from 'vue';
-import type {IWorkspaceDocumentSnapshot} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { ComputedRef, Ref } from 'vue';
+import type { IWorkspaceDocumentSnapshot } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
 // Hold an already-visible Start page briefly while a fast open resolves page
 // geometry so Start hands off directly to the page shell instead of cutting to
@@ -60,7 +60,7 @@ export function useWorkspaceStartOpenHold(options: IUseWorkspaceStartOpenHoldOpt
                 startHoldTimer = setTimeout(() => releaseStartHold(false), START_HOLD_CAP_MS);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     watch(
@@ -77,7 +77,7 @@ export function useWorkspaceStartOpenHold(options: IUseWorkspaceStartOpenHoldOpt
                 releaseStartHold(false);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     watch(
@@ -100,10 +100,10 @@ export function useWorkspaceStartOpenHold(options: IUseWorkspaceStartOpenHoldOpt
                 !focusTarget.closest('[inert]') &&
                 (document.activeElement === null || document.activeElement === document.body)
             ) {
-                focusTarget.focus({preventScroll: true});
+                focusTarget.focus({ preventScroll: true });
             }
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
 
     onScopeDispose(() => releaseStartHold(false));

@@ -1,5 +1,5 @@
-import {mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {resolvePdfImageCombineResidentBytes} from '@electron/native-tools/pdfImageCombineBudget';
+import { mainJobBroker, type IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { resolvePdfImageCombineResidentBytes } from '@electron/native-tools/pdfImageCombineBudget';
 
 /**
  * Runs one compact DjVu stage under a main broker lease. The task passes the
@@ -27,8 +27,8 @@ export function withCompactDjvuResourceLease<T>(options: {
                 nativeProcesses: 1,
                 ioWeight: 2,
             },
-            ...(isPage ? {perOwnerLimit: 2} : {}),
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(isPage ? { perOwnerLimit: 2 } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
         },
         (brokerRun) => options.task(brokerRun),
     );

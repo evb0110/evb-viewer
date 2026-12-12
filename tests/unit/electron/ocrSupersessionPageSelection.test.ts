@@ -1,20 +1,20 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {EventEmitter} from 'node:events';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IOcrPdfPageRequest} from '@electron/features/ocr/pipeline/types';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
+import type { IOcrPdfPageRequest } from '@electron/features/ocr/pipeline/types';
 import {
     createPdfTextBatchWriter,
     type TPdfTextAppendedBoxesBatchRecord,
     type TPdfTextOcrProbeBatchRecord,
 } from '@electron/features/search/pdfTextWorkerProtocol';
-import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
-import {getErrorMessage} from '@electron/utils/error';
-import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
+import type { IDesktopEngineLane } from '@electron/utils/desktopEngineHostClient';
+import { getErrorMessage } from '@electron/utils/error';
+import { createWorkerTaskErrorFrame } from '@electron/utils/workerTask';
 
 const probe = vi.hoisted(() => {
     const state = {
@@ -22,7 +22,7 @@ const probe = vi.hoisted(() => {
         openDocumentCalls: [] as Array<Record<string, unknown>>,
         getPageCalls: [] as number[],
         bboxGetPageCalls: [] as number[],
-        getTextContentCalls: [] as Array<{pageNumber: number; options: Record<string, unknown> | undefined}>,
+        getTextContentCalls: [] as Array<{ pageNumber: number; options: Record<string, unknown> | undefined }>,
         cleanupCalls: [] as number[],
         destroyCount: 0,
         numPages: 2_000,
@@ -41,11 +41,11 @@ const probe = vi.hoisted(() => {
     const runDesktopPageOpsWasm = async (
         _command: string,
         request: TDesktopPageOpsRequest<'ocrTextVisibility' | 'closeOcrTextVisibilitySession'>,
-        options?: {maxResponseBytes?: number},
+        options?: { maxResponseBytes?: number },
     ) => {
         state.visibilityInvocations.push(request);
         if (request.kind === 'closeOcrTextVisibilitySession') {
-            return {closed: true};
+            return { closed: true };
         }
         if (state.visibilityFailure !== null) {
             throw new Error(state.visibilityFailure);
@@ -54,7 +54,7 @@ const probe = vi.hoisted(() => {
             if (state.stripIncrementBase64 === null) {
                 throw new Error('strip increment unavailable');
             }
-            return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [], stripIncrementBase64: state.stripIncrementBase64};
+            return { format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [], stripIncrementBase64: state.stripIncrementBase64 };
         }
         const report = {
             format: 'evb-pdf-ocr-text-visibility',
@@ -81,7 +81,7 @@ const probe = vi.hoisted(() => {
         }
         return report;
     };
-    const openRustPdfViewerDocument = async (params: {pdfPath: string; increment?: Uint8Array; signal?: AbortSignal}) => {
+    const openRustPdfViewerDocument = async (params: { pdfPath: string; increment?: Uint8Array; signal?: AbortSignal }) => {
         if (params.signal?.aborted) {
             throw params.signal.reason instanceof Error ? params.signal.reason : new DOMException('aborted', 'AbortError');
         }
@@ -121,7 +121,7 @@ const probe = vi.hoisted(() => {
                     }),
                     getTextContent: async (options?: Record<string, unknown>) => {
                         if (!isBoxProbe) {
-                            state.getTextContentCalls.push({pageNumber, options});
+                            state.getTextContentCalls.push({ pageNumber, options });
                         }
                         if (options?.includeAnnotationText === true && state.unsupportedAnnotationPages.has(pageNumber)) {
                             throw new Error(
@@ -185,7 +185,7 @@ const probe = vi.hoisted(() => {
     };
 });
 
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm }));
 vi.mock('@electron/features/search/rustPdfViewerSource', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@electron/features/search/rustPdfViewerSource')>();
     return {
@@ -193,10 +193,10 @@ vi.mock('@electron/features/search/rustPdfViewerSource', async (importOriginal) 
         openRustPdfViewerDocument: probe.openRustPdfViewerDocument,
     };
 });
-const {setPdfTextLaneFactoryForTests} = await import('@electron/features/search/pdfPageTexts');
-const {extractPdfAppendedPageTextBoxes, probePdfOcrPageBatchInWorker} = await import('@electron/features/search/pdfTextExtraction');
-const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
-const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
+const { setPdfTextLaneFactoryForTests } = await import('@electron/features/search/pdfPageTexts');
+const { extractPdfAppendedPageTextBoxes, probePdfOcrPageBatchInWorker } = await import('@electron/features/search/pdfTextExtraction');
+const { selectOcrPagesForSupersession } = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
+const { validateCreateSearchablePdfPayload } = await import('@electron/features/ocr/contracts');
 
 function installNodePdfTextProbeLane() {
     setPdfTextLaneFactoryForTests((start, options) => {
@@ -254,10 +254,10 @@ function installNodePdfTextProbeLane() {
                         const increment = wd.incrementPath ? new Uint8Array(await readFile(wd.incrementPath)) : new Uint8Array(0);
                         const boxesByPage = await extractPdfAppendedPageTextBoxes({
                             pdfPath: wd.pdfPath!,
-                            ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
+                            ...(wd.pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath: wd.pageOpsWasmPath }),
                             increment,
                             pageNumbers: wd.pageNumbers ?? [],
-                            ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                            ...(options?.signal === undefined ? {} : { signal: options.signal }),
                         });
                         if (exited || options?.signal?.aborted) {
                             return;
@@ -293,11 +293,11 @@ function installNodePdfTextProbeLane() {
                     }
                     const data = await probePdfOcrPageBatchInWorker({
                         pdfPath: wd.pdfPath!,
-                        ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
+                        ...(wd.pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath: wd.pageOpsWasmPath }),
                         firstPage: wd.firstPage!,
                         lastPage: wd.lastPage!,
                         maxOutputBytes: wd.maxOutputBytes!,
-                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                        ...(options?.signal === undefined ? {} : { signal: options.signal }),
                     });
                     if (exited || options?.signal?.aborted) {
                         return;
@@ -343,7 +343,7 @@ function installNodePdfTextProbeLane() {
                         type: 'result',
                         ok: false,
                         error: getErrorMessage(error),
-                        errorFrame: createWorkerTaskErrorFrame(error, {source: 'search:pdf-text-worker'}),
+                        errorFrame: createWorkerTaskErrorFrame(error, { source: 'search:pdf-text-worker' }),
                     });
                 }
             })();
@@ -437,7 +437,7 @@ describe('OCR supersession page selection', () => {
                 },
                 'four-languages',
             ).pages,
-        ).toMatchObject({languages: ['heb', 'eng', 'ell', 'rus']});
+        ).toMatchObject({ languages: ['heb', 'eng', 'ell', 'rus'] });
 
         expect(() =>
             validateCreateSearchablePdfPayload(
@@ -512,7 +512,7 @@ describe('OCR supersession page selection', () => {
         probe.state.numPages = 500;
         probe.state.failOpen = 'probe-ocr-batch failed';
         const logs: Array<[string, string]> = [];
-        const pageNumbers = Array.from({length: 500}, (_, index) => index + 1);
+        const pageNumbers = Array.from({ length: 500 }, (_, index) => index + 1);
 
         const selection = await runSelection(sourcePdfPath, pageNumbers, logs, 'replace-all');
 
@@ -549,9 +549,9 @@ describe('OCR supersession page selection', () => {
         const sourcePdfPath = await createSourcePdf(3);
         probe.state.failOpen = 'corrupt xref';
         probe.state.visibilityByPage = new Map([
-            [1, {paintedText: true}],
-            [2, {uncertain: 'hidden text in a Form cannot be removed'}],
-            [3, {hiddenText: true}],
+            [1, { paintedText: true }],
+            [2, { uncertain: 'hidden text in a Form cannot be removed' }],
+            [3, { hiddenText: true }],
         ]);
 
         const selection = await runSelection(sourcePdfPath, [1, 2, 3], [], 'replace-all');
@@ -574,7 +574,7 @@ describe('OCR supersession page selection', () => {
                     hiddenText: true,
                 },
             ],
-            [2, {hiddenText: true}],
+            [2, { hiddenText: true }],
         ]);
 
         const selection = await runSelection(sourcePdfPath, [1, 2], []);
@@ -601,7 +601,7 @@ describe('OCR supersession page selection', () => {
                     unsupported: 'hidden text shares a content stream with an inline image',
                 },
             ],
-            [2, {unsupported: 'text clipping rendering modes cannot be replaced safely'}],
+            [2, { unsupported: 'text clipping rendering modes cannot be replaced safely' }],
         ]);
 
         const selection = await runSelection(sourcePdfPath, [1, 2], []);
@@ -638,7 +638,7 @@ describe('OCR supersession page selection', () => {
             [2, '22\nLegacy EVB body'],
         ]);
         probe.state.visibilityByPage = new Map([
-            [1, {paintedText: true, imageCoverage: 0.64}],
+            [1, { paintedText: true, imageCoverage: 0.64 }],
             [
                 2,
                 {
@@ -654,8 +654,8 @@ describe('OCR supersession page selection', () => {
         const failedSelection = await runSelection(sourcePdfPath, [1, 2], [], 'missing-only');
         expect(failedSelection.pages).toEqual([]);
         expect(failedSelection.diagnostics).toEqual([
-            expect.objectContaining({pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
-            expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+            expect.objectContaining({ pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' }),
+            expect.objectContaining({ pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' }),
         ]);
     });
 

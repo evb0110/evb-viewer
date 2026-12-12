@@ -1,18 +1,18 @@
-import {rotateAnnotationRect} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
-import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {getTextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import {mergeLineBoxesOnBaseline} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
+import { rotateAnnotationRect } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { PDF_SELECTABLE_TEXT_OPTIONS } from '@pdf-core/pdfPageText';
+import { normalizePageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { getTextLayerTextMapping } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import { buildTextLineBoxesFromTextContent } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
+import { mergeLineBoxesOnBaseline } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
 import {
     buildHighlightQuadsFromSelection,
     type IHighlightSelectionPage,
     type IHighlightPageGeometry,
 } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
-import type {IPdfTextPreviewItem} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/pdfAnnotationPreviewTextTypes';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import type { IPdfTextPreviewItem } from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/pdfAnnotationPreviewTextTypes';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 export type TSelectionGeometryResolution =
     | {
@@ -23,7 +23,7 @@ export type TSelectionGeometryResolution =
           status: 'failed';
           reason: 'selection-not-in-text-layer';
       }
-    | {status: 'stale'};
+    | { status: 'stale' };
 
 interface ISelectionPageCandidate extends IHighlightSelectionPage {
     readonly textLayer: HTMLElement;
@@ -69,7 +69,7 @@ function selectionPageCandidates(range: Range, viewerContainer: HTMLElement | nu
 export async function resolvePdfAnnotationSelectionGeometry(
     options: IResolvePdfAnnotationSelectionGeometryOptions,
 ): Promise<TSelectionGeometryResolution> {
-    const {documentSession, range} = options;
+    const { documentSession, range } = options;
     const fence = documentSession.captureFence();
     const viewRotation = options.getViewRotation?.() ?? 0;
     const isCurrent = () => documentSession.isCurrent(fence) && (options.getViewRotation?.() ?? 0) === viewRotation;
@@ -93,11 +93,11 @@ export async function resolvePdfAnnotationSelectionGeometry(
         try {
             lease = await documentSession.leasePage(requirePageNumber(candidate.pageNumber));
             if (!isCurrent()) {
-                return {status: 'stale'};
+                return { status: 'stale' };
             }
             const textContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
             if (!isCurrent()) {
-                return {status: 'stale'};
+                return { status: 'stale' };
             }
             const lineBoxes = mergeLineBoxesOnBaseline(
                 buildTextLineBoxesFromTextContent({
@@ -110,7 +110,7 @@ export async function resolvePdfAnnotationSelectionGeometry(
             if (lineBoxes.length === 0) {
                 continue;
             }
-            const pageViewport = lease.page.getViewport({scale: 1});
+            const pageViewport = lease.page.getViewport({ scale: 1 });
             previewTextByPage.set(candidate.pageNumber, {
                 textItems: textContent.items as IPdfTextPreviewItem[],
                 viewport: {
@@ -127,9 +127,9 @@ export async function resolvePdfAnnotationSelectionGeometry(
             });
         } catch (error) {
             if (!isCurrent()) {
-                return {status: 'stale'};
+                return { status: 'stale' };
             }
-            BrowserLogger.debug('annotations', 'Failed to resolve selected text geometry', {pageNumber: candidate.pageNumber, error});
+            BrowserLogger.debug('annotations', 'Failed to resolve selected text geometry', { pageNumber: candidate.pageNumber, error });
             continue;
         } finally {
             lease?.release();
@@ -137,14 +137,14 @@ export async function resolvePdfAnnotationSelectionGeometry(
     }
 
     if (!isCurrent()) {
-        return {status: 'stale'};
+        return { status: 'stale' };
     }
     const geometry = buildHighlightQuadsFromSelection(range, pages).map((page) => {
         const previewText = previewTextByPage.get(page.pageNumber);
         return {
             ...page,
             quadPoints: page.quadPoints.map((rect) => rotateAnnotationRect(rect, -viewRotation)),
-            ...(previewText ? {previewText} : {}),
+            ...(previewText ? { previewText } : {}),
         };
     });
     return geometry.length > 0

@@ -235,7 +235,7 @@ function* walkTiffDirectories(options: IIterateDecodedTiffFramesOptions): TImage
  */
 function checkTiffFrameSizes(sizes: TTiffDirectorySizes, options: IIterateDecodedTiffFramesOptions): ITiffFrameDimensions[] {
     let totalPixels = 0;
-    return sizes.flatMap(({width, height}) => {
+    return sizes.flatMap(({ width, height }) => {
         if (width === null || width <= 0) {
             return [];
         }

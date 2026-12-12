@@ -1,18 +1,18 @@
-import {collectDocuments} from '@document-store/collectDocuments';
-import type {IDocumentStore} from '@document-store/documentDirectory';
-import {decodeManifest, DOCUMENTS_DIR, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN} from '@document-store/manifest';
-import {type IUnreadableEntry, readWorkspaceCheckpoints} from '@document-store/workspaceCheckpoint';
-import {decodeStoredWorkspaceCheckpoint, type IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IRecentFile} from '@contracts/shared';
-import {readLocalStorageItem} from '@app/utils/localStorage';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-import {parseRecentFilesPayload} from '@app/utils/recentFilesPersistence';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
-import {browserFileHandleLockName, handleKeyOf} from '@app/platform/browser/browserPublication';
-import {forgetPickedFileCopies} from '@app/platform/browser/browserPickedFileCopies';
-import {holdBrowserLock, runBrowserLock} from '@app/platform/browser/runBrowserLock';
+import { collectDocuments } from '@document-store/collectDocuments';
+import type { IDocumentStore } from '@document-store/documentDirectory';
+import { decodeManifest, DOCUMENTS_DIR, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN } from '@document-store/manifest';
+import { type IUnreadableEntry, readWorkspaceCheckpoints } from '@document-store/workspaceCheckpoint';
+import { decodeStoredWorkspaceCheckpoint, type IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IRecentFile } from '@contracts/shared';
+import { readLocalStorageItem } from '@app/utils/localStorage';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
+import { parseRecentFilesPayload } from '@app/utils/recentFilesPersistence';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
+import { browserFileHandleLockName, handleKeyOf } from '@app/platform/browser/browserPublication';
+import { forgetPickedFileCopies } from '@app/platform/browser/browserPickedFileCopies';
+import { holdBrowserLock, runBrowserLock } from '@app/platform/browser/runBrowserLock';
 import {
     acquireBrowserDjvuGroupReadLock,
     browserDjvuComponentGroupLockName,
@@ -25,7 +25,7 @@ import {
     tryDeleteBrowserDjvuComponentGroup,
     type IBrowserDjvuGroupReadLease,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
+import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 
 export const BROWSER_RECENT_FILES_STORAGE_LOCK_KEY = '__evb_recent_files_storage_lock__';
 
@@ -104,7 +104,7 @@ function addRefId(target: Set<string>, ref: string | null | undefined) {
 
 /** Extracts browser document IDs named as tab `sourceRef`s in a decoded or stored workspace layout. */
 export function extractWorkspaceLayoutSourceIds(
-    layout: Pick<IWorkspaceCheckpoint, 'tabs'> | {tabs?: ReadonlyArray<{sourceRef?: string | null | undefined}>} | null | undefined,
+    layout: Pick<IWorkspaceCheckpoint, 'tabs'> | { tabs?: ReadonlyArray<{ sourceRef?: string | null | undefined }> } | null | undefined,
 ) {
     const ids = new Set<string>();
     for (const tab of layout?.tabs ?? []) {
@@ -116,7 +116,7 @@ export function extractWorkspaceLayoutSourceIds(
 function extractWorkspaceDjvuSourceIds(
     layout:
         | Pick<IWorkspaceCheckpoint, 'tabs'>
-        | {tabs?: ReadonlyArray<{isDjvu?: boolean; sourceRef?: string | null | undefined}>}
+        | { tabs?: ReadonlyArray<{ isDjvu?: boolean; sourceRef?: string | null | undefined }> }
         | null
         | undefined,
 ) {
@@ -167,7 +167,7 @@ export function releaseRestoredBrowserDjvuSourcePin(id: string) {
  * Updates tracked active-layout source roots after a durable layout write.
  * Skips IndexedDB reconciliation entirely when no previously pinned or layout source root was retired.
  */
-export function syncActiveLayoutSourcePins(layout: {tabs?: ReadonlyArray<{sourceRef?: string | null | undefined}>} | null | undefined) {
+export function syncActiveLayoutSourcePins(layout: { tabs?: ReadonlyArray<{ sourceRef?: string | null | undefined }> } | null | undefined) {
     const nextIds = extractWorkspaceLayoutSourceIds(layout);
     const retiredWithoutPin: string[] = [];
     for (const id of trackedLayoutSourceIds) {
@@ -190,7 +190,7 @@ export function syncActiveLayoutSourcePins(layout: {tabs?: ReadonlyArray<{source
 
 async function readWorkspaceCheckpointSourceIds(
     durable: IDocumentStore,
-): Promise<{sourceIds: Set<string>; checkpointDirectoryIds: Set<string>; readable: boolean}> {
+): Promise<{ sourceIds: Set<string>; checkpointDirectoryIds: Set<string>; readable: boolean }> {
     const sourceIds = new Set<string>();
     const checkpointDirectoryIds = new Set<string>();
     const unreadable: IUnreadableEntry[] = [];
@@ -198,7 +198,7 @@ async function readWorkspaceCheckpointSourceIds(
     try {
         checkpoints = await readWorkspaceCheckpoints(durable.port, unreadable);
     } catch {
-        return {sourceIds, checkpointDirectoryIds, readable: false};
+        return { sourceIds, checkpointDirectoryIds, readable: false };
     }
     let readable = unreadable.length === 0;
     for (const checkpoint of checkpoints.values()) {
@@ -221,7 +221,7 @@ async function readWorkspaceCheckpointSourceIds(
             addRefId(sourceIds, tab.sourceRef);
         }
     }
-    return {sourceIds, checkpointDirectoryIds, readable};
+    return { sourceIds, checkpointDirectoryIds, readable };
 }
 
 /**
@@ -321,7 +321,7 @@ async function deleteDjvuGroupIfUnretained(id: string, performDelete: () => Prom
                 return false;
             }
             if (durable) {
-                const {sourceIds, readable} = await readWorkspaceCheckpointSourceIds(durable);
+                const { sourceIds, readable } = await readWorkspaceCheckpointSourceIds(durable);
                 if (!readable || sourceIds.has(id)) {
                     return false;
                 }
@@ -417,7 +417,7 @@ async function readManifestHandleKeys(durable: IDocumentStore, reported: Set<str
             }
         }
     }
-    return {handleKeys, unreadableFound};
+    return { handleKeys, unreadableFound };
 }
 
 /**
@@ -464,11 +464,11 @@ async function tryDeleteUnreferencedFileHandle(
             ) {
                 return;
             }
-            const {sourceIds, readable} = await readWorkspaceCheckpointSourceIds(durable);
+            const { sourceIds, readable } = await readWorkspaceCheckpointSourceIds(durable);
             if (!readable || sourceIds.has(key)) {
                 return;
             }
-            const {handleKeys, unreadableFound} = await readManifestHandleKeys(durable, new Set(), false);
+            const { handleKeys, unreadableFound } = await readManifestHandleKeys(durable, new Set(), false);
             if (unreadableFound || handleKeys.has(key)) {
                 return;
             }
@@ -494,7 +494,7 @@ export async function collectBrowserRetentionResources(
 ) {
     const reported = new Set(unreadable.map((entry) => entry.path));
     const named = new Set(roots.protectedIds);
-    const {handleKeys} = await readManifestHandleKeys(durable, reported, true);
+    const { handleKeys } = await readManifestHandleKeys(durable, reported, true);
     for (const key of handleKeys) {
         named.add(key);
     }
@@ -539,7 +539,7 @@ async function discoverUnsavedDocumentsReadOnly(durable: IDocumentStore, documen
                       .read(path)
                       .then(decodeManifest)
                       .catch((error: unknown) => {
-                          unreadable.push({path, directory: id, error});
+                          unreadable.push({ path, directory: id, error });
                           return null;
                       })
                 : undefined;
@@ -554,8 +554,8 @@ async function discoverUnsavedDocumentsReadOnly(durable: IDocumentStore, documen
             release();
         }
     }
-    for (const {path, error} of unreadable) {
-        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', {path, error});
+    for (const { path, error } of unreadable) {
+        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', { path, error });
     }
     return {
         unsaved: [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])],
@@ -577,16 +577,16 @@ export async function collectOrInspectBrowserDocuments(
     if (!roots.allReadable) {
         return discoverUnsavedDocumentsReadOnly(durable, documentLockName);
     }
-    const {unsaved, held, unreadable} = await collectDocuments(durable, (id) =>
+    const { unsaved, held, unreadable } = await collectDocuments(durable, (id) =>
         roots.collectionProtectedIds.has(id) ? Promise.resolve(null) : holdBrowserLock(documentLockName(id)),
     );
-    for (const {path, error} of unreadable) {
-        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', {path, error});
+    for (const { path, error } of unreadable) {
+        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', { path, error });
     }
     try {
         await collectBrowserRetentionResources(durable, roots, unreadable, documentLockName, readRecentFiles);
     } catch (error) {
-        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Failed to clean up unused browser retention resources', {error});
+        BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Failed to clean up unused browser retention resources', { error });
     }
     return {
         unsaved: [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])],

@@ -1,21 +1,21 @@
-import type {TBrowserToolPanel} from '@app/platform/browser/browserToolWasmPaths';
-import type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
-import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-import type {IPlatformApi} from '@contracts/platformApi';
-import {inspectAllowedExternalUrl} from '@contracts/externalUrl';
-import type {SHELL_PLATFORM_FEATURE} from '@contracts/shellPlatformFeature';
-import type {TFeatureBrowserBindings, TFeatureSyncBindings} from '@contracts/platformFeature';
-import type {IScanCleanupCapability, IScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import type {ISearchCapability} from '@contracts/searchPlatformFeature';
-import type {SYSTEM_PLATFORM_FEATURE} from '@contracts/systemPlatformFeature';
-import {browserWindowTabsCapability} from '@app/platform/browserWindowTabs';
-import {browserAgentCapability} from '@app/platform/browser-api/browserAgentCapability';
-import {browserHostCapability} from '@app/platform/browser-api/browserHostCapability';
-import {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
-import {createBrowserDocumentsCapability} from '@app/platform/browser-api/createBrowserDocumentsCapability';
-import type {IBrowserExtensionLaunchSession} from '@app/platform/browserExtensionLaunch';
-export type {IBrowserExtensionLaunchSession};
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
+import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
+import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
+import type { IPlatformApi } from '@contracts/platformApi';
+import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
+import type { SHELL_PLATFORM_FEATURE } from '@contracts/shellPlatformFeature';
+import type { TFeatureBrowserBindings, TFeatureSyncBindings } from '@contracts/platformFeature';
+import type { IScanCleanupCapability, IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { ISearchCapability } from '@contracts/searchPlatformFeature';
+import type { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
+import { browserWindowTabsCapability } from '@app/platform/browserWindowTabs';
+import { browserAgentCapability } from '@app/platform/browser-api/browserAgentCapability';
+import { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
+import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
+import { createBrowserDocumentsCapability } from '@app/platform/browser-api/createBrowserDocumentsCapability';
+import type { IBrowserExtensionLaunchSession } from '@app/platform/browserExtensionLaunch';
+export type { IBrowserExtensionLaunchSession };
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 interface IBufferedSubscription<TCapability> {
     attach: (capability: TCapability) => () => void;
@@ -98,12 +98,13 @@ const ocrLoader = createLazyCapabilityLoader<IOcrCapability>(async () => {
 });
 
 const lazyBrowserOcrCapability: IOcrCapability = {
-    cancel: (requestId) => ocrLoader.callIfLoaded((capability) => capability.cancel(requestId), {canceled: false, reason: 'not-found'}),
+    cancel: (requestId) => ocrLoader.callIfLoaded((capability) => capability.cancel(requestId), { canceled: false, reason: 'not-found' }),
     getLanguages: () => ocrLoader.ensureLoaded().then((capability) => capability.getLanguages()),
     resolveDocumentTextCatalog: (...args) => ocrLoader.ensureLoaded().then((capability) => capability.resolveDocumentTextCatalog(...args)),
     resolveDocumentTextCatalogWindow: (...args) =>
         ocrLoader.ensureLoaded().then((capability) => capability.resolveDocumentTextCatalogWindow(...args)),
-    acknowledgeResultFile: (...args) => ocrLoader.callIfLoaded((capability) => capability.acknowledgeResultFile(...args), {cleaned: false}),
+    acknowledgeResultFile: (...args) =>
+        ocrLoader.callIfLoaded((capability) => capability.acknowledgeResultFile(...args), { cleaned: false }),
     createSearchablePdf: (...args) => ocrLoader.ensureLoaded().then((capability) => capability.createSearchablePdf(...args)),
     onProgress: (listener) => ocrLoader.subscribe((capability) => capability.onProgress(listener)),
     onComplete: (listener) => ocrLoader.subscribe((capability) => capability.onComplete(listener)),
@@ -151,11 +152,11 @@ const searchLoader = createLazyCapabilityLoader<{
 });
 
 const lazyBrowserSearchCapability: ISearchCapability = {
-    run: (pdfPath, query, options) => searchLoader.ensureLoaded().then(({capability}) => capability.run(pdfPath, query, options)),
-    warmIndex: (pdfPath, options) => searchLoader.ensureLoaded().then(({capability}) => capability.warmIndex(pdfPath, options)),
-    cancel: (requestId) => searchLoader.callIfLoaded(({capability}) => capability.cancel(requestId), {canceled: false}),
-    resetCache: () => searchLoader.ensureLoaded().then(({capability}) => capability.resetCache()),
-    onProgress: (listener) => searchLoader.subscribe(({capability}) => capability.onProgress(listener)),
+    run: (pdfPath, query, options) => searchLoader.ensureLoaded().then(({ capability }) => capability.run(pdfPath, query, options)),
+    warmIndex: (pdfPath, options) => searchLoader.ensureLoaded().then(({ capability }) => capability.warmIndex(pdfPath, options)),
+    cancel: (requestId) => searchLoader.callIfLoaded(({ capability }) => capability.cancel(requestId), { canceled: false }),
+    resetCache: () => searchLoader.ensureLoaded().then(({ capability }) => capability.resetCache()),
+    onProgress: (listener) => searchLoader.subscribe(({ capability }) => capability.onProgress(listener)),
 };
 
 const djvuLoader = createLazyCapabilityLoader<IDjvuCapability>(async () => {
@@ -170,12 +171,12 @@ const lazyBrowserDjvuCapability: IDjvuCapability = {
     startConvertToPdf: (djvuPath, outputPath, options) =>
         djvuLoader.ensureLoaded().then((capability) => capability.startConvertToPdf(djvuPath, outputPath, options)),
     printDjvuPath: (djvuPath, options) => djvuLoader.ensureLoaded().then((capability) => capability.printDjvuPath(djvuPath, options)),
-    cancel: (jobId) => djvuLoader.callIfLoaded((capability) => capability.cancel(jobId), {canceled: false}),
+    cancel: (jobId) => djvuLoader.callIfLoaded((capability) => capability.cancel(jobId), { canceled: false }),
     getJobState: (jobId) => djvuLoader.callIfLoaded((capability) => capability.getJobState(jobId), null),
-    cancelPagePreview: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelPagePreview(requestId), {canceled: false}),
+    cancelPagePreview: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelPagePreview(requestId), { canceled: false }),
     searchText: (djvuPath, query, options) =>
         djvuLoader.ensureLoaded().then((capability) => capability.searchText(djvuPath, query, options)),
-    cancelTextSearch: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelTextSearch(requestId), {canceled: false}),
+    cancelTextSearch: (requestId) => djvuLoader.callIfLoaded((capability) => capability.cancelTextSearch(requestId), { canceled: false }),
     getInfo: (djvuPath) => djvuLoader.ensureLoaded().then((capability) => capability.getInfo(djvuPath)),
     getPageSourceInfo: (djvuPath, pageNumber) =>
         djvuLoader.ensureLoaded().then((capability) => capability.getPageSourceInfo(djvuPath, pageNumber)),
@@ -197,7 +198,7 @@ const browserDocumentCapabilities = createBrowserDocumentsCapability({
         // persisted maintenance must not determine whether a document operation succeeds.
         void searchLoader
             .ensureLoaded()
-            .then(({clearSearchCaches}) => clearSearchCaches(pdfPath))
+            .then(({ clearSearchCaches }) => clearSearchCaches(pdfPath))
             .catch((error: unknown) => {
                 BrowserLogger.warn('search', 'Optional search-cache invalidation failed', {
                     pdfPath,
@@ -207,7 +208,7 @@ const browserDocumentCapabilities = createBrowserDocumentsCapability({
     },
 });
 
-const browserSystemSyncBindings = {getMemoryInfo: () => null} satisfies TFeatureSyncBindings<typeof SYSTEM_PLATFORM_FEATURE>;
+const browserSystemSyncBindings = { getMemoryInfo: () => null } satisfies TFeatureSyncBindings<typeof SYSTEM_PLATFORM_FEATURE>;
 const browserSystemApi: IPlatformApi['system'] = {
     ...browserSystemSyncBindings,
     onShutdownSaveFlushRequest: () => () => {},

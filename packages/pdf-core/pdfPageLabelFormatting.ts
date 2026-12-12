@@ -1,4 +1,4 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 
 /** A repeated ASCII character stays compact until somebody requests its full label. */
 interface ILabelPart {
@@ -136,11 +136,11 @@ export function pageLabelValuesMatch(
 }
 
 const DISPLAY_GRAPHEMES = 64;
-const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 function shorten(text: string, limit: number): string {
     let count = 0;
-    for (const {index} of graphemes.segment(text)) {
+    for (const { index } of graphemes.segment(text)) {
         if (count === limit) {
             return `${text.slice(0, index)}…`;
         }

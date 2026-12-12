@@ -1,18 +1,18 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {createCanvas} from '@napi-rs/canvas';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {chromium, type Browser, type BrowserContext, type Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
-import {createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModule} from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
+import { createPdfImageCombineHostWasmRunner, loadPdfImageCombineHostWasmModule } from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const MiB = 1024 * 1024;
 const HOST_WASM = resolve(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm');
@@ -138,17 +138,17 @@ function withExifOrientation(jpeg: Buffer, orientation: number) {
 
 function twoFrameTiff() {
     const frames = [
-        {width: 140, height: 100, rgba: [40, 120, 210, 255]},
-        {width: 100, height: 100, rgba: [30, 160, 80, 255]},
+        { width: 140, height: 100, rgba: [40, 120, 210, 255] },
+        { width: 100, height: 100, rgba: [30, 160, 80, 255] },
     ];
-    const payloads = frames.map(({width, height, rgba}) => {
+    const payloads = frames.map(({ width, height, rgba }) => {
         const bytes = Buffer.alloc(width * height * 4);
         for (let offset = 0; offset < bytes.length; offset += 4) {
             bytes.set(rgba, offset);
         }
         return bytes;
     });
-    const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(
+    const { header, firstDataOffset, totalByteLength } = encodeMultiPageTiffHeader(
         frames.map((frame, index) => ({
             width: frame.width,
             height: frame.height,
@@ -174,13 +174,13 @@ function paddedJpeg(megabytes: number) {
     segment.set([0xff, 0xfe, 0xff, 0xff]);
     return Buffer.concat([
         jpeg.subarray(0, 2),
-        ...Array.from({length: Math.ceil((megabytes * MiB) / 65537)}, () => segment),
+        ...Array.from({ length: Math.ceil((megabytes * MiB) / 65537) }, () => segment),
         jpeg.subarray(2),
     ]);
 }
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-image-combine-host-'));
     const bundle = (entry: string, outfile: string, prelude = '') =>
         build({
@@ -190,7 +190,7 @@ beforeAll(async () => {
             outfile: join(temporaryDirectory, outfile),
             platform: 'browser',
             sourcemap: false,
-            banner: {js: prelude},
+            banner: { js: prelude },
             tsconfig: resolve(process.cwd(), 'tsconfig.json'),
         });
     await Promise.all([
@@ -204,11 +204,11 @@ beforeAll(async () => {
     fixtures.set('tiny.jpg', canvasImage(32, 24, '#406080', 'image/jpeg'));
     fixtures.set('padded.jpg', paddedJpeg(3));
 
-    const files: Record<string, {path: string; type: string}> = {
-        '/entry.js': {path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript'},
-        '/browserPdfCombine.worker.ts': {path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript'},
-        '/opfsStore.worker.ts': {path: join(temporaryDirectory, 'store-worker.js'), type: 'text/javascript'},
-        [browserWasmPath('evb-pdf-image-combine-host.wasm')]: {path: HOST_WASM, type: 'application/wasm'},
+    const files: Record<string, { path: string; type: string }> = {
+        '/entry.js': { path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript' },
+        '/browserPdfCombine.worker.ts': { path: join(temporaryDirectory, 'combine-worker.js'), type: 'text/javascript' },
+        '/opfsStore.worker.ts': { path: join(temporaryDirectory, 'store-worker.js'), type: 'text/javascript' },
+        [browserWasmPath('evb-pdf-image-combine-host.wasm')]: { path: HOST_WASM, type: 'application/wasm' },
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
@@ -217,22 +217,22 @@ beforeAll(async () => {
         const isolation = {
             'cross-origin-resource-policy': 'same-origin',
             'cross-origin-embedder-policy': 'require-corp',
-            ...(pathname === '/isolated' ? {'cross-origin-opener-policy': 'same-origin'} : {}),
+            ...(pathname === '/isolated' ? { 'cross-origin-opener-policy': 'same-origin' } : {}),
         };
         const fixture = pathname.startsWith('/fixtures/') ? fixtures.get(pathname.slice('/fixtures/'.length)) : undefined;
         if (fixture) {
-            response.writeHead(200, {'content-type': 'application/octet-stream', 'cache-control': 'no-store', ...isolation});
+            response.writeHead(200, { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', ...isolation });
             response.end(fixture);
             return;
         }
         const file = files[pathname];
         if (!file || (pathname === browserWasmPath('evb-pdf-image-combine-host.wasm') && !serveHostEngine)) {
             if (pathname === '/' || pathname === '/isolated') {
-                const {['cross-origin-embedder-policy']: embedderPolicy, ...shared} = isolation;
+                const { ['cross-origin-embedder-policy']: embedderPolicy, ...shared } = isolation;
                 response.writeHead(200, {
                     'content-type': 'text/html',
                     ...shared,
-                    ...(pathname === '/isolated' ? {'cross-origin-embedder-policy': embedderPolicy} : {}),
+                    ...(pathname === '/isolated' ? { 'cross-origin-embedder-policy': embedderPolicy } : {}),
                 });
                 response.end(HARNESS_PAGE);
                 return;
@@ -242,7 +242,7 @@ beforeAll(async () => {
             return;
         }
         void readFile(file.path).then((body) => {
-            response.writeHead(200, {'content-type': file.type, 'cache-control': 'no-store', ...isolation});
+            response.writeHead(200, { 'content-type': file.type, 'cache-control': 'no-store', ...isolation });
             response.end(body);
         });
     });
@@ -263,7 +263,7 @@ afterAll(async () => {
     if (server) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 interface IAcceptance {
@@ -273,16 +273,19 @@ interface IAcceptance {
         names: string[],
         output: string,
     ): Promise<{
-        receipt: {status: string; outputLength?: number; pageCount?: number; wasmMemoryBytes?: number; reason?: string};
+        receipt: { status: string; outputLength?: number; pageCount?: number; wasmMemoryBytes?: number; reason?: string };
         progress: Array<[number, number]>;
         engineSha256: string | null;
-        output: {size: number; unlocked: true | string} | null;
+        output: { size: number; unlocked: true | string } | null;
         base64: string | null;
     }>;
-    combineFixturesInMemory(names: string[]): Promise<{engineSha256: string | null; base64: string}>;
-    combineAggregate(count: number, segments: number): Promise<Record<string, unknown> & {receipt: Record<string, number | string>}>;
-    cancelAggregate(count: number, segments: number): Promise<{settled: string; name?: string; unlocked: true | string; releaseMs: number}>;
-    timeCombines(names: string[], warm: number): Promise<{host: number[]; inMemory: number[]}>;
+    combineFixturesInMemory(names: string[]): Promise<{ engineSha256: string | null; base64: string }>;
+    combineAggregate(count: number, segments: number): Promise<Record<string, unknown> & { receipt: Record<string, number | string> }>;
+    cancelAggregate(
+        count: number,
+        segments: number,
+    ): Promise<{ settled: string; name?: string; unlocked: true | string; releaseMs: number }>;
+    timeCombines(names: string[], warm: number): Promise<{ host: number[]; inMemory: number[] }>;
     productionScratch(fault: string): Promise<{
         error: string | null;
         name: string | undefined;
@@ -302,13 +305,13 @@ interface IAcceptance {
  */
 async function openAcceptance(path = '/', profile?: string) {
     const context: BrowserContext = profile
-        ? await chromium.launchPersistentContext(profile, {headless: true})
+        ? await chromium.launchPersistentContext(profile, { headless: true })
         : await browser!.newContext();
     const page = context.pages()[0] ?? (await context.newPage());
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(error.message));
     await page.goto(`${origin}${path}`);
-    return {page, context, call: await acceptanceOn(page), problems};
+    return { page, context, call: await acceptanceOn(page), problems };
 }
 
 async function acceptanceOn(page: Page) {
@@ -330,7 +333,7 @@ async function acceptanceOn(page: Page) {
 async function writeEvidence(name: string, data: unknown) {
     const directory = process.env.EVB_HOST_COMBINE_EVIDENCE_DIR;
     if (directory) {
-        await mkdir(directory, {recursive: true});
+        await mkdir(directory, { recursive: true });
         await writeFile(join(directory, name), `${JSON.stringify(data, null, 2)}\n`);
     }
 }
@@ -338,11 +341,11 @@ async function writeEvidence(name: string, data: unknown) {
 function checkWithIndependentReaders(bytes: Uint8Array, name: string, pageCount: number) {
     const path = join(temporaryDirectory, name);
     return writeFile(path, bytes).then(() => {
-        const qpdf = spawnSync('qpdf', ['--check', path], {encoding: 'utf8'});
+        const qpdf = spawnSync('qpdf', ['--check', path], { encoding: 'utf8' });
         if (qpdf.error === undefined) {
             expect(qpdf.status, qpdf.stderr + qpdf.stdout).toBe(0);
         }
-        expect(execFileSync(resolveExternalPdfOracle('pdfinfo'), [path], {encoding: 'utf8'})).toMatch(
+        expect(execFileSync(resolveExternalPdfOracle('pdfinfo'), [path], { encoding: 'utf8' })).toMatch(
             new RegExp(`Pages:\\s+${pageCount}\\b`, 'u'),
         );
     });
@@ -352,12 +355,12 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
     it.each(['/', '/isolated'])(
         'combines stored images into an OPFS file on the shipped host engine, byte for byte as desktop (%s)',
         async (path) => {
-            const {context, call, problems} = await openAcceptance(path);
+            const { context, call, problems } = await openAcceptance(path);
             try {
                 const names = ['01-rotated.jpg', '02-page.png', '03-frames.tif'];
                 const combined = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>('combineFixtures', names, 'small.pdf');
 
-                expect(combined.receipt).toMatchObject({status: 'written', pageCount: 4, outputLength: combined.output?.size});
+                expect(combined.receipt).toMatchObject({ status: 'written', pageCount: 4, outputLength: combined.output?.size });
                 expect(combined.engineSha256).toBe(sha256(await readFile(HOST_WASM)));
                 expect(combined.output?.unlocked).toBe(true);
                 expect(combined.progress.at(-1)).toEqual([3, 3]);
@@ -374,7 +377,7 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
                         inputPaths.push(inputPath);
                     }
                     const desktopPath = join(temporaryDirectory, 'desktop-small.pdf');
-                    runner.combineImagesToFile({inputPaths, outputPath: desktopPath, rotationDegrees: [90, 0, 0]});
+                    runner.combineImagesToFile({ inputPaths, outputPath: desktopPath, rotationDegrees: [90, 0, 0] });
                     expect(sha256(await readFile(desktopPath))).toBe(sha256(bytes));
                 } finally {
                     runner.dispose();
@@ -387,10 +390,10 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
     );
 
     it('reports a full store as storage-full, leaving the file empty and unlocked', async () => {
-        const {context, page, call} = await openAcceptance();
+        const { context, page, call } = await openAcceptance();
         const session = await context.newCDPSession(page);
         try {
-            await session.send('Storage.overrideQuotaForOrigin', {origin, quotaSize: 4 * MiB});
+            await session.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 4 * MiB });
             const full = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>(
                 'combineFixtures',
                 ['padded.jpg', 'padded.jpg'],
@@ -398,10 +401,10 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
             );
             await writeEvidence('quota.json', full);
 
-            expect(full.receipt).toEqual({status: 'storage-full'});
-            expect(full.output).toEqual({size: 0, unlocked: true});
+            expect(full.receipt).toEqual({ status: 'storage-full' });
+            expect(full.output).toEqual({ size: 0, unlocked: true });
         } finally {
-            await session.send('Storage.overrideQuotaForOrigin', {origin}).catch(() => undefined);
+            await session.send('Storage.overrideQuotaForOrigin', { origin }).catch(() => undefined);
             await context.close();
         }
     });
@@ -419,14 +422,14 @@ describe('browser file-backed image combine in real Chromium (P3-07b)', () => {
         }
 
         serveHostEngine = false;
-        const {context, call} = await openAcceptance();
+        const { context, call } = await openAcceptance();
         try {
             const missing = await call<Awaited<ReturnType<IAcceptance['combineFixtures']>>>(
                 'combineFixtures',
                 ['02-page.png'],
                 'missing.pdf',
             );
-            expect(missing.receipt).toMatchObject({status: 'unavailable'});
+            expect(missing.receipt).toMatchObject({ status: 'unavailable' });
             expect(missing.receipt.reason).toContain('could not be loaded');
             // It gave up before taking the output: no store file was made.
             expect(missing.output).toBeNull();

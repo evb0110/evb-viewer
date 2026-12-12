@@ -1,11 +1,11 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import puppeteer, {type Browser, type ConsoleMessage, type HTTPResponse, type Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {waitForReusableNuxtServer} from '@scripts/electron-run/electronRunNuxtServer';
-import {logLauncher} from '@scripts/electron-run/terminalLog';
-import {getRendererAppUrl, isElectronAppPageUrl, isNuxtDevServerUrl, usesBuiltRenderer} from '@scripts/electron-run/appRendererUrl';
-import {createStartupLogger} from '@scripts/electron-run/createStartupLogger';
-export {isElectronAppPageUrl, isNuxtDevServerUrl} from '@scripts/electron-run/appRendererUrl';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import puppeteer, { type Browser, type ConsoleMessage, type HTTPResponse, type Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { waitForReusableNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
+import { logLauncher } from '@scripts/electron-run/terminalLog';
+import { getRendererAppUrl, isElectronAppPageUrl, isNuxtDevServerUrl, usesBuiltRenderer } from '@scripts/electron-run/appRendererUrl';
+import { createStartupLogger } from '@scripts/electron-run/createStartupLogger';
+export { isElectronAppPageUrl, isNuxtDevServerUrl } from '@scripts/electron-run/appRendererUrl';
 
 const RENDERER_READY_TIMEOUT_MS = 30_000;
 const ELECTRON_APP_PAGE_APPEAR_TIMEOUT_MS = 20_000;
@@ -71,7 +71,7 @@ function isTransientPageContextError(error: unknown) {
 async function checkHydration(page: Page) {
     try {
         return await page.evaluate(() => {
-            const automationWindow = window as Window & {__appReady?: boolean};
+            const automationWindow = window as Window & { __appReady?: boolean };
             const nuxtEl = document.querySelector('#__nuxt');
             return !!(automationWindow.__appReady === true || (nuxtEl !== null && nuxtEl.children.length > 0));
         });
@@ -330,7 +330,7 @@ async function waitForElectronPageTarget(cdpPort: number, timeoutMs = 30_000) {
                 }>;
                 const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
                 if (pageTarget?.webSocketDebuggerUrl) {
-                    logLauncher('debug', 'cdp', 'Discovered page target', {url: pageTarget.url});
+                    logLauncher('debug', 'cdp', 'Discovered page target', { url: pageTarget.url });
                     return;
                 }
                 const summary = JSON.stringify(
@@ -340,7 +340,7 @@ async function waitForElectronPageTarget(cdpPort: number, timeoutMs = 30_000) {
                     })),
                 );
                 if (summary !== lastLoggedTargets) {
-                    logLauncher('debug', 'cdp', 'CDP targets', {summary});
+                    logLauncher('debug', 'cdp', 'CDP targets', { summary });
                     lastLoggedTargets = summary;
                 }
             }
@@ -357,7 +357,7 @@ async function getBrowserWsEndpoint(cdpPort: number) {
     if (!res.ok) {
         throw new Error(`Failed to fetch /json/version: HTTP ${res.status}`);
     }
-    const data = (await res.json()) as {webSocketDebuggerUrl?: string};
+    const data = (await res.json()) as { webSocketDebuggerUrl?: string };
     if (!data.webSocketDebuggerUrl) {
         throw new Error('/json/version did not include webSocketDebuggerUrl');
     }
@@ -556,7 +556,7 @@ async function reloadAndWaitForHydration(
 }> {
     let currentPage = page;
     try {
-        await currentPage.goto(getRendererAppUrl(), {waitUntil: 'networkidle2'});
+        await currentPage.goto(getRendererAppUrl(), { waitUntil: 'networkidle2' });
     } catch {
         await delay(2000);
         currentPage = (await findAppPage(browser)) ?? currentPage;

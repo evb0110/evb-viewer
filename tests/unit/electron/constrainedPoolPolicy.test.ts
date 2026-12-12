@@ -1,12 +1,12 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {resolveDesktopWasmLaneIdleTtlMs, resolveDesktopWasmMaxLanes} from '@electron/native-tools/desktopWasmWorkerPool';
-import {resolvePdfSearchMaxWarmWorkers, resolvePdfSearchWorkerIdleTtlMs} from '@electron/features/search/pdfSearchWorkerClient';
-import {resolveDjvuEngineIdleTtlMs} from '@electron/features/djvu/main/djvuEnginePool';
-import {resolveDjvuMetadataTimeoutMs} from '@electron/features/djvu/main/metadata';
-import {resolveOcrEngineIdleTtlMs} from '@electron/features/ocr/main/ocrEnginePool';
-import {resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
-import {armPageStageDeadline} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import {createPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveDesktopWasmLaneIdleTtlMs, resolveDesktopWasmMaxLanes } from '@electron/native-tools/desktopWasmWorkerPool';
+import { resolvePdfSearchMaxWarmWorkers, resolvePdfSearchWorkerIdleTtlMs } from '@electron/features/search/pdfSearchWorkerClient';
+import { resolveDjvuEngineIdleTtlMs } from '@electron/features/djvu/main/djvuEnginePool';
+import { resolveDjvuMetadataTimeoutMs } from '@electron/features/djvu/main/metadata';
+import { resolveOcrEngineIdleTtlMs } from '@electron/features/ocr/main/ocrEnginePool';
+import { resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs } from '@app/constants/timeouts';
+import { armPageStageDeadline } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 
 const GIB = 1024 ** 3;
 

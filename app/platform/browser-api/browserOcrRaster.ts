@@ -1,6 +1,6 @@
-import {AnnotationMode, type IPdfPage} from '@app/types/pdfDocument';
-import {renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
-import {BROWSER_OCR_MAX_RASTER_PIXELS, BROWSER_OCR_MAX_RASTER_DIMENSION_PX, type TBrowserOcrImage} from '@contracts/browserOcrEngine';
+import { AnnotationMode, type IPdfPage } from '@app/types/pdfDocument';
+import { renderBrowserPdfRaster } from '@app/platform/browser-api/browserPdfRaster';
+import { BROWSER_OCR_MAX_RASTER_PIXELS, BROWSER_OCR_MAX_RASTER_DIMENSION_PX, type TBrowserOcrImage } from '@contracts/browserOcrEngine';
 
 // Poppler paints every annotation's appearance into an OCR raster.
 export const BROWSER_OCR_ANNOTATION_MODE: number = AnnotationMode.ENABLE;
@@ -33,10 +33,10 @@ export async function readBrowserOcrPageSourceDpi(page: IPdfPage): Promise<numbe
  * tiles separately would change Tesseract's layout analysis.
  */
 function getBrowserOcrViewport(page: IPdfPage, dpi: number) {
-    return page.getViewport({scale: dpi / 72});
+    return page.getViewport({ scale: dpi / 72 });
 }
 
-function getViewportRasterSize(viewport: {width: number; height: number}) {
+function getViewportRasterSize(viewport: { width: number; height: number }) {
     return {
         width: Math.max(1, Math.ceil(viewport.width)),
         height: Math.max(1, Math.ceil(viewport.height)),

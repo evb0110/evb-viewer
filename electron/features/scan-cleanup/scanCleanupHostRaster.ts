@@ -1,9 +1,9 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {copyFile, mkdir, readFile, rename, rm, stat} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
     PDF_RASTER_LIMIT_PRESETS,
     PDF_RASTER_PROTOCOL_VERSION,
@@ -12,15 +12,15 @@ import {
     type TPdfRasterLimitPresetName,
     type TPdfRasterQuarterRotation,
 } from '@contracts/pdfRasterJob';
-import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { hasNativeErrorCode, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@contracts/scan-cleanup/inputLimits';
+import { normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { resolvePdfTileWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { readExpectedDesktopWasmSha256, type TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { runDesktopPageOpsWasm, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     openPdfRasterJob,
     PdfRasterHostError,
@@ -35,17 +35,17 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import {
     composeScanCleanupHostRasterRoi,
     resolveScanCleanupHostPageGeometry,
     type IScanCleanupHostPageGeometryPlan,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {readPpmDimensions, writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import { readPpmDimensions, writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
 import {
     SCAN_CLEANUP_RASTER_POLICY_VERSION,
     SCAN_CLEANUP_RASTER_RECIPE_VERSION,
@@ -99,7 +99,7 @@ export type TScanCleanupHostRasterErrorCode =
 export class ScanCleanupHostRasterError extends Error {
     readonly code: TScanCleanupHostRasterErrorCode;
 
-    constructor(code: TScanCleanupHostRasterErrorCode, message: string, options?: {cause?: unknown}) {
+    constructor(code: TScanCleanupHostRasterErrorCode, message: string, options?: { cause?: unknown }) {
         super(message, options);
         this.name = 'ScanCleanupHostRasterError';
         this.code = code;
@@ -131,7 +131,7 @@ const singleFileSha256Cache = new Map<string, IFileDigestCacheEntry>();
 
 async function hashSingleFileCached(filePath: string): Promise<string | null> {
     try {
-        const st = await stat(filePath, {bigint: true});
+        const st = await stat(filePath, { bigint: true });
         if (!st.isFile()) {
             return null;
         }
@@ -141,7 +141,7 @@ async function hashSingleFileCached(filePath: string): Promise<string | null> {
             return cached.digest;
         }
         const digest = await sha256ScanCleanupFile(filePath);
-        singleFileSha256Cache.set(filePath, {fingerprint, digest});
+        singleFileSha256Cache.set(filePath, { fingerprint, digest });
         return digest;
     } catch {
         return null;
@@ -154,14 +154,14 @@ async function resolveDesktopWasmArtifactSha256(input: {
     resolvedPath: string | null | undefined;
     defaultPath: string | null;
 }): Promise<string | null> {
-    const {role, stagedArtifactId, resolvedPath, defaultPath} = input;
+    const { role, stagedArtifactId, resolvedPath, defaultPath } = input;
     if (resolvedPath === null || resolvedPath === undefined || !existsSync(resolvedPath)) {
         return null;
     }
     const isDefaultArtifact = defaultPath !== null && resolve(resolvedPath) === resolve(defaultPath);
     if (isDefaultArtifact) {
         try {
-            return readExpectedDesktopWasmSha256(role, {stagedArtifactId});
+            return readExpectedDesktopWasmSha256(role, { stagedArtifactId });
         } catch {
             // Unstaged test or checkout without .tmp/wasm-build-ids.json: fall back to hashing the resolved file.
         }
@@ -173,7 +173,7 @@ async function hashFilesDeterministically(filePaths: readonly string[]): Promise
     const fingerprints: string[] = [];
     for (const filePath of filePaths) {
         try {
-            const st = await stat(filePath, {bigint: true});
+            const st = await stat(filePath, { bigint: true });
             if (!st.isFile()) {
                 return null;
             }
@@ -197,7 +197,7 @@ async function hashFilesDeterministically(filePaths: readonly string[]): Promise
         hash.update('\0');
     }
     const digest = hash.digest('hex');
-    fileDigestCache.set(cacheKey, {fingerprint, digest});
+    fileDigestCache.set(cacheKey, { fingerprint, digest });
     return digest;
 }
 
@@ -267,13 +267,13 @@ export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
     });
 
     const defaultTilePath = resolvePdfTileWasmPath({
-        ...(defaultPageOpsPath === null ? {} : {pageOpsWasmPath: defaultPageOpsPath}),
+        ...(defaultPageOpsPath === null ? {} : { pageOpsWasmPath: defaultPageOpsPath }),
     });
     const tilePath =
         options?.tileWasmPath !== undefined
             ? options.tileWasmPath
             : pageOpsPath !== null && pageOpsPath !== undefined
-              ? resolvePdfTileWasmPath({pageOpsWasmPath: pageOpsPath})
+              ? resolvePdfTileWasmPath({ pageOpsWasmPath: pageOpsPath })
               : defaultTilePath;
     const tileWasmSha256 = await resolveDesktopWasmArtifactSha256({
         role: 'pdf-tile',
@@ -338,7 +338,7 @@ function resolveLimitPresetName(
 function resolveEffectiveBounds(
     requestedPreset: TScanCleanupRasterLimitPreset | undefined,
     limits: IScanCleanupRasterRenderLimits | undefined,
-): {maxPixels: number; maxDimensionPx: number; preset: TPdfRasterLimitPresetName} {
+): { maxPixels: number; maxDimensionPx: number; preset: TPdfRasterLimitPresetName } {
     const preset = resolveLimitPresetName(requestedPreset, limits);
     const presetConfig = PDF_RASTER_LIMIT_PRESETS[preset];
     const maxPixels = Math.min(presetConfig.maxPixels, limits?.maxPixels ?? presetConfig.maxPixels, SCAN_CLEANUP_MAX_BILEVEL_PIXELS);
@@ -347,7 +347,7 @@ function resolveEffectiveBounds(
         limits?.maxDimensionPx ?? presetConfig.maxDimensionPx,
         SCAN_CLEANUP_MAX_DIMENSION_PX,
     );
-    return {maxPixels, maxDimensionPx, preset};
+    return { maxPixels, maxDimensionPx, preset };
 }
 
 function assertExpectedDimensionsWithinBounds(
@@ -426,17 +426,17 @@ export async function resolveScanCleanupPageComplexityFromI1(input: {
         const scopedBrokerRun = chainJobBrokerRunContext(input.brokerRun, input.onTerminationProof);
         const parsed = await input.runPageOps(
             input.pageOpsWasmPath,
-            {kind: 'inspectScanCleanupPdf', inputPath: input.sourcePdfPath, selector: {kind: 'pages', pages: [input.pageNumber]}},
+            { kind: 'inspectScanCleanupPdf', inputPath: input.sourcePdfPath, selector: { kind: 'pages', pages: [input.pageNumber] } },
             {
                 timeoutMs: I1_COMPLEXITY_TIMEOUT_MS,
                 maxResponseBytes: I1_COMPLEXITY_MAX_RESPONSE_BYTES,
                 commandLabel: `evb-pdf-page-ops(scan-cleanup-complexity,page=${String(input.pageNumber)})`,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
                 ...(scopedBrokerRun !== undefined
-                    ? {brokerRun: scopedBrokerRun}
+                    ? { brokerRun: scopedBrokerRun }
                     : input.onTerminationProof === undefined
                       ? {}
-                      : {onTerminationProof: input.onTerminationProof}),
+                      : { onTerminationProof: input.onTerminationProof }),
             },
         );
         if (!Array.isArray(parsed.pages)) {
@@ -501,7 +501,7 @@ function parseOp47Report(parsed: Readonly<Record<string, unknown>>): IOp47Report
     if (parsed.status === 'unsupported') {
         return {
             status: 'unsupported',
-            ...(typeof parsed.reason === 'string' ? {reason: parsed.reason} : {}),
+            ...(typeof parsed.reason === 'string' ? { reason: parsed.reason } : {}),
         };
     }
     if (
@@ -532,7 +532,7 @@ async function moveOrCopyFile(sourcePath: string, destinationPath: string) {
             throw error;
         }
         await copyFile(sourcePath, destinationPath);
-        await rm(sourcePath, {force: true}).catch(() => undefined);
+        await rm(sourcePath, { force: true }).catch(() => undefined);
     }
 }
 
@@ -545,7 +545,7 @@ async function publishVerifiedP6Output(input: {
     maxPixels: number;
     maxDimensionPx: number;
     signal?: AbortSignal | undefined;
-}): Promise<{width: number; height: number}> {
+}): Promise<{ width: number; height: number }> {
     const dims = await readPpmDimensions(input.ppmPath);
     if (dims.width !== input.expectedWidthPx || dims.height !== input.expectedHeightPx) {
         throw new ScanCleanupHostRasterError(
@@ -561,9 +561,9 @@ async function publishVerifiedP6Output(input: {
         await writePngFromPpm(input.ppmPath, input.outputPath, {
             maxPixels: input.maxPixels,
             maxDimensionPx: input.maxDimensionPx,
-            ...(input.signal === undefined ? {} : {signal: input.signal}),
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
-        await rm(input.ppmPath, {force: true}).catch(() => undefined);
+        await rm(input.ppmPath, { force: true }).catch(() => undefined);
     }
     return {
         width: dims.width,
@@ -595,7 +595,7 @@ export async function probeScanCleanupHostPageGeometry(
         const probed = await job.probePage({
             page: input.pageNumber,
             timeoutMs,
-            ...(input.signal === undefined ? {} : {signal: input.signal}),
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
         const [x0, y0, x1, y1] = probed.view;
         const widthPoints = x1 - x0;
@@ -644,23 +644,23 @@ export async function probeScanCleanupHostPageGeometry(
     try {
         job = await openJob({
             sourcePath: input.sourcePdfPath,
-            ...(input.sourceRevision === undefined ? {} : {revisionId: input.sourceRevision}),
-            ...(expectedSourceWitness === undefined ? {} : {expectedSourceWitness}),
-            ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
-            ...(options?.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
+            ...(input.sourceRevision === undefined ? {} : { revisionId: input.sourceRevision }),
+            ...(expectedSourceWitness === undefined ? {} : { expectedSourceWitness }),
+            ...(scopedBrokerRun === undefined ? {} : { brokerRun: scopedBrokerRun }),
+            ...(options?.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
             limitPreset: 'scanCleanupBasePreview',
-            ...(input.signal === undefined ? {} : {signal: input.signal}),
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
         });
         const result = await executeProbe(job);
         const activeJob = job;
         job = null;
-        await activeJob.close({keepStagedOutputs: false, reason: 'Scan cleanup page geometry probe completed'});
+        await activeJob.close({ keepStagedOutputs: false, reason: 'Scan cleanup page geometry probe completed' });
         return result;
     } catch (error) {
         let closeError: unknown;
         if (job !== null) {
             try {
-                await job.close({keepStagedOutputs: false, reason: getErrorMessage(error)});
+                await job.close({ keepStagedOutputs: false, reason: getErrorMessage(error) });
             } catch (teardownError) {
                 closeError = teardownError;
             }
@@ -679,7 +679,7 @@ export async function probeScanCleanupHostPageGeometry(
         throw new ScanCleanupHostRasterError(
             'UNPROVABLE_PAGE_GRID',
             `Could not prove geometry grid for page ${String(input.pageNumber)}: ${getErrorMessage(normalized)}`,
-            {cause: normalized},
+            { cause: normalized },
         );
     }
 }
@@ -769,7 +769,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
     let expectedPixels: number;
     let op47RenderBox: 'cropBox' | 'mediaBox';
     let op47Dpi = input.physicalDpi;
-    let probeSlice: {x: number; y: number; width: number; height: number} = {x: 0, y: 0, width: 1, height: 1};
+    let probeSlice: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, width: 1, height: 1 };
 
     if (input.pageGeometry !== undefined) {
         let plan: IScanCleanupHostPageGeometryPlan;
@@ -801,7 +801,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         op47RenderBox = plan.grid === 'cropbox' ? 'cropBox' : 'mediaBox';
         op47Dpi = plan.physicalDpi;
         if (composed.region !== undefined) {
-            probeSlice = {x: composed.region.x, y: composed.region.y, width: 1, height: 1};
+            probeSlice = { x: composed.region.x, y: composed.region.y, width: 1, height: 1 };
         }
     } else {
         const expectedWidthPx = input.limits.expectedWidthPx;
@@ -828,7 +828,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
 
     const runPageOps = options?.runPageOps ?? runDesktopPageOpsWasm;
     const scratchBase = options?.scratchRoot ?? tmpdir();
-    await mkdir(scratchBase, {recursive: true});
+    await mkdir(scratchBase, { recursive: true });
     const op47TempPath = join(scratchBase, `.scan-cleanup-op47-probe-${String(input.pageNumber)}-${randomUUID()}.ppm`);
     let op47Unproven = false;
     let op47Proof: Promise<boolean> | undefined;
@@ -848,13 +848,13 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            {kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: op47TempPath, instructions: op47Payload},
+            { kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: op47TempPath, instructions: op47Payload },
             {
                 timeoutMs: SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS,
                 maxResponseBytes: 64 * 1024,
                 commandLabel: `evb-pdf-page-ops(probe-scan-cleanup-raster,page=${String(input.pageNumber)},dpi=${String(op47Dpi)})`,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
-                ...(op47BrokerRun !== undefined ? {brokerRun: op47BrokerRun} : {onTerminationProof: trackOp47Proof}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
+                ...(op47BrokerRun !== undefined ? { brokerRun: op47BrokerRun } : { onTerminationProof: trackOp47Proof }),
             },
         );
         const report = parseOp47Report(op47Result.report);
@@ -869,7 +869,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         const normalized = normalizeUnprovenTerminationError(error);
         if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
             op47Unproven = true;
-            void op47Proof?.then((proven) => (proven ? rm(op47TempPath, {force: true}).catch(() => undefined) : undefined));
+            void op47Proof?.then((proven) => (proven ? rm(op47TempPath, { force: true }).catch(() => undefined) : undefined));
             throw normalized;
         }
         if (input.signal?.aborted || isAbortError(normalized)) {
@@ -881,7 +881,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         return null;
     } finally {
         if (!op47Unproven) {
-            await rm(op47TempPath, {force: true}).catch(() => undefined);
+            await rm(op47TempPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -929,16 +929,16 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
     };
     const pageOpsWasmPath = input.pageOpsWasmPath === undefined ? resolveNativePageOpsPath() : input.pageOpsWasmPath;
     if (pageOpsWasmPath === null || pageOpsWasmPath === undefined) {
-        return {status: 'declined', reason: 'page-ops-unavailable'};
+        return { status: 'declined', reason: 'page-ops-unavailable' };
     }
     if (input.plan.userUnit !== 1) {
-        return {status: 'declined', reason: 'non-unit-user-unit'};
+        return { status: 'declined', reason: 'non-unit-user-unit' };
     }
     if (input.annotations === 'include') {
-        return {status: 'declined', reason: 'annotations-enabled'};
+        return { status: 'declined', reason: 'annotations-enabled' };
     }
     if (!isDefaultOp47PaintPolicy(paintPolicy)) {
-        return {status: 'declined', reason: 'non-default-paint-policy'};
+        return { status: 'declined', reason: 'non-default-paint-policy' };
     }
     const expectedWidthPx = input.composed.expectedWidthPx;
     const expectedHeightPx = input.composed.expectedHeightPx;
@@ -946,12 +946,12 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
     const expectedPixels = expectedWidthPx * expectedHeightPx;
     const scopedBrokerRun = chainJobBrokerRunContext(input.brokerRun, input.onTerminationProof);
     if (!doesOp47FitBrokerLease(scopedBrokerRun, expectedPixels)) {
-        return {status: 'declined', reason: 'broker-lease-memory-bound'};
+        return { status: 'declined', reason: 'broker-lease-memory-bound' };
     }
 
     const runPageOps = input.runPageOps ?? runDesktopPageOpsWasm;
     const timeoutMs = input.timeoutMs ?? SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS;
-    await mkdir(dirname(input.outputPath), {recursive: true});
+    await mkdir(dirname(input.outputPath), { recursive: true });
     let op47Unproven = false;
     let op47KeepOutput = false;
     let op47Proof: Promise<boolean> | undefined;
@@ -966,40 +966,40 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
             dpi: input.plan.physicalDpi,
             renderBox: input.plan.grid === 'cropbox' ? ('cropBox' as const) : ('mediaBox' as const),
             includeAnnotations: false,
-            ...(input.composed.region === undefined ? {} : {slice: input.composed.region}),
+            ...(input.composed.region === undefined ? {} : { slice: input.composed.region }),
             maxPixels: Math.min(input.maxPixels, expectedPixels),
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            {kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: input.outputPath, instructions: op47Payload},
+            { kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: input.outputPath, instructions: op47Payload },
             {
                 timeoutMs,
                 maxResponseBytes: 64 * 1024,
                 commandLabel: `evb-pdf-page-ops(render-scan-cleanup-raster,page=${String(input.pageNumber)},dpi=${String(input.plan.physicalDpi)})`,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
-                ...(op47BrokerRun !== undefined ? {brokerRun: op47BrokerRun} : {onTerminationProof: trackOp47Proof}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
+                ...(op47BrokerRun !== undefined ? { brokerRun: op47BrokerRun } : { onTerminationProof: trackOp47Proof }),
             },
         );
         const report = parseOp47Report(op47Result.report);
         if (report === null) {
-            return {status: 'declined', reason: 'invalid-op47-report'};
+            return { status: 'declined', reason: 'invalid-op47-report' };
         }
         if (report.status === 'unsupported') {
-            return {status: 'declined', reason: report.reason ?? 'unsupported'};
+            return { status: 'declined', reason: report.reason ?? 'unsupported' };
         }
         if (report.compatibility !== 'exact') {
-            return {status: 'declined', reason: `compatibility-${report.compatibility}`};
+            return { status: 'declined', reason: `compatibility-${report.compatibility}` };
         }
         if (report.width !== expectedWidthPx || report.height !== expectedHeightPx) {
-            return {status: 'declined', reason: 'dimension-mismatch'};
+            return { status: 'declined', reason: 'dimension-mismatch' };
         }
         const fileStat = await stat(input.outputPath);
         if (fileStat.size !== report.byteLength) {
-            return {status: 'declined', reason: 'byte-length-mismatch'};
+            return { status: 'declined', reason: 'byte-length-mismatch' };
         }
         const dims = await readPpmDimensions(input.outputPath);
         if (dims.width !== expectedWidthPx || dims.height !== expectedHeightPx) {
-            return {status: 'declined', reason: 'ppm-header-mismatch'};
+            return { status: 'declined', reason: 'ppm-header-mismatch' };
         }
         assertExpectedDimensionsWithinBounds(dims.width, dims.height, input.maxPixels, input.maxDimensionPx, 'rendered raster');
         op47KeepOutput = true;
@@ -1013,7 +1013,7 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
         const normalized = normalizeUnprovenTerminationError(error);
         if (getUnprovenNativeTerminationDetail(normalized) !== undefined) {
             op47Unproven = true;
-            void op47Proof?.then((proven) => (proven ? rm(input.outputPath, {force: true}).catch(() => undefined) : undefined));
+            void op47Proof?.then((proven) => (proven ? rm(input.outputPath, { force: true }).catch(() => undefined) : undefined));
             throw normalized;
         }
         if (input.signal?.aborted || isAbortError(normalized)) {
@@ -1021,10 +1021,10 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
         }
         const reason = getErrorMessage(normalized);
         input.log?.('debug', `Exact scan raster kernel declined page ${String(input.pageNumber)} (${reason})`);
-        return {status: 'declined', reason};
+        return { status: 'declined', reason };
     } finally {
         if (!op47KeepOutput && !op47Unproven) {
-            await rm(input.outputPath, {force: true}).catch(() => undefined);
+            await rm(input.outputPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -1152,7 +1152,7 @@ export async function renderScanCleanupHostPage(
     assertExpectedDimensionsWithinBounds(expectedWidthPx, expectedHeightPx, bounds.maxPixels, bounds.maxDimensionPx, 'planned raster');
 
     const expectedPixels = expectedWidthPx * expectedHeightPx;
-    await mkdir(dirname(request.outputPath), {recursive: true});
+    await mkdir(dirname(request.outputPath), { recursive: true });
 
     const scratchBase = options?.scratchRoot ?? dirname(request.outputPath);
     const op47TempPath = join(scratchBase, `.scan-cleanup-op47-${String(request.pageNumber)}-${randomUUID()}.ppm`);
@@ -1195,10 +1195,10 @@ export async function renderScanCleanupHostPage(
                 rotation: plan.rotation,
                 userUnit: plan.userUnit,
                 physicalDpi: plan.physicalDpi,
-                ...(composed.region === undefined ? {} : {roi: composed.region}),
+                ...(composed.region === undefined ? {} : { roi: composed.region }),
             };
         } catch (error) {
-            await rm(op47TempPath, {force: true}).catch(() => undefined);
+            await rm(op47TempPath, { force: true }).catch(() => undefined);
             const normalized = normalizeUnprovenTerminationError(error);
             if (
                 options?.allowHostFallback === false ||
@@ -1247,12 +1247,12 @@ export async function renderScanCleanupHostPage(
                 kind: 'remove-crop',
                 sourcePath: request.sourcePdfPath,
                 sourceWitness: pinnedWitness,
-                ...(request.assertRevisionCurrent === undefined ? {} : {assertRevisionCurrent: request.assertRevisionCurrent}),
+                ...(request.assertRevisionCurrent === undefined ? {} : { assertRevisionCurrent: request.assertRevisionCurrent }),
                 pages: [request.pageNumber],
-                ...(request.signal === undefined ? {} : {signal: request.signal}),
-                ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
-                ...(options?.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
-                ...(pageOpsWasmPath === undefined ? {} : {pageOpsBinaryPath: pageOpsWasmPath}),
+                ...(request.signal === undefined ? {} : { signal: request.signal }),
+                ...(scopedBrokerRun === undefined ? {} : { brokerRun: scopedBrokerRun }),
+                ...(options?.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
+                ...(pageOpsWasmPath === undefined ? {} : { pageOpsBinaryPath: pageOpsWasmPath }),
                 runPageOps,
             });
         }
@@ -1262,21 +1262,21 @@ export async function renderScanCleanupHostPage(
                 ? options.sharedHostJob
                 : (ownedJob = await openJob({
                       sourcePath: derivedView !== null ? derivedView.path : request.sourcePdfPath,
-                      ...(derivedView === null ? {} : {derivedView}),
-                      ...(request.sourceRevision === undefined ? {} : {revisionId: request.sourceRevision}),
-                      ...(derivedView === null ? {expectedSourceWitness: pinnedWitness} : {}),
+                      ...(derivedView === null ? {} : { derivedView }),
+                      ...(request.sourceRevision === undefined ? {} : { revisionId: request.sourceRevision }),
+                      ...(derivedView === null ? { expectedSourceWitness: pinnedWitness } : {}),
                       ...(derivedView === null && request.assertRevisionCurrent !== undefined
-                          ? {assertRevisionCurrent: request.assertRevisionCurrent}
+                          ? { assertRevisionCurrent: request.assertRevisionCurrent }
                           : {}),
-                      ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
-                      ...(options?.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
+                      ...(scopedBrokerRun === undefined ? {} : { brokerRun: scopedBrokerRun }),
+                      ...(options?.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
                       limitPreset: bounds.preset,
                       limits: {
                           maxPixels: bounds.maxPixels,
                           maxDimensionPx: bounds.maxDimensionPx,
                       },
                       complexity,
-                      ...(request.signal === undefined ? {} : {signal: request.signal}),
+                      ...(request.signal === undefined ? {} : { signal: request.signal }),
                   }));
 
         const box: IPdfRasterBox = {
@@ -1299,7 +1299,7 @@ export async function renderScanCleanupHostPage(
             rotation: plan.rotation as TPdfRasterQuarterRotation,
             userUnit: plan.userUnit,
             dpi: plan.physicalDpi,
-            ...(region === undefined ? {} : {region}),
+            ...(region === undefined ? {} : { region }),
             intent: paintPolicy.intent,
             layerPolicy: paintPolicy.layerPolicy,
             annotations: request.annotations === 'include' ? 'enable' : paintPolicy.annotations,
@@ -1307,7 +1307,7 @@ export async function renderScanCleanupHostPage(
             complexity,
             timeoutMs,
             retainedCallerPagesBytes: 0,
-            ...(request.signal === undefined ? {} : {signal: request.signal}),
+            ...(request.signal === undefined ? {} : { signal: request.signal }),
         });
         if (rendered.width !== expectedWidthPx || rendered.height !== expectedHeightPx) {
             throw new ScanCleanupHostRasterError(
@@ -1365,14 +1365,14 @@ export async function renderScanCleanupHostPage(
             rotation: plan.rotation,
             userUnit: plan.userUnit,
             physicalDpi: plan.physicalDpi,
-            ...(composed.region === undefined ? {} : {roi: composed.region}),
+            ...(composed.region === undefined ? {} : { roi: composed.region }),
             engineIdentity,
         };
     } catch (error) {
         let closeError: unknown;
         if (ownedJob !== null) {
             try {
-                await ownedJob.close({keepStagedOutputs: false, reason: getErrorMessage(error)});
+                await ownedJob.close({ keepStagedOutputs: false, reason: getErrorMessage(error) });
             } catch (teardownError) {
                 closeError = teardownError;
             }
@@ -1393,7 +1393,7 @@ export async function renderScanCleanupHostPage(
         const primaryError =
             closeError !== undefined ? normalizeUnprovenTerminationError(closeError) : normalizeUnprovenTerminationError(error);
         if (getUnprovenNativeTerminationDetail(primaryError) === undefined) {
-            await rm(request.outputPath, {force: true}).catch(() => undefined);
+            await rm(request.outputPath, { force: true }).catch(() => undefined);
         }
         throw primaryError;
     }
@@ -1447,14 +1447,14 @@ export function createScanCleanupHostRenderers(options?: ICreateScanCleanupHostR
         const baseBrokerRun = innerBrokerRun ?? options?.getBrokerRun?.();
         const combinedProof = mergeTerminationProofSinks(options?.onTerminationProof, innerProof);
         return {
-            ...(baseBrokerRun === undefined ? {} : {brokerRun: baseBrokerRun}),
-            ...(combinedProof === undefined ? {} : {onTerminationProof: combinedProof}),
-            ...(options?.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: options.pageOpsWasmPath}),
-            ...(options?.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
-            ...(options?.paintPolicy === undefined ? {} : {paintPolicy: options.paintPolicy}),
-            ...(options?.runPageOps === undefined ? {} : {runPageOps: options.runPageOps}),
-            ...(options?.openRasterJob === undefined ? {} : {openRasterJob: options.openRasterJob}),
-            ...(options?.createDerivedView === undefined ? {} : {createDerivedView: options.createDerivedView}),
+            ...(baseBrokerRun === undefined ? {} : { brokerRun: baseBrokerRun }),
+            ...(combinedProof === undefined ? {} : { onTerminationProof: combinedProof }),
+            ...(options?.pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath: options.pageOpsWasmPath }),
+            ...(options?.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
+            ...(options?.paintPolicy === undefined ? {} : { paintPolicy: options.paintPolicy }),
+            ...(options?.runPageOps === undefined ? {} : { runPageOps: options.runPageOps }),
+            ...(options?.openRasterJob === undefined ? {} : { openRasterJob: options.openRasterJob }),
+            ...(options?.createDerivedView === undefined ? {} : { createDerivedView: options.createDerivedView }),
         };
     };
 
@@ -1511,14 +1511,14 @@ export function createScanCleanupHostRenderers(options?: ICreateScanCleanupHostR
                     format,
                     physicalDpi,
                     renderBox: effectiveRenderBox,
-                    ...(pageGeometry === undefined ? {} : {pageGeometry}),
-                    ...(crop !== undefined && !isDerivedMediaSliceFromDetection ? {roi: crop} : {}),
-                    ...(limits === undefined ? {} : {limits}),
+                    ...(pageGeometry === undefined ? {} : { pageGeometry }),
+                    ...(crop !== undefined && !isDerivedMediaSliceFromDetection ? { roi: crop } : {}),
+                    ...(limits === undefined ? {} : { limits }),
                     whiteRgb: [255, 255, 255],
                     annotations: annotations ?? 'exclude',
-                    ...(signal === undefined ? {} : {signal}),
+                    ...(signal === undefined ? {} : { signal }),
                     log,
-                    ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+                    ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
                 },
                 buildHostOptions(onTerminationProof, innerBrokerRun),
             );

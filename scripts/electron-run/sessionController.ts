@@ -1,28 +1,32 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {join} from 'node:path';
-import {startSessionRecording} from '@scripts/electron-run/sessionRecording';
-import {logLauncher} from '@scripts/electron-run/terminalLog';
-import {APP_LOG_FILE_NAME} from '@contracts/logRecord';
-import {assertRecordingTools} from '@scripts/electron-run/recordingVideo';
-import {createServer} from 'node:http';
-import type {ChildProcess} from 'node:child_process';
-import {existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
-import {delay} from 'es-toolkit/promise';
-import {safeJsonParse} from '@contracts/safeJsonParse';
-import {createCommandHandler} from '@scripts/electron-run/createCommandHandler';
-import {getNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
-import {attachPageDiagnostics} from '@scripts/electron-run/attachPageDiagnostics';
-import {emulateAutomationFocus, shouldEmulateAutomationFocus} from '@scripts/electron-run/emulateAutomationFocus';
-import {resolveAutomationWindowEnv} from '@scripts/electron-run/electronRunLaunchConfig';
-import {E2E_RUN_ID_ENV} from '@scripts/electron-run/electronRunRunId';
-import {closeActiveDevServerOutputTee, installDevServerOutputTee, type IDevServerOutputTee} from '@scripts/electron-run/devServerOutputTee';
-import {hasOtherAliveSessionUsingNuxt, readNuxtSessionShareMetadata, startNuxtServer} from '@scripts/electron-run/electronRunNuxtServer';
-import {isProcessAlive, killProcessTrees, killSpawnedProcessTree, waitForProcessExit} from '@scripts/electron-run/electronRunProcessTree';
-import {createStartupLogger} from '@scripts/electron-run/createStartupLogger';
-import {usesBuiltRenderer} from '@scripts/electron-run/appRendererUrl';
-import {findSessionOwnedElectronPids, killVerifiedSessionProcess} from '@scripts/electron-run/electronRunProcessIdentity';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {parseElectronRunCommandRequest} from '@scripts/electron-run/electronRunProtocol';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { join } from 'node:path';
+import { startSessionRecording } from '@scripts/electron-run/sessionRecording';
+import { logLauncher } from '@scripts/electron-run/terminalLog';
+import { APP_LOG_FILE_NAME } from '@contracts/logRecord';
+import { assertRecordingTools } from '@scripts/electron-run/recordingVideo';
+import { createServer } from 'node:http';
+import type { ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { delay } from 'es-toolkit/promise';
+import { safeJsonParse } from '@contracts/safeJsonParse';
+import { createCommandHandler } from '@scripts/electron-run/createCommandHandler';
+import { getNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
+import { attachPageDiagnostics } from '@scripts/electron-run/attachPageDiagnostics';
+import { emulateAutomationFocus, shouldEmulateAutomationFocus } from '@scripts/electron-run/emulateAutomationFocus';
+import { resolveAutomationWindowEnv } from '@scripts/electron-run/electronRunLaunchConfig';
+import { E2E_RUN_ID_ENV } from '@scripts/electron-run/electronRunRunId';
+import {
+    closeActiveDevServerOutputTee,
+    installDevServerOutputTee,
+    type IDevServerOutputTee,
+} from '@scripts/electron-run/devServerOutputTee';
+import { hasOtherAliveSessionUsingNuxt, readNuxtSessionShareMetadata, startNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
+import { isProcessAlive, killProcessTrees, killSpawnedProcessTree, waitForProcessExit } from '@scripts/electron-run/electronRunProcessTree';
+import { createStartupLogger } from '@scripts/electron-run/createStartupLogger';
+import { usesBuiltRenderer } from '@scripts/electron-run/appRendererUrl';
+import { findSessionOwnedElectronPids, killVerifiedSessionProcess } from '@scripts/electron-run/electronRunProcessIdentity';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { parseElectronRunCommandRequest } from '@scripts/electron-run/electronRunProtocol';
 import {
     killElectronProcessesByCdpPort,
     launchAutomationSessionWithRecovery,
@@ -41,7 +45,7 @@ import {
     markSessionStarting,
     waitForSessionReady,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import {cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence} from '@scripts/electron-run/electronRunSessionCleanup';
+import { cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence } from '@scripts/electron-run/electronRunSessionCleanup';
 import {
     electronUserDataPath,
     getCurrentSessionName,
@@ -51,8 +55,8 @@ import {
     sessionKeepNuxtMarkerPath,
     sessionPreserveWorkspaceCheckpointMarkerPath,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import type {ISessionState} from '@scripts/electron-run/electronRunSessionTypes';
-import {clearAutomationWorkspaceCrashCheckpoint, hasWorkspaceCrashCheckpoint} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import type { ISessionState } from '@scripts/electron-run/electronRunSessionTypes';
+import { clearAutomationWorkspaceCrashCheckpoint, hasWorkspaceCrashCheckpoint } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 
 let sessionState: ISessionState | null = null;
 let sessionOwnerLost = false;
@@ -152,7 +156,7 @@ async function killStaleElectronForCurrentSession() {
 interface IStartSessionOptions {
     initialOpenPaths?: string[];
     /** Stream whose EOF means the owning process exited; see startSessionDetached. */
-    ownerLease?: NodeJS.ReadableStream & {unref?: () => void};
+    ownerLease?: NodeJS.ReadableStream & { unref?: () => void };
 }
 
 function watchSessionOwnerLease(lease: NonNullable<IStartSessionOptions['ownerLease']>) {
@@ -188,7 +192,7 @@ async function stopSessionElectronProcess(state: ISessionState | null) {
         // session cannot answer. This hook requests the coordinated quit.
         void state.page
             .evaluate(() => {
-                const quit = (window as {__quitForAutomation?: () => Promise<void>}).__quitForAutomation;
+                const quit = (window as { __quitForAutomation?: () => Promise<void> }).__quitForAutomation;
                 if (typeof quit !== 'function') {
                     throw new Error('This session does not expose quit automation');
                 }
@@ -380,11 +384,11 @@ function createSessionCommandServer(onShutdownRequest: () => void) {
                     throw new Error('Malformed command payload');
                 }
                 if (requestPayload.command === 'shutdown') {
-                    res.writeHead(200, {'Content-Type': 'application/json'});
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(
                         JSON.stringify({
                             success: true,
-                            result: {accepted: true},
+                            result: { accepted: true },
                         }),
                         () => {
                             setImmediate(onShutdownRequest);
@@ -393,7 +397,7 @@ function createSessionCommandServer(onShutdownRequest: () => void) {
                     return;
                 }
                 const result = await handleCommand(requestPayload.command, requestPayload.args);
-                res.writeHead(200, {'Content-Type': 'application/json'});
+                res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(
                     JSON.stringify({
                         success: true,
@@ -401,7 +405,7 @@ function createSessionCommandServer(onShutdownRequest: () => void) {
                     }),
                 );
             } catch (error) {
-                res.writeHead(200, {'Content-Type': 'application/json'});
+                res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(
                     JSON.stringify({
                         success: false,
@@ -426,7 +430,7 @@ function listenForSessionCommands(options: {
     options.server.listen(0, '127.0.0.1', () => {
         const address = options.server.address();
         const serverPort = typeof address === 'object' && address ? address.port : 0;
-        mkdirSync(sessionDir(), {recursive: true});
+        mkdirSync(sessionDir(), { recursive: true });
         writeFileSync(
             sessionFilePath(),
             JSON.stringify({
@@ -437,7 +441,7 @@ function listenForSessionCommands(options: {
                 nuxtPid: options.nuxtProcess?.pid ?? null,
                 nuxtPort: getNuxtPort(),
                 runId: process.env[E2E_RUN_ID_ENV] ?? null,
-                ...(sessionState?.recording ? {recording: sessionState.recording.manifest.manifestPath} : {}),
+                ...(sessionState?.recording ? { recording: sessionState.recording.manifest.manifestPath } : {}),
                 ...(options.outputTee
                     ? {
                           logs: {

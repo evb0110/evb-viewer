@@ -1,6 +1,6 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {beforeAll, describe, expect, it} from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 const projectRoot = resolve(import.meta.dirname, '../../..');
 const oracleRelativePath = '.tmp/wasm-tests/scan-primitives-simd-oracle.wasm';
@@ -13,7 +13,7 @@ const requiredExports: readonly TOracleExportName[] = ['evb_scan_simd_distance',
 let compiledModule: WebAssembly.Module;
 let instanceExports: WebAssembly.Exports;
 
-function decodeOracleStatus(status: number): {caseId: number; index: number} {
+function decodeOracleStatus(status: number): { caseId: number; index: number } {
     const unsigned = status >>> 0;
     return {
         caseId: unsigned >>> 16,
@@ -26,7 +26,7 @@ function runOracleExport(kernel: string, exportName: TOracleExportName): void {
     expect(typeof entry, `Missing WASM export ${exportName} in ${oracleRelativePath}`).toBe('function');
     const status = (entry as () => number)();
     if (status !== 0) {
-        const {caseId, index} = decodeOracleStatus(status);
+        const { caseId, index } = decodeOracleStatus(status);
         expect.fail(
             `${kernel} (${exportName}) wasm32+simd128 mismatch at case ${caseId}, index ${index} (status=0x${(status >>> 0).toString(16)})`,
         );
@@ -42,7 +42,7 @@ describe('scan-primitives wasm32+simd128 exact oracle', () => {
         } catch (cause) {
             throw new Error(
                 `Missing staged scan-primitives SIMD oracle at ${oraclePath}. Run \`node scripts/build-scan-primitives-simd-oracle.mjs\` from the repository root.`,
-                {cause},
+                { cause },
             );
         }
         compiledModule = new WebAssembly.Module(bytes);
@@ -88,7 +88,7 @@ describe('evb-ml wasm32+simd128 exact oracle', () => {
         } catch (cause) {
             throw new Error(
                 `Missing staged evb-ml SIMD oracle at ${evbMlOraclePath}. Run \`node scripts/build-scan-primitives-simd-oracle.mjs\` from the repository root.`,
-                {cause},
+                { cause },
             );
         }
         mlModule = new WebAssembly.Module(bytes);
@@ -105,7 +105,7 @@ describe('evb-ml wasm32+simd128 exact oracle', () => {
         expect(typeof entry).toBe('function');
         const status = (entry as () => number)();
         if (status !== 0) {
-            const {caseId, index} = decodeOracleStatus(status);
+            const { caseId, index } = decodeOracleStatus(status);
             expect.fail(
                 `evb-ml (evb_ml_simd_parity) wasm32+simd128 mismatch at case ${caseId}, index ${index} (status=0x${(status >>> 0).toString(16)})`,
             );

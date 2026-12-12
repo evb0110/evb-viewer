@@ -1,4 +1,4 @@
-import {browserWasmPath} from './browserWasmAssets';
+import { browserWasmPath } from './browserWasmAssets';
 
 export type TBrowserToolPanel = 'scan-cleanup' | 'optimize' | 'ocr';
 

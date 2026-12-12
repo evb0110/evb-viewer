@@ -28,22 +28,22 @@
 </template>
 
 <script setup lang="ts">
-import {useClipboard, useEventListener} from '@vueuse/core';
+import { useClipboard, useEventListener } from '@vueuse/core';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
-import {setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
-import type {IRuntimeErrorReport} from '@app/composables/useRuntimeErrorReports';
-import {useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
-import {applyUiScaleToDocument} from '@app/composables/useUiScale';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getOrCaptureRendererBootstrapFailure} from '@app/utils/getOrCaptureRendererBootstrapFailure';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
-import {markStartupMetricOnce} from '@app/utils/startupMetrics';
-import {traceRendererStartup} from '@app/utils/traceRendererStartup';
-import {onBrowserDocumentPersistenceWarning} from '@app/platform/browser/browserDocumentPersistenceWarnings';
-import {shouldPreferDesktopPlatform} from '@app/utils/platform';
-import {getSettingsCapability} from '@app/utils/getSettingsCapability';
-import {hasElectronPlatformBridge} from '@app/utils/electronPlatformBridge';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
+import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
+import type { IRuntimeErrorReport } from '@app/composables/useRuntimeErrorReports';
+import { useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
+import { applyUiScaleToDocument } from '@app/composables/useUiScale';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getOrCaptureRendererBootstrapFailure } from '@app/utils/getOrCaptureRendererBootstrapFailure';
+import { waitForVisualFrames } from '@app/utils/asyncHelpers';
+import { markStartupMetricOnce } from '@app/utils/startupMetrics';
+import { traceRendererStartup } from '@app/utils/traceRendererStartup';
+import { onBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
+import { shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { getSettingsCapability } from '@app/utils/getSettingsCapability';
+import { hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 
 // Every failure and notice is a toast, stacked upward from the bottom-right
 // corner, at most three at a time.
@@ -81,9 +81,9 @@ const {
 const hostEnvironmentUnsubscribers: Array<() => void> = [];
 const toast = useToast();
 let themeRepaintRevision = 0;
-const {isDesktopRuntime} = useRuntimeEnvironment();
-const {locale, t, loadLocaleMessages, setLocale} = useTypedI18n();
-const {fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError} = useFatalRuntimeError();
+const { isDesktopRuntime } = useRuntimeEnvironment();
+const { locale, t, loadLocaleMessages, setLocale } = useTypedI18n();
+const { fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError } = useFatalRuntimeError();
 const {
     reports: runtimeErrorReports,
     clearRuntimeErrorReports,
@@ -91,7 +91,7 @@ const {
     resendPendingDiagnosticOnce,
 } = useRuntimeErrorReports();
 const diagnosticsConsentBusy = ref<string | null>(null);
-const {presentFailureToast} = useFailureToast();
+const { presentFailureToast } = useFailureToast();
 
 const settingsSaveFailurePresentation = computed<IFailurePresentation | null>(() => {
     const capture = settingsSaveFailure.value;
@@ -107,7 +107,7 @@ const settingsSaveFailurePresentation = computed<IFailurePresentation | null>(()
                 : settingsSaveError.value?.name === 'SecurityError' || settingsSaveError.value?.name === 'NotAllowedError'
                   ? t('errors.settings.storageUnavailable')
                   : t('errors.settings.save'),
-        ...(settingsSaveError.value ? {technicalDetails: `${settingsSaveError.value.name}: ${settingsSaveError.value.message}`} : {}),
+        ...(settingsSaveError.value ? { technicalDetails: `${settingsSaveError.value.name}: ${settingsSaveError.value.message}` } : {}),
     };
 });
 
@@ -131,7 +131,7 @@ watch(
             });
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 const route = useRoute();
@@ -157,7 +157,7 @@ const {
     copied: recentlyCopiedFatalDetail,
     copy: copyFatalDetailToClipboard,
     isSupported: isFatalDetailClipboardSupported,
-} = useClipboard({copiedDuring: 1500});
+} = useClipboard({ copiedDuring: 1500 });
 let appReadyDispatched = false;
 
 // A runtime error is told like any other failure: once when it first
@@ -175,14 +175,14 @@ watch(
                 failure: report.failure,
                 title: report.title,
                 description: report.detail || t('errors.runtime.reportDescription'),
-                ...(report.technicalDetails ? {technicalDetails: report.technicalDetails} : {}),
+                ...(report.technicalDetails ? { technicalDetails: report.technicalDetails } : {}),
             });
         }
         if (reports.length === 0) {
             toldRuntimeReportCounts.clear();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 // The first report the user may send asks beside its failure toast and
@@ -327,7 +327,7 @@ watch(
     () => {
         clearRuntimeErrorReports();
     },
-    {flush: 'sync'},
+    { flush: 'sync' },
 );
 
 colorMode.preference = settings.value.theme;
@@ -415,7 +415,7 @@ function installViteReloadDiagnostics() {
     });
 
     hot.on('vite:error', (payload: unknown) => {
-        BrowserLogger.error('dev-reload', 'Vite HMR error event received', payload, {code: 'RENDERER_DEVELOPMENT_HMR_FAILED'});
+        BrowserLogger.error('dev-reload', 'Vite HMR error event received', payload, { code: 'RENDERER_DEVELOPMENT_HMR_FAILED' });
     });
 }
 
@@ -439,7 +439,7 @@ onMounted(async () => {
     prefetchPersistedLocaleMessages();
     try {
         hostEnvironmentUnsubscribers.push(
-            onBrowserDocumentPersistenceWarning(({fileName, error}) => {
+            onBrowserDocumentPersistenceWarning(({ fileName, error }) => {
                 BrowserLogger.warn('browser-storage', 'Document remains available only in memory', {
                     fileName,
                     error,
@@ -447,7 +447,7 @@ onMounted(async () => {
                 toast.add({
                     color: 'warning',
                     title: t('errors.file.browserStorageTitle'),
-                    description: t('errors.file.browserStorageDescription', {name: fileName}),
+                    description: t('errors.file.browserStorageDescription', { name: fileName }),
                 });
             }),
         );
@@ -482,7 +482,7 @@ onMounted(async () => {
                 color: 'warning',
                 title: t('settings.title'),
                 description: settingsRecoveryNotice.quarantinePath
-                    ? t('errors.settings.recoveredWithPath', {path: settingsRecoveryNotice.quarantinePath})
+                    ? t('errors.settings.recoveredWithPath', { path: settingsRecoveryNotice.quarantinePath })
                     : settingsRecoveryNotice.reason === 'unsupported' && !hasElectronPlatformBridge()
                       ? t('errors.settings.newerVersion')
                       : t('errors.settings.recovered'),

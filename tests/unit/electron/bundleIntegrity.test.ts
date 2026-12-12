@@ -1,12 +1,12 @@
-import {execFile} from 'child_process';
-import {existsSync} from 'fs';
-import {readFile, readdir, stat} from 'fs/promises';
-import {basename, join} from 'path';
-import {promisify} from 'util';
-import {pathToFileURL} from 'url';
-import {beforeAll, describe, expect, it} from 'vitest';
-import {WORKER_BUNDLES} from '@electron-worker-bundles/electronWorkerBundles.js';
-import type {Metafile} from 'esbuild';
+import { execFile } from 'child_process';
+import { existsSync } from 'fs';
+import { readFile, readdir, stat } from 'fs/promises';
+import { basename, join } from 'path';
+import { promisify } from 'util';
+import { pathToFileURL } from 'url';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { WORKER_BUNDLES } from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { Metafile } from 'esbuild';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +26,7 @@ const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 
 // Resolved from this file, not the working directory, so the suite behaves the
 // same however the runner was launched.
-const {analyzeDynamicCodeConstruction} = (await import(
+const { analyzeDynamicCodeConstruction } = (await import(
     pathToFileURL(join(REPO_ROOT, 'scripts/lib/worker-dynamic-code-policy.mjs')).href
 )) as IWorkerDynamicCodePolicyModule;
 
@@ -140,7 +140,7 @@ function shouldTrackSourceFile(fileName: string) {
 }
 
 async function collectSourceFiles(dirPath: string): Promise<string[]> {
-    const entries = await readdir(dirPath, {withFileTypes: true});
+    const entries = await readdir(dirPath, { withFileTypes: true });
     const files: string[] = [];
 
     for (const entry of entries) {
@@ -321,10 +321,10 @@ describe('Electron bundle static integrity', () => {
                     throw new Error(`${check.file} not found — run "pnpm run build:electron"`);
                 }
                 const content = await readFile(bundlePath, 'utf-8');
-                const {violations} = analyzeDynamicCodeConstruction(content);
+                const { violations } = analyzeDynamicCodeConstruction(content);
 
                 expect(
-                    violations.map(({excerpt, kind}) => `${kind} — ${excerpt}`),
+                    violations.map(({ excerpt, kind }) => `${kind} — ${excerpt}`),
                     `${check.file} contains a bare or explicitly prefixed eval/Function call site ` +
                         'outside the vendored allowlist. This is a textual tripwire over this bundle ' +
                         'only, not a proof that the bundle constructs no code at runtime.',

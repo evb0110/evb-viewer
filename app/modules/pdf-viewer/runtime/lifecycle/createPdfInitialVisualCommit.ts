@@ -1,13 +1,13 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {Ref} from 'vue';
-import {markStartupMetricOnce} from '@app/utils/startupMetrics';
-import type {IDocumentViewerRuntime, IDocumentOpenSurfaceRenderOwner} from '@app/modules/document-viewer/public';
-import type {IPdfCanvasDomCommit} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {isPdfInitialVisualCanvasReady} from '@app/modules/pdf-viewer/runtime/lifecycle/isPdfInitialVisualCanvasReady';
-import {commitPdfPageSkeletonGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import type { Ref } from 'vue';
+import { markStartupMetricOnce } from '@app/utils/startupMetrics';
+import type { IDocumentViewerRuntime, IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/public';
+import type { IPdfCanvasDomCommit } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { isPdfInitialVisualCanvasReady } from '@app/modules/pdf-viewer/runtime/lifecycle/isPdfInitialVisualCanvasReady';
+import { commitPdfPageSkeletonGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 export interface ICreatePdfInitialVisualCommitOptions {
     chassisAuthority: IDocumentViewerRuntime | null;
     openSurfaceRenderOwner: IDocumentOpenSurfaceRenderOwner | undefined;
@@ -18,7 +18,7 @@ export interface ICreatePdfInitialVisualCommitOptions {
     /** The attempt identity of the page's committed raster, while it is current. */
     getCommittedVisualRequestId: (pageNumber: TPageNumber) => number | null;
     queueFrame: () => void;
-    emitInitialVisualReady: (payload: {pageNumber: TPageNumber}) => void;
+    emitInitialVisualReady: (payload: { pageNumber: TPageNumber }) => void;
 }
 export const createPdfInitialVisualCommit = (options: ICreatePdfInitialVisualCommitOptions) => {
     const chassisAuthority = options.chassisAuthority;
@@ -75,7 +75,7 @@ export const createPdfInitialVisualCommit = (options: ICreatePdfInitialVisualCom
         pendingReadyToken = null;
         lastEmittedReadyGeneration = ready.snapshot.generation;
         markStartupMetricOnce('evb:first-page-painted');
-        options.emitInitialVisualReady({pageNumber: ready.pageNumber});
+        options.emitInitialVisualReady({ pageNumber: ready.pageNumber });
     }
     function adoptResidentCanvas(pageNumber: TPageNumber) {
         const requestId = options.getCommittedVisualRequestId(pageNumber);

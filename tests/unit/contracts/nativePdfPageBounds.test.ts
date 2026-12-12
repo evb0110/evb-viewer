@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {isPdfNativeNormalizedBoxInsidePageBounds, isPdfNativeNormalizedRectInsidePageBounds} from '@contracts/nativePdfPageBounds';
+import { describe, expect, it } from 'vitest';
+import { isPdfNativeNormalizedBoxInsidePageBounds, isPdfNativeNormalizedRectInsidePageBounds } from '@contracts/nativePdfPageBounds';
 
 describe('native PDF normalized page bounds', () => {
     it('accepts rectangles and boxes that exactly fit inside normalized page bounds', () => {

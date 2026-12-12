@@ -55,7 +55,7 @@ export function createFeatureRegistrationRuntime(registrations: readonly IFeatur
                     if (firstError instanceof Error) {
                         throw firstError;
                     }
-                    throw new Error('Feature registration disposal failed', {cause: firstError});
+                    throw new Error('Feature registration disposal failed', { cause: firstError });
                 }
             })();
             return disposalPromise;
@@ -74,7 +74,7 @@ function registerLazyValidatedFeature(
             decodeResult: (value: unknown) => unknown;
         }
     >,
-    load: (registrar: {handle: (channel: string, handler: TDeferredHandler) => void}) => Promise<void>,
+    load: (registrar: { handle: (channel: string, handler: TDeferredHandler) => void }) => Promise<void>,
 ) {
     const handlers = new Map<string, TDeferredHandler>();
     let loading: Promise<void> | null = null;
@@ -91,7 +91,7 @@ function registerLazyValidatedFeature(
         if (lastLoadError instanceof Error) {
             throw lastLoadError;
         }
-        throw new Error('Lazy feature load failed', {cause: lastLoadError});
+        throw new Error('Lazy feature load failed', { cause: lastLoadError });
     };
     const ensureLoaded = async () => {
         if (loading === null && hasLoadError) {
@@ -249,13 +249,13 @@ export function registerLazyPlatformFeature(
                 if (loadError instanceof Error) {
                     throw loadError;
                 }
-                throw new Error('Lazy feature load failed', {cause: loadError});
+                throw new Error('Lazy feature load failed', { cause: loadError });
             }
             if (disposalError !== undefined) {
                 if (disposalError instanceof Error) {
                     throw disposalError;
                 }
-                throw new Error('Feature binding disposal failed', {cause: disposalError});
+                throw new Error('Feature binding disposal failed', { cause: disposalError });
             }
         })();
         return disposalPromise;

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {findOcrCustomRangeProblem, parseOcrPageSelection, parsePageRange} from '@app/utils/ocr/parsePageRange';
+import { describe, expect, it } from 'vitest';
+import { findOcrCustomRangeProblem, parseOcrPageSelection, parsePageRange } from '@app/utils/ocr/parsePageRange';
 
 describe('parsePageRange', () => {
     it('keeps a wide custom range scalar instead of expanding every page', () => {

@@ -71,7 +71,7 @@
                             <button
                                 type="button"
                                 class="provider-rail-select"
-                                :aria-label="t('assistant.selectProvider', {name: card.displayName})"
+                                :aria-label="t('assistant.selectProvider', { name: card.displayName })"
                                 :aria-pressed="selectedCard?.instance.id === card.instance.id"
                                 @click="selectedInstanceId = card.instance.id"
                             />
@@ -102,7 +102,7 @@
                         </div>
                         <USwitch
                             :model-value="card.instance.enabled"
-                            :aria-label="t('assistant.enableProvider', {name: card.displayName})"
+                            :aria-label="t('assistant.enableProvider', { name: card.displayName })"
                             size="sm"
                             :disabled="!!activeAction"
                             @update:model-value="toggleInstanceEnabled(card.instance.id, $event)"
@@ -153,7 +153,7 @@
     <UModal
         :open="confirmAction !== null"
         :title="confirmAction?.kind === 'reset' ? t('assistant.resetProviderTitle') : t('assistant.deleteProviderTitle')"
-        :ui="{footer: 'justify-end'}"
+        :ui="{ footer: 'justify-end' }"
         @update:open="if (!$event) confirmAction = null;"
     >
         <template #description>
@@ -261,7 +261,7 @@
     <UModal
         v-model:open="setupGuideOpen"
         :title="t('settings.agentMcpSetupTitle')"
-        :ui="{footer: 'justify-end'}"
+        :ui="{ footer: 'justify-end' }"
     >
         <template #description>
             <span class="sr-only">{{ t('settings.agentMcpSetupDescription') }}</span>
@@ -341,7 +341,7 @@
             </div>
         </template>
 
-        <template #footer="{close}">
+        <template #footer="{ close }">
             <UButton
                 :label="t('settings.close')"
                 color="neutral"
@@ -353,9 +353,9 @@
 </template>
 
 <script setup lang="ts">
-import {useClipboard, useIntervalFn, useTimeoutFn} from '@vueuse/core';
-import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
-import {getSettingsAssistantStatusModel, runSettingsAssistantAction} from '@app/modules/workspace-shell/public/settingsAssistant';
+import { useClipboard, useIntervalFn, useTimeoutFn } from '@vueuse/core';
+import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
+import { getSettingsAssistantStatusModel, runSettingsAssistantAction } from '@app/modules/workspace-shell/public/settingsAssistant';
 import {
     ASSISTANT_DRIVER_LABELS,
     isDefaultAssistantInstanceId,
@@ -365,11 +365,11 @@ import {
     type IAssistantInstancesResult,
     type IAssistantState,
 } from '@contracts/assistant';
-import {instanceInitials} from '@app/modules/agent-panel/public/providerPresentation';
-import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
-import {getAgentCapability} from '@app/utils/getAgentCapability';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { instanceInitials } from '@app/modules/agent-panel/public/providerPresentation';
+import { AssistantProviderIcon } from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
+import { getAgentCapability } from '@app/utils/getAgentCapability';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import SettingsAgentAddProviderModal from '@app/components/settings/SettingsAgentAddProviderModal.vue';
 import SettingsAgentInstanceCard, {
     type IEditableAssistantEnvironmentEntry,
@@ -379,7 +379,7 @@ import SettingsAgentInstanceCard, {
 
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
-const {assistantPanelEnabled, status, isBusy} = defineProps<{
+const { assistantPanelEnabled, status, isBusy } = defineProps<{
     assistantPanelEnabled: boolean;
     status: IAgentMcpIntegrationStatus | null;
     isBusy: boolean;
@@ -392,11 +392,11 @@ const emit = defineEmits<{
     openInstall: [];
 }>();
 
-const {t} = useTypedI18n();
-const {copy: copyClipboardText} = useClipboard();
+const { t } = useTypedI18n();
+const { copy: copyClipboardText } = useClipboard();
 const setupGuideOpen = ref(false);
 const addModalOpen = ref(false);
-const confirmAction = ref<{kind: 'reset' | 'delete'; instanceId: string; displayName: string} | null>(null);
+const confirmAction = ref<{ kind: 'reset' | 'delete'; instanceId: string; displayName: string } | null>(null);
 const instances = ref<IEditableAssistantInstanceConfig[]>([]);
 const environmentDrafts = ref(new Map<string, IEditableAssistantEnvironmentEntry[]>());
 const selectedInstanceId = ref<string | null>(null);
@@ -412,7 +412,7 @@ useIntervalFn(() => {
 }, 30_000);
 
 watch(selectedInstanceId, () => {
-    detailPaneRef.value?.scrollTo({top: 0});
+    detailPaneRef.value?.scrollTo({ top: 0 });
 });
 
 let disposed = false;
@@ -452,9 +452,9 @@ const refreshHeaderLabel = computed(() => {
     }
     const minutes = Math.floor(deltaSeconds / 60);
     if (minutes < 60) {
-        return t('assistant.checkedMinutesAgo', {count: minutes});
+        return t('assistant.checkedMinutesAgo', { count: minutes });
     }
-    return t('assistant.checkedHoursAgo', {count: Math.floor(minutes / 60)});
+    return t('assistant.checkedHoursAgo', { count: Math.floor(minutes / 60) });
 });
 
 const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
@@ -490,7 +490,7 @@ const instanceCards = computed<ISettingsAgentInstanceCardModel[]>(() =>
         const statusHeadline =
             statusModel.label.key === 'assistant.statusAuthenticatedWith'
                 ? authMethod
-                    ? t('assistant.statusAuthenticatedWith', {method: authMethod})
+                    ? t('assistant.statusAuthenticatedWith', { method: authMethod })
                     : t('assistant.statusAuthenticated')
                 : t(statusModel.label.key);
         const resolvedParts = [live?.binaryPath || instance.binaryPath, live?.homePath || instance.homePath].filter(Boolean);
@@ -592,10 +592,10 @@ function applyInstances(result: IAssistantInstancesResult, preserveExistingError
 }
 
 function stripTransientFields(instance: IAssistantInstanceConfig): IAssistantInstanceConfig {
-    const {customized: _customized, environment, ...rest} = instance;
+    const { customized: _customized, environment, ...rest } = instance;
     return {
         ...rest,
-        ...(environment?.length ? {environment} : {}),
+        ...(environment?.length ? { environment } : {}),
     };
 }
 
@@ -638,15 +638,15 @@ function toggleInstanceEnabled(id: string, enabled: boolean) {
     if (!target || target.enabled === enabled) {
         return;
     }
-    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? {...item, enabled, customized: true} : item)));
+    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? { ...item, enabled, customized: true } : item)));
 }
 
 function commitInstancePatch(id: string, patch: Partial<IEditableAssistantInstanceConfig>) {
     if (!instances.value.some((item) => item.id === id)) {
         return;
     }
-    const {environment: _ignoredEnvironment, ...safePatch} = patch;
-    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? {...item, ...safePatch, customized: true} : item)));
+    const { environment: _ignoredEnvironment, ...safePatch } = patch;
+    mutateStoredInstances((latest) => latest.map((item) => (item.id === id ? { ...item, ...safePatch, customized: true } : item)));
 }
 
 function ensureEnvironmentDraft(id: string): IEditableAssistantEnvironmentEntry[] {
@@ -655,7 +655,7 @@ function ensureEnvironmentDraft(id: string): IEditableAssistantEnvironmentEntry[
         return existing;
     }
     const acknowledged = instances.value.find((item) => item.id === id)?.environment ?? [];
-    const cloned = acknowledged.map((entry) => ({...entry}));
+    const cloned = acknowledged.map((entry) => ({ ...entry }));
     environmentDrafts.value.set(id, cloned);
     return cloned;
 }
@@ -714,7 +714,7 @@ function areEnvironmentListsEqual(
 
 function validateEnvironmentEntries(
     draft: readonly IEditableAssistantEnvironmentEntry[],
-): {ok: true; entries: NonNullable<IAssistantInstanceConfig['environment']>} | {ok: false; message: string} {
+): { ok: true; entries: NonNullable<IAssistantInstanceConfig['environment']> } | { ok: false; message: string } {
     const seen = new Set<string>();
     const entries: NonNullable<IAssistantInstanceConfig['environment']> = [];
     for (const entry of draft) {
@@ -723,24 +723,24 @@ function validateEnvironmentEntries(
             if (entry.isNew && !entry.value) {
                 continue;
             }
-            return {ok: false, message: t('assistant.invalidEnvironmentName', {name: entry.name})};
+            return { ok: false, message: t('assistant.invalidEnvironmentName', { name: entry.name }) };
         }
         if (!ENV_NAME_PATTERN.test(trimmedName)) {
-            return {ok: false, message: t('assistant.invalidEnvironmentName', {name: trimmedName})};
+            return { ok: false, message: t('assistant.invalidEnvironmentName', { name: trimmedName }) };
         }
         const key = normalizeEnvComparisonKey(trimmedName);
         if (seen.has(key)) {
-            return {ok: false, message: t('assistant.duplicateEnvironmentName', {name: trimmedName})};
+            return { ok: false, message: t('assistant.duplicateEnvironmentName', { name: trimmedName }) };
         }
         seen.add(key);
         entries.push({
             name: trimmedName,
             value: entry.value,
             secret: entry.secret,
-            ...(entry.configured !== undefined ? {configured: entry.configured} : {}),
+            ...(entry.configured !== undefined ? { configured: entry.configured } : {}),
         });
     }
-    return {ok: true, entries};
+    return { ok: true, entries };
 }
 
 function commitEnvironmentEntries(id: string) {
@@ -766,7 +766,7 @@ function commitEnvironmentEntries(id: string) {
                     ? {
                           ...item,
                           customized: true,
-                          ...(nextEnvironment.length ? {environment: nextEnvironment} : {environment: undefined}),
+                          ...(nextEnvironment.length ? { environment: nextEnvironment } : { environment: undefined }),
                       }
                     : item,
             ),
@@ -809,7 +809,7 @@ function removeEnvironmentEntry(id: string, uiId: string) {
 }
 
 function createInstance(next: IAssistantInstanceConfig) {
-    mutateStoredInstances((latest) => [...latest, {...next, customized: true}], next.id);
+    mutateStoredInstances((latest) => [...latest, { ...next, customized: true }], next.id);
 }
 
 function requestConfirm(kind: 'reset' | 'delete', card: ISettingsAgentInstanceCardModel) {
@@ -877,7 +877,7 @@ async function loadInstances() {
 
 function refreshAllProviders() {
     void run('refresh', async () => {
-        const state = await getAgentCapability().getAssistantState({probe: true});
+        const state = await getAgentCapability().getAssistantState({ probe: true });
         if (!disposed) {
             liveState.value = state;
         }
@@ -945,12 +945,12 @@ onBeforeUnmount(() => {
 
 type TSetupSnippetId = 'codex' | 'claude' | 'cursor';
 const copiedSetupSnippet = ref<TSetupSnippetId | null>(null);
-const {start: startCopiedSnippetReset, stop: stopCopiedSnippetReset} = useTimeoutFn(
+const { start: startCopiedSnippetReset, stop: stopCopiedSnippetReset } = useTimeoutFn(
     () => {
         copiedSetupSnippet.value = null;
     },
     1800,
-    {immediate: false},
+    { immediate: false },
 );
 
 const needsRepair = computed(
@@ -986,7 +986,7 @@ const claudeCommand = computed(
     () => status?.setupSnippets?.claude ?? `claude mcp add --transport http --scope user ${mcpServerName.value} ${mcpServerUrl.value}`,
 );
 const cursorConfig = computed(
-    () => status?.setupSnippets?.cursor ?? JSON.stringify({mcpServers: {[mcpServerName.value]: {url: mcpServerUrl.value}}}, null, 2),
+    () => status?.setupSnippets?.cursor ?? JSON.stringify({ mcpServers: { [mcpServerName.value]: { url: mcpServerUrl.value } } }, null, 2),
 );
 
 const statusKind = computed(() => {

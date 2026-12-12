@@ -1,9 +1,9 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IWindowTabTransferRequest, IWindowTabTransferResult} from '@contracts/windowTabs';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {mkdtempSync, rmSync, writeFileSync} from 'fs';
-import {tmpdir} from 'os';
-import {join} from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IWindowTabTransferRequest, IWindowTabTransferResult } from '@contracts/windowTabs';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 vi.mock('@electron/window', () => ({
     createAppWindow: vi.fn(),
@@ -19,8 +19,8 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 
-const {WindowTabTransferBroker} = await import('@electron/windowTabTransfer');
-const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+const { WindowTabTransferBroker } = await import('@electron/windowTabTransfer');
+const { allowOpenPathForOwnerId, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
 
 const djvuDirectories: string[] = [];
 
@@ -67,7 +67,7 @@ function createTransferRequest(targetWindowId: number): IWindowTabTransferReques
             isDirty: true,
             isDjvu: false,
         },
-        payload: {kind: 'empty'},
+        payload: { kind: 'empty' },
     };
 }
 
@@ -126,7 +126,7 @@ describe('WindowTabTransferBroker', () => {
     afterEach(() => {
         vi.useRealTimers();
         for (const directory of djvuDirectories.splice(0)) {
-            rmSync(directory, {recursive: true, force: true});
+            rmSync(directory, { recursive: true, force: true });
         }
     });
 
@@ -140,7 +140,7 @@ describe('WindowTabTransferBroker', () => {
         await flushTransferTasks();
 
         expect(targetWindow.sentTransfers).toHaveLength(1);
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = targetWindow.sentTransfers[0] as { transferId: string };
         const acknowledged = broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: true,
@@ -195,14 +195,14 @@ describe('WindowTabTransferBroker', () => {
             },
         });
         await flushTransferTasks();
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = targetWindow.sentTransfers[0] as { transferId: string };
 
         expect(prepare).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.webContents.id);
         const decision = broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: true,
         });
-        await expect(transferPromise).resolves.toMatchObject({success: true});
+        await expect(transferPromise).resolves.toMatchObject({ success: true });
         expect(commit).toHaveBeenCalledWith('/tmp/demo-snapshot.pdf', 11, targetWindow.webContents.id, 7);
         expect(revoke).not.toHaveBeenCalled();
         expect(
@@ -234,12 +234,12 @@ describe('WindowTabTransferBroker', () => {
         expect(targetWindow.sentTransfers).toHaveLength(1);
         expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).not.toThrow();
         expect(() => requireOpenPath(djvuPath, targetWindow.id)).toThrow('Path not allowed');
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = targetWindow.sentTransfers[0] as { transferId: string };
         const decision = broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: true,
         });
-        await expect(transferPromise).resolves.toMatchObject({success: true});
+        await expect(transferPromise).resolves.toMatchObject({ success: true });
         broker.acknowledgeTransfer(13, {
             transferId: sentPayload.transferId,
             success: true,
@@ -258,13 +258,13 @@ describe('WindowTabTransferBroker', () => {
         const transferPromise = broker.requestTransfer(14, createDjvuTransferRequest(targetWindow.id, djvuPath));
         await flushTransferTasks();
         expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).not.toThrow();
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = targetWindow.sentTransfers[0] as { transferId: string };
         broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: false,
         });
 
-        await expect(transferPromise).resolves.toMatchObject({success: false});
+        await expect(transferPromise).resolves.toMatchObject({ success: false });
         expect(() => requireOpenPath(djvuPath, targetWindow.webContents.id)).toThrow('Path not allowed');
         expect(() => requireOpenPath(djvuPath, 14)).not.toThrow();
     });
@@ -298,7 +298,7 @@ describe('WindowTabTransferBroker', () => {
         await flushTransferTasks();
         expect(targetWindow.sentTransfers).toHaveLength(1);
 
-        const sentPayload = targetWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = targetWindow.sentTransfers[0] as { transferId: string };
         broker.acknowledgeTransfer(targetWindow.id, {
             transferId: sentPayload.transferId,
             success: true,
@@ -358,14 +358,14 @@ describe('WindowTabTransferBroker', () => {
 
     it('creates a new target window and routes transfer there', async () => {
         const transferPromise = broker.requestTransfer(1, {
-            target: {kind: 'new-window'},
+            target: { kind: 'new-window' },
             tab: {
                 fileName: 'new.pdf',
                 originalPath: requireDocumentRef('/tmp/new.pdf'),
                 isDirty: false,
                 isDjvu: false,
             },
-            payload: {kind: 'empty'},
+            payload: { kind: 'empty' },
         });
 
         await flushTransferTasks();
@@ -381,7 +381,7 @@ describe('WindowTabTransferBroker', () => {
         await flushTransferTasks();
 
         expect(createdWindow.sentTransfers).toHaveLength(1);
-        const sentPayload = createdWindow.sentTransfers[0] as {transferId: string};
+        const sentPayload = createdWindow.sentTransfers[0] as { transferId: string };
 
         broker.acknowledgeTransfer(createdWindow.id, {
             transferId: sentPayload.transferId,

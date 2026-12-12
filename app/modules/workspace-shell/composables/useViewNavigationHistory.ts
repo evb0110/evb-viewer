@@ -1,17 +1,17 @@
-import {watchDebounced} from '@vueuse/core';
-import type {Ref, ShallowRef} from 'vue';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {TPdfViewMode} from '@contracts/shared';
-import {mapPageNumberThroughPageIdentityDelta, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { watchDebounced } from '@vueuse/core';
+import type { Ref, ShallowRef } from 'vue';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { TPdfViewMode } from '@contracts/shared';
+import { mapPageNumberThroughPageIdentityDelta, type IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     createPageNavigationRequest,
     type IDocumentNavigationRequest,
     type IDocumentNavigationTicket,
     type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/public';
-import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
-import {getSpreadStartForPage} from '@app/utils/pdfViewMode';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import { getSpreadStartForPage } from '@app/utils/pdfViewMode';
 
 export const MAX_VIEW_NAVIGATION_HISTORY_ENTRIES = 50;
 export const VIEW_NAVIGATION_HISTORY_SETTLE_MS = 1000;
@@ -28,8 +28,8 @@ export interface IViewNavigationHistoryState {
 }
 
 export type TNavigationHistoryPeek =
-    | {readonly kind: 'rest'; readonly anchor: IPdfSemanticAnchor}
-    | {readonly kind: 'stack'; readonly index: number; readonly anchor: IPdfSemanticAnchor};
+    | { readonly kind: 'rest'; readonly anchor: IPdfSemanticAnchor }
+    | { readonly kind: 'stack'; readonly index: number; readonly anchor: IPdfSemanticAnchor };
 
 export function createEmptyViewNavigationHistoryState(sessionKey: string | null = null): IViewNavigationHistoryState {
     return Object.freeze({
@@ -160,7 +160,7 @@ export function peekNavigationForward(
     herePage: number,
     viewMode: TPdfViewMode,
     totalPages: number,
-): Extract<TNavigationHistoryPeek, {kind: 'stack'}> | null {
+): Extract<TNavigationHistoryPeek, { kind: 'stack' }> | null {
     if (totalPages < 1) {
         return null;
     }
@@ -212,7 +212,7 @@ function remapHistoryStack(stack: readonly IPdfSemanticAnchor[], delta: IPageIde
         if (nextPage === null) {
             continue;
         }
-        const mappedEntry = nextPage === entry.page ? entry : {...entry, page: nextPage};
+        const mappedEntry = nextPage === entry.page ? entry : { ...entry, page: nextPage };
         const previous = remapped[remapped.length - 1];
         if (previous && previous.page === nextPage) {
             remapped[remapped.length - 1] = mappedEntry;
@@ -232,7 +232,11 @@ export function remapViewNavigationHistoryState(
     }
     const nextRestPage = state.rest ? mapPageNumberThroughPageIdentityDelta(delta, requirePageNumber(state.rest.page)) : null;
     const nextRest =
-        state.rest && nextRestPage !== null ? (nextRestPage === state.rest.page ? state.rest : {...state.rest, page: nextRestPage}) : null;
+        state.rest && nextRestPage !== null
+            ? nextRestPage === state.rest.page
+                ? state.rest
+                : { ...state.rest, page: nextRestPage }
+            : null;
     return Object.freeze({
         sessionKey: state.sessionKey,
         back: remapHistoryStack(state.back, delta),
@@ -255,7 +259,7 @@ function getTicketHistoryAnchor(ticket: IDocumentNavigationTicket): IPdfSemantic
 
 function clampAnchorToDocument(anchor: IPdfSemanticAnchor, totalPages: number): IPdfSemanticAnchor {
     const clampedPage = clampPage(anchor.page, totalPages);
-    return clampedPage === anchor.page ? anchor : {...anchor, page: clampedPage};
+    return clampedPage === anchor.page ? anchor : { ...anchor, page: clampedPage };
 }
 
 export interface IViewNavigationHistoryDeps {
@@ -293,7 +297,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
         deps.state.value = next;
     }
 
-    function settle(nextMinDistance: TNavigationHistoryDistance = 'far', options: {allowInFlightTicket?: boolean} = {}) {
+    function settle(nextMinDistance: TNavigationHistoryDistance = 'far', options: { allowInFlightTicket?: boolean } = {}) {
         const sessionKey = deps.documentSessionKey.value;
         const total = Math.trunc(deps.totalPages.value);
         if (
@@ -335,7 +339,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
                 }
             }
         },
-        {flush: 'post', immediate: true},
+        { flush: 'post', immediate: true },
     );
 
     // Keyed on ticket id so metadata clamp refinements (which republish the
@@ -353,7 +357,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
                 return;
             }
             const state = resolveSessionHistoryState(deps.state.value, sessionKey);
-            const {source} = ticket.request;
+            const { source } = ticket.request;
             if (source === 'restore' || source === 'history') {
                 commitState(
                     Object.freeze({
@@ -368,7 +372,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
             if (isExplicitJumpSource(source)) {
                 const shouldFlushNow = previousId === null && (source !== 'search' || state.minDistance === 'far');
                 if (shouldFlushNow) {
-                    settle('any', {allowInFlightTicket: true});
+                    settle('any', { allowInFlightTicket: true });
                     // Ensure minDistance flips to 'any' even if the surface was
                     // not ready to capture a live anchor yet.
                     const updated = resolveSessionHistoryState(deps.state.value, sessionKey);
@@ -400,7 +404,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
                 });
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     watchDebounced(
@@ -408,7 +412,7 @@ export const useViewNavigationHistory = (deps: IViewNavigationHistoryDeps) => {
         () => {
             settle();
         },
-        {debounce: VIEW_NAVIGATION_HISTORY_SETTLE_MS},
+        { debounce: VIEW_NAVIGATION_HISTORY_SETTLE_MS },
     );
 
     const effectiveHerePage = computed(() => {

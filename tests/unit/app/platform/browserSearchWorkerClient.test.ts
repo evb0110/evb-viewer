@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const failureReceipt = {
     eventId: '0123456789abcdef0123456789abcdef',
@@ -6,9 +6,9 @@ const failureReceipt = {
     occurredAt: 1,
     severity: 'error',
 };
-const failureReporter = {capture: vi.fn(() => failureReceipt)};
+const failureReporter = { capture: vi.fn(() => failureReceipt) };
 
-vi.mock('@app/utils/failureReporter', () => ({captureRendererFailure: failureReporter.capture}));
+vi.mock('@app/utils/failureReporter', () => ({ captureRendererFailure: failureReporter.capture }));
 
 class FakeWorker {
     public static lastInstance: FakeWorker | null = null;
@@ -94,7 +94,7 @@ class FakeWorker {
     }
 
     public dispatchMessage(data: unknown) {
-        const event = {data} as MessageEvent;
+        const event = { data } as MessageEvent;
         this.messageHandlers.forEach((handler) => handler(event));
     }
 
@@ -124,7 +124,7 @@ describe('browserSearchWorkerClient', () => {
         failureReporter.capture.mockClear();
         vi.unstubAllGlobals();
         vi.stubGlobal('window', {});
-        vi.stubGlobal('navigator', {hardwareConcurrency: 4});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
         vi.stubGlobal('Worker', FakeWorker);
     });
 
@@ -146,19 +146,19 @@ describe('browserSearchWorkerClient', () => {
     }
 
     it('accepts only the current terminal Search telemetry and keeps it out of the result', async () => {
-        const {createBrowserSearchWorkerRequest} = await import('@app/platform/browser-api/browserSearchWorkerClient');
-        const {wasmJobTelemetryRing} = await import('@wasm-runtime/wasmJobTelemetry');
-        const data = {matches: [], truncated: false, matchCount: 0, matchingMs: 0};
-        FakeWorker.responder = (worker, {id, type}) =>
+        const { createBrowserSearchWorkerRequest } = await import('@app/platform/browser-api/browserSearchWorkerClient');
+        const { wasmJobTelemetryRing } = await import('@wasm-runtime/wasmJobTelemetry');
+        const data = { matches: [], truncated: false, matchCount: 0, matchingMs: 0 };
+        FakeWorker.responder = (worker, { id, type }) =>
             queueMicrotask(() => {
                 worker.dispatchMessage({
                     id: id - 1,
                     type,
                     ok: false,
                     error: 'stale private search',
-                    telemetry: {phases: {executeMs: 900}, trapped: true, trap: {functionIndex: 1, moduleOffset: 1}},
+                    telemetry: { phases: { executeMs: 900 }, trapped: true, trap: { functionIndex: 1, moduleOffset: 1 } },
                 });
-                worker.dispatchMessage({id, started: true});
+                worker.dispatchMessage({ id, started: true });
                 worker.dispatchMessage({
                     id,
                     type,
@@ -168,7 +168,7 @@ describe('browserSearchWorkerClient', () => {
                     scope: 'search',
                     peakLinearBytes: 65536,
                     retainedLinearBytes: 65536,
-                    telemetry: {phases: {executeMs: 2, compileReadyMs: 0}, searchText: 'private search'},
+                    telemetry: { phases: { executeMs: 2, compileReadyMs: 0 }, searchText: 'private search' },
                 });
             });
 
@@ -179,7 +179,7 @@ describe('browserSearchWorkerClient', () => {
                 host: 'browser',
                 outcome: 'ok',
                 trap: null,
-                phases: {queueMs: expect.any(Number), compileReadyMs: 0, executeMs: 2, releaseMs: expect.any(Number)},
+                phases: { queueMs: expect.any(Number), compileReadyMs: 0, executeMs: 2, releaseMs: expect.any(Number) },
             },
         ]);
         expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('private search');
@@ -208,7 +208,7 @@ describe('browserSearchWorkerClient', () => {
                 });
             });
         };
-        const {createBrowserSearchWorkerRequest} = await import('@app/platform/browser-api/browserSearchWorkerClient');
+        const { createBrowserSearchWorkerRequest } = await import('@app/platform/browser-api/browserSearchWorkerClient');
 
         await expect(createBrowserSearchWorkerRequest('matchPageText', pageMatchRequest('alpha')).promise).rejects.toThrow(
             'Browser search worker returned an invalid result',
@@ -246,7 +246,7 @@ describe('browserSearchWorkerClient', () => {
                 });
             });
         };
-        const {createBrowserSearchWorkerRequest} = await import('@app/platform/browser-api/browserSearchWorkerClient');
+        const { createBrowserSearchWorkerRequest } = await import('@app/platform/browser-api/browserSearchWorkerClient');
 
         await expect(
             createBrowserSearchWorkerRequest('matchPageText', {
@@ -291,7 +291,7 @@ describe('browserSearchWorkerClient', () => {
 
     it('ignores a late result from a canceled request before resolving its replacement', async () => {
         FakeWorker.responder = () => {};
-        const {cancelBrowserSearchWorkerRequest, createBrowserSearchWorkerRequest} =
+        const { cancelBrowserSearchWorkerRequest, createBrowserSearchWorkerRequest } =
             await import('@app/platform/browser-api/browserSearchWorkerClient');
         const staleRequest = createBrowserSearchWorkerRequest('matchPageText', {
             text: 'stale',
@@ -374,10 +374,10 @@ describe('browserSearchWorkerClient', () => {
         const target = new EventTarget();
         vi.stubGlobal('window', target);
         FakeWorker.responder = () => {};
-        const {createBrowserSearchWorkerRequest} = await import('@app/platform/browser-api/browserSearchWorkerClient');
-        const requests = Array.from({length: 4}, () => createBrowserSearchWorkerRequest('matchPageText', pageMatchRequest('waiting')));
+        const { createBrowserSearchWorkerRequest } = await import('@app/platform/browser-api/browserSearchWorkerClient');
+        const requests = Array.from({ length: 4 }, () => createBrowserSearchWorkerRequest('matchPageText', pageMatchRequest('waiting')));
         const outcomes = requests.map((request) => request.promise.catch((error) => error));
-        target.dispatchEvent(Object.assign(new Event('pagehide'), {persisted: false}));
+        target.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: false }));
         for (const outcome of outcomes) {
             expect(await outcome).toMatchObject({
                 name: 'AbortError',
@@ -397,13 +397,13 @@ describe('browserSearchWorkerClient', () => {
                 matchingMs: 0,
             },
         });
-        await expect(later.promise).resolves.toMatchObject({matchCount: 0});
+        await expect(later.promise).resolves.toMatchObject({ matchCount: 0 });
     });
 
     it('strips documentKey from a queued search request at dispatch time if eviction occurred while waiting', async () => {
-        vi.stubGlobal('navigator', {hardwareConcurrency: 2});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 2 });
         FakeWorker.responder = () => {};
-        const {createBrowserSearchWorkerRequest, evictBrowserSearchWorkerCache} =
+        const { createBrowserSearchWorkerRequest, evictBrowserSearchWorkerCache } =
             await import('@app/platform/browser-api/browserSearchWorkerClient');
 
         // Saturate the single-worker pool so the search request waits in BrowserWorkerRequestOwner's queue.
@@ -418,14 +418,14 @@ describe('browserSearchWorkerClient', () => {
                 indexBytes: new Uint8Array([1, 2, 3, 4]),
                 documentRevision: 'rev-1',
                 query: 'needle',
-                options: {matchCase: false, wholeWord: false, useRegex: false},
+                options: { matchCase: false, wholeWord: false, useRegex: false },
                 limit: 50,
                 contextChars: 20,
             },
-            {affinityKey: 'browser://doc/queued'},
+            { affinityKey: 'browser://doc/queued' },
         );
         // Queued search has not yet been posted to the worker.
-        expect(worker.postMessageCalls.some((msg) => (msg as {id?: number}).id === queuedSearch.requestId)).toBe(false);
+        expect(worker.postMessageCalls.some((msg) => (msg as { id?: number }).id === queuedSearch.requestId)).toBe(false);
 
         // Eviction arrives while queuedSearch is still waiting for the busy worker.
         evictBrowserSearchWorkerCache('browser://doc/queued');
@@ -435,12 +435,12 @@ describe('browserSearchWorkerClient', () => {
             id: busy.requestId,
             type: 'matchPageText',
             ok: true,
-            data: {matches: [], truncated: false, matchCount: 0, matchingMs: 0},
+            data: { matches: [], truncated: false, matchCount: 0, matchingMs: 0 },
         });
         await busy.promise;
 
-        const dispatchedSearch = worker.postMessageCalls.find((msg) => (msg as {id?: number}).id === queuedSearch.requestId) as
-            {id: number; payload: {documentKey?: string; indexBytes?: Uint8Array}} | undefined;
+        const dispatchedSearch = worker.postMessageCalls.find((msg) => (msg as { id?: number }).id === queuedSearch.requestId) as
+            { id: number; payload: { documentKey?: string; indexBytes?: Uint8Array } } | undefined;
         expect(dispatchedSearch).toBeDefined();
         expect(dispatchedSearch!.payload.documentKey).toBeUndefined();
         expect(dispatchedSearch!.payload.indexBytes).toBeInstanceOf(Uint8Array);
@@ -453,9 +453,9 @@ describe('browserSearchWorkerClient', () => {
                 results: [],
                 truncated: false,
                 pageCount: 1,
-                coverage: {pageCount: 1, pagesScanned: 1, pagesWritten: 1, truncated: false, missingTextPageSample: []},
+                coverage: { pageCount: 1, pagesScanned: 1, pagesWritten: 1, truncated: false, missingTextPageSample: [] },
             },
         });
-        await expect(queuedSearch.promise).resolves.toMatchObject({results: [], truncated: false});
+        await expect(queuedSearch.promise).resolves.toMatchObject({ results: [], truncated: false });
     });
 });

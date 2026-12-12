@@ -1,4 +1,4 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     getBrowserSearchWorkerRequestId,
     parseBrowserSearchWorkerRequest,
@@ -7,10 +7,10 @@ import {
     type TBrowserSearchWorkerRequestType,
     type TBrowserSearchWorkerResponse,
 } from '@app/platform/browser-api/browserSearchWorker.types';
-import {createNativeWasmToolLoader, type INativeWasmRequestObserver} from '@app/platform/browser/nativeWasmTool';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {getErrorMessage} from '@app/utils/error';
-import {isRecord} from '@contracts/runtimeGuards';
+import { createNativeWasmToolLoader, type INativeWasmRequestObserver } from '@app/platform/browser/nativeWasmTool';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { getErrorMessage } from '@app/utils/error';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
@@ -23,8 +23,8 @@ import {
     SEARCH_INDEX_RESPONSE_SCHEMA,
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
-import {SearchRegexLimitError, validateSearchQuery} from '@pdf-core/pdfSearchCore';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { SearchRegexLimitError, validateSearchQuery } from '@pdf-core/pdfSearchCore';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 const textEncoder = new TextEncoder();
@@ -144,7 +144,7 @@ async function handleIndexRequest(
     data: IBrowserSearchWorkerResultMap['index'];
     transfer: Transferable[];
 }> {
-    const {documentKey, documentRevision, pageCount, pagesBuffer, maxPageTextBytes, maxTotalTextBytes} = request.payload;
+    const { documentKey, documentRevision, pageCount, pagesBuffer, maxPageTextBytes, maxTotalTextBytes } = request.payload;
     if (documentKey !== undefined) {
         evictWorkerIndexCache(documentKey);
     }
@@ -181,12 +181,12 @@ async function handleSearchRequest(
     request: IBrowserSearchWorkerRequest<'search'>,
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['search']> {
-    const {documentKey, indexBytes, documentRevision, query, options, limit, contextChars, resultOffset} = request.payload;
+    const { documentKey, indexBytes, documentRevision, query, options, limit, contextChars, resultOffset } = request.payload;
     validateSearchQuery(query, options);
     const cacheEpoch = workerIndexCacheEvictionEpoch;
     const effectiveIndexBytes = indexBytes ?? (documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision));
     if (effectiveIndexBytes === null) {
-        return {cacheMiss: true};
+        return { cacheMiss: true };
     }
     // Warm the WASM instance before signaling start so cold download/compile never spends the timeout.
     await pdfSearchWasm.load(observer);
@@ -202,7 +202,7 @@ async function handleSearchRequest(
                 query,
                 limit,
                 contextChars,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
+                ...(resultOffset === undefined ? {} : { resultOffset }),
                 matchCase: options.matchCase,
                 wholeWord: options.wholeWord,
                 useRegex: options.useRegex,
@@ -216,9 +216,9 @@ async function handleSearchRequest(
         if (documentKey !== undefined) {
             evictWorkerIndexCache(documentKey);
         }
-        return {stale: true};
+        return { stale: true };
     }
-    const parsed = v.safeParse(SEARCH_INDEX_RESPONSE_SCHEMA, decoded, {abortEarly: true});
+    const parsed = v.safeParse(SEARCH_INDEX_RESPONSE_SCHEMA, decoded, { abortEarly: true });
     if (!parsed.success) {
         throw new Error('evb-pdf-search returned an invalid search response');
     }
@@ -231,7 +231,7 @@ async function handleSearchRequest(
 async function runMatchPageWasm(
     text: string,
     query: string,
-    options: {matchCase: boolean; wholeWord: boolean; useRegex: boolean},
+    options: { matchCase: boolean; wholeWord: boolean; useRegex: boolean },
     maxMatches: number,
     resultOffset: number | 'last' | undefined,
     observer: INativeWasmRequestObserver,
@@ -245,13 +245,13 @@ async function runMatchPageWasm(
                 wholeWord: options.wholeWord,
                 useRegex: options.useRegex,
                 maxMatches,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
+                ...(resultOffset === undefined ? {} : { resultOffset }),
             },
             textEncoder.encode(text),
         ),
         observer,
     );
-    const parsed = v.safeParse(PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA, decodePdfSearchJsonOutput(output), {abortEarly: true});
+    const parsed = v.safeParse(PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA, decodePdfSearchJsonOutput(output), { abortEarly: true });
     if (!parsed.success) {
         throw new Error('evb-pdf-search returned an invalid page match response');
     }
@@ -262,7 +262,7 @@ async function handleMatchPageTextRequest(
     request: IBrowserSearchWorkerRequest<'matchPageText'>,
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageText']> {
-    const {text, query, options, maxMatches, resultOffset} = request.payload;
+    const { text, query, options, maxMatches, resultOffset } = request.payload;
     validateSearchQuery(query, options);
     if (text.length === 0) {
         return {
@@ -289,7 +289,7 @@ async function handleMatchPageBatchRequest(
     request: IBrowserSearchWorkerRequest<'matchPageBatch'>,
     observer: INativeWasmRequestObserver,
 ): Promise<IBrowserSearchWorkerResultMap['matchPageBatch']> {
-    const {pages, query, options, maxMatches, resultOffset} = request.payload;
+    const { pages, query, options, maxMatches, resultOffset } = request.payload;
     validateSearchQuery(query, options);
     if (pages.every((page) => page.text.length === 0)) {
         return {
@@ -374,7 +374,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     telemetry.begin('executeMs');
     const readDiagnostics = () => {
         telemetry.end('executeMs');
-        return {...pdfSearchWasm.readMemorySample(observer, 'search'), telemetry: telemetry.summary()};
+        return { ...pdfSearchWasm.readMemorySample(observer, 'search'), telemetry: telemetry.summary() };
     };
     try {
         let data: IBrowserSearchWorkerResultMap[TBrowserSearchWorkerRequestType];
@@ -411,7 +411,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             id: request.id,
             ok: false,
             error: getErrorMessage(error),
-            ...(error instanceof SearchRegexLimitError ? {errorCode: 'SEARCH_REGEX_LIMIT' as const} : {}),
+            ...(error instanceof SearchRegexLimitError ? { errorCode: 'SEARCH_REGEX_LIMIT' as const } : {}),
             ...readDiagnostics(),
         } satisfies TBrowserSearchWorkerResponse);
     }

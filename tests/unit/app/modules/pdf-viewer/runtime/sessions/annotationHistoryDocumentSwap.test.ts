@@ -1,29 +1,29 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import type { IPdfDocument } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, ref, shallowRef} from 'vue';
-import type {ComputedRef} from 'vue';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import type {TPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
-import {cast} from '@tests/helpers/cast';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue';
+import type { ComputedRef } from 'vue';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import type { TPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
+import { cast } from '@tests/helpers/cast';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     createPdfDocumentAnnotations,
     pdfDocumentAnnotationsKey,
 } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type {TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
-const {createPdfAnnotationSession} = await import('@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession');
+const { createPdfAnnotationSession } = await import('@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession');
 
 const mountedSessions: Array<() => void> = [];
 
@@ -34,7 +34,7 @@ afterEach(() => {
 function note(id: string): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -66,7 +66,7 @@ interface IMountAnnotationSessionOptions {
     /** The workspace document's owner every view of it shares. */
     documentAnnotations?: TPdfDocumentAnnotations;
     /** The working-copy revision of the bytes this view's PDF document holds. */
-    loadedRevision?: {value: TDocumentRevisionToken | null};
+    loadedRevision?: { value: TDocumentRevisionToken | null };
     /** The document's current revision and whether a save holds it. */
     documentRevisionToken?: ComputedRef<TDocumentRevisionToken | null>;
     isAnySaving?: ComputedRef<boolean>;
@@ -102,9 +102,9 @@ function mountAnnotationSession(mountOptions: IMountAnnotationSessionOptions = {
                         start: 1,
                         end: 1,
                     })),
-                    scale: {effectiveScale: computed(() => 1)},
-                    scroll: {updateVisibleRange: vi.fn()},
-                    singlePageScroll: {scrollToPage: vi.fn()},
+                    scale: { effectiveScale: computed(() => 1) },
+                    scroll: { updateVisibleRange: vi.fn() },
+                    singlePageScroll: { scrollToPage: vi.fn() },
                 }),
                 rendering: cast<TPdfRenderingSession>({
                     attachAnnotationProjection: vi.fn(() => vi.fn()),
@@ -223,7 +223,7 @@ describe('annotation history shared by two views of one document', () => {
             isSaving,
         });
         const mountView = () => {
-            const loadedRevision = {value: documentRevisionToken.value};
+            const loadedRevision = { value: documentRevisionToken.value };
             const view = mountAnnotationSession({
                 documentAnnotations,
                 loadedRevision,
@@ -320,10 +320,10 @@ describe('annotation history shared by two views of one document', () => {
         await left.reload(ocrRevision, 'left-ocr');
         left.application().store.replaceFromDocument([], []);
         await right.reload(ocrRevision, 'right-ocr');
-        expect(right.application().store.list()).toEqual([expect.objectContaining({contents: 'Accepted before OCR'})]);
+        expect(right.application().store.list()).toEqual([expect.objectContaining({ contents: 'Accepted before OCR' })]);
         right.application().store.undo();
         expect(left.canonicalAnnotationIds()).toEqual([]);
         left.application().store.redo();
-        expect(right.application().store.list()).toEqual([expect.objectContaining({contents: 'Accepted before OCR'})]);
+        expect(right.application().store.list()).toEqual([expect.objectContaining({ contents: 'Accepted before OCR' })]);
     });
 });

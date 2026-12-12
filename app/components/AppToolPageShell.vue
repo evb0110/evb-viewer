@@ -80,13 +80,13 @@ const {
     bodyScroll?: boolean;
 }>();
 
-const emit = defineEmits<{close: []}>();
+const emit = defineEmits<{ close: [] }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const titleId = useId();
 const body = useTemplateRef<HTMLElement>('body');
 
-defineExpose({body});
+defineExpose({ body });
 
 function close() {
     emit('close');

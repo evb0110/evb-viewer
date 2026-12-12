@@ -1,7 +1,7 @@
-import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
-import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
-import {cast} from '@tests/helpers/cast';
-import {describe, expect, it, vi} from 'vitest';
+import { browserImageExportConfig } from '@app/platform/browser-api/browserImageExportConfig';
+import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { cast } from '@tests/helpers/cast';
+import { describe, expect, it, vi } from 'vitest';
 
 interface ITestPageSpec {
     widthPts: number;
@@ -27,7 +27,7 @@ function makeEngineDocument(specs: Readonly<Record<number, ITestPageSpec>>) {
             }
             return cast({
                 pageNumber,
-                getViewport: ({scale, rotation}: {scale: number; rotation?: number}) =>
+                getViewport: ({ scale, rotation }: { scale: number; rotation?: number }) =>
                     createPdfPageViewport({
                         viewBox: [0, 0, spec.widthPts, spec.heightPts],
                         userUnit: spec.userUnit ?? 1,
@@ -52,7 +52,7 @@ function makeEngineDocument(specs: Readonly<Record<number, ITestPageSpec>>) {
         },
     });
 
-    return {doc, probedPages, cleanedPages, getOperatorList};
+    return { doc, probedPages, cleanedPages, getOperatorList };
 }
 
 describe('browserImageExportConfig', () => {
@@ -61,8 +61,8 @@ describe('browserImageExportConfig', () => {
         for (let pageNumber = 1; pageNumber <= 10; pageNumber += 1) {
             specs[pageNumber] =
                 pageNumber === 8
-                    ? {widthPts: 10000, heightPts: 72, sourceDpi: undefined}
-                    : {widthPts: 72, heightPts: 108, sourceDpi: pageNumber === 3 ? 1200 : 96};
+                    ? { widthPts: 10000, heightPts: 72, sourceDpi: undefined }
+                    : { widthPts: 72, heightPts: 108, sourceDpi: pageNumber === 3 ? 1200 : 96 };
         }
 
         const all = makeEngineDocument(specs);
@@ -83,31 +83,31 @@ describe('browserImageExportConfig', () => {
 
     it('falls back gracefully when source DPI probing fails or finds no images, and always cleans up', async () => {
         const failing = makeEngineDocument({
-            1: {widthPts: 612, heightPts: 792, failSourceDpi: true, failCleanup: true},
-            2: {widthPts: 612, heightPts: 792, sourceDpi: 240},
+            1: { widthPts: 612, heightPts: 792, failSourceDpi: true, failCleanup: true },
+            2: { widthPts: 612, heightPts: 792, sourceDpi: 240 },
         });
         await expect(browserImageExportConfig(failing.doc, [1, 2])).resolves.toBe(240);
         expect(failing.cleanedPages).toEqual([1, 2]);
 
         const noImages = makeEngineDocument({
-            1: {widthPts: 612, heightPts: 792, sourceDpi: undefined},
+            1: { widthPts: 612, heightPts: 792, sourceDpi: undefined },
         });
         await expect(browserImageExportConfig(noImages.doc, [1])).resolves.toBe(300);
     });
 
     it('respects physical UserUnit viewport size and clamps DPI bounds', async () => {
         const scaled = makeEngineDocument({
-            1: {widthPts: 200, heightPts: 200, userUnit: 2, sourceDpi: 108},
+            1: { widthPts: 200, heightPts: 200, userUnit: 2, sourceDpi: 108 },
         });
         await expect(browserImageExportConfig(scaled.doc, [1])).resolves.toBe(108);
 
         const ultraLowAndHigh = makeEngineDocument({
-            1: {widthPts: 72, heightPts: 72, sourceDpi: 24},
+            1: { widthPts: 72, heightPts: 72, sourceDpi: 24 },
         });
         await expect(browserImageExportConfig(ultraLowAndHigh.doc, [1])).resolves.toBe(72);
 
         const ultraHigh = makeEngineDocument({
-            1: {widthPts: 72, heightPts: 72, sourceDpi: 2400},
+            1: { widthPts: 72, heightPts: 72, sourceDpi: 2400 },
         });
         await expect(browserImageExportConfig(ultraHigh.doc, [1])).resolves.toBe(1200);
     });

@@ -1,20 +1,20 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {PropType} from 'vue';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
-import type {IDocumentBookmarkTreeItem} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PropType } from 'vue';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import type { IPdfBookmarkChangePayload } from '@app/types/pdfUi';
+import type { IDocumentBookmarkTreeItem } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireDocumentRef } from '@contracts/documentRef';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 interface ITreeStubState {
@@ -62,7 +62,7 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
                 },
             },
             emits: ['activate', 'toggle-expand', 'save-edit'],
-            setup: (props, {emit}) => {
+            setup: (props, { emit }) => {
                 vue.watchEffect(() => {
                     treeStub.items = props.items;
                     outlineItemRenames.clear();
@@ -79,7 +79,7 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
                 });
                 treeStub.toggleExpand = (id: string) => emit('toggle-expand', id);
                 treeStub.activate = (id: string) => emit('activate', id);
-                return () => vue.h('div', {'data-tree-stub': ''});
+                return () => vue.h('div', { 'data-tree-stub': '' });
             },
         }),
     };
@@ -88,13 +88,13 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
 function stubComponent(marker: string) {
     const component = defineComponent({
         inheritAttrs: false,
-        setup: () => () => h('div', {[marker]: ''}),
+        setup: () => () => h('div', { [marker]: '' }),
     });
-    return {default: component};
+    return { default: component };
 }
 
 const documentOutline: IPdfBookmarkEntry[] = [];
-vi.mock('@app/utils/platformDocuments', () => ({getPageOpsCapability: () => ({readOutline: async () => documentOutline})}));
+vi.mock('@app/utils/platformDocuments', () => ({ getPageOpsCapability: () => ({ readOutline: async () => documentOutline }) }));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => stubComponent('data-toolbar-stub'));
 vi.mock('@app/components/document-viewer/DocumentPanelEmptyState.vue', () => stubComponent('data-empty-stub'));
 vi.mock('@app/components/AppSpinner.vue', () => stubComponent('data-spinner-stub'));
@@ -187,10 +187,10 @@ async function mountOutline(options: {
 
 function createBaseOutline() {
     return [
-        createEntry('Alpha', {pageIndex: requirePageIndex(1)}),
+        createEntry('Alpha', { pageIndex: requirePageIndex(1) }),
         createEntry('Beta', {
             pageIndex: requirePageIndex(2),
-            items: [createEntry('Beta child', {pageIndex: requirePageIndex(3)})],
+            items: [createEntry('Beta child', { pageIndex: requirePageIndex(3) })],
         }),
     ];
 }

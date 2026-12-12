@@ -1,7 +1,7 @@
-import {createOriginalFileContentFingerprintHash} from '@electron/file-access/createOriginalFileContentFingerprintHash';
-import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
-import {createHash} from 'node:crypto';
-import {open, stat, type FileHandle} from 'node:fs/promises';
+import { createOriginalFileContentFingerprintHash } from '@electron/file-access/createOriginalFileContentFingerprintHash';
+import { abortErrorFromSignal, raceWithAbortSignal } from '@electron/utils/abort';
+import { createHash } from 'node:crypto';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 
 const FINGERPRINT_CHUNK_BYTES = 1024 * 1024;
 
@@ -13,7 +13,7 @@ export async function fingerprintFileBounded(path: string, expectedBytes: number
         throw new Error('Document file size changed during inspection');
     }
     const expectedSize = BigInt(expectedBytes);
-    const before = await raceWithAbortSignal(stat(path, {bigint: true}), signal);
+    const before = await raceWithAbortSignal(stat(path, { bigint: true }), signal);
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
@@ -37,7 +37,7 @@ export async function fingerprintFileBounded(path: string, expectedBytes: number
     let handleClosed = false;
     let inFlightOp: Promise<unknown> | null = null;
     try {
-        const statPromise = handle.stat({bigint: true});
+        const statPromise = handle.stat({ bigint: true });
         inFlightOp = statPromise;
         let opened;
         try {
@@ -63,7 +63,7 @@ export async function fingerprintFileBounded(path: string, expectedBytes: number
             inFlightOp = readPromise;
             let bytesRead: number;
             try {
-                ({bytesRead} = await raceWithAbortSignal(readPromise, signal));
+                ({ bytesRead } = await raceWithAbortSignal(readPromise, signal));
                 inFlightOp = null;
             } catch (error) {
                 if (!signal?.aborted) {
@@ -119,7 +119,7 @@ export async function fingerprintFileBounded(path: string, expectedBytes: number
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    const after = await raceWithAbortSignal(stat(path, {bigint: true}), signal);
+    const after = await raceWithAbortSignal(stat(path, { bigint: true }), signal);
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
     }

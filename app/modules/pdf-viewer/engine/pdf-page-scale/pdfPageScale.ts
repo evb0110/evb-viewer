@@ -1,4 +1,4 @@
-import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
+import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
 
 export const PDF_PAGE_SCALE_CSS_VARS = Object.freeze({
     scaleFactor: '--scale-factor',
@@ -109,8 +109,8 @@ export function approximateFraction(value: number): readonly [number, number] {
  */
 export function resolvePdfRegionPixelDimensions(
     pageGrid: IPdfPagePixelGrid,
-    region: {readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number},
-): {readonly pixelWidth: number; readonly pixelHeight: number} {
+    region: { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number },
+): { readonly pixelWidth: number; readonly pixelHeight: number } {
     return {
         pixelWidth: Math.max(1, Math.round((region.x1 - region.x0) * pageGrid.pixelWidth)),
         pixelHeight: Math.max(1, Math.round((region.y1 - region.y0) * pageGrid.pixelHeight)),
@@ -138,7 +138,7 @@ export function resolvePdfPagePixelGrid(
     outputScale: number | null | undefined = 1,
 ): IPdfPagePixelGrid {
     const normalizedOutputScale = normalizePositiveScale(outputScale);
-    const {numerator, denominator, scaleRoundX, scaleRoundY} = resolvePdfPageScaleRounding(normalizedOutputScale);
+    const { numerator, denominator, scaleRoundX, scaleRoundY } = resolvePdfPageScaleRounding(normalizedOutputScale);
     const cssWidth = snapLayoutDimension(rawWidth, denominator);
     const cssHeight = snapLayoutDimension(rawHeight, denominator);
     const isExactRational = Math.abs(normalizedOutputScale - numerator / denominator) <= RATIONAL_SCALE_EPSILON;
@@ -167,7 +167,7 @@ export function createPdfPageScale(
 ): IPdfPageScale {
     const normalizedScaleFactor = normalizePositiveScale(scaleFactor);
     const normalizedUserUnit = normalizePositiveScale(userUnit);
-    const {scaleRoundX, scaleRoundY} = resolvePdfPageScaleRounding(outputScale);
+    const { scaleRoundX, scaleRoundY } = resolvePdfPageScaleRounding(outputScale);
     return {
         scaleFactor: normalizedScaleFactor,
         userUnit: normalizedUserUnit,

@@ -1,7 +1,7 @@
-import type {IAssistantSendRequest} from '@contracts/assistant';
-import {randomUUID} from 'crypto';
-import type {IAgentAssistantImageAttachment} from '@contracts/agent';
-import {ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES} from '@contracts/agent';
+import type { IAssistantSendRequest } from '@contracts/assistant';
+import { randomUUID } from 'crypto';
+import type { IAgentAssistantImageAttachment } from '@contracts/agent';
+import { ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES } from '@contracts/agent';
 
 interface IParsedAssistantImageDataUrl {
     base64: string;

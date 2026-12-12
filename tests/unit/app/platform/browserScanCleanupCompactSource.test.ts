@@ -1,7 +1,7 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {readFile, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
     decodePDFRawStream,
     drawObject,
@@ -21,14 +21,14 @@ import {
     concatTransformationMatrix,
     StandardFonts,
 } from 'pdf-lib';
-import {afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/domain';
-import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import {reduceScanCleanupRasterRows} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import {cast} from '@tests/helpers/cast';
-import {SyncReadableBlob, stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
-import {runScanCleanupPageOpsInMemory} from '@tests/helpers/runScanCleanupPageOpsInMemory';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { TPageStructureEdit } from '@app/platform/browser/pdfPageEngine';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/domain';
+import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import { reduceScanCleanupRasterRows } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import { cast } from '@tests/helpers/cast';
+import { SyncReadableBlob, stubFileReaderSync } from '@tests/helpers/browserStoreFakes';
+import { runScanCleanupPageOpsInMemory } from '@tests/helpers/runScanCleanupPageOpsInMemory';
 
 /*
  * Browser Scan Cleanup Auto with compact source pages retained, as desktop's
@@ -49,8 +49,8 @@ const mocks = vi.hoisted(() => ({
     combineCalls: [] as number[],
     drawnPagePadding: 0,
     pageOpsCalls: [] as string[],
-    fileOutput: null as {root: string; mergePaths: string[]; mergeError?: Error} | null,
-    sourceReads: [] as {operation: string; blob: Blob}[],
+    fileOutput: null as { root: string; mergePaths: string[]; mergeError?: Error } | null,
+    sourceReads: [] as { operation: string; blob: Blob }[],
     staleSources: new Set<Blob>(),
 }));
 
@@ -61,12 +61,12 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', () => ({
     runBrowserScanCleanupWorkerRequest: vi.fn(
         async (
             _type: string,
-            payload: {page: {sourcePageIndex: number}},
+            payload: { page: { sourcePageIndex: number } },
             _signal: AbortSignal,
             onIdentity?: (sha: string, role: 'scanCleanup' | 'scanCleanupThreads') => void,
         ) => {
             onIdentity?.(SCAN_CLEANUP_SHA, 'scanCleanup');
-            return {status: 'ok', result: renderedPage(payload.page.sourcePageIndex + 1)};
+            return { status: 'ok', result: renderedPage(payload.page.sourcePageIndex + 1) };
         },
     ),
 }));
@@ -85,14 +85,14 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     runBrowserPdfCombineWorkerRequest: vi.fn(
         async (
             _type: string,
-            payload: {inputs: {fileName: string}[]},
+            payload: { inputs: { fileName: string }[] },
             _signal: AbortSignal,
-            options?: {onEngineIdentity?: (sha: string) => void},
+            options?: { onEngineIdentity?: (sha: string) => void },
         ) => {
             options?.onEngineIdentity?.(COMBINE_SHA);
             const pageNumber = Number(/^p(\d+)-/u.exec(payload.inputs[0]!.fileName)![1]);
             mocks.combineCalls.push(pageNumber);
-            return {data: await createDrawnPage(pageNumber, mocks.drawnPagePadding)};
+            return { data: await createDrawnPage(pageNumber, mocks.drawnPagePadding) };
         },
     ),
 }));
@@ -101,12 +101,12 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsWorkerClient')>()),
     runBrowserPageOpsWorkerRequest: vi.fn(
-        async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
+        async (type: string, payload: Record<string, unknown>, options?: { onEngineIdentity?: (sha: string) => void }) => {
             options?.onEngineIdentity?.(PAGE_OPS_SHA);
             mocks.pageOpsCalls.push(type);
             if (type === 'sha256SourceFile' || type === 'splitPagesFile' || type === 'overlayTextFile') {
                 const blob = cast<Blob>(payload.source);
-                mocks.sourceReads.push({operation: type, blob});
+                mocks.sourceReads.push({ operation: type, blob });
                 if (mocks.staleSources.has(blob)) {
                     throw new DOMException('The revision file is stale', 'NotReadableError');
                 }
@@ -117,7 +117,14 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 ppm.set(header);
                 return {
                     data: ppm,
-                    report: {status: 'rendered', format: 'ppm', width: 10, height: 10, compatibility: 'exact', byteLength: ppm.byteLength},
+                    report: {
+                        status: 'rendered',
+                        format: 'ppm',
+                        width: 10,
+                        height: 10,
+                        compatibility: 'exact',
+                        byteLength: ppm.byteLength,
+                    },
                 };
             }
             if (type === 'pageStructure') {
@@ -129,10 +136,10 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 return writeFileOutput(output, result, mocks.fileOutput?.mergeError);
             }
             if (type === 'splitPagesFile' || type === 'overlayTextFile') {
-                const result = await runScanCleanupPageOpsInMemory(type, {...payload, output: null});
+                const result = await runScanCleanupPageOpsInMemory(type, { ...payload, output: null });
                 return writeFileOutput(payload.output, result);
             }
-            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+            const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             return tryRunBrowserPageOpsWithWasm(type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0], payload as never);
         },
     ),
@@ -142,7 +149,7 @@ async function writeFileOutput<T extends object>(output: unknown, result: T, fai
     if (typeof output !== 'string' || !('data' in result) || !(result.data instanceof Uint8Array)) {
         return result;
     }
-    const {data, ...written} = result;
+    const { data, ...written } = result;
     await writeFile(join(mocks.fileOutput!.root, output), data);
     if (failure) {
         throw failure;
@@ -175,10 +182,10 @@ const qpdfMjsUrl = pathToFileURL(join(process.cwd(), 'public/wasm/evb-qpdf.mjs')
 beforeAll(async () => {
     pageOpsWasm = new Uint8Array(await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')));
     qpdfWasm = new Uint8Array(await readFile(join(process.cwd(), 'public/wasm/evb-qpdf.wasm')));
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('fetch', async (url: string | URL) =>
         String(url).includes('evb-qpdf')
-            ? new Response(toArrayBuffer(qpdfWasm), {headers: {'content-type': 'application/wasm'}})
+            ? new Response(toArrayBuffer(qpdfWasm), { headers: { 'content-type': 'application/wasm' } })
             : new Response(toArrayBuffer(pageOpsWasm)),
     );
     stubFileReaderSync();
@@ -218,7 +225,7 @@ async function mergeInMemory(edit: TPageStructureEdit, sources: Blob[]) {
         })),
         sink,
         async copy(copies) {
-            for (const {source, from, length, at} of copies) {
+            for (const { source, from, length, at } of copies) {
                 sink.write(slice(documents[source]!, from, length), at);
             }
         },
@@ -226,7 +233,7 @@ async function mergeInMemory(edit: TPageStructureEdit, sources: Blob[]) {
     if ('status' in result) {
         return result;
     }
-    return {status: 'written', data: output.slice(0, result.length), pageCount: result.pageCount};
+    return { status: 'written', data: output.slice(0, result.length), pageCount: result.pageCount };
 }
 
 /** Recognizable compact image data: never decoded, so it must survive byte for byte. */
@@ -235,7 +242,7 @@ function compactImageBytes(kind: 'jpx' | 'jbig2', pageNumber: number) {
 }
 
 interface ICompactSourceNavigation {
-    outlines?: Array<{title: string; page: number; children?: Array<{title: string; page: number}>}>;
+    outlines?: Array<{ title: string; page: number; children?: Array<{ title: string; page: number }> }>;
     namedDestinations?: Record<string, number>;
 }
 
@@ -247,7 +254,7 @@ interface ICompactSourceNavigation {
 async function createCompactSource(pageCount: number, links: Record<number, number>, navigation?: ICompactSourceNavigation) {
     const document = await PDFDocument.create();
     const font = await document.embedFont(StandardFonts.Helvetica);
-    const pages = Array.from({length: pageCount}, () => document.addPage([PAGE_POINTS, PAGE_POINTS]));
+    const pages = Array.from({ length: pageCount }, () => document.addPage([PAGE_POINTS, PAGE_POINTS]));
     for (const [index, page] of pages.entries()) {
         const pageNumber = index + 1;
         const background = document.context.register(
@@ -283,7 +290,7 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
             drawObject(maskName),
             popGraphicsState(),
         );
-        page.drawText(`Source page ${String(pageNumber)} SENTINEL_P${String(pageNumber)}`, {x: 20, y: 100, size: 12, font});
+        page.drawText(`Source page ${String(pageNumber)} SENTINEL_P${String(pageNumber)}`, { x: 20, y: 100, size: 12, font });
     }
     for (const [from, to] of Object.entries(links)) {
         const page = pages[Number(from) - 1]!;
@@ -310,9 +317,9 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
         const outlinesRef = document.context.nextRef();
         let totalCount = 0;
         const buildLevel = (
-            items: ReadonlyArray<{title: string; page: number; children?: ReadonlyArray<{title: string; page: number}>}>,
+            items: ReadonlyArray<{ title: string; page: number; children?: ReadonlyArray<{ title: string; page: number }> }>,
             parentRef: PDFRef,
-        ): {first: PDFRef; last: PDFRef; count: number} => {
+        ): { first: PDFRef; last: PDFRef; count: number } => {
             const refs = items.map(() => document.context.nextRef());
             let levelCount = 0;
             for (const [index, item] of items.entries()) {
@@ -325,13 +332,13 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
                         Title: PDFString.of(item.title),
                         Parent: parentRef,
                         Dest: [pages[item.page - 1]!.ref, PDFName.of('Fit')],
-                        ...(index > 0 ? {Prev: refs[index - 1]!} : {}),
-                        ...(index + 1 < refs.length ? {Next: refs[index + 1]!} : {}),
-                        ...(children ? {First: children.first, Last: children.last, Count: children.count} : {}),
+                        ...(index > 0 ? { Prev: refs[index - 1]! } : {}),
+                        ...(index + 1 < refs.length ? { Next: refs[index + 1]! } : {}),
+                        ...(children ? { First: children.first, Last: children.last, Count: children.count } : {}),
                     }),
                 );
             }
-            return {first: refs[0]!, last: refs.at(-1)!, count: levelCount};
+            return { first: refs[0]!, last: refs.at(-1)!, count: levelCount };
         };
         const root = buildLevel(navigation.outlines, outlinesRef);
         totalCount = root.count;
@@ -351,18 +358,18 @@ async function createCompactSource(pageCount: number, links: Record<number, numb
         for (const [name, pageNumber] of Object.entries(navigation.namedDestinations).sort(([a], [b]) => a.localeCompare(b))) {
             namesArray.push(PDFString.of(name), [pages[pageNumber - 1]!.ref, PDFName.of('Fit')]);
         }
-        const destsTree = document.context.register(document.context.obj({Names: namesArray}));
-        const namesDict = document.context.register(document.context.obj({Dests: destsTree}));
+        const destsTree = document.context.register(document.context.obj({ Names: namesArray }));
+        const namesDict = document.context.register(document.context.obj({ Dests: destsTree }));
         document.catalog.set(PDFName.of('Names'), namesDict);
     }
-    return new Uint8Array(await document.save({useObjectStreams: false}));
+    return new Uint8Array(await document.save({ useObjectStreams: false }));
 }
 
 /** I1's rows for a color-layered page: a 144-DPI tonal background under a 288-DPI bilevel layer. */
 function compactRasterRows(pageCount: number) {
-    return Array.from({length: pageCount}, (_, index) => [
-        {pageNumber: index + 1, type: 'image', width: 400, height: 400, bitsPerComponent: 8, objectId: 100 + index, xPpi: 144, yPpi: 144},
-        {pageNumber: index + 1, type: 'image', width: 800, height: 800, bitsPerComponent: 1, objectId: 200 + index, xPpi: 288, yPpi: 288},
+    return Array.from({ length: pageCount }, (_, index) => [
+        { pageNumber: index + 1, type: 'image', width: 400, height: 400, bitsPerComponent: 8, objectId: 100 + index, xPpi: 144, yPpi: 144 },
+        { pageNumber: index + 1, type: 'image', width: 800, height: 800, bitsPerComponent: 1, objectId: 200 + index, xPpi: 288, yPpi: 288 },
     ]).flat();
 }
 
@@ -395,7 +402,7 @@ async function createDrawnPage(pageNumber: number, padding: number) {
             ),
         );
     }
-    return new Uint8Array(await document.save({useObjectStreams: false}));
+    return new Uint8Array(await document.save({ useObjectStreams: false }));
 }
 
 /** The cleanup engine's verdict on a page: unchanged unless it is drawn (here, deskewed). */
@@ -422,7 +429,7 @@ function renderedPage(pageNumber: number) {
                 metadata: {
                     half: 'full',
                     outputMode: trustedMrc ? 'mixed' : 'color',
-                    ...(trustedMrc ? {trustedMrcBackgroundPreserved: true} : {}),
+                    ...(trustedMrc ? { trustedMrcBackgroundPreserved: true } : {}),
                     rotationDegrees: 0,
                     skewApplied: drawn,
                     skewDegrees: 0,
@@ -445,11 +452,11 @@ function renderedPage(pageNumber: number) {
                     bilevelWritten: false,
                     layeredWritten: false,
                     sourcePdfPlacement: {
-                        cropRect: {x: 0, y: 0, width: PAGE_POINTS, height: PAGE_POINTS},
-                        contentTransform: {scale: 1, translateX: 0, translateY: 0},
+                        cropRect: { x: 0, y: 0, width: PAGE_POINTS, height: PAGE_POINTS },
+                        contentTransform: { scale: 1, translateX: 0, translateY: 0 },
                     },
                 },
-                planes: [{role: 'composite', encoding: 'png', width: 10, height: 10, data: new Uint8Array([pageNumber])}],
+                planes: [{ role: 'composite', encoding: 'png', width: 10, height: 10, data: new Uint8Array([pageNumber]) }],
             },
         ],
     };
@@ -464,7 +471,7 @@ const autoOptions = cast<IScanCleanupOptions>({
     crop: false,
     matchPageSize: false,
     pageAlignment: 'top-center',
-    marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+    marginsMm: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
     despeckle: false,
     skipBlankPages: false,
     pageOverrides: {},
@@ -474,9 +481,9 @@ const autoOptions = cast<IScanCleanupOptions>({
 async function startQpdfEngine() {
     vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ qpdfMjsUrl));
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
-    const reply: {current: ((message: unknown) => void) | null} = {current: null};
+    const reply: { current: ((message: unknown) => void) | null } = { current: null };
     vi.stubGlobal('self', {
-        location: {href: 'https://viewer.test/workspace'},
+        location: { href: 'https://viewer.test/workspace' },
         addEventListener: (_type: string, handler: typeof listener) => {
             listener = handler;
         },
@@ -486,11 +493,11 @@ async function startQpdfEngine() {
     class InProcessQpdfWorker extends EventTarget {
         public constructor() {
             super();
-            reply.current = (message) => this.dispatchEvent(new MessageEvent('message', {data: message}));
+            reply.current = (message) => this.dispatchEvent(new MessageEvent('message', { data: message }));
         }
 
         public postMessage(message: unknown) {
-            queueMicrotask(() => void listener!({data: message} as MessageEvent<unknown>));
+            queueMicrotask(() => void listener!({ data: message } as MessageEvent<unknown>));
         }
 
         public terminate() {
@@ -511,8 +518,8 @@ async function runConversion(
         readSource?: () => Promise<Uint8Array>;
     } = {},
 ) {
-    const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
-    const pageSizes = Array.from({length: pageCount}, (_, index) => ({
+    const { runBrowserScanCleanupConversion } = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
+    const pageSizes = Array.from({ length: pageCount }, (_, index) => ({
         pageNumber: index + 1,
         xPoints: 0,
         yPoints: 0,
@@ -527,7 +534,7 @@ async function runConversion(
             options: autoOptions,
             // The per-page Auto decisions preview locked.
             outputModeRecommendations: Object.fromEntries(
-                pageSizes.map(({pageNumber}) => [String(pageNumber), mocks.trustedMrcPages.has(pageNumber) ? 'mixed' : 'color']),
+                pageSizes.map(({ pageNumber }) => [String(pageNumber), mocks.trustedMrcPages.has(pageNumber) ? 'mixed' : 'color']),
             ),
         },
         source: {
@@ -539,7 +546,7 @@ async function runConversion(
             rasterFacts: reduceScanCleanupRasterRows(compactRasterRows(pageCount)),
             annotatedPages: new Set(),
             source: options.sourceBlob ?? new SyncReadableBlob(sourceBytes),
-            ...(options.refreshSource === undefined ? {} : {refreshSource: options.refreshSource}),
+            ...(options.refreshSource === undefined ? {} : { refreshSource: options.refreshSource }),
             pdf: cast({}),
         },
         readSource: options.readSource ?? (async () => sourceBytes.slice()),
@@ -801,16 +808,16 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
         // nested outline (Chapter 1 -> 1, Section 1.1 -> 3), and named destination (target-p2 -> 2).
         const source = await createCompactSource(
             4,
-            {1: 4, 2: 1, 4: 3},
+            { 1: 4, 2: 1, 4: 3 },
             {
                 outlines: [
                     {
                         title: 'Chapter 1',
                         page: 1,
-                        children: [{title: 'Section 1.1', page: 3}],
+                        children: [{ title: 'Section 1.1', page: 3 }],
                     },
                 ],
-                namedDestinations: {'target-p2': 2},
+                namedDestinations: { 'target-p2': 2 },
             },
         );
         mocks.drawnPages.add(2).add(3);
@@ -822,9 +829,9 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
         expect(mocks.combineCalls.sort()).toEqual([2, 3]);
         expect(vi.mocked(qpdf.runBrowserQpdfCompactInterleave).mock.calls.map((call) => call[2])).toEqual([
             [
-                {source: 'primary', firstPage: 1, lastPage: 1},
-                {source: 'secondary', firstPage: 1, lastPage: 2},
-                {source: 'primary', firstPage: 2, lastPage: 2},
+                { source: 'primary', firstPage: 1, lastPage: 1 },
+                { source: 'secondary', firstPage: 1, lastPage: 2 },
+                { source: 'primary', firstPage: 2, lastPage: 2 },
             ],
         ]);
         // Frozen semantic export record (ignores object numbers, serialization, and incidental metadata).
@@ -834,34 +841,34 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
                 {
                     title: 'Chapter 1',
                     page: 1,
-                    children: [{title: 'Section 1.1', page: 3, children: []}],
+                    children: [{ title: 'Section 1.1', page: 3, children: [] }],
                 },
             ],
-            namedDestinations: {'target-p2': 2},
+            namedDestinations: { 'target-p2': 2 },
             pages: [
                 {
                     markers: ['/S1'],
                     singleContentStream: true,
                     annotations: ['Link->4', 'Text'],
-                    sentinels: {SENTINEL_P1: 1},
+                    sentinels: { SENTINEL_P1: 1 },
                 },
                 {
                     markers: ['/D2'],
                     singleContentStream: false,
                     annotations: ['Link->1', 'Text'],
-                    sentinels: {SENTINEL_P2: 1},
+                    sentinels: { SENTINEL_P2: 1 },
                 },
                 {
                     markers: ['/D3'],
                     singleContentStream: false,
                     annotations: [],
-                    sentinels: {SENTINEL_P3: 1},
+                    sentinels: { SENTINEL_P3: 1 },
                 },
                 {
                     markers: ['/S4'],
                     singleContentStream: true,
                     annotations: ['Link->3', 'Text'],
-                    sentinels: {SENTINEL_P4: 1},
+                    sentinels: { SENTINEL_P4: 1 },
                 },
             ],
         });
@@ -869,7 +876,7 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
             outputPages: result.summary.outputPages,
             outlines: output.outlines,
             namedDestinations: output.namedDestinations,
-            pages: output.pages.map(({markers, singleContentStream, annotations, sentinels}) => ({
+            pages: output.pages.map(({ markers, singleContentStream, annotations, sentinels }) => ({
                 markers,
                 singleContentStream,
                 annotations,
@@ -878,7 +885,7 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
         };
         expect(actualExportRecord).toEqual(expectedExportRecord);
         // Retained pages keep their compact image objects byte for byte; drawn pages carry none.
-        expect(output.pages.map(({jpx, jbig2}) => [jpx, jbig2])).toEqual([
+        expect(output.pages.map(({ jpx, jbig2 }) => [jpx, jbig2])).toEqual([
             [latin1(compactImageBytes('jpx', 1)), latin1(compactImageBytes('jbig2', 1))],
             [null, null],
             [null, null],
@@ -896,7 +903,7 @@ describe('browser Scan Cleanup Auto compact source-page retention', () => {
     it('refuses an Auto run whose compact-source inventory is incomplete instead of drawing its pages', async () => {
         const source = await createCompactSource(2, {});
 
-        await expect(runConversion(source, 2, {incompleteRasterPages: [2]})).rejects.toThrow(
+        await expect(runConversion(source, 2, { incompleteRasterPages: [2] })).rejects.toThrow(
             /could not establish a bounded compact-source budget/u,
         );
         expect(mocks.combineCalls).toEqual([]);

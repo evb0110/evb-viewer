@@ -2,24 +2,24 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {readFileSync} from 'node:fs';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import SettingsPerformancePanel from '@app/components/settings/SettingsPerformancePanel.vue';
 
-const appliedProfile = vi.hoisted(() => ({performanceMode: 'auto' as TPerformanceMode}));
-vi.mock('@app/utils/performanceProfile', () => ({getPerformanceProfile: () => appliedProfile}));
+const appliedProfile = vi.hoisted(() => ({ performanceMode: 'auto' as TPerformanceMode }));
+vi.mock('@app/utils/performanceProfile', () => ({ getPerformanceProfile: () => appliedProfile }));
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const FormFieldStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('div', slots.default?.()),
 });
@@ -37,7 +37,7 @@ const SelectMenuStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h(
                 'select',
@@ -52,7 +52,7 @@ const SelectMenuStub = defineComponent({
                         label: string;
                         value: string;
                     }>
-                ).map((item) => h('option', {value: item.value}, item.label)),
+                ).map((item) => h('option', { value: item.value }, item.label)),
             ),
 });
 
@@ -63,7 +63,7 @@ const IconStub = defineComponent({
             default: '',
         },
     },
-    setup: (props) => () => h('span', {'data-ui-icon': props.name}),
+    setup: (props) => () => h('span', { 'data-ui-icon': props.name }),
 });
 
 const activeUnmounts = new Set<() => void>();
@@ -119,7 +119,7 @@ afterEach(() => {
 
 describe('SettingsPerformancePanel', () => {
     it('shows the restart notice once the persisted mode differs from the applied one', async () => {
-        const {host, setPersistedMode} = mount('auto');
+        const { host, setPersistedMode } = mount('auto');
         await setPersistedMode('low');
         expect(host.querySelector(RESTART_NOTICE_SELECTOR)?.textContent).toContain('settings.performanceRestartNotice');
     });
@@ -141,7 +141,7 @@ describe('SettingsPerformancePanel', () => {
     });
 
     it('fills a persistent status slot instead of mounting a new row below the selector', async () => {
-        const {host, setPersistedMode} = mount('auto');
+        const { host, setPersistedMode } = mount('auto');
         const slot = host.querySelector('.settings-performance-status');
         expect(slot?.getAttribute('role')).toBe('status');
         expect(slot?.previousElementSibling?.querySelector('[data-ui-select]')).not.toBeNull();

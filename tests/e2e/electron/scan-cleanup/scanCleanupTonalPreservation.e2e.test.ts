@@ -1,18 +1,18 @@
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {decode, encode} from 'fast-png';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decode, encode } from 'fast-png';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR } from '@contracts/scan-cleanup/toolbarSelectors';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const FIXTURE_DPI = 150;
 const FIXTURE_WIDTH_PX = 720;
@@ -175,11 +175,11 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
 
     it('preserves continuous midtones on a tonal plate through the Electron Auto export path', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         await session.command('windowResize', [1280, 900]);
 
         const scratchDir = mkdtempSync(join(tmpdir(), 'evb-e2e-tonal-preservation-'));
-        onTestFinished(() => rm(scratchDir, {recursive: true, force: true}));
+        onTestFinished(() => rm(scratchDir, { recursive: true, force: true }));
 
         const sourcePath = join(scratchDir, 'tonal-plate.pdf');
         const sourceStats = await createTonalPlateFixturePdf(sourcePath);
@@ -213,7 +213,7 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
                     (option) => option.checkVisibility() && option.textContent?.trim() === 'Auto — recommended per page',
                 ),
             undefined,
-            {description: 'Auto output option'},
+            { description: 'Auto output option' },
         );
 
         await waitForFunctionInPage(
@@ -226,7 +226,7 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
                     document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed'
                 );
             },
-            {timeout: 120_000},
+            { timeout: 120_000 },
             SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
         );
 
@@ -241,15 +241,15 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
                     active.originalPath.endsWith('— cleaned.pdf')
                 );
             },
-            {timeout: 120_000},
+            { timeout: 120_000 },
             sourcePath,
         );
 
-        const {originalPath: exportedPath} = await readWorkspaceStateValues(page, ['originalPath']);
+        const { originalPath: exportedPath } = await readWorkspaceStateValues(page, ['originalPath']);
         expect(typeof exportedPath).toBe('string');
 
         const exportedStats = renderExportedPageTonalStatistics(exportedPath as string, join(scratchDir, 'exported-page-1'));
-        const detail = JSON.stringify({sourceStats, exportedStats});
+        const detail = JSON.stringify({ sourceStats, exportedStats });
 
         // Tonal preservation contract: continuous midtones survive export rather
         // than collapsing to bimodal 1-bit bilevel, while cropped margins and

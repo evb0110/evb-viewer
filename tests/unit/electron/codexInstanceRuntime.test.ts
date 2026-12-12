@@ -1,16 +1,16 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import type {IAssistantLaunchContext} from '@electron/features/agent/assistantInstances';
-import {CodexInstanceRuntime} from '@electron/features/agent/codexInstanceRuntime';
-import {CodexAppServerClient} from '@electron/features/agent/codexAppServerClient';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { IAssistantLaunchContext } from '@electron/features/agent/assistantInstances';
+import { CodexInstanceRuntime } from '@electron/features/agent/codexInstanceRuntime';
+import { CodexAppServerClient } from '@electron/features/agent/codexAppServerClient';
 
-const {logInfo} = vi.hoisted(() => ({logInfo: vi.fn()}));
+const { logInfo } = vi.hoisted(() => ({ logInfo: vi.fn() }));
 
 vi.mock('electron', () => ({
-    app: {getVersion: () => 'unit-test'},
-    shell: {openExternal: vi.fn()},
+    app: { getVersion: () => 'unit-test' },
+    shell: { openExternal: vi.fn() },
 }));
 // Execute the protocol fixture with this test runner's Node on every platform.
 vi.mock('@electron/features/agent/codexProcessLaunch', () => ({
@@ -82,7 +82,7 @@ async function expectChildrenExited() {
     const pids = (await readFile(join(root, 'pids'), 'utf8')).trim().split('\n').map(Number);
     expect(pids.length).toBeGreaterThan(0);
     for (const pid of pids) {
-        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({code: 'ESRCH'}));
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
     }
 }
 

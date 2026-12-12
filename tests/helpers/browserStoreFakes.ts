@@ -1,11 +1,11 @@
-import {vi} from 'vitest';
+import { vi } from 'vitest';
 
 /**
  * A seekable `FileSystemSyncAccessHandle` over sparse chunks, so a test can write past 4 GiB without holding it.
  * `quota` bounds the file: past it a write throws `QuotaExceededError`, or with `shortWrites` stores fewer bytes.
  */
 export class SparseSyncAccessHandle {
-    public chunks: {at: number; bytes: Uint8Array}[] = [];
+    public chunks: { at: number; bytes: Uint8Array }[] = [];
     public size = 0;
     public closed = false;
     public flushes = 0;
@@ -22,7 +22,7 @@ export class SparseSyncAccessHandle {
         }
     }
 
-    public read(view: Uint8Array, {at}: {at: number}) {
+    public read(view: Uint8Array, { at }: { at: number }) {
         this.assertOpen();
         const count = Math.max(0, Math.min(view.byteLength, this.size - at));
         view.fill(0, 0, count);
@@ -36,7 +36,7 @@ export class SparseSyncAccessHandle {
         return count;
     }
 
-    public write(view: Uint8Array, {at}: {at: number}) {
+    public write(view: Uint8Array, { at }: { at: number }) {
         this.assertOpen();
         this.writes += 1;
         if (this.failWrite) {
@@ -49,7 +49,7 @@ export class SparseSyncAccessHandle {
             }
             length = Math.max(0, this.quota - at);
         }
-        this.chunks.push({at, bytes: view.slice(0, length)});
+        this.chunks.push({ at, bytes: view.slice(0, length) });
         this.size = Math.max(this.size, at + length);
         return length;
     }
@@ -61,7 +61,7 @@ export class SparseSyncAccessHandle {
         }
         this.chunks = this.chunks
             .filter((chunk) => chunk.at < size)
-            .map((chunk) => ({at: chunk.at, bytes: chunk.bytes.subarray(0, size - chunk.at)}));
+            .map((chunk) => ({ at: chunk.at, bytes: chunk.bytes.subarray(0, size - chunk.at) }));
         this.size = size;
     }
 
@@ -91,7 +91,7 @@ export class SparseSyncAccessHandle {
         const bytes = new Uint8Array(Math.max(0, Math.min(length, this.size - at)));
         const open = this.closed;
         this.closed = false;
-        this.read(bytes, {at});
+        this.read(bytes, { at });
         this.closed = open;
         return bytes;
     }
@@ -121,7 +121,7 @@ export class SyncReadableBlob extends Blob {
 export class SparseBlob extends Blob {
     public constructor(
         private readonly totalSize: number,
-        private readonly segments: readonly {at: number; bytes: Uint8Array}[],
+        private readonly segments: readonly { at: number; bytes: Uint8Array }[],
         private readonly from = 0,
     ) {
         super([]);
@@ -174,7 +174,7 @@ export interface IStoreFile {
  * The origin private file system behind `navigator.storage`: one `scratch` directory of store files, each of which
  * one `FileSystemSyncAccessHandle` at a time may hold, as the browser locks it.
  */
-export function stubOriginPrivateFileSystem(options: {withoutSyncAccess?: boolean} = {}) {
+export function stubOriginPrivateFileSystem(options: { withoutSyncAccess?: boolean } = {}) {
     const files = new Map<string, IStoreFile>();
     const fileHandle = (name: string, create: boolean) => {
         let file = files.get(name);
@@ -182,7 +182,7 @@ export function stubOriginPrivateFileSystem(options: {withoutSyncAccess?: boolea
             if (!create) {
                 throw new DOMException(name, 'NotFoundError');
             }
-            file = {handle: new SparseSyncAccessHandle(), locked: false};
+            file = { handle: new SparseSyncAccessHandle(), locked: false };
             files.set(name, file);
         }
         const entry = file;
@@ -211,7 +211,7 @@ export function stubOriginPrivateFileSystem(options: {withoutSyncAccess?: boolea
         };
     };
     const scratch = {
-        getFileHandle: async (name: string, handleOptions?: {create?: boolean}) => fileHandle(name, handleOptions?.create ?? false),
+        getFileHandle: async (name: string, handleOptions?: { create?: boolean }) => fileHandle(name, handleOptions?.create ?? false),
     };
     vi.stubGlobal('navigator', {
         storage: {

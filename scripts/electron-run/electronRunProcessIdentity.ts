@@ -1,5 +1,5 @@
-import {execFileSync} from 'node:child_process';
-import {join} from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import {
     collectDescendantPidsUnix,
     findPidsByCommandSubstring,
@@ -7,8 +7,8 @@ import {
     isProcessAlive,
     killProcessTree,
 } from '@scripts/electron-run/electronRunProcessTree';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {electronUserDataPath, sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { electronUserDataPath, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 
 type TSessionProcessKind = 'controller' | 'electron' | 'nuxt';
 
@@ -262,6 +262,6 @@ export async function killVerifiedSessionProcess(options: {
         );
         return false;
     }
-    await killProcessTree(options.pid, options.graceMs, options.force === undefined ? {} : {force: options.force});
+    await killProcessTree(options.pid, options.graceMs, options.force === undefined ? {} : { force: options.force });
     return !isProcessAlive(options.pid);
 }

@@ -1,4 +1,4 @@
-import type {IDocxExportFileCapability} from '@contracts/docxExport';
+import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import type {
     IDocumentsFileCapability,
     IDocumentsFileIoCapability,
@@ -17,14 +17,14 @@ import type {
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
-import type {TPageOpsPageSelection} from '@contracts/electronApiPageOps';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
-import type {IImageExportCapability} from '@contracts/imageExportPlatformFeature';
-import type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createAbortError} from '@contracts/isAbortError';
-import type {IRecentFile} from '@contracts/shared';
+import type { TPageOpsPageSelection } from '@contracts/electronApiPageOps';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import type { IImageExportCapability } from '@contracts/imageExportPlatformFeature';
+import type { IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createAbortError } from '@contracts/isAbortError';
+import type { IRecentFile } from '@contracts/shared';
 import {
     OPEN_IMAGE_ACCEPT,
     OPEN_INPUT_ACCEPT,
@@ -37,9 +37,9 @@ import {
     configureBrowserFilePickerDescriptions,
     type TBrowserFilePickerDescriptionKey,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {ensureDocxExtension, ensurePdfExtension, isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
-import {browserOptimizeMethods} from '@app/platform/browser-api/browserOptimizeMethods';
-import {notifyDocumentPickerSelection} from '@app/utils/documentPickerSelection';
+import { ensureDocxExtension, ensurePdfExtension, isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
+import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
+import { notifyDocumentPickerSelection } from '@app/utils/documentPickerSelection';
 import {
     configureBrowserFilePickerMessages,
     pickFiles,
@@ -49,12 +49,15 @@ import {
     writeBytesToHandle,
     type IPickedBrowserFile,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
-import {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
-import {createBrowserImageExportCapability} from '@app/platform/browser-api/createBrowserImageExportCapability';
-import {browserDocumentsMenuCapability, onBrowserOpenDocumentDirectBatchProgress} from '@app/platform/browser-api/documentsMenuCapability';
-import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
-import type {TLocale, TTranslateFn, TTranslationKey} from '@i18n-app';
+import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
+import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
+import {
+    browserDocumentsMenuCapability,
+    onBrowserOpenDocumentDirectBatchProgress,
+} from '@app/platform/browser-api/documentsMenuCapability';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
+import type { TLocale, TTranslateFn, TTranslationKey } from '@i18n-app';
 import {
     DEFAULT_LOCALE,
     formatTranslationLeaf,
@@ -64,7 +67,7 @@ import {
     normalizeTranslationParams,
     resolveLocale,
 } from '@i18n-core';
-import {safeDecodeURIComponent} from '@app/utils/browserSafe';
+import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 
 interface ICreateBrowserDocumentsCapabilityOptions {
     clearSearchCaches: (pdfPath?: string) => void | Promise<void>;
@@ -145,7 +148,7 @@ const BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS = {
 
 export function createBrowserDocumentsCapability(options: ICreateBrowserDocumentsCapabilityOptions): IBrowserDocumentCapabilities {
     configureBrowserFilePickerMessages({
-        saveExtensionMismatch: (extensions: string) => translateBrowserMessage('errors.browser.saveExtensionMismatch', {extensions}),
+        saveExtensionMismatch: (extensions: string) => translateBrowserMessage('errors.browser.saveExtensionMismatch', { extensions }),
     });
     configureBrowserFilePickerDescriptions((key) => translateBrowserMessage(BROWSER_FILE_PICKER_DESCRIPTION_MESSAGE_KEYS[key]));
 
@@ -154,7 +157,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
     let loadedPageOpsCapability: IPageOpsCapability | null = null;
     let pageOpsPromise: Promise<IPageOpsCapability> | null = null;
     const pendingPreLoadPageOps = new Set<IPendingPreLoadPageOperation>();
-    let prePickedExtractTarget: {suggestedName: string; result: TPickedSaveTarget} | null = null;
+    let prePickedExtractTarget: { suggestedName: string; result: TPickedSaveTarget } | null = null;
     // Keep image export eager so capture-handle registration has one owner and
     // export/snip pickers always run synchronously inside transient user activation.
     const imageExport = createBrowserImageExportCapability();
@@ -164,7 +167,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             return Promise.resolve(loadedFileCapability);
         }
         fileCapabilityPromise ??= import('@app/platform/browser-api/createBrowserDocumentsFileCapability')
-            .then(({createBrowserDocumentsFileCapability}) => {
+            .then(({ createBrowserDocumentsFileCapability }) => {
                 const capability = createBrowserDocumentsFileCapability(options);
                 loadedFileCapability = capability;
                 return capability;
@@ -191,7 +194,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             import('@app/platform/browser-api/createBrowserPageOpsCapability'),
             import('@app/platform/browser-api/browserWorkingCopyService'),
         ])
-            .then(([{createBrowserCombinedPdfFromPaths}, {createBrowserPageOpsCapability}, {repairBrowserWorkingCopy}]) => {
+            .then(([{ createBrowserCombinedPdfFromPaths }, { createBrowserPageOpsCapability }, { repairBrowserWorkingCopy }]) => {
                 const capability = createBrowserPageOpsCapability({
                     clearSearchCaches: options.clearSearchCaches,
                     openInputAccept: OPEN_PDF_IMAGE_ACCEPT,
@@ -262,7 +265,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         if (loadedPageOpsCapability) {
             return run(loadedPageOpsCapability);
         }
-        const {pendingOp, canceledPromise} = registerPreLoadPageOp(workingCopyPath);
+        const { pendingOp, canceledPromise } = registerPreLoadPageOp(workingCopyPath);
         try {
             const capability = await Promise.race([loadPageOpsCapability(), canceledPromise]);
             if (pendingOp.canceled || capability === null) {
@@ -290,14 +293,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     async function openPickedDocument(picked: IPickedBrowserFile) {
         assertSupportedPickedFiles([picked]);
-        notifyDocumentPickerSelection({fileName: picked.file.name, fileCount: 1});
+        notifyDocumentPickerSelection({ fileName: picked.file.name, fileCount: 1 });
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
             saveHandle: picked.handle ?? null,
         });
         try {
-            const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
+            const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
             prewarmFileCapability();
             return await openDocumentPaths([registered.ref]);
         } catch (error) {
@@ -326,7 +329,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 refs.push(ref);
             }
             prewarmFileCapability();
-            const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
+            const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
             return await openDocumentPaths(refs);
         } catch (error) {
             await cleanupTransientOpenRefs(refs);
@@ -366,12 +369,13 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
                 return null;
             }
             if (pickedFiles.length > 1) {
-                const {findIndirectDjvuSelection, openPickedIndirectDjvu} = await import('@app/platform/browser-api/browserDjvuComponents');
+                const { findIndirectDjvuSelection, openPickedIndirectDjvu } =
+                    await import('@app/platform/browser-api/browserDjvuComponents');
                 const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
                 if (indirectDjvu) {
-                    notifyDocumentPickerSelection({fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length});
+                    notifyDocumentPickerSelection({ fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length });
                     prewarmFileCapability();
-                    const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
+                    const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
                     return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
                 }
                 return openPickedBatch(pickedFiles);
@@ -531,7 +535,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         },
     } satisfies TFeatureBrowserBindings<typeof DOCUMENT_RECENT_FILES_PLATFORM_FEATURE>;
 
-    const documentRecentFiles = {recentFiles} satisfies IDocumentsRecentFilesCapability;
+    const documentRecentFiles = { recentFiles } satisfies IDocumentsRecentFilesCapability;
 
     const documentWindow = {
         setWindowTitle(title: string) {
@@ -544,7 +548,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
         showItemInFolder: (path) => withFileCapability((capability) => capability.showItemInFolder(path)),
     } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
 
-    const documentMenu = {...browserDocumentsMenuCapability} satisfies IDocumentsMenuCapability &
+    const documentMenu = { ...browserDocumentsMenuCapability } satisfies IDocumentsMenuCapability &
         TFeatureBrowserBindings<typeof DOCUMENT_MENU_PLATFORM_FEATURE>;
 
     const pageOps: IPageOpsCapability = {
@@ -565,7 +569,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             }
             // Register for cancellation and invoke the save picker synchronously
             // before any dynamic import so transient user activation reaches it.
-            const {pendingOp, canceledPromise} = registerPreLoadPageOp(workingCopyPath);
+            const { pendingOp, canceledPromise } = registerPreLoadPageOp(workingCopyPath);
             const sourceName = getBrowserDocumentFileName(workingCopyPath).replace(/\.pdf$/iu, '');
             const suggestedName = ensurePdfExtension(`${sourceName}-extract`);
             const saveTargetPromise = pickSaveTarget({
@@ -618,7 +622,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             }
             // Register for cancellation and invoke the file picker synchronously
             // before any dynamic import so both activation and Cancel work while cold.
-            const {pendingOp, canceledPromise} = registerPreLoadPageOp(workingCopyPath);
+            const { pendingOp, canceledPromise } = registerPreLoadPageOp(workingCopyPath);
             const pickedPromise = pickFiles({
                 accept: OPEN_PDF_IMAGE_ACCEPT,
                 multiple: true,

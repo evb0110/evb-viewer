@@ -1,8 +1,8 @@
-import type {Ref} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {SELECTION_CACHE_TTL_MS} from '@app/constants/timeouts';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { SELECTION_CACHE_TTL_MS } from '@app/constants/timeouts';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
 function errorToLogText(error: unknown) {
     const message =
@@ -32,7 +32,7 @@ export interface IAnnotationTextSelectionSnapshot {
     readonly revision: number;
 }
 
-export const useAnnotationTextSelectionCache = ({viewerContainer, allowCrossPage = false}: IUseAnnotationTextSelectionCacheOptions) => {
+export const useAnnotationTextSelectionCache = ({ viewerContainer, allowCrossPage = false }: IUseAnnotationTextSelectionCacheOptions) => {
     let cachedSelectionRange: Range | null = null;
     let cachedSelectionTimestamp = 0;
     let cachedSelectionRevision = 0;
@@ -216,7 +216,7 @@ export const useAnnotationTextSelectionCache = ({viewerContainer, allowCrossPage
             try {
                 selection?.removeAllRanges();
             } catch (error) {
-                BrowserLogger.debug('annotations', 'Failed to clear consumed text selection', {error: errorToLogText(error)});
+                BrowserLogger.debug('annotations', 'Failed to clear consumed text selection', { error: errorToLogText(error) });
             }
         }
         cachedSelectionRange = null;
@@ -235,7 +235,7 @@ export const useAnnotationTextSelectionCache = ({viewerContainer, allowCrossPage
             selection?.removeAllRanges();
             selection?.addRange(activeRange.cloneRange());
         } catch (error) {
-            BrowserLogger.debug('annotations', 'Failed to restore current text selection', {error: errorToLogText(error)});
+            BrowserLogger.debug('annotations', 'Failed to restore current text selection', { error: errorToLogText(error) });
         }
         return selection;
     }

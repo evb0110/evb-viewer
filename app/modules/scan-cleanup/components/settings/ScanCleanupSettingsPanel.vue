@@ -173,7 +173,7 @@
                     <span
                         v-if="blankPageCount > 0"
                         class="scan-cleanup-inline-note"
-                        >{{ t('scanCleanup.crop.blankDetected', {count: blankPageCount}) }}</span
+                        >{{ t('scanCleanup.crop.blankDetected', { count: blankPageCount }) }}</span
                     >
                 </div>
 
@@ -232,7 +232,7 @@
                             <UButton
                                 type="button"
                                 class="scan-cleanup-margins-link"
-                                :class="{'is-linked': marginsLinked}"
+                                :class="{ 'is-linked': marginsLinked }"
                                 data-margins-link
                                 color="neutral"
                                 variant="ghost"
@@ -249,7 +249,7 @@
                     <div
                         v-if="marginsLinked"
                         class="scan-cleanup-unit-field"
-                        :style="{'--scan-cleanup-value-chars': String(linkedMarginValue ?? '').length}"
+                        :style="{ '--scan-cleanup-value-chars': String(linkedMarginValue ?? '').length }"
                     >
                         <UInputNumber
                             data-margin-side="all"
@@ -295,7 +295,7 @@
                     class="scan-cleanup-check"
                     :model-value="settings.matchPageSize"
                     :label="t('scanCleanup.pageSize.match')"
-                    v-bind="lossless && settings.matchPageSize ? {description: t('scanCleanup.pageSize.matchLosslessNote')} : {}"
+                    v-bind="lossless && settings.matchPageSize ? { description: t('scanCleanup.pageSize.matchLosslessNote') } : {}"
                     @update:model-value="updateDocument('matchPageSize', $event === true)"
                 />
 
@@ -323,7 +323,7 @@
                             v-if="inkAlignment"
                             type="button"
                             class="scan-cleanup-placement-ink"
-                            :class="{'is-selected': inkAlignment.selected}"
+                            :class="{ 'is-selected': inkAlignment.selected }"
                             role="radio"
                             :aria-checked="inkAlignment.selected"
                             :aria-label="inkAlignment.label"
@@ -351,7 +351,7 @@
                                     :key="item.value"
                                     type="button"
                                     class="scan-cleanup-placement-anchor"
-                                    :class="{'is-selected': item.selected}"
+                                    :class="{ 'is-selected': item.selected }"
                                     role="radio"
                                     :aria-checked="item.selected"
                                     :aria-label="item.label"
@@ -368,7 +368,7 @@
                             </div>
                             <span
                                 class="scan-cleanup-placement-caption"
-                                :class="{'is-hint': !selectedAnchorLabel}"
+                                :class="{ 'is-hint': !selectedAnchorLabel }"
                                 >{{ selectedAnchorLabel || t('scanCleanup.settings.contentPlacementFixedHint') }}</span
                             >
                         </div>
@@ -419,7 +419,7 @@
                         :unmount-on-hide="false"
                         class="scan-cleanup-advanced"
                     >
-                        <template #default="{open: isAdvancedOpen}">
+                        <template #default="{ open: isAdvancedOpen }">
                             <!-- A closed section still says when the B&W threshold is not
                             neutral. The badge describes the trigger instead of
                             renaming it, so the button stays "Advanced". -->
@@ -444,7 +444,7 @@
                                 <UIcon
                                     name="i-ph-caret-right"
                                     class="scan-cleanup-advanced-icon"
-                                    :class="{'is-open': isAdvancedOpen}"
+                                    :class="{ 'is-open': isAdvancedOpen }"
                                     aria-hidden="true"
                                 />
                             </button>
@@ -472,7 +472,7 @@
                                         <span class="scan-cleanup-field-name">{{ t('scanCleanup.advanced.bwThreshold.label') }}</span>
                                         <span
                                             class="scan-cleanup-value-readout"
-                                            :class="{'is-changed': settings.thickness !== 0}"
+                                            :class="{ 'is-changed': settings.thickness !== 0 }"
                                             data-bw-threshold-value
                                             aria-hidden="true"
                                             >{{ bwThresholdValue }}</span
@@ -558,7 +558,7 @@
                         v-if="documentResettable"
                         v-model:open="resetOpen"
                         portal
-                        :content="{side: 'top', align: 'center'}"
+                        :content="{ side: 'top', align: 'center' }"
                     >
                         <UButton
                             type="button"
@@ -569,7 +569,7 @@
                             size="sm"
                             icon="i-ph-arrow-u-up-left"
                             :label="t('scanCleanup.settingsBadges.reset')"
-                            :ui="{label: 'scan-cleanup-footer-label'}"
+                            :ui="{ label: 'scan-cleanup-footer-label' }"
                         />
                         <template #content>
                             <div class="scan-cleanup-reset-confirmation">
@@ -602,7 +602,7 @@
                 <template v-else>
                     <UDropdownMenu
                         :items="applyScopeItems"
-                        :content="{side: 'bottom', align: 'end'}"
+                        :content="{ side: 'bottom', align: 'end' }"
                     >
                         <UButton
                             type="button"
@@ -677,18 +677,21 @@ import {
     SCAN_CLEANUP_MANUAL_SKEW_MIN_DEGREES,
     SCAN_CLEANUP_MARGIN_MAX_MM,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import ScanCleanupAutoValueRow from '@app/modules/scan-cleanup/components/settings/ScanCleanupAutoValueRow.vue';
 import ScanCleanupPageFindings from '@app/modules/scan-cleanup/components/settings/ScanCleanupPageFindings.vue';
 import ScanCleanupSettingLabel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingLabel.vue';
 import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanCleanupSegmented.vue';
-import type {TScanCleanupOverrideControl, TScanCleanupSettingsTab} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
-import type {IScanCleanupPageFacts} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
-import type {IScanCleanupMixedValue} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
-import type {TScanCleanupMarginTarget} from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
-import {formatScanCleanupSettingsBadge, formatScanCleanupThickness} from '@app/modules/scan-cleanup/runtime/formatScanCleanupSettingsBadge';
-import {SCAN_CLEANUP_MARGIN_SIDES, scanCleanupMarginsUniform} from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
+import type { TScanCleanupOverrideControl, TScanCleanupSettingsTab } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import type { IScanCleanupMixedValue } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
+import type { TScanCleanupMarginTarget } from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
+import {
+    formatScanCleanupSettingsBadge,
+    formatScanCleanupThickness,
+} from '@app/modules/scan-cleanup/runtime/formatScanCleanupSettingsBadge';
+import { SCAN_CLEANUP_MARGIN_SIDES, scanCleanupMarginsUniform } from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
 
 interface ISelectItem<TValue extends string = string> {
     value: TValue;
@@ -772,7 +775,7 @@ const {
     manualSkew: IScanCleanupMixedValue<number | undefined>;
     margins: IScanCleanupMixedValue<IScanCleanupMarginsMm>;
     marginsLinked: boolean;
-    outputItems: Array<ISelectItem<IScanCleanupOptions['outputMode']> & {fullLabel: string}>;
+    outputItems: Array<ISelectItem<IScanCleanupOptions['outputMode']> & { fullLabel: string }>;
     outputModeOverride: IScanCleanupMixedValue<TScanCleanupOutputMode | undefined>;
     outputModeOverrideItems: ISelectItem[];
     overrideCounts: IScanCleanupOverrideCounts;
@@ -818,7 +821,7 @@ const emit = defineEmits<{
     'update-setting': [key: keyof IScanCleanupOptions, value: IScanCleanupOptions[keyof IScanCleanupOptions]];
     'update:tab': [value: TScanCleanupSettingsTab];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const resetOpen = ref(false);
 const advancedOpen = ref(false);
 const advancedBadgeId = useId();
@@ -829,18 +832,18 @@ const tabItems = computed(() => [
     {
         value: 'document',
         label: t('scanCleanup.settings.tabs.document'),
-        attrs: {'data-settings-tab': 'document'},
+        attrs: { 'data-settings-tab': 'document' },
     },
     {
         value: 'pages',
         label:
             selectedCount >= 2
-                ? t('scanCleanup.settings.tabs.pages', {count: selectedCount})
-                : t('scanCleanup.settings.tabs.page', {page: pageNumber}),
-        attrs: {'data-settings-tab': 'pages'},
+                ? t('scanCleanup.settings.tabs.pages', { count: selectedCount })
+                : t('scanCleanup.settings.tabs.page', { page: pageNumber }),
+        attrs: { 'data-settings-tab': 'pages' },
     },
 ]);
-const changedSettingsSummary = computed(() => t('scanCleanup.settings.changedFromDefaults', {settings: changedSettings.join(', ')}));
+const changedSettingsSummary = computed(() => t('scanCleanup.settings.changedFromDefaults', { settings: changedSettings.join(', ') }));
 // Original images is a fifth output, stored as `preserveOriginalQuality`
 // beside the raster mode it leaves untouched for when it is turned off.
 const documentOutputItems = computed(() => [
@@ -855,7 +858,7 @@ const documentOutputItems = computed(() => [
 ]);
 const documentOutputModelValue = computed(() => (lossless.value ? 'original' : settings.outputMode));
 const pageResetLabel = computed(() =>
-    selectedCount >= 2 ? t('scanCleanup.settings.resetPages', {count: selectedCount}) : t('scanCleanup.settings.resetPage'),
+    selectedCount >= 2 ? t('scanCleanup.settings.resetPages', { count: selectedCount }) : t('scanCleanup.settings.resetPage'),
 );
 const alignmentChoices = computed(() =>
     alignmentItems.map((item) => ({
@@ -1043,7 +1046,7 @@ watch(
         );
         void nextTick(() => (next?.isConnected ? next : advancedToggle.value)?.focus());
     },
-    {flush: 'pre'},
+    { flush: 'pre' },
 );
 const bwThresholdValue = computed(() => formatScanCleanupThickness(settings.thickness));
 const bwThresholdBadge = computed(() => formatScanCleanupSettingsBadge(t, 'thickness', String(settings.thickness)));
@@ -1055,7 +1058,7 @@ const bwThresholdNote = computed(() => {
             return t('scanCleanup.advanced.bwThreshold.previewUnresolved');
         case 'grayscale':
         case 'color':
-            return t('scanCleanup.advanced.bwThreshold.previewUnaffected', {mode: t(`scanCleanup.output.${previewOutputMode}`)});
+            return t('scanCleanup.advanced.bwThreshold.previewUnaffected', { mode: t(`scanCleanup.output.${previewOutputMode}`) });
         default:
             return '';
     }

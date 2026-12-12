@@ -1,8 +1,8 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
         isPackaged: false,
     },
 }));
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
 vi.mock('@electron/native-tools/runNativeCommand', () => ({
     runNativeCommand: mocks.runNativeCommand,
 }));
@@ -35,7 +35,7 @@ vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) =>
         tryResolvePdfImageCombineHostWasmPath: mocks.tryResolvePdfImageCombineHostWasmPath,
     };
 });
-vi.mock('@electron/features/page-ops/publicNative', () => ({runPageStructureCommand: mocks.runPageStructureCommand}));
+vi.mock('@electron/features/page-ops/publicNative', () => ({ runPageStructureCommand: mocks.runPageStructureCommand }));
 vi.mock('@electron/resources/hostResourceProfile', () => ({
     getHostResourceProfileSnapshot: () => ({
         tier: mocks.hostTier,
@@ -47,7 +47,7 @@ vi.mock('@electron/resources/hostResourceProfile', () => ({
     }),
 }));
 
-const {convertDjvuToPdfFile} = await import('@electron/features/djvu/main/ddjvuConversion');
+const { convertDjvuToPdfFile } = await import('@electron/features/djvu/main/ddjvuConversion');
 
 describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () => {
     let tempDir = '';
@@ -74,7 +74,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         const progressValues: number[] = [];
         let capturedManifest = '';
 
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumber?: number; outputPath?: string}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumber?: number; outputPath?: string }) => {
             if (request.type === 'getDocInfo') {
                 return {
                     pageCount: 5,
@@ -154,7 +154,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         expect(result.fileSize).toBeGreaterThan(0);
         const lines = capturedManifest.trim().split('\n');
         expect(lines).toHaveLength(3);
-        expect(JSON.parse(lines[0]!)).toMatchObject({pageCount: 2});
+        expect(JSON.parse(lines[0]!)).toMatchObject({ pageCount: 2 });
         expect(lines[1]).toContain('image-jpeg\t144.0000\t216.0000\t92\t');
         expect(lines[2]).toContain('image-jpeg\t576.0000\t768.0000\t92\t');
         expect(progressValues.at(-1)).toBe(94);
@@ -165,7 +165,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         const capturedManifests: string[] = [];
         const batchPpmPaths: string[][] = [];
 
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumber?: number; outputPath?: string}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumber?: number; outputPath?: string }) => {
             if (request.type === 'getDocInfo') {
                 return {
                     pageCount: 26,
@@ -175,7 +175,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
                 };
             }
             if (request.type === 'getPageSizes') {
-                return Array.from({length: 26}, () => ({
+                return Array.from({ length: 26 }, () => ({
                     width: 600,
                     height: 900,
                     dpi: 300,
@@ -192,7 +192,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
             throw new Error(`Unexpected request: ${request.type}`);
         });
 
-        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {compactManifestPath?: string; outputPath: string}) => {
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: { compactManifestPath?: string; outputPath: string }) => {
             const manifest = await readFile(options.compactManifestPath!, 'utf8');
             capturedManifests.push(manifest);
             const ppmPaths = manifest
@@ -203,7 +203,7 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
             batchPpmPaths.push(ppmPaths);
             if (batchPpmPaths.length === 2) {
                 // Batch 1 PPMs must already be unlinked before batch 2 combines.
-                const {existsSync} = await import('node:fs');
+                const { existsSync } = await import('node:fs');
                 expect(batchPpmPaths[0]!.every((ppm) => !existsSync(ppm))).toBe(true);
             }
             await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
@@ -237,8 +237,8 @@ describe('ddjvuConversion (DjVuLibre WASM + host-I/O Wasm image combine)', () =>
         expect(capturedManifests).toHaveLength(2);
         const batch1Lines = capturedManifests[0]!.trim().split('\n');
         const batch2Lines = capturedManifests[1]!.trim().split('\n');
-        expect(JSON.parse(batch1Lines[0]!)).toMatchObject({pageCount: 24});
-        expect(JSON.parse(batch2Lines[0]!)).toMatchObject({pageCount: 2});
+        expect(JSON.parse(batch1Lines[0]!)).toMatchObject({ pageCount: 24 });
+        expect(JSON.parse(batch2Lines[0]!)).toMatchObject({ pageCount: 2 });
         expect(batch1Lines[1]).toMatch(/^image\t144\.0000\t216\.0000\t/);
         expect(batch2Lines[1]).toMatch(/^image\t144\.0000\t216\.0000\t/);
         expect(mocks.runPageStructureCommand).toHaveBeenCalledTimes(1);

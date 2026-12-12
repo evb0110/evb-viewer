@@ -1,8 +1,8 @@
-import {randomBytes} from 'node:crypto';
-import {constants as fsConstants} from 'node:fs';
-import type {Stats} from 'node:fs';
-import {chmod, lstat, mkdir, open, rename, rm} from 'node:fs/promises';
-import {join} from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import type { Stats } from 'node:fs';
+import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 
 const TOKEN_DIRECTORY_NAME = 'agent-mcp';
 const TOKEN_FILE_NAME = 'bearer-token';
@@ -72,7 +72,7 @@ async function readTokenWithStableIdentity(tokenPath: string) {
             pathStats = await lstat(tokenPath);
         } catch (error) {
             if (isMissingPathError(error)) {
-                return {kind: 'missing'} as const;
+                return { kind: 'missing' } as const;
             }
             throw error;
         }
@@ -163,11 +163,11 @@ async function replaceTokenAtomically(directoryPath: string, tokenPath: string, 
             throw error;
         }
         if (hasBackup) {
-            await rm(backupPath, {force: true});
+            await rm(backupPath, { force: true });
             hasBackup = false;
         }
     } finally {
-        await rm(temporaryPath, {force: true}).catch(() => {});
+        await rm(temporaryPath, { force: true }).catch(() => {});
         if (hasBackup) {
             await rename(backupPath, tokenPath).catch(() => undefined);
         }
@@ -183,7 +183,7 @@ export function getLocalMcpTokenStoragePaths(userDataPath: string) {
 }
 
 export async function ensureSecurePersistentLocalMcpToken(userDataPath: string) {
-    const {directoryPath, tokenPath} = getLocalMcpTokenStoragePaths(userDataPath);
+    const { directoryPath, tokenPath } = getLocalMcpTokenStoragePaths(userDataPath);
     const initialDirectoryStats = await ensurePrivateTokenDirectory(directoryPath);
 
     for (let attempt = 0; attempt < MAX_PATH_IDENTITY_RETRIES; attempt += 1) {

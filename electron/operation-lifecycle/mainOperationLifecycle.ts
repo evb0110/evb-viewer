@@ -1,12 +1,12 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
-import {randomUUID} from 'node:crypto';
-import {createAbortError} from '@contracts/isAbortError';
-import {isTimeoutError} from '@contracts/isTimeoutError';
-import {createMainOperationShuttingDownError} from '@contracts/mainOperationErrors';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {createLogger} from '@electron/utils/createLogger';
-import {runDetached} from '@electron/utils/runDetached';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { createAbortError } from '@contracts/isAbortError';
+import { isTimeoutError } from '@contracts/isTimeoutError';
+import { createMainOperationShuttingDownError } from '@contracts/mainOperationErrors';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { createLogger } from '@electron/utils/createLogger';
+import { runDetached } from '@electron/utils/runDetached';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 
 export type TMainOperationKind = 'critical-write' | 'abortable-work' | 'resource-cleanup';
 export type TMainOperationOwnerEndEvent = 'destroyed' | 'renderProcessGone' | 'mainFrameNavigation';
@@ -176,7 +176,7 @@ export function registerMainOperation(registration: IMainOperationRegistration):
     if (cancellationSignal?.aborted) {
         cancelFromParent();
     } else if (cancellationSignal) {
-        cancellationSignal.addEventListener('abort', cancelFromParent, {once: true});
+        cancellationSignal.addEventListener('abort', cancelFromParent, { once: true });
         removeCancellationListener = () => cancellationSignal.removeEventListener('abort', cancelFromParent);
     }
 
@@ -367,7 +367,7 @@ export function snapshotCancellableWorkingCopyDependents(workingCopyPath: string
 // to be completed, not merely aborted.
 export async function waitForMainOperationsSettled(
     canceledOperations: readonly ICanceledMainOperation[],
-    options: {timeoutMs: number},
+    options: { timeoutMs: number },
 ): Promise<{
     settled: boolean;
     pending: IMainOperationSnapshot[];
@@ -402,7 +402,7 @@ export async function waitForMainOperationsSettled(
     };
 }
 
-export async function drainCriticalMainOperations(options: {timeoutMs: number}): Promise<{
+export async function drainCriticalMainOperations(options: { timeoutMs: number }): Promise<{
     completed: boolean;
     pending: IMainOperationSnapshot[];
 }> {
@@ -433,8 +433,8 @@ function toMainOperationSnapshot(operation: IMainOperationRecord): IMainOperatio
     return {
         id: operation.id,
         kind: operation.kind,
-        ...(operation.ownerWebContentsId === undefined ? {} : {ownerWebContentsId: operation.ownerWebContentsId}),
-        ...(operation.workingCopyPath === undefined ? {} : {workingCopyPath: operation.workingCopyPath}),
+        ...(operation.ownerWebContentsId === undefined ? {} : { ownerWebContentsId: operation.ownerWebContentsId }),
+        ...(operation.workingCopyPath === undefined ? {} : { workingCopyPath: operation.workingCopyPath }),
         commitStarted: operation.commitStarted,
         aborted: operation.controller.signal.aborted,
     };

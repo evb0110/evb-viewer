@@ -1,9 +1,9 @@
-import type {TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
+import type { TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     PDFArray,
     PDFDict,
@@ -16,15 +16,15 @@ import {
     PDFString,
     decodePDFRawStream,
 } from 'pdf-lib';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupWasmRenderPageRequest} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import {createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage} from '@tests/helpers/scanCleanupMrcFixture';
-import {cast} from '@tests/helpers/cast';
-import {SyncReadableBlob, stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
-import {runScanCleanupPageOpsInMemory} from '@tests/helpers/runScanCleanupPageOpsInMemory';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IRunScanCleanupPipelineRequest} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupWasmRenderPageRequest } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import { createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage } from '@tests/helpers/scanCleanupMrcFixture';
+import { cast } from '@tests/helpers/cast';
+import { SyncReadableBlob, stubFileReaderSync } from '@tests/helpers/browserStoreFakes';
+import { runScanCleanupPageOpsInMemory } from '@tests/helpers/runScanCleanupPageOpsInMemory';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
+import type { IRunScanCleanupPipelineRequest } from '@evb/scan-cleanup/core/types';
 
 type TRecommendation = NonNullable<IRunScanCleanupPipelineRequest['outputModeRecommendations']>[string];
 
@@ -39,9 +39,9 @@ type TRecommendation = NonNullable<IRunScanCleanupPipelineRequest['outputModeRec
 type TRenderOutcome = Awaited<ReturnType<typeof import('@app/platform/browser-api/browserScanCleanupWasm').renderBrowserScanCleanupPage>>;
 
 const mocks = vi.hoisted(() => ({
-    pageOpsCalls: [] as Array<{type: string; payload: Record<string, unknown>}>,
-    cleanupCalls: [] as Array<{type: string; payload: Record<string, unknown>}>,
-    combineCalls: [] as Array<{fileNames: string[]; lines: string[]}>,
+    pageOpsCalls: [] as Array<{ type: string; payload: Record<string, unknown> }>,
+    cleanupCalls: [] as Array<{ type: string; payload: Record<string, unknown> }>,
+    combineCalls: [] as Array<{ fileNames: string[]; lines: string[] }>,
     cleanupRole: 'scanCleanup' as 'scanCleanup' | 'scanCleanupThreads',
     declineSelectionMask: new Set<number>(),
     excludedPaddingPages: 0,
@@ -59,8 +59,8 @@ async function renderBatchFixturePage(
     if (outcome.status === 'failed') {
         return outcome;
     }
-    const pageMetadata = {...outcome.result.pageMetadata, pageNumber: request.page.sourcePageIndex + 1};
-    return {status: 'succeeded', result: {...outcome.result, pageMetadata, pageMetadataJson: JSON.stringify(pageMetadata)}};
+    const pageMetadata = { ...outcome.result.pageMetadata, pageNumber: request.page.sourcePageIndex + 1 };
+    return { status: 'succeeded', result: { ...outcome.result, pageMetadata, pageMetadataJson: JSON.stringify(pageMetadata) } };
 }
 
 vi.mock('@app/platform/browser-api/browserWorkerClient', async (importOriginal) => ({
@@ -76,8 +76,8 @@ vi.mock('@app/platform/browser-api/browserWorkerClient', async (importOriginal) 
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsWorkerClient')>()),
     runBrowserPageOpsWorkerRequest: vi.fn(
-        async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
-            mocks.pageOpsCalls.push({type, payload});
+        async (type: string, payload: Record<string, unknown>, options?: { onEngineIdentity?: (sha: string) => void }) => {
+            mocks.pageOpsCalls.push({ type, payload });
             const engine = await import('@app/platform/browser/pdfPageEngine');
             const observe: TObserveWasmIdentity = async (digest) => {
                 const sha256 = await digest;
@@ -89,14 +89,14 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 return engine.inspectScanCleanupPdfFile(cast(payload), observe);
             }
             if (type === 'extractMrcLayer') {
-                const {pageNumber, role} = cast<{pageNumber: number; role: string}>(payload.request);
+                const { pageNumber, role } = cast<{ pageNumber: number; role: string }>(payload.request);
                 if (role === 'selectionMask' && mocks.declineSelectionMask.has(pageNumber)) {
-                    return {data: new Uint8Array(), report: {status: 'unsupported', reason: 'Selection mask could not be extracted'}};
+                    return { data: new Uint8Array(), report: { status: 'unsupported', reason: 'Selection mask could not be extracted' } };
                 }
             }
             if (
                 type === 'renderScanCleanupRaster' &&
-                cast<{pageNumber: number}>(payload.request).pageNumber <= mocks.excludedPaddingPages
+                cast<{ pageNumber: number }>(payload.request).pageNumber <= mocks.excludedPaddingPages
             ) {
                 return {
                     data: paddingRaster,
@@ -116,7 +116,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
             if (type === 'splitPagesFile' || type === 'overlayTextFile') {
                 return runScanCleanupPageOpsInMemory(type, payload, observe);
             }
-            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+            const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             const answer = await tryRunBrowserPageOpsWithWasm(
                 type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0],
                 payload as never,
@@ -125,8 +125,8 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
             );
             // A page op 48 cannot rasterize (a JBIG2 mask that needs its globals) is painted by PDF.js, which
             // this process does not host: a blank page of the requested size stands in for its paint.
-            if (type === 'renderScanCleanupRaster' && (answer as {report?: {status?: string}}).report?.status === 'unsupported') {
-                const side = Math.round((POINTS * (payload.request as {dpi: number}).dpi) / 72);
+            if (type === 'renderScanCleanupRaster' && (answer as { report?: { status?: string } }).report?.status === 'unsupported') {
+                const side = Math.round((POINTS * (payload.request as { dpi: number }).dpi) / 72);
                 const header = new TextEncoder().encode(`P6\n${String(side)} ${String(side)}\n255\n`);
                 const data = new Uint8Array(header.byteLength + side * side * 3).fill(255);
                 data.set(header);
@@ -152,10 +152,10 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', async (impor
     resetDrainingBrowserScanCleanupWorkers: vi.fn(),
     runBrowserScanCleanupWorkerRequest: vi.fn(
         async (type: string, payload: Record<string, unknown>, _signal: AbortSignal, onIdentity?: (sha: string, role: string) => void) => {
-            mocks.cleanupCalls.push({type, payload});
+            mocks.cleanupCalls.push({ type, payload });
             const engine = await import('@app/platform/browser-api/browserScanCleanupWasm');
             if (type === 'render-page') {
-                const {page} = cast<IScanCleanupWasmRenderPageRequest>(payload);
+                const { page } = cast<IScanCleanupWasmRenderPageRequest>(payload);
                 if (page.sourcePageIndex < mocks.excludedPaddingPages && page.options.excluded) {
                     const pageMetadata = {
                         pageNumber: page.sourcePageIndex + 1,
@@ -171,7 +171,7 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', async (impor
                         reconciled: false,
                         clusterAgreement: 0,
                     };
-                    return {status: 'succeeded', result: {pageMetadata, pageMetadataJson: JSON.stringify(pageMetadata), outputs: []}};
+                    return { status: 'succeeded', result: { pageMetadata, pageMetadataJson: JSON.stringify(pageMetadata), outputs: [] } };
                 }
             }
             const observe: TObserveWasmIdentity = async (digest) => {
@@ -185,7 +185,7 @@ vi.mock('@app/platform/browser-api/browserScanCleanupWorkerClient', async (impor
                     engine.renderBrowserScanCleanupPage(request, undefined, observe);
                 return mocks.reuseRenderedPage ? renderBatchFixturePage(cast(payload), render) : render(cast(payload));
             }
-            const run = {'sample-ink': engine.sampleBrowserScanCleanupInk, 'reduce-ink-prior': engine.reduceBrowserScanCleanupInkPrior}[
+            const run = { 'sample-ink': engine.sampleBrowserScanCleanupInk, 'reduce-ink-prior': engine.reduceBrowserScanCleanupInkPrior }[
                 type
             ];
             if (run === undefined) {
@@ -201,9 +201,9 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     runBrowserPdfCombineWorkerRequest: vi.fn(
         async (
             _type: string,
-            payload: {inputs: Array<{fileName: string; data: Uint8Array}>; wasmImagePreprocessing: {compactManifestLines: string[]}},
+            payload: { inputs: Array<{ fileName: string; data: Uint8Array }>; wasmImagePreprocessing: { compactManifestLines: string[] } },
             _signal: AbortSignal,
-            options?: {onEngineIdentity?: (sha: string) => void},
+            options?: { onEngineIdentity?: (sha: string) => void },
         ) => {
             mocks.combineCalls.push({
                 fileNames: payload.inputs.map((input) => input.fileName),
@@ -224,7 +224,7 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
             if (outcome.status !== 'success') {
                 throw new Error(`The image combiner refused the page: ${JSON.stringify(outcome)}`);
             }
-            return {data: outcome.data};
+            return { data: outcome.data };
         },
     ),
 }));
@@ -253,13 +253,13 @@ beforeAll(async () => {
     for (const name of ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-pdf-image-combine-host', 'evb-qpdf']) {
         wasm.set(name, new Uint8Array(await readFile(join(process.cwd(), `public/wasm/${name}.wasm`))));
     }
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('fetch', async (url: string | URL) => {
         const name = [...wasm.keys()].find((candidate) => new URL(String(url)).pathname.endsWith(`/${candidate}.wasm`));
         if (name === undefined) {
             throw new Error(`Unexpected fetch ${String(url)}`);
         }
-        return new Response(wasm.get(name)!.slice().buffer, {headers: {'content-type': 'application/wasm'}});
+        return new Response(wasm.get(name)!.slice().buffer, { headers: { 'content-type': 'application/wasm' } });
     });
     stubFileReaderSync();
     await startQpdfEngine();
@@ -285,9 +285,9 @@ beforeEach(() => {
 async function startQpdfEngine() {
     vi.doMock(`https://viewer.test${browserWasmPath('evb-qpdf.mjs')}`, () => import(/* @vite-ignore */ qpdfMjsUrl));
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
-    const reply: {current: ((message: unknown) => void) | null} = {current: null};
+    const reply: { current: ((message: unknown) => void) | null } = { current: null };
     vi.stubGlobal('self', {
-        location: {href: 'https://viewer.test/workspace'},
+        location: { href: 'https://viewer.test/workspace' },
         addEventListener: (_type: string, handler: typeof listener) => {
             listener = handler;
         },
@@ -297,11 +297,11 @@ async function startQpdfEngine() {
     class InProcessQpdfWorker extends EventTarget {
         public constructor() {
             super();
-            reply.current = (message) => this.dispatchEvent(new MessageEvent('message', {data: message}));
+            reply.current = (message) => this.dispatchEvent(new MessageEvent('message', { data: message }));
         }
 
         public postMessage(message: unknown) {
-            queueMicrotask(() => void listener!({data: message} as MessageEvent<unknown>));
+            queueMicrotask(() => void listener!({ data: message } as MessageEvent<unknown>));
         }
 
         public terminate() {
@@ -342,7 +342,7 @@ async function mergeInMemory(
             })),
             sink,
             async copy(copies) {
-                for (const {source, from, length, at} of copies) {
+                for (const { source, from, length, at } of copies) {
                     sink.write(slice(documents[source]!, from, length), at);
                 }
             },
@@ -352,7 +352,7 @@ async function mergeInMemory(
     if ('status' in result) {
         return result;
     }
-    return {status: 'written', data: output.slice(0, result.length), pageCount: result.pageCount};
+    return { status: 'written', data: output.slice(0, result.length), pageCount: result.pageCount };
 }
 
 const POINTS = SCAN_CLEANUP_MRC_FIXTURE.pagePoints;
@@ -367,7 +367,7 @@ function optionsFor(outputMode: IScanCleanupOptions['outputMode']) {
         crop: false,
         matchPageSize: false,
         pageAlignment: 'top-center',
-        marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+        marginsMm: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
         despeckle: false,
         skipBlankPages: false,
         pageOverrides: {},
@@ -377,11 +377,12 @@ function optionsFor(outputMode: IScanCleanupOptions['outputMode']) {
 /** Opens the fixture as the source owner does: its page records and raster facts from real I1 inspection. */
 async function openSource(bytes: Uint8Array): Promise<IBrowserScanCleanupSource> {
     const engine = await import('@app/platform/browser/pdfPageEngine');
-    const {decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow} = await import('@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy');
-    const {reduceScanCleanupRasterRows} = await import('@evb/scan-cleanup/core/sourceRasterFacts');
+    const { decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow } =
+        await import('@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy');
+    const { reduceScanCleanupRasterRows } = await import('@evb/scan-cleanup/core/sourceRasterFacts');
     const blob = new RangeBlob(bytes);
     let pageOpsEngineSha256: string | null = null;
-    const inspected = await engine.inspectScanCleanupPdfFile({source: blob, pages: []}, async (digest) => {
+    const inspected = await engine.inspectScanCleanupPdfFile({ source: blob, pages: [] }, async (digest) => {
         pageOpsEngineSha256 = (await digest) ?? null;
     });
     if (!('pages' in inspected)) {
@@ -414,13 +415,13 @@ async function runConversion(
     outputMode: IScanCleanupOptions['outputMode'],
     recommendations?: TRecommendation,
 ) {
-    const {bytes} = await createScanCleanupMrcPdf(pages);
+    const { bytes } = await createScanCleanupMrcPdf(pages);
     const result = await convertPdf(
         bytes,
         optionsFor(outputMode),
         recommendations === undefined ? undefined : Object.fromEntries(pages.map((_, index) => [String(index + 1), recommendations])),
     );
-    return {result, bytes};
+    return { result, bytes };
 }
 
 async function convertPdf(
@@ -428,13 +429,13 @@ async function convertPdf(
     options: IScanCleanupOptions,
     outputModeRecommendations?: IRunScanCleanupPipelineRequest['outputModeRecommendations'],
 ) {
-    const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
+    const { runBrowserScanCleanupConversion } = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
     const result = await runBrowserScanCleanupConversion({
         request: {
             sourcePdfPath: '/fixture/mrc.pdf',
             outputPdfPath: '',
             options,
-            ...(outputModeRecommendations === undefined ? {} : {outputModeRecommendations}),
+            ...(outputModeRecommendations === undefined ? {} : { outputModeRecommendations }),
         },
         source: await openSource(bytes),
         readSource: async () => bytes.slice(),
@@ -480,12 +481,15 @@ async function readOutput(pdf: Blob) {
                         filter: image.dict.lookupMaybe(PDFName.of('Filter'), PDFName)?.decodeText(),
                         bytes: image.contents,
                         ...(smask instanceof PDFRawStream
-                            ? {smaskFilter: smask.dict.lookupMaybe(PDFName.of('Filter'), PDFName)?.decodeText(), smaskBytes: smask.contents}
+                            ? {
+                                  smaskFilter: smask.dict.lookupMaybe(PDFName.of('Filter'), PDFName)?.decodeText(),
+                                  smaskBytes: smask.contents,
+                              }
                             : {}),
                     });
                 }
             }
-            return {content: streams.map(decodedContents).join('\n'), images};
+            return { content: streams.map(decodedContents).join('\n'), images };
         }),
     };
 }
@@ -496,13 +500,13 @@ const pageOpsOf = (type: string) => mocks.pageOpsCalls.filter((call) => call.typ
 
 describe('browser Scan Cleanup trusted MRC (real engines)', () => {
     it("keeps an Auto mixed page's source foreground JP2 and JBIG2 selection byte for byte, placed by its affine matrix", async () => {
-        const {result} = await runConversion([{mask: 'thick'}, {mask: 'thick'}], 'auto', 'mixed');
+        const { result } = await runConversion([{ mask: 'thick' }, { mask: 'thick' }], 'auto', 'mixed');
         const output = await readOutput(result.pdf);
 
         // I2 per page: mask, background and foreground raw streams, then the decoded background.
         const rolesByPage = new Map<number, string[]>();
         for (const payload of pageOpsOf('extractMrcLayer')) {
-            const {pageNumber, role} = payload.request as {pageNumber: number; role: string};
+            const { pageNumber, role } = payload.request as { pageNumber: number; role: string };
             rolesByPage.set(pageNumber, [...(rolesByPage.get(pageNumber) ?? []), role]);
         }
         expect(Object.fromEntries(rolesByPage)).toEqual({
@@ -512,8 +516,8 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
         expect(pageOpsOf('extractMrcDecoded').map((payload) => payload.sessionId)).toEqual([7, 7]);
         // The engine read the JBIG2 selection and the decoded background as its trusted attachments.
         for (const render of requestsOf('render-page')) {
-            expect(render.trustedMrc).toMatchObject({selectionEncoding: 'jbig2'});
-            expect(latin1((render.trustedMrc as {selection: Uint8Array}).selection)).toBe(latin1(SCAN_CLEANUP_MRC_FIXTURE.thickMask));
+            expect(render.trustedMrc).toMatchObject({ selectionEncoding: 'jbig2' });
+            expect(latin1((render.trustedMrc as { selection: Uint8Array }).selection)).toBe(latin1(SCAN_CLEANUP_MRC_FIXTURE.thickMask));
         }
         for (const page of output.pages) {
             const foreground = page.images.find((image) => image.filter === 'JPXDecode');
@@ -524,7 +528,7 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
             // The aligned source maps its 300-px foreground onto the whole 72-pt page.
             expect(page.content).toMatch(/q 72\.00000000 0\.00000000 0\.00000000 72\.00000000 0\.00000000 0\.00000000 cm \/FgMrc\d+ Do Q/u);
         }
-        expect(mocks.combineCalls.map(({fileNames}) => fileNames.filter((name) => name.includes('-source-')))).toEqual([
+        expect(mocks.combineCalls.map(({ fileNames }) => fileNames.filter((name) => name.includes('-source-')))).toEqual([
             ['p1-source-foreground.jp2', 'p1-source-selection.jb2e'],
             ['p2-source-foreground.jp2', 'p2-source-selection.jb2e'],
         ]);
@@ -543,7 +547,7 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
             return original(type, payload, signal, (sha256) => onIdentity?.(sha256, role), ...rest);
         });
         try {
-            await expectEngineChanged(runConversion([{mask: 'thick'}, {mask: 'thick'}], 'auto', 'mixed'));
+            await expectEngineChanged(runConversion([{ mask: 'thick' }, { mask: 'thick' }], 'auto', 'mixed'));
         } finally {
             vi.mocked(client.runBrowserScanCleanupWorkerRequest).mockImplementation(original);
         }
@@ -556,11 +560,11 @@ describe('browser Scan Cleanup trusted MRC (real engines)', () => {
             original(
                 type,
                 payload,
-                type === 'overlayTextFile' ? {...options, onEngineIdentity: () => options?.onEngineIdentity?.('f'.repeat(64))} : options,
+                type === 'overlayTextFile' ? { ...options, onEngineIdentity: () => options?.onEngineIdentity?.('f'.repeat(64)) } : options,
             ),
         );
         try {
-            await expectEngineChanged(runConversion([{mask: 'thick'}], 'auto', 'mixed'));
+            await expectEngineChanged(runConversion([{ mask: 'thick' }], 'auto', 'mixed'));
         } finally {
             vi.mocked(pageOpsClient.runBrowserPageOpsWorkerRequest).mockImplementation(original);
         }

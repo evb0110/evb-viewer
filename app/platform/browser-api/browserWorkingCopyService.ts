@@ -1,15 +1,20 @@
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentDirectOpenRequest, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {normalizeNonEmptyStringPaths} from '@contracts/shared';
-import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {ensurePdfExtension, isDjvuFileName, isPdfFileName, isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
-import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
-import {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
-import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentDirectOpenRequest, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { normalizeNonEmptyStringPaths } from '@contracts/shared';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import {
+    ensurePdfExtension,
+    isDjvuFileName,
+    isPdfFileName,
+    isSupportedBrowserOpenFileName,
+} from '@app/platform/browser-api/browserFileName';
+import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
+import { decryptBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import { runBrowserQpdfCommand } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
 
-export {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+export { decryptBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 
 async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirectOpenRequest) {
     if (request.recordRecent === false) {
@@ -25,7 +30,7 @@ async function touchRecentFileForOpen(ref: TDocumentRef, request: IDocumentDirec
 export async function repairBrowserWorkingCopy(workingPath: string, signal?: AbortSignal) {
     // One revision's file, read by range in the engine's worker, with the token that names it; the write below
     // refuses once the document changed, even by an edit undone again or a staged foreign revision.
-    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(workingPath);
+    const { blob, token, byteRevision, instance } = await browserDocumentStore.readableRevision(workingPath);
     if (blob.size === 0 || blob.size > BROWSER_QPDF_MAX_INPUT_BYTES) {
         return false;
     }
@@ -37,14 +42,14 @@ export async function repairBrowserWorkingCopy(workingPath: string, signal?: Abo
         expectedDocumentRevisionToken: token,
         strictRevisionToken: true,
         expectedInstance: instance,
-        ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+        ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
     });
     return true;
 }
 
 /** The open's qpdf rewrite, which rebuilds damage a PDF already had. */
 export async function repairBrowserPdfBytes(input: Uint8Array | Blob, signal?: AbortSignal) {
-    return (await runBrowserQpdfCommand('rewrite', input, signal ? {signal} : {})).output;
+    return (await runBrowserQpdfCommand('rewrite', input, signal ? { signal } : {})).output;
 }
 
 type TBrowserWorkingCopyDecryptionResult = Awaited<ReturnType<typeof decryptBrowserWorkingCopy>>;
@@ -73,7 +78,7 @@ export async function createBrowserWorkingCopyFromBytes(options: {
               mimeType: options.mimeType ?? 'application/pdf',
               saveKind: 'pdf',
               kind: 'working',
-              ...(options.sourceRef ? {sourceRef: options.sourceRef} : {}),
+              ...(options.sourceRef ? { sourceRef: options.sourceRef } : {}),
           });
     try {
         assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath, options.password));
@@ -131,7 +136,7 @@ export async function openDocumentPaths(
         const workingPath = await browserDocumentStore.cloneAsWorkingCopy(sourcePath);
         let published = false;
         try {
-            const decryption = await decryptBrowserWorkingCopy(workingPath, request.password, {fileName: firstFileName});
+            const decryption = await decryptBrowserWorkingCopy(workingPath, request.password, { fileName: firstFileName });
             if (decryption.outcome === 'needs-password') {
                 if (!isGenerated) {
                     await touchRecentFileForOpen(sourcePath, request);
@@ -157,9 +162,9 @@ export async function openDocumentPaths(
                 kind: 'pdf',
                 workingPath,
                 originalPath: sourcePath,
-                ...(isGenerated ? {isGenerated: true as const} : {}),
-                ...(decryption.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
-                ...(decryption.wasEncrypted ? {wasEncrypted: true as const} : {}),
+                ...(isGenerated ? { isGenerated: true as const } : {}),
+                ...(decryption.requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+                ...(decryption.wasEncrypted ? { wasEncrypted: true as const } : {}),
             } satisfies TOpenFileResult;
         } finally {
             if (!published) {
@@ -176,7 +181,7 @@ export async function openDocumentPaths(
         });
     }
 
-    const {createCombinedPdfFromPaths} = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
+    const { createCombinedPdfFromPaths } = await import('@app/platform/browser-api/createCombinedPdfFromPaths');
     const generatedName =
         normalizedPaths.length === 1
             ? ensurePdfExtension(firstFileName.replace(/\.[^.]+$/u, ''))

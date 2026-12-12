@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createIpcProgressPump } from '@electron/utils/createIpcProgressPump';
 
 interface ITestProgress {
     requestId: string;
@@ -17,7 +17,7 @@ describe('createIpcProgressPump replay', () => {
         const lateSend = vi.fn();
         const pump = createIpcProgressPump<ITestProgress>({
             channel: 'test:progress',
-            getTarget: () => ({send: primarySend}),
+            getTarget: () => ({ send: primarySend }),
             getKey: (progress) => progress.requestId,
             isTerminal: (progress) => progress.phase === 'complete',
             intervalMs: 100,
@@ -39,7 +39,7 @@ describe('createIpcProgressPump replay', () => {
             value: 7,
         });
 
-        pump.replay({send: lateSend});
+        pump.replay({ send: lateSend });
 
         expect(lateSend).toHaveBeenCalledTimes(2);
         expect(lateSend).toHaveBeenCalledWith('test:progress', {
@@ -60,7 +60,7 @@ describe('createIpcProgressPump replay', () => {
         });
         lateSend.mockClear();
 
-        pump.replay({send: lateSend});
+        pump.replay({ send: lateSend });
 
         expect(lateSend).toHaveBeenCalledTimes(2);
         expect(lateSend).toHaveBeenCalledWith('test:progress', {
@@ -86,13 +86,13 @@ describe('createIpcProgressPump replay', () => {
             isTerminal: (progress) => progress.phase === 'complete',
         });
 
-        pump.replay({key: 'sender:2', send: otherSend});
-        pump.enqueue({requestId: 'operation-a', phase: 'active', value: 1}, {key: 'sender:1', send: ownerSend});
-        pump.enqueue({requestId: 'operation-a', phase: 'complete', value: 100}, {key: 'sender:1', send: ownerSend});
+        pump.replay({ key: 'sender:2', send: otherSend });
+        pump.enqueue({ requestId: 'operation-a', phase: 'active', value: 1 }, { key: 'sender:1', send: ownerSend });
+        pump.enqueue({ requestId: 'operation-a', phase: 'complete', value: 100 }, { key: 'sender:1', send: ownerSend });
 
         expect(ownerSend.mock.calls).toEqual([
-            ['test:progress', {requestId: 'operation-a', phase: 'active', value: 1}],
-            ['test:progress', {requestId: 'operation-a', phase: 'complete', value: 100}],
+            ['test:progress', { requestId: 'operation-a', phase: 'active', value: 1 }],
+            ['test:progress', { requestId: 'operation-a', phase: 'complete', value: 100 }],
         ]);
         expect(otherSend).not.toHaveBeenCalled();
     });

@@ -1,4 +1,4 @@
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
 
 function addRange(pages: Set<number>, firstPage: number, count: number) {
     if (!Number.isSafeInteger(firstPage) || firstPage < 1 || !Number.isSafeInteger(count) || count < 1) {

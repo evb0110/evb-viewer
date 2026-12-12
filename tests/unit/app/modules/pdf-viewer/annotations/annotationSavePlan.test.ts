@@ -1,18 +1,18 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     asAnnotationId,
     type AnnotationEntity,
     type INoteEntity,
     type ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function note(id = 'note'): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -35,7 +35,7 @@ function note(id = 'note'): INoteEntity {
 function markup(id = 'markup'): ITextMarkupEntity {
     return {
         kind: 'text-markup',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -99,7 +99,7 @@ describe('annotation tombstone serialization', () => {
     }
 
     function capture(store: AnnotationStore) {
-        return buildSerializationPlan(store.beginSave(), store.dirtyEntities(), store.list({includeDeleted: true}));
+        return buildSerializationPlan(store.beginSave(), store.dirtyEntities(), store.list({ includeDeleted: true }));
     }
 
     it.each(fixtures().slice(0, 2))('keeps a persisted $kind delete even when only its stable identity is available', (entity) => {
@@ -109,7 +109,7 @@ describe('annotation tombstone serialization', () => {
             persistedRevision: 0,
         });
         store.delete(entity.identity.id);
-        expect(capture(store).steps).toEqual([expect.objectContaining({operation: 'delete-annotation'})]);
+        expect(capture(store).steps).toEqual([expect.objectContaining({ operation: 'delete-annotation' })]);
     });
 
     it('restores an unsaved deletion after another annotation is saved', () => {
@@ -148,7 +148,7 @@ describe('annotation tombstone serialization', () => {
         ]);
         store.delete(draft.identity.id);
         const deletion = capture(store);
-        expect(deletion.steps).toEqual([expect.objectContaining({operation: 'delete-annotation'})]);
+        expect(deletion.steps).toEqual([expect.objectContaining({ operation: 'delete-annotation' })]);
         store.markPersisted(deletion.frontier);
         expect(store.undo()).toBe(true);
         const restoration = capture(store);
@@ -168,7 +168,7 @@ describe('annotation tombstone serialization', () => {
         expect(capture(store).steps).toEqual([
             expect.objectContaining({
                 operation: 'delete-annotation',
-                fields: expect.objectContaining({identity: expect.objectContaining({pdfRef: '24R'})}),
+                fields: expect.objectContaining({ identity: expect.objectContaining({ pdfRef: '24R' }) }),
             }),
         ]);
     });

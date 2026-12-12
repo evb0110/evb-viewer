@@ -1,5 +1,5 @@
-import {randomUUID} from 'node:crypto';
-import {createAbortError} from '@electron/utils/abort';
+import { randomUUID } from 'node:crypto';
+import { createAbortError } from '@electron/utils/abort';
 
 /**
  * The one registry of cancellable command work, for native subprocesses and
@@ -41,7 +41,7 @@ const batchHooks = new Set<ICommandCancelBatchHook>();
 function getGroup(name: string): ICommandCancelGroup {
     let group = groups.get(name);
     if (group === undefined) {
-        group = {handlers: new Set(), proofs: new Set(), scope: null};
+        group = { handlers: new Set(), proofs: new Set(), scope: null };
         groups.set(name, group);
     }
     return group;
@@ -216,10 +216,10 @@ export interface ICommandCancellationScope {
  * commands settle. `name` keeps an existing group name; otherwise a unique one
  * is made from `prefix`.
  */
-export function openCommandCancellationScope(options: {name?: string; prefix?: string} = {}): ICommandCancellationScope {
+export function openCommandCancellationScope(options: { name?: string; prefix?: string } = {}): ICommandCancellationScope {
     const name = options.name ?? `${options.prefix ?? 'command'}:${randomUUID()}`;
     const group = getGroup(name);
-    const state: IScopeState = {controller: new AbortController(), closed: false, unprovenExit: false};
+    const state: IScopeState = { controller: new AbortController(), closed: false, unprovenExit: false };
     group.scope = state;
     return {
         name,

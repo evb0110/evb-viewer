@@ -1,15 +1,15 @@
-import type {Component, ComputedRef, Ref} from 'vue';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IZoomStateAccess, TPdfViewRotation, TPdfViewMode, TPrintOrientation} from '@contracts/shared';
-import {requireJobId, createRequestId} from '@contracts/shared';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IAnnotationCreationFailureReport, IDocumentViewerExpose, IPdfViewerExpose} from '@app/modules/pdf-viewer/public';
-import {isPathPdfSource} from '@app/modules/pdf-viewer/public';
-import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
-import type {TDocumentImageExportSourceKind} from '@contracts/imageExportPlatformFeature';
-import type {IWorkspaceViewerCapabilities, TDocumentCommitReceipt} from '@app/types/workspaceExpose';
+import type { Component, ComputedRef, Ref } from 'vue';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IZoomStateAccess, TPdfViewRotation, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
+import { requireJobId, createRequestId } from '@contracts/shared';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IAnnotationCreationFailureReport, IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/public';
+import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
+import type { TDocumentImageExportSourceKind } from '@contracts/imageExportPlatformFeature';
+import type { IWorkspaceViewerCapabilities, TDocumentCommitReceipt } from '@app/types/workspaceExpose';
 import {
     getWorkspaceViewerAdapter,
     resolveWorkspaceViewerViewMode,
@@ -21,13 +21,13 @@ import type {
     IWorkspaceViewerLifecycleHooks,
     TWorkspaceDocumentDriverId,
 } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import type {IDocumentPageSource, IDocumentSourceCapabilities, IDocumentSearchMatch} from '@app/modules/document-viewer/public';
-import {getDocumentKindFromPath} from '@app/utils/supportedDocumentPaths';
-import {getDjvuCapability} from '@app/utils/getDjvuCapability';
-import {getDocumentPdfCapability} from '@app/utils/platformDocuments';
-import {createDocumentProjectionSession, ensurePdfProjection, PDF_SOURCE_CAPABILITIES} from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentSourceCapabilities, IDocumentSearchMatch } from '@app/modules/document-viewer/public';
+import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
+import { getDjvuCapability } from '@app/utils/getDjvuCapability';
+import { getDocumentPdfCapability } from '@app/utils/platformDocuments';
+import { createDocumentProjectionSession, ensurePdfProjection, PDF_SOURCE_CAPABILITIES } from '@app/modules/document-viewer/public';
 
-export type {TWorkspaceDocumentDriverId} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
+export type { TWorkspaceDocumentDriverId } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -92,7 +92,7 @@ export interface IWorkspaceDriverCommand {
 }
 
 export type TWorkspaceDriverCommandResult =
-    | {status: 'completed'}
+    | { status: 'completed' }
     | {
           // A platform without a print dialog of its own prepared this PDF; the
           // workspace prints it, then releases it.
@@ -188,7 +188,7 @@ async function prepareDjvuPrint(
             .catch(() => undefined);
     };
     throwIfDriverPrintAborted(command.signal);
-    command.signal?.addEventListener('abort', cancelPrint, {once: true});
+    command.signal?.addEventListener('abort', cancelPrint, { once: true });
     let printablePdfPath: TDocumentRef | null = null;
     let nativePrintHandoffNotified = false;
     const notifyNativePrintHandoff = () => {
@@ -214,13 +214,15 @@ async function prepareDjvuPrint(
             printSession,
             {
                 build: async () => {
-                    const {pageNumbers, ...printRequest} = command.request;
+                    const { pageNumbers, ...printRequest } = command.request;
                     const result = await getDjvuCapability().printDjvuPath(sourcePath, {
                         ...printRequest,
-                        ...(pageNumbers === undefined ? {} : {pageNumbers: pageNumbers.map((pageNumber) => requirePageNumber(pageNumber))}),
+                        ...(pageNumbers === undefined
+                            ? {}
+                            : { pageNumbers: pageNumbers.map((pageNumber) => requirePageNumber(pageNumber)) }),
                         requestId,
                         pdfStrategy: 'compact-djvu-aware',
-                        ...(command.fileName ? {fileName: command.fileName} : {}),
+                        ...(command.fileName ? { fileName: command.fileName } : {}),
                     });
                     printablePdfPath = result.printablePdfPath ?? null;
                     if (command.signal?.aborted || result.canceled) {
@@ -259,7 +261,7 @@ async function prepareDjvuPrint(
             };
         }
         notifyNativePrintHandoff();
-        return {status: 'completed'};
+        return { status: 'completed' };
     } catch (error) {
         // A print that ends here, a late cancel included, keeps nothing it prepared.
         if (printablePdfPath) {
@@ -278,12 +280,12 @@ export function createWorkspaceDocumentDriverForAdapter(
     adapter: IWorkspaceViewerAdapter,
     sources: IWorkspaceDocumentDriverSources,
 ): IWorkspaceDocumentDriver {
-    const {driverProfile} = adapter;
-    const {isDjvu} = driverProfile;
+    const { driverProfile } = adapter;
+    const { isDjvu } = driverProfile;
     return {
         id: driverProfile.id,
         capabilities: adapter.capabilities,
-        lifecycle: {createHooks: (context) => adapter.createLifecycleHooks?.(context) ?? null},
+        lifecycle: { createHooks: (context) => adapter.createLifecycleHooks?.(context) ?? null },
         get operations(): IWorkspaceDocumentDriverOperations {
             const sourcePath = isDjvu ? sources.djvuSourcePath.value : sources.workingCopyPath.value;
             const imageTarget =
@@ -294,7 +296,7 @@ export function createWorkspaceDocumentDriverForAdapter(
                           sourcePath,
                           requiresFreshWorkingCopy: !isDjvu,
                       } satisfies IWorkspaceDocumentDriverExportTarget);
-            const multiPageTiffTarget = imageTarget === null ? null : {...imageTarget};
+            const multiPageTiffTarget = imageTarget === null ? null : { ...imageTarget };
             const printPath = isDjvu ? null : sourcePath;
             return {
                 save: {
