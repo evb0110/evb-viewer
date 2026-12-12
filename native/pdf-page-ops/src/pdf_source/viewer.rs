@@ -171,6 +171,7 @@ pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) ->
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageRead<'a> {
     Geometry,
+    SourceDpi,
     Text { annotations: bool },
     Paint,
     Image(&'a [u8]),
@@ -259,7 +260,9 @@ fn read_page<S: ByteSource>(
 
     let (parts, verified_page_id) = {
         let headers = match purpose {
-            PageRead::Geometry | PageRead::Text { .. } => ObjectHeaders::Viewer,
+            PageRead::Geometry | PageRead::SourceDpi | PageRead::Text { .. } => {
+                ObjectHeaders::Viewer
+            }
             PageRead::Paint | PageRead::Image(_) => ObjectHeaders::Standard,
         };
         let (reader, index) = viewer_index(&bytes, len, headers)?;
@@ -329,6 +332,11 @@ fn read_page<S: ByteSource>(
             }
             match purpose {
                 PageRead::Geometry => {}
+                PageRead::SourceDpi => {
+                    target.load_oc_properties()?;
+                    target.load_output_intents()?;
+                    target.load_page_for_scan_cleanup(verified_page_id)?;
+                }
                 PageRead::Text { annotations } => {
                     let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
                     let catalog = target.resolve_object_id(catalog)?;
