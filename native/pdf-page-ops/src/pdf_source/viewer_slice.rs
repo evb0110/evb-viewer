@@ -162,7 +162,7 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
     let source = RangeCacheSource::new(source);
 
     let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, parts) = {
-        let (reader, index) = viewer_index(&source, len)?;
+        let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
         let mut target = TargetedLoader::new(&reader, &index);
         let (sparse_page_id, raw_ancestors) = target.load_viewer_page_branch(page_number)?;
 

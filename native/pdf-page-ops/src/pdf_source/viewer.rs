@@ -176,9 +176,14 @@ enum PageRead<'a> {
     Image(&'a [u8]),
 }
 
-fn viewer_index<S: ByteSource + ?Sized>(bytes: &S, len: u64) -> Result<(Reader<'_, S>, XrefIndex)> {
+fn viewer_index<S: ByteSource + ?Sized>(
+    bytes: &S,
+    len: u64,
+    headers: ObjectHeaders,
+) -> Result<(Reader<'_, S>, XrefIndex)> {
     let mut reader = Reader::new(bytes, len)?;
     reader.track_reals = false;
+    reader.object_headers = headers;
     let index = reader.index()?;
     if index
         .trailer
@@ -253,7 +258,11 @@ fn read_page<S: ByteSource>(
     SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 
     let (parts, verified_page_id) = {
-        let (reader, index) = viewer_index(&bytes, len)?;
+        let headers = match purpose {
+            PageRead::Geometry | PageRead::Text { .. } => ObjectHeaders::Viewer,
+            PageRead::Paint | PageRead::Image(_) => ObjectHeaders::Standard,
+        };
+        let (reader, index) = viewer_index(&bytes, len, headers)?;
         let mut target = TargetedLoader::new(&reader, &index);
         let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 
@@ -3729,5 +3738,389 @@ mod viewer_source {
             !rec_slice.overlaps(shadowed_pos, shadowed_pos + shadowed_marker.len() as u64),
             "op55 must not read shadowed ancestor resources"
         );
+    }
+
+    fn build_xref_compat_pdf(
+        overrides: &[(u32, u16, Option<u64>, &str)],
+        root_ref: &str,
+        xref_stream: bool,
+        xref_header: Option<&str>,
+    ) -> Vec<u8> {
+        let mut objects: BTreeMap<u32, (u16, Option<u64>, &str)> = BTreeMap::from([
+            (1, (0, None, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj")),
+            (2, (0, None, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj")),
+            (
+                3,
+                (
+                    0,
+                    None,
+                    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj",
+                ),
+            ),
+            (4, (0, None, "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj")),
+            (
+                5,
+                (
+                    0,
+                    None,
+                    "5 0 obj\n<< /Length 35 >>\nstream\nBT /F1 12 Tf 10 50 Td (Hello) Tj ET\nendstream\nendobj",
+                ),
+            ),
+        ]);
+        for &(num, gen, off, raw) in overrides {
+            objects.insert(num, (gen, off, raw));
+        }
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets: BTreeMap<u32, (u64, u16)> = BTreeMap::new();
+        let max_num = *objects.keys().max().unwrap_or(&0);
+        for (&num, &(gen, override_off, raw)) in &objects {
+            offsets.insert(num, (override_off.unwrap_or(pdf.len() as u64), gen));
+            pdf.extend_from_slice(raw.as_bytes());
+            pdf.push(b'\n');
+        }
+        let xref_offset = pdf.len() as u64;
+        if !xref_stream {
+            pdf.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", max_num + 1).as_bytes(),
+            );
+            for num in 1..=max_num {
+                if let Some(&(off, gen)) = offsets.get(&num) {
+                    pdf.extend_from_slice(format!("{off:010} {gen:05} n \n").as_bytes());
+                } else {
+                    pdf.extend_from_slice(b"0000000000 65535 f \n");
+                }
+            }
+            pdf.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root {root_ref} >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                    max_num + 1
+                )
+                .as_bytes(),
+            );
+        } else {
+            let xref_num = max_num + 1;
+            let size = xref_num + 1;
+            let mut rows = Vec::with_capacity((size as usize) * 7);
+            for num in 0..size {
+                let (kind, off, gen) = if num == xref_num {
+                    (1_u8, xref_offset as u32, 0_u16)
+                } else if let Some(&(off, gen)) = offsets.get(&num) {
+                    (1, off as u32, gen)
+                } else {
+                    (0, 0, 65535)
+                };
+                rows.push(kind);
+                rows.extend_from_slice(&off.to_be_bytes());
+                rows.extend_from_slice(&gen.to_be_bytes());
+            }
+            let header = xref_header
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{xref_num} 0 obj"));
+            pdf.extend_from_slice(
+                format!(
+                    "{header}\n<< /Type /XRef /Size {size} /W [1 4 2] /Root {root_ref} /Length {} >>\nstream\n",
+                    rows.len()
+                )
+                .as_bytes(),
+            );
+            pdf.extend_from_slice(&rows);
+            pdf.extend_from_slice(
+                format!("\nendstream\nendobj\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes(),
+            );
+        }
+        pdf
+    }
+
+    fn assert_viewer_reads_hello(pdf: &[u8], label: &str) {
+        let len = pdf.len() as u64;
+        let query = |req: &[u8]| -> serde_json::Value {
+            let raw = read_viewer_data(pdf, len, req).unwrap_or_else(|e| {
+                panic!("{label}: op54 {} failed: {e}", String::from_utf8_lossy(req))
+            });
+            serde_json::from_slice(&raw).unwrap()
+        };
+        assert_eq!(
+            query(br#"{"kind":"document"}"#)["pageCount"],
+            1,
+            "{label}: pageCount"
+        );
+        assert_eq!(
+            query(br#"{"kind":"page","pageNumber":1}"#)["view"],
+            serde_json::json!([0.0, 0.0, 200.0, 100.0]),
+            "{label}: view"
+        );
+        assert_eq!(
+            query(br#"{"kind":"text","pageNumber":1,"options":{"includeMarkedContent":false,"disableNormalization":false,"includeAnnotationText":false}}"#)
+                ["content"]["items"][0]["str"],
+            "Hello",
+            "{label}: text"
+        );
+        assert_eq!(
+            query(br#"{"kind":"annotations","pageNumber":1,"intent":"display"}"#)["kind"],
+            "annotations",
+            "{label}: annotations"
+        );
+        let slice = read_viewer_slice(pdf, len, 1, br#"{"intent":"display"}"#)
+            .unwrap_or_else(|e| panic!("{label}: op55 slice failed: {e}"));
+        assert_eq!(
+            Document::load_mem(&slice).unwrap().get_pages().len(),
+            1,
+            "{label}: slice"
+        );
+    }
+
+    fn assert_non_viewer_paths_reject(pdf: &[u8], label: &str) {
+        let len = pdf.len() as u64;
+        assert!(SourcePdf::open(pdf, len).is_err(), "{label}: open");
+        assert!(
+            SourcePdf::open_plaintext(pdf, len).is_err(),
+            "{label}: open_plaintext"
+        );
+        assert!(
+            SourcePdf::open_append_base(pdf, len).is_err(),
+            "{label}: open_append_base"
+        );
+        assert!(
+            SourcePdf::open_strict_verify(pdf, len).is_err(),
+            "{label}: open_strict_verify"
+        );
+        assert!(
+            SourcePdf::open_conformance(pdf, len).is_err(),
+            "{label}: open_conformance"
+        );
+        assert!(
+            ScanCleanupSourceSession::open(pdf, len)
+                .and_then(|mut s| s.ensure_pages_loaded(&[1]).map(|_| ()))
+                .is_err(),
+            "{label}: ScanCleanupSourceSession"
+        );
+        assert!(
+            load_viewer_page_source(pdf, len, 1).is_err(),
+            "{label}: op52"
+        );
+    }
+
+    #[test]
+    fn op54_op55_viewer_xref_tolerance_accepts_bounded_cases_and_preserves_strict_paths() {
+        let pad = " ".repeat(4093);
+        let boundary_glued = format!("{pad}6 0 obj35\nendobj");
+        let boundary_empty = format!("{pad}7 0 obj\nendobj");
+
+        // Incremental update: rev 2 zeroes obj 6, shadowing rev 1's [0 0 50 50] CropBox.
+        let mut shadowed = build_xref_compat_pdf(
+            &[
+                (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 6 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                (6, 0, None, "6 0 obj\n[0 0 50 50]\nendobj"),
+            ],
+            "1 0 R",
+            false,
+            None,
+        );
+        let prev_xref = find_subslice(&shadowed, b"\nxref\n").unwrap() + 1;
+        let rev2_xref = shadowed.len();
+        shadowed.extend_from_slice(
+            format!("xref\n6 1\n0000000000 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R /Prev {prev_xref} >>\nstartxref\n{rev2_xref}\n%%EOF\n").as_bytes(),
+        );
+
+        let tolerant_cases: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "plus-header-and-xref-stream",
+                build_xref_compat_pdf(
+                    &[
+                        (2, 0, None, "2 0 obj\n<< /Type /Pages /Kids [3 1 R] /Count 1 >>\nendobj"),
+                        (3, 1, None, "+3 +1 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                    ],
+                    "1 0 R",
+                    true,
+                    Some("+6 +0 obj"),
+                ),
+            ),
+            (
+                "empty-indirect-object",
+                build_xref_compat_pdf(
+                    &[
+                        (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 6 0 R /Annots 7 0 R /Resources << /Font << /F1 4 0 R >> /ExtGState 6 0 R >> /Contents 5 0 R >>\nendobj"),
+                        (6, 0, None, "6 0 obj\nendobj"),
+                        (7, 0, None, "7 0 obj % empty\n endobj"),
+                    ],
+                    "1 0 R",
+                    false,
+                    None,
+                ),
+            ),
+            (
+                "glued-obj-integer",
+                build_xref_compat_pdf(
+                    &[
+                        (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 7 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                        (5, 0, None, "5 0 obj\n<< /Length 6 0 R >>\nstream\nBT /F1 12 Tf 10 50 Td (Hello) Tj ET\nendstream\nendobj"),
+                        (6, 0, None, "6 0 obj35\nendobj"),
+                        (7, 0, None, "7 0 obj+0\nendobj"),
+                    ],
+                    "1 0 R",
+                    false,
+                    None,
+                ),
+            ),
+            (
+                "zero-offset-classic-xref",
+                build_xref_compat_pdf(
+                    &[
+                        (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 6 0 R /Annots 6 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                        (6, 0, Some(0), "6 0 obj\n[0 0 200 100]\nendobj"),
+                    ],
+                    "1 0 R",
+                    false,
+                    None,
+                ),
+            ),
+            (
+                "zero-offset-xref-stream",
+                build_xref_compat_pdf(
+                    &[
+                        (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 6 0 R /Annots 6 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                        (6, 0, Some(0), "6 0 obj\n[0 0 200 100]\nendobj"),
+                    ],
+                    "1 0 R",
+                    true,
+                    None,
+                ),
+            ),
+            (
+                "window-boundary-glued-and-empty",
+                build_xref_compat_pdf(
+                    &[
+                        (3, 0, None, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 7 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj"),
+                        (5, 0, None, "5 0 obj\n<< /Length 6 0 R >>\nstream\nBT /F1 12 Tf 10 50 Td (Hello) Tj ET\nendstream\nendobj"),
+                        (6, 0, None, &boundary_glued),
+                        (7, 0, None, &boundary_empty),
+                    ],
+                    "1 0 R",
+                    false,
+                    None,
+                ),
+            ),
+            ("zero-offset-shadows-older-revision", shadowed),
+        ];
+
+        for (label, pdf) in &tolerant_cases {
+            assert_viewer_reads_hello(pdf, label);
+            assert_non_viewer_paths_reject(pdf, label);
+        }
+
+        // Baseline control: leading whitespace/comments and nonzero generations remain supported.
+        let baseline = build_xref_compat_pdf(
+            &[
+                (1, 2, None, "   % c\r\n1 2 obj\n<< /Type /Catalog /Pages 2 3 R >>\nendobj"),
+                (2, 3, None, "\t\x0c 2 3 obj\n<< /Type /Pages /Kids [3 4 R] /Count 1 >>\nendobj"),
+                (3, 4, None, "   \n3 % c\n 4 obj<< /Type /Page /Parent 2 3 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 5 R >> >> /Contents 5 6 R >>\nendobj"),
+                (4, 5, None, "4 5 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj"),
+                (5, 6, None, "   5 6 obj\n<< /Length 35 >>\nstream\nBT /F1 12 Tf 10 50 Td (Hello) Tj ET\nendstream\nendobj"),
+            ],
+            "1 2 R",
+            false,
+            None,
+        );
+        assert_viewer_reads_hello(&baseline, "leading-ws-and-nonzero-gen");
+    }
+
+    #[test]
+    fn op54_op55_viewer_xref_tolerance_rejects_mismatches_malformed_glued_and_limits() {
+        let classic =
+            |ov: &[(u32, u16, Option<u64>, &str)]| build_xref_compat_pdf(ov, "1 0 R", false, None);
+        let page_crop6 =
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /CropBox 6 0 R >>\nendobj";
+        let page_rot6 =
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Rotate 6 0 R >>\nendobj";
+        let page_min = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>";
+        let page_header =
+            |hdr: &str| classic(&[(3, 0, None, &format!("{hdr}\n{page_min}\nendobj"))]);
+
+        let must_fail: Vec<(&str, Vec<u8>)> = vec![
+            ("obj-num-mismatch-plus", page_header("+99 0 obj")),
+            (
+                "obj-num-mismatch-empty",
+                classic(&[(3, 0, None, page_crop6), (6, 0, None, "99 0 obj\nendobj")]),
+            ),
+            (
+                "obj-num-mismatch-glued",
+                classic(&[(3, 0, None, page_rot6), (6, 0, None, "99 0 obj0\nendobj")]),
+            ),
+            ("gen-mismatch-plus", page_header("3 +1 obj")),
+            (
+                "glued-obj-null",
+                classic(&[
+                    (3, 0, None, page_crop6),
+                    (6, 0, None, "6 0 objnull\nendobj"),
+                ]),
+            ),
+            (
+                "glued-obj-trailing-junk",
+                classic(&[
+                    (3, 0, None, page_rot6),
+                    (6, 0, None, "6 0 obj0junk\nendobj"),
+                ]),
+            ),
+            (
+                "glued-obj-trailing-delimiter",
+                classic(&[
+                    (3, 0, None, page_rot6),
+                    (6, 0, None, "6 0 obj0/Foo\nendobj"),
+                ]),
+            ),
+            (
+                "glued-obj-trailing-ref",
+                classic(&[
+                    (3, 0, None, page_rot6),
+                    (6, 0, None, "6 0 obj0 0 R\nendobj"),
+                ]),
+            ),
+            (
+                "glued-obj-missing-endobj",
+                classic(&[(3, 0, None, page_rot6), (6, 0, None, "6 0 obj0")]),
+            ),
+            ("double-plus-header", page_header("++3 0 obj")),
+            ("glued-gen-obj", page_header("3 0obj")),
+            ("non-ws-displaced-offset", page_header("xyz 3 0 obj")),
+            (
+                "empty-obj-required-page",
+                classic(&[(3, 0, None, "3 0 obj\nendobj")]),
+            ),
+            (
+                "zero-offset-required-root",
+                classic(&[(
+                    1,
+                    0,
+                    Some(0),
+                    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+                )]),
+            ),
+            (
+                "zero-offset-required-page",
+                classic(&[(3, 0, Some(0), &format!("3 0 obj\n{page_min}\nendobj"))]),
+            ),
+            (
+                "fixture-generation-collision",
+                include_bytes!("../../tests/fixtures/page-engine/generation-collision.pdf")
+                    .to_vec(),
+            ),
+            (
+                "fixture-width-1-9-2-ceiling",
+                include_bytes!("../../tests/fixtures/ws08c/width-1-9-2.pdf").to_vec(),
+            ),
+        ];
+
+        for (label, pdf) in &must_fail {
+            let len = pdf.len() as u64;
+            assert!(
+                read_viewer_data(pdf.as_slice(), len, br#"{"kind":"page","pageNumber":1}"#)
+                    .is_err(),
+                "{label}: op54 page must fail closed"
+            );
+            assert!(
+                read_viewer_slice(pdf.as_slice(), len, 1, br#"{"intent":"display"}"#).is_err(),
+                "{label}: op55 slice must fail closed"
+            );
+        }
     }
 }

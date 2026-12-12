@@ -1403,7 +1403,7 @@ pub(super) fn read_stamp_size<S: crate::ByteSource>(
     page_number: u32,
     image_id: lopdf::ObjectId,
 ) -> crate::Result<serde_json::Value> {
-    let (reader, index) = viewer_index(&source, len)?;
+    let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
     let mut target = TargetedLoader::new(&reader, &index);
     match prepare_validated_stamp_image(&mut target, len, page_number, image_id, None) {
         Ok(prepared) => Ok(json!({
@@ -1448,7 +1448,7 @@ pub(super) fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
     let source = RangeCacheSource::new(source);
 
     let prepared = {
-        let (reader, index) = viewer_index(&source, len)?;
+        let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
         let mut target = TargetedLoader::new(&reader, &index);
         prepare_validated_stamp_image(&mut target, len, page_number, image_id, Some(max_bytes))
             .map_err(StampError::into_slice_error)?

@@ -52,7 +52,7 @@ pub(super) fn read_structure<S: crate::ByteSource>(
     len: u64,
     page_number: u32,
 ) -> crate::Result<Value> {
-    let (reader, index) = viewer_index(&source, len)?;
+    let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
     let mut target = TargetedLoader::new(&reader, &index);
     let (sparse_page_id, _ancestors) = target.load_viewer_page_branch(page_number)?;
 

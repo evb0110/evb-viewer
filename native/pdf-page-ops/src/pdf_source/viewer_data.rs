@@ -99,7 +99,7 @@ pub(crate) fn read_viewer_data<S: ByteSource>(source: S, len: u64, tail: &[u8]) 
             })
         }
         operation => {
-            let (reader, index) = viewer_index(&source, len)?;
+            let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
             let mut target = TargetedLoader::new(&reader, &index);
             let (root, count) = target.viewer_root()?;
             let catalog = target.document.catalog()?;

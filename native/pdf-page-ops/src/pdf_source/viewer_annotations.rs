@@ -399,7 +399,7 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     let resolved_page_id;
     let mut link_targets = Vec::new();
     let link_text_parts: Option<TargetedParts> = {
-        let (reader, index) = viewer_index(source, len)?;
+        let (reader, index) = viewer_index(source, len, ObjectHeaders::Viewer)?;
         let mut target = TargetedLoader::new(&reader, &index);
         let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 

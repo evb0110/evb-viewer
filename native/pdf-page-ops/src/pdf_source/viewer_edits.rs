@@ -475,7 +475,7 @@ fn validate_writer_document(
     doc_bytes: &[u8],
     referenced_indices: &HashSet<usize>,
 ) -> Result<HashMap<usize, ValidatedWriterAnnotation>> {
-    let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64)?;
+    let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
     let mut doc = open_writer_document(&reader, &index)?;
     let mut results = HashMap::with_capacity(referenced_indices.len());
 
@@ -695,7 +695,8 @@ pub(super) fn apply_prepared_edits(
 
     for (doc_idx, entries) in by_doc {
         let doc_bytes = prepared.decoded_documents[doc_idx].as_slice();
-        let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64)?;
+        let (reader, index) =
+            viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
         let mut writer_doc = open_writer_document(&reader, &index)?;
 
         let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();

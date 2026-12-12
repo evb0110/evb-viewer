@@ -936,6 +936,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
                 strict: false,
                 conformance: false,
                 track_reals: false,
+                object_headers: ObjectHeaders::Standard,
             };
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
@@ -1028,6 +1029,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
             strict: false,
             conformance: false,
             track_reals: false,
+            object_headers: ObjectHeaders::Standard,
         };
         let mut loader = Loader::new(&reader, index);
         loader.object_streams = std::mem::take(&mut self.object_streams);
@@ -2874,6 +2876,14 @@ fn map_parse_at_error(offset: u64, error: ParseFailure) -> Box<dyn Error> {
     }
 }
 
+/// Only the viewer metadata and slice readers accept noncanonical headers.
+/// Opening, inspecting, validating or rewriting a PDF keeps standard syntax.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectHeaders {
+    Standard,
+    Viewer,
+}
+
 struct Reader<'a, S: ?Sized> {
     bytes: &'a S,
     len: u64,
@@ -2883,6 +2893,7 @@ struct Reader<'a, S: ?Sized> {
     strict: bool,
     conformance: bool,
     track_reals: bool,
+    object_headers: ObjectHeaders,
 }
 
 impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
@@ -2905,7 +2916,18 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             strict: false,
             conformance: false,
             track_reals: true,
+            object_headers: ObjectHeaders::Standard,
         })
+    }
+
+    fn xref_offset_entry(&self, offset: u64, generation: u16) -> XrefEntry {
+        // Byte zero is the PDF header. A zero offset acts as a missing
+        // object and must still shadow entries from earlier revisions.
+        if self.object_headers == ObjectHeaders::Viewer && offset == 0 {
+            XrefEntry::Free
+        } else {
+            XrefEntry::Offset { offset, generation }
+        }
     }
 
     fn read(bytes: &S, len: u64, offset: u64, max: usize) -> Result<Vec<u8>> {
@@ -3155,10 +3177,10 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     let entry_offset = cursor.unsigned()?;
                     let generation = cursor.unsigned()?;
                     let entry = match cursor.token()? {
-                        b"n" => XrefEntry::Offset {
-                            offset: entry_offset,
-                            generation: u16::try_from(generation).map_err(|_| Invalid)?,
-                        },
+                        b"n" => self.xref_offset_entry(
+                            entry_offset,
+                            u16::try_from(generation).map_err(|_| Invalid)?,
+                        ),
                         b"f" => XrefEntry::Free,
                         _ => return Err(Invalid),
                     };
@@ -3252,11 +3274,10 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 }
                 let entry = match fields[0] {
                     0 => XrefEntry::Free,
-                    1 => XrefEntry::Offset {
-                        offset: fields[1],
-                        generation: u16::try_from(fields[2])
-                            .map_err(|_| corrupt("Invalid xref generation"))?,
-                    },
+                    1 => self.xref_offset_entry(
+                        fields[1],
+                        u16::try_from(fields[2]).map_err(|_| corrupt("Invalid xref generation"))?,
+                    ),
                     2 => XrefEntry::InStream {
                         container: u32::try_from(fields[1])
                             .map_err(|_| corrupt("Invalid object stream number"))?,
@@ -3286,16 +3307,35 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         expected: Option<ObjectId>,
     ) -> Result<(ObjectId, Object, Option<u64>, RealSpellings)> {
         let (id, object, data, reals) = self.parse_at(offset, |cursor| {
-            let number = u32::try_from(cursor.unsigned()?).map_err(|_| Invalid)?;
-            let generation = u16::try_from(cursor.unsigned()?).map_err(|_| Invalid)?;
-            if !cursor.keyword(b"obj")? {
-                return Err(Invalid);
-            }
+            let viewer = self.object_headers == ObjectHeaders::Viewer;
+            let number = u32::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let generation = u16::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let header = cursor.token()?;
             let body_ok = expected.is_none_or(|e| e == (number, generation));
-            let object = cursor.object(0).map_err(|err| match err {
-                Invalid if self.conformance && body_ok => MalformedObject,
-                other => other,
-            })?;
+            let object = if header == b"obj" {
+                if viewer && cursor.keyword(b"endobj")? {
+                    Object::Null
+                } else {
+                    cursor.object(0).map_err(|err| match err {
+                        Invalid if self.conformance && body_ok => MalformedObject,
+                        other => other,
+                    })?
+                }
+            } else if viewer {
+                // Some indirect lengths omit the space in `obj38 endobj`.
+                // Accept only a complete signed decimal integer as the body.
+                let digits = header.strip_prefix(b"obj").ok_or(Invalid)?;
+                let value = std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .ok_or(Invalid)?;
+                if !cursor.keyword(b"endobj")? {
+                    return Err(Invalid);
+                }
+                Object::Integer(value)
+            } else {
+                return Err(Invalid);
+            };
             let data = match object {
                 Object::Dictionary(_) if cursor.keyword(b"stream")? => {
                     Some(cursor.stream_data_start()? as u64)
@@ -4244,11 +4284,20 @@ impl<'a> Cursor<'a> {
     }
 
     fn unsigned(&mut self) -> ParseResult<u64> {
+        self.unsigned_header(false)
+    }
+
+    fn unsigned_header(&mut self, allow_plus: bool) -> ParseResult<u64> {
         let token = self.token()?;
-        if token.is_empty() || !token.iter().all(u8::is_ascii_digit) {
+        let digits = if allow_plus {
+            token.strip_prefix(b"+").unwrap_or(token)
+        } else {
+            token
+        };
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
             return Err(Invalid);
         }
-        std::str::from_utf8(token)
+        std::str::from_utf8(digits)
             .ok()
             .and_then(|text| text.parse().ok())
             .ok_or(Invalid)
