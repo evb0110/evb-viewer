@@ -287,7 +287,9 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const checkCachesJob = nightlyWorkflow.jobs.check_ubuntu_dependency_caches;
         const checkCachesRun = checkCachesJob?.steps?.find(({id}) => id === 'check')?.run ?? '';
         expect(checkCachesRun).toContain('scripts/ci/apt-install.sh --list-groups');
-        expect(checkCachesRun).toContain('[ "$group" = "pdf-poppler" ] && continue');
+        expect(checkCachesRun).toContain('if [ "$WARM_CACHES_ONLY" != "true" ] && [ "$group" = "pdf-poppler" ]; then');
+        expect(checkCachesRun).toContain('pnpm-store-v2-');
+        expect(checkCachesRun).toContain('playwright-chromium-v2-');
 
         const warmerJob = nightlyWorkflow.jobs.warm_ubuntu_dependency_caches;
         expect(warmerJob?.needs).toBe('check_ubuntu_dependency_caches');

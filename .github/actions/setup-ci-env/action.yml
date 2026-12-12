@@ -143,9 +143,8 @@ runs:
           pnpm --version >/dev/null
         fi
 
-    # Save the toolchain before restoring the pnpm store, which lives under
-    # ~/setup-pnpm/node_modules/.bin/store/v10 and would otherwise bloat the
-    # toolchain archive by ~400 MB on every job.
+    # Save the toolchain before restoring the pnpm store so the toolchain cache
+    # stays lean and independent of the pnpm store.
     - name: Save the pinned pnpm installation on main
       if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true' && steps.stage-toolchain.outputs.staged == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,24 +169,33 @@ runs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\nplaywright=${playwright}\n`);
         '
 
+    # Pin npm_config_store_dir outside ~/setup-pnpm and ~/evb-toolchain so
+    # toolchain-v1 cache hits and misses resolve the exact same store path
+    # (actions/cache hashes `path:` into the cache version).
     - name: Locate the pnpm store
       if: inputs.install-dependencies == 'true'
       id: pnpm-store
       shell: bash
       run: |
-        store_path=$(pnpm store path --silent)
+        if [ "$RUNNER_OS" = Windows ]; then
+          store_root="$(cygpath -aw "${LOCALAPPDATA:-$HOME}/evb-pnpm-store")"
+        else
+          store_root="$HOME/.local/share/evb-pnpm-store"
+        fi
+        printf 'npm_config_store_dir=%s\n' "$store_root" >> "$GITHUB_ENV"
+        export npm_config_store_dir="$store_root"
+        store_path=$(pnpm store path --silent | tr -d '\r')
         arch=$(node -p process.arch)
         printf 'path=%s\narch=%s\n' "$store_path" "$arch" >> "$GITHUB_OUTPUT"
 
-    # Match setup-node's pnpm cache path and key so main's existing cache works.
     - name: Restore the pnpm store
       if: inputs.install-dependencies == 'true'
       id: pnpm-store-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
-        key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-        restore-keys: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-
+        key: pnpm-store-v2-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: pnpm-store-v2-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-
 
     # Windows: pnpm postinstall uses Unix commands (mkdir -p, cp) that
     # require bash. Configure pnpm to use Git Bash for lifecycle scripts.
@@ -296,8 +304,22 @@ runs:
       shell: bash
       run: pnpm store prune
 
-    - name: Save the pnpm store on main
+    - name: Verify the pnpm store is populated on main
       if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true'
+      id: pnpm-store-ready
+      shell: bash
+      env:
+        STORE_PATH: ${{ steps.pnpm-store.outputs.path }}
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const storePath = process.env.STORE_PATH;
+          const populated = Boolean(storePath && fs.existsSync(storePath) && fs.readdirSync(storePath).length > 0);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `populated=${populated}\n`);
+        '
+
+    - name: Save the pnpm store on main
+      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-ready.outputs.populated == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
