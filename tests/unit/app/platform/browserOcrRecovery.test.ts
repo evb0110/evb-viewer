@@ -331,6 +331,36 @@ describe('browser OCR model cache self-heal', () => {
         return {entries, fetchModel};
     }
 
+    it('lets a retry repair the model while a canceled repair is still reading the cache', async () => {
+        const {fetchModel} = stubModelStorage(new Uint8Array([7]), pinned);
+        const cache = await caches.open('models');
+        const match = cache.match.bind(cache);
+        const reading = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        vi.spyOn(cache, 'match')
+            .mockImplementationOnce(match)
+            .mockImplementationOnce(async (...args) => {
+                const damaged = await match(...args);
+                reading.resolve();
+                await resume.promise;
+                return damaged;
+            });
+        vi.stubGlobal('caches', {open: async () => cache});
+        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        const controller = new AbortController();
+        const first = readCachedOcrModel(code, controller.signal);
+        await reading.promise;
+        controller.abort();
+        try {
+            await expect(first).rejects.toMatchObject({name: 'AbortError'});
+            expect((await readCachedOcrModel(code)).byteLength).toBe(pinned.byteLength);
+        } finally {
+            resume.resolve();
+        }
+        expect((await readCachedOcrModel(code)).byteLength).toBe(pinned.byteLength);
+        expect(fetchModel).toHaveBeenCalledOnce();
+    });
+
     it('downloads a damaged cached model again once and returns the pinned bytes', async () => {
         const damaged = new Uint8Array(pinned.byteLength).fill(7);
         const {entries, fetchModel} = stubModelStorage(damaged, pinned);
