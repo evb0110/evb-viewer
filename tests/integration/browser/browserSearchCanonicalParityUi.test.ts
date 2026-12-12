@@ -136,7 +136,16 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
 
         // Exercise the real browser capability directly. It stages its own
         // revision below, so a second UI import would test a different document.
-        const [entryBundle, opfsWorkerBundle, searchWorkerBundle] = await Promise.all([
+        const bundleWorker = (entry: string) =>
+            build({
+                bundle: true,
+                entryPoints: [resolve(process.cwd(), 'app/platform', entry)],
+                format: 'esm',
+                platform: 'browser',
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                write: false,
+            });
+        const [entryBundle, opfsWorkerBundle, searchWorkerBundle, pageOpsWorkerBundle] = await Promise.all([
             build({
                 bundle: true,
                 format: 'esm',
@@ -154,24 +163,9 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 tsconfig: resolve(process.cwd(), 'tsconfig.json'),
                 write: false,
             }),
-            build({
-                bundle: true,
-                entryPoints: [resolve(process.cwd(), 'app/platform/browser/opfsStore.worker.ts')],
-                format: 'esm',
-                platform: 'browser',
-                sourcemap: false,
-                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-                write: false,
-            }),
-            build({
-                bundle: true,
-                entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserSearch.worker.ts')],
-                format: 'esm',
-                platform: 'browser',
-                sourcemap: false,
-                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-                write: false,
-            }),
+            bundleWorker('browser/opfsStore.worker.ts'),
+            bundleWorker('browser-api/browserSearch.worker.ts'),
+            bundleWorker('browser-api/browserPageOps.worker.ts'),
         ]);
         s2Page = await lifecycle.browser.newPage();
         const parityUrl = `${lifecycle.origin}/__s2-search-parity`;
@@ -179,6 +173,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
             ['/__s2-search-parity-entry.js', entryBundle.outputFiles[0]!.text],
             ['/opfsStore.worker.ts', opfsWorkerBundle.outputFiles[0]!.text],
             ['/browserSearch.worker.ts', searchWorkerBundle.outputFiles[0]!.text],
+            ['/browserPageOps.worker.ts', pageOpsWorkerBundle.outputFiles[0]!.text],
         ]);
         await s2Page.route(`${lifecycle.origin}/**`, async (route) => {
             const pathname = new URL(route.request().url()).pathname;
@@ -207,7 +202,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         await s2Page?.context().close();
     });
 
-    it('matches desktop S2 capability offsets, excerpts, and word geometry verbatim', async () => {
+    it('matches the pinned S2 reference offsets, excerpts, and word geometry verbatim', async () => {
         expect(desktopReferences.map((ref) => [ref.query, ref.pageNumber, ref.startOffset, ref.endOffset])).toEqual([
             ['INSIDE_100', 1, 0, 10],
             ['X', 1, 11, 12],
