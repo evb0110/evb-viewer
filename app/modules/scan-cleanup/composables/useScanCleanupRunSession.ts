@@ -168,7 +168,15 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         if (target !== null) {
             return target.some((page) => {
                 const pageNumber = documentPageOf(page);
-                return pageNumber !== null && !getScanCleanupPageOverride(options.settings.pageOverrides, pageNumber).excluded;
+                return (
+                    pageNumber !== null &&
+                    !getScanCleanupPageOverride(
+                        options.settings.pageOverrides,
+                        pageNumber,
+                        options.settings.pageOverrideDefaults,
+                        options.settings.marginsMm,
+                    ).excluded
+                );
             });
         }
         const totalPages = documentPageCount();
@@ -222,7 +230,15 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         const evidenceByPage = options.resolveConversionEvidence(requested).pagePlanEvidenceByPage;
         for (const pageNumber of requested) {
             const documentPage = documentPageOf(pageNumber);
-            if (documentPage === null || getScanCleanupPageOverride(resolvedOptions.pageOverrides, documentPage).excluded) {
+            if (
+                documentPage === null ||
+                getScanCleanupPageOverride(
+                    resolvedOptions.pageOverrides,
+                    documentPage,
+                    resolvedOptions.pageOverrideDefaults,
+                    resolvedOptions.marginsMm,
+                ).excluded
+            ) {
                 continue;
             }
             const evidence = evidenceByPage.get(pageNumber);

@@ -70,8 +70,8 @@ const emit = defineEmits<{
 const { t } = useTypedI18n();
 // A read-only label explains itself where its move grip would be, and has no grips.
 const readOnly = computed(() => Boolean(entity && isReadOnlyAnnotation(entity)));
-const handlesRef = ref<HTMLElement | null>(null);
-const moveHandleRef = ref<HTMLElement | null>(null);
+const handlesRef = useTemplateRef<HTMLElement>('handlesRef');
+const moveHandleRef = useTemplateRef<HTMLElement>('moveHandleRef');
 const moveOffset = shallowRef({
     x: 0,
     y: 0,
@@ -129,8 +129,7 @@ function positionMoveHandle() {
 
 watch(
     [() => entity, () => displayRect, () => viewRotation],
-    async () => {
-        await nextTick();
+    () => {
         positionMoveHandle();
     },
     { flush: 'post' },

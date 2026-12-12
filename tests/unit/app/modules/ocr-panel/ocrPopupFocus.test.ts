@@ -324,11 +324,11 @@ describe('OcrPopup layout', () => {
         const dialog = host.querySelector('[role="dialog"]')!;
         const footer = dialog.querySelector('.ocr-dialog-footer')!;
         expect(dialog.classList.contains('is-configuring')).toBe(true);
-        expect(popupSource.match(/\.ocr-dialog-content \{([^}]+)\}/u)?.[1]).not.toMatch(/\b(?:top|translate):/u);
+        expect(popupSource.match(/:global\(\.ocr-dialog-content\) \{([^}]+)\}/u)?.[1]).not.toMatch(/\b(?:top|translate):/u);
         expect(popupSource).toMatch(
-            /\.ocr-dialog-content\.is-configuring \{[^}]*top: var\(--app-ocr-dialog-top\);[^}]*translate: -50% 0;/u,
+            /:global\(\.ocr-dialog-content\.is-configuring\) \{[^}]*top: var\(--app-ocr-dialog-top\);[^}]*translate: -50% 0;/u,
         );
-        expect(popupSource).toMatch(/\.ocr-dialog-footer \{[^}]*min-block-size:\s*calc\(var\(--app-control-height-sm\)/u);
+        expect(popupSource).toMatch(/:global\(\.ocr-dialog-footer\) \{[^}]*min-block-size:\s*calc\(var\(--app-control-height-sm\)/u);
 
         Array.from(footer.querySelectorAll('button'))
             .find((button) => button.textContent === 'Start OCR')!
@@ -360,16 +360,18 @@ describe('OcrPopup layout', () => {
     it('stacks the settings row and allows the Recognition mode labels to wrap at narrow dialog widths', () => {
         const { host } = mountPopup();
         const row = host.querySelector('.section-row')!;
-        expect(row.querySelector('[data-name="ocrPreprocessingMode"]')).not.toBeNull();
+        expect(row.querySelector('[data-name^="ocrPreprocessingMode-"]')).not.toBeNull();
         expect(row.querySelectorAll('.section')).toHaveLength(2);
 
-        const labels = host.querySelectorAll('[data-name="ocrQualityProfile"] .ocr-segmented-label');
+        const labels = host.querySelectorAll('[data-name^="ocrQualityProfile-"] .ocr-segmented-label');
         expect(Array.from(labels, (label) => label.textContent)).toEqual(Object.values(LOCALE_MESSAGES.en.ocr.qualityProfile.options));
         expect(popupSource).toMatch(
             /@container ocr-dialog \(width <= 28rem\) \{\s*\.section-row \{\s*grid-template-columns: minmax\(0, 1fr\)/u,
         );
         expect(popupSource).toMatch(/:deep\(\.ocr-segmented-label\) \{\s*white-space: normal;\s*overflow-wrap: anywhere;/u);
-        expect(popupSource).toMatch(/@media \(width <= 30rem\) \{\s*\.ocr-dialog-content \{\s*width: var\(--app-overlay-viewport-width\)/u);
+        expect(popupSource).toMatch(
+            /@media \(width <= 30rem\) \{\s*:global\(\.ocr-dialog-content\) \{\s*width: var\(--app-overlay-viewport-width\)/u,
+        );
     });
 
     it('announces the complete progress phrase and preserves the counter width through a digit boundary', async () => {

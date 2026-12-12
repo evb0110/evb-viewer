@@ -53,19 +53,19 @@ export function createDocumentPageSourceLifecycle(options: {
 }) {
     const loadGeneration = ref(0);
     const openSurfaceGeneration = ref<number | null>(null);
-    const documentRevision = ref<string | null>(null);
+    let documentRevision: string | null = null;
     const activeFences = new WeakSet<IDocumentPageSourceFence>();
     const readFence = (): IDocumentPageSourceFence =>
         Object.freeze({
             loadGeneration: loadGeneration.value,
             openSurfaceGeneration: openSurfaceGeneration.value,
-            documentRevision: documentRevision.value,
+            documentRevision,
             src: options.readSrc(),
         });
     const isFenceCurrent = (fence: IDocumentPageSourceFence) =>
         fence.loadGeneration === loadGeneration.value &&
         fence.openSurfaceGeneration === openSurfaceGeneration.value &&
-        fence.documentRevision === documentRevision.value &&
+        fence.documentRevision === documentRevision &&
         fence.src === options.readSrc() &&
         (!activeFences.has(fence) || options.readIsActive());
     const channel = createDocumentTransitionChannel<IDocumentPageSourceFence, IDocumentPageSourceTransition>(isFenceCurrent);
@@ -75,21 +75,21 @@ export function createDocumentPageSourceLifecycle(options: {
         // create a second generation from an observational source watcher and
         // could revoke a host transaction that is still opening.
         openSurfaceGeneration.value = null;
-        documentRevision.value = null;
+        documentRevision = null;
     }
     /** Admits the current source and revision; resolves when its open job has finished delivering. */
     function admit() {
         supersede();
         const src = options.readSrc();
         const generation = ++loadGeneration.value;
-        documentRevision.value = src ? String(options.readRevisionToken() ?? `page-source:${String(generation)}`) : null;
+        documentRevision = src ? String(options.readRevisionToken() ?? `page-source:${String(generation)}`) : null;
         const chassisAuthority = options.chassisAuthority;
         openSurfaceGeneration.value =
             src && chassisAuthority
                 ? chassisAuthority.openSurface.acquireSource(
                       {
                           documentId: chassisAuthority.openSurface.snapshot.value.identity?.documentId ?? String(src),
-                          documentRevision: documentRevision.value ?? '',
+                          documentRevision: documentRevision ?? '',
                       },
                       chassisAuthority.openSurface.snapshot.value.generation,
                   )
@@ -108,7 +108,7 @@ export function createDocumentPageSourceLifecycle(options: {
             (snapshot) => {
                 const surface = options.chassisAuthority?.openSurface;
                 const src = options.readSrc();
-                const revision = documentRevision.value;
+                const revision = documentRevision;
                 if (
                     !surface ||
                     !snapshot ||

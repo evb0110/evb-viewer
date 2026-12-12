@@ -155,9 +155,9 @@ const isEditing = computed({
     set: (value: boolean) => emit('update:open', value),
 });
 const pageInputValue = ref(currentPage.toString());
-const pageInputRef = ref<HTMLInputElement | null>(null);
-const pageControlsRef = ref<HTMLElement | null>(null);
-const pageDisplayRef = ref<HTMLButtonElement | null>(null);
+const pageInputRef = useTemplateRef<HTMLInputElement>('pageInputRef');
+const pageControlsRef = useTemplateRef<HTMLElement>('pageControlsRef');
+const pageDisplayRef = useTemplateRef<HTMLButtonElement>('pageDisplayRef');
 
 const hasPages = computed(() => totalPages > 0);
 const commandPage = computed(() =>

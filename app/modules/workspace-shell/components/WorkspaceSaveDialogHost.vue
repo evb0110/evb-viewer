@@ -78,6 +78,14 @@
     </div>
 </template>
 
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+const DjvuConvertDialog = defineAsyncComponent(() =>
+    import('@app/modules/djvu-viewer/public').then((componentModule) => componentModule.DjvuConvertDialog),
+);
+</script>
+
 <script setup lang="ts">
 import { PdfCropDialog } from '@app/modules/pdf-viewer/public/component-exports/pdfCropDialog';
 import { PdfExportScopeDialog } from '@app/modules/pdf-viewer/public/component-exports/pdfExportScopeDialog';
@@ -85,10 +93,6 @@ import { PdfOptimizeDialog } from '@app/modules/pdf-viewer/public/component-expo
 import { PdfPrintDialog } from '@app/modules/pdf-viewer/public/component-exports/pdfPrintDialog';
 import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
-
-const DjvuConvertDialog = defineAsyncComponent(() =>
-    import('@app/modules/djvu-viewer/public').then((componentModule) => componentModule.DjvuConvertDialog),
-);
 
 const { visible } = defineProps<{
     visible: boolean;

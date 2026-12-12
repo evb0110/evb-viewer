@@ -153,9 +153,11 @@ function measureRowStride() {
 }
 
 watch(
-    virtualRows,
-    () => {
-        void nextTick(measureRowStride);
+    () => virtualRows.value.length > 0,
+    (hasRows) => {
+        if (hasRows) {
+            measureRowStride();
+        }
     },
     { flush: 'post' },
 );

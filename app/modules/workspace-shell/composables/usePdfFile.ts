@@ -1,3 +1,4 @@
+import { tryOnScopeDispose } from '@vueuse/core';
 import { useOcrTextContent, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
@@ -34,8 +35,12 @@ export const usePdfFile = (options: IPdfFileOptions) => {
     const { isDirty, workingCopyPath, openedWorkingCopyPath } = sessionState;
     // A file open, a replay or a close is current while the controller's open transaction is the one it started under.
     const readOpenTransactionId = () => options.document.snapshot.value.activeTransaction?.id ?? null;
+    const conformance = createDocumentConformance(sessionState);
     const { clearPdfConformanceProfile, deferPdfConformanceProfile, notifyPdfInitialVisualReady, shouldForceSaveAsForWorkingCopy } =
-        createDocumentConformance(sessionState);
+        conformance;
+    tryOnScopeDispose(() => {
+        conformance.cancelScheduledConformanceAnalysis();
+    });
     const history = createDocumentHistory(sessionState, {
         ...options,
         applyLoadedPdfState: (...args) => documentOpenFlow.applyLoadedPdfState(...args),

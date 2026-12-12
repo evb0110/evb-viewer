@@ -134,8 +134,8 @@ export const usePdfOutlineDragDrop = (
     applySingleSelection: (id: string) => void,
     closeBookmarkContextMenu: () => void,
 ) => {
-    const draggingBookmarkIds = ref<Set<string>>(new Set());
-    const bookmarkDropTarget = ref<IBookmarkDropTarget | null>(null);
+    const draggingBookmarkIds = shallowRef<Set<string>>(new Set());
+    const bookmarkDropTarget = shallowRef<IBookmarkDropTarget | null>(null);
     const isRootAppendDropTarget = ref(false);
 
     function resetDragState() {
@@ -205,10 +205,10 @@ export const usePdfOutlineDragDrop = (
     }
 
     function handleBookmarkDragHover(payload: IBookmarkDropPayload) {
-        const draggingRoots = [...draggingBookmarkIds.value];
-        if (!isEditMode.value || draggingRoots.length === 0) {
+        if (!isEditMode.value || draggingBookmarkIds.value.size === 0) {
             return;
         }
+        const draggingRoots = [...draggingBookmarkIds.value];
 
         if (!canDropBookmarks(draggingRoots, payload.targetId)) {
             bookmarkDropTarget.value = null;
@@ -216,10 +216,12 @@ export const usePdfOutlineDragDrop = (
             return;
         }
 
-        bookmarkDropTarget.value = {
-            id: payload.targetId,
-            position: payload.position,
-        };
+        if (bookmarkDropTarget.value?.id !== payload.targetId || bookmarkDropTarget.value.position !== payload.position) {
+            bookmarkDropTarget.value = {
+                id: payload.targetId,
+                position: payload.position,
+            };
+        }
         isRootAppendDropTarget.value = false;
     }
 

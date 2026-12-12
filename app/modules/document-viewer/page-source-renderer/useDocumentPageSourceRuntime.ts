@@ -1045,6 +1045,7 @@ export const useDocumentPageSourceRuntime = (options: {
             });
         }
     }
+    let disposed = false;
     function scrollToPage(
         pageNumber: number,
         options: Parameters<IDocumentViewerExpose['scrollToPage']>[1] = {},
@@ -1098,6 +1099,9 @@ export const useDocumentPageSourceRuntime = (options: {
                 });
         }
         void nextTick(() => {
+            if (disposed) {
+                return;
+            }
             if (viewerContainer.value) {
                 if (!intent) {
                     return;
@@ -1379,7 +1383,11 @@ export const useDocumentPageSourceRuntime = (options: {
                 wheel: handleWheel,
             }) ?? null;
     });
+    onScopeDispose(() => {
+        disposed = true;
+    });
     onBeforeUnmount(() => {
+        disposed = true;
         unsubscribeSurfaceHeadroom?.();
         transitions.dispose();
         cancelInactiveLeaseRelease();

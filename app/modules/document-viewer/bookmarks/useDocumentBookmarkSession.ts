@@ -31,11 +31,11 @@ function collectBranchIds(items: readonly IDocumentBookmarkTreeItem[]) {
 }
 
 export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionOptions) => {
-    const items = ref<IDocumentBookmarkTreeItem[]>([]);
+    const items = shallowRef<IDocumentBookmarkTreeItem[]>([]);
     const isLoading = ref(false);
     const error = ref<string | null>(null);
     const displayMode = ref<TDocumentBookmarkDisplayMode>('current-expanded');
-    const expandedIds = ref<Set<string>>(new Set());
+    const expandedIds = shallowRef<Set<string>>(new Set());
     let controller: AbortController | null = null;
     // The source whose outline settled (ready or empty). Reactivating the panel
     // keeps that outline instead of reloading it, so the tree neither flashes

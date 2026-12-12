@@ -153,8 +153,8 @@ onErrorCaptured((error, instance, info) => {
     });
     return false;
 });
-const parkingTarget = ref<HTMLElement | null>(null);
-const hostRef = ref<HTMLElement | null>(null);
+const parkingTarget = useTemplateRef<HTMLElement>('parkingTarget');
+const hostRef = useTemplateRef<HTMLElement>('hostRef');
 const paneSlotTargets = shallowReactive(new Map<string, HTMLElement>());
 const paneHosts = computed(() =>
     panes.map((pane) => {

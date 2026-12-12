@@ -165,8 +165,8 @@ export const usePageOperations = (deps: {
 
     const isOperationInProgress = ref(false);
     const error = ref<string | null>(null);
-    const batchProgress = ref<IPageOperationBatchProgress | null>(null);
-    const lastOutcome = ref<TPageOperationOutcome | null>(null);
+    const batchProgress = shallowRef<IPageOperationBatchProgress | null>(null);
+    const lastOutcome = shallowRef<TPageOperationOutcome | null>(null);
     const cancelState = ref<TPageOperationCancelState>('idle');
     const activeOperationPath = shallowRef<TDocumentRef | null>(null);
     let cancelRequested = false;

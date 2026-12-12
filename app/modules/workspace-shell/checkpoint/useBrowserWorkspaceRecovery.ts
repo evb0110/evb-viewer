@@ -65,7 +65,7 @@ export const useBrowserWorkspaceRecovery = (options: IUseBrowserWorkspaceRecover
         () => {
             scheduleRecord();
         },
-        { immediate: true, flush: 'sync' },
+        { immediate: true },
     );
 
     useEventListener(typeof window === 'undefined' ? undefined : window, 'pagehide', record);

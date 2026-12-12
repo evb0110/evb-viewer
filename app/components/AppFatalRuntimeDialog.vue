@@ -117,8 +117,8 @@ const emit = defineEmits<{
     reload: [];
 }>();
 
-const dialogElement = ref<HTMLDialogElement | null>(null);
-const headingElement = ref<HTMLHeadingElement | null>(null);
+const dialogElement = useTemplateRef<HTMLDialogElement>('dialogElement');
+const headingElement = useTemplateRef<HTMLHeadingElement>('headingElement');
 const alertTitleSlot = 'title';
 const shortFailureId = computed(() => (failure ? getFailureErrorId(failure) : null));
 const dialogDescriptionIds = computed(() =>
@@ -199,14 +199,20 @@ function closeNativeDialog() {
 
 watch(
     () => open,
-    (isOpen) => {
+    (isOpen, _previous, onCleanup) => {
         if (!isOpen) {
             removeDocumentFocusGuard();
             closeNativeDialog();
             return;
         }
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+            removeDocumentFocusGuard();
+            closeNativeDialog();
+        });
         void nextTick(() => {
-            if (!open || typeof document === 'undefined') {
+            if (cancelled || !open || typeof document === 'undefined') {
                 return;
             }
             const dialog = dialogElement.value;

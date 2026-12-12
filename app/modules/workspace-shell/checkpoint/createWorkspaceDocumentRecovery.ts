@@ -158,13 +158,14 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
         },
         { immediate: true },
     );
+    const revisionToken = computed(() => controller.snapshot.value.identity.revisionInfo?.token);
     watch(
         () => [
             [...pdfDocumentAnnotations.textBoxDrafts],
             annotations.getAnnotationNoteDraftsChangeSignature(),
             metadata.bookmarkState.bookmarkItems.value,
             metadata.pageLabelState.pageLabelRanges.value,
-            controller.snapshot.value.identity.revisionInfo?.token,
+            revisionToken.value,
         ],
         markStale,
         { flush: 'sync' },

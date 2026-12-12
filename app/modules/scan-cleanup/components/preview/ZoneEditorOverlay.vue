@@ -157,7 +157,7 @@ const emit = defineEmits<{
     'update:selected': [value: IScanCleanupZoneSelection | null];
 }>();
 const { t } = useTypedI18n();
-const editor = ref<HTMLElement | null>(null);
+const editor = useTemplateRef<HTMLElement>('editor');
 const draft = shallowRef<TZoneDrag | null>(null);
 const handles: readonly TScanCleanupZoneCorner[] = ['nw', 'ne', 'se', 'sw'];
 const frameStyle = computed<CSSProperties>(() => ({
@@ -175,10 +175,6 @@ const zones = computed<IScanCleanupManualZones>(
 );
 
 let nextZoneKeyId = 0;
-let previousTrackedZones: Record<TScanCleanupZoneKind, ITrackedZone[]> = {
-    picture: [],
-    fill: [],
-};
 let pendingDeletedZone: IScanCleanupZoneSelection | null = null;
 
 function createZoneId(kind: TScanCleanupZoneKind) {
@@ -231,30 +227,39 @@ function reconcileTrackedZones(
     });
 }
 
-const zoneIdsByKind = computed<Record<TScanCleanupZoneKind, string[]>>(() => {
-    const deletion = pendingDeletedZone;
-    pendingDeletedZone = null;
-    const nextPicture = reconcileTrackedZones(
-        'picture',
-        zones.value.picture.map((zone) => `${zone.layer}:${zonePolygonSignature(zone.polygon)}`),
-        previousTrackedZones.picture,
-        deletion?.kind === 'picture' ? deletion.index : null,
-    );
-    const nextFill = reconcileTrackedZones(
-        'fill',
-        zones.value.fill.map(zonePolygonSignature),
-        previousTrackedZones.fill,
-        deletion?.kind === 'fill' ? deletion.index : null,
-    );
-    previousTrackedZones = {
-        picture: nextPicture,
-        fill: nextFill,
-    };
-    return {
-        picture: nextPicture.map((entry) => entry.id),
-        fill: nextFill.map((entry) => entry.id),
-    };
+const zoneSignatures = computed(() => ({
+    picture: zones.value.picture.map((zone) => `${zone.layer}:${zonePolygonSignature(zone.polygon)}`),
+    fill: zones.value.fill.map(zonePolygonSignature),
+}));
+
+const trackedZones = shallowRef<Record<TScanCleanupZoneKind, ITrackedZone[]>>({
+    picture: [],
+    fill: [],
 });
+
+watch(
+    zoneSignatures,
+    (signatures) => {
+        const deletion = pendingDeletedZone;
+        pendingDeletedZone = null;
+        const previous = trackedZones.value;
+        trackedZones.value = {
+            picture: reconcileTrackedZones(
+                'picture',
+                signatures.picture,
+                previous.picture,
+                deletion?.kind === 'picture' ? deletion.index : null,
+            ),
+            fill: reconcileTrackedZones('fill', signatures.fill, previous.fill, deletion?.kind === 'fill' ? deletion.index : null),
+        };
+    },
+    { immediate: true },
+);
+
+const zoneIdsByKind = computed<Record<TScanCleanupZoneKind, string[]>>(() => ({
+    picture: trackedZones.value.picture.map((entry) => entry.id),
+    fill: trackedZones.value.fill.map((entry) => entry.id),
+}));
 
 const renderedZones = computed<IRenderedZone[]>(() => {
     const pictureIds = zoneIdsByKind.value.picture;

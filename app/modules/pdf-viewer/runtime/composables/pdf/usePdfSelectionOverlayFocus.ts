@@ -1,4 +1,5 @@
 import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
 
 interface ISelectionOverlayKeyboardController {
     handleKeyboardKey: (event: KeyboardEvent) => boolean;
@@ -82,7 +83,7 @@ export const usePdfSelectionOverlayFocus = (options: IPdfSelectionOverlayFocusOp
         },
     );
 
-    onBeforeUnmount(restoreFocus);
+    tryOnScopeDispose(restoreFocus);
 
     return { handleKeyboardKey };
 };

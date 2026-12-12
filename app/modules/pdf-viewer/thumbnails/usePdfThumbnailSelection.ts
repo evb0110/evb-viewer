@@ -67,6 +67,7 @@ interface IUsePdfThumbnailSelectionOptions {
     scrollPageIntoKeyboardView: (page: number) => void | Promise<void>;
     selectedPages?: ComputedRef<number[]>;
     selectedPageSelection?: ComputedRef<TPageSelection | null> | undefined;
+    usePageSelectionModel?: ComputedRef<boolean> | undefined;
     totalPages: ComputedRef<number>;
 }
 
@@ -88,18 +89,22 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         scrollPageIntoKeyboardView,
         selectedPages = computed(() => []),
         selectedPageSelection,
+        usePageSelectionModel,
         totalPages,
     } = options;
 
+    const getOnMove = () => (usePageSelectionModel && !usePageSelectionModel.value ? undefined : onMove);
+    const getOnPageSelectionChange = () => (usePageSelectionModel && !usePageSelectionModel.value ? undefined : onPageSelectionChange);
+
     const anchorPage = ref<number | null>(null);
     const selectionFocusPage = ref<number | null>(null);
-    const gestureSelection = shallowRef<TPageSelection | null>(null);
+    let gestureSelection: TPageSelection | null = null;
     const keyboardFocusPage = ref<number | null>(null);
 
     /** The view's selection; an array-only parent's pages read as an explicit selection. */
     const pageSelection = computed<TPageSelection>(() => {
         const selection = selectedPageSelection?.value;
-        if (onPageSelectionChange && selection && selection.pageCount === totalPages.value) {
+        if (getOnPageSelectionChange() && selection && selection.pageCount === totalPages.value) {
             return selection;
         }
         return createExplicitPageSelection(totalPages.value, normalizeSelectedPageNumbers(selectedPages.value, totalPages.value));
@@ -109,7 +114,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         pageSelection,
         (selection) => {
             if (pageSelectionCount(selection) === 0) {
-                gestureSelection.value = null;
+                gestureSelection = null;
                 anchorPage.value = null;
                 selectionFocusPage.value = null;
             }
@@ -126,12 +131,12 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         if (!hasSelection.value) {
             return null;
         }
-        if (!onPageSelectionChange) {
+        if (!getOnPageSelectionChange()) {
             return page !== null && isPageSelected(pageSelection.value, page)
                 ? page
                 : (normalizeSelectedPageNumbers(selectedPages.value, totalPages.value).at(-1) ?? null);
         }
-        if (!gestureSelection.value || toRaw(gestureSelection.value) !== toRaw(pageSelection.value)) {
+        if (!gestureSelection || gestureSelection !== toRaw(pageSelection.value)) {
             return null;
         }
         return page !== null && page >= 1 && page <= totalPages.value ? page : null;
@@ -142,8 +147,9 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
      * selection past the materialization limit, so that gesture is refused.
      */
     function notifyPageSelection(selection: TPageSelection) {
+        const onSelectionChange = getOnPageSelectionChange();
         const fitsArray = pageSelectionCount(selection) <= LEGACY_SELECTION_MATERIALIZATION_LIMIT;
-        if (!onPageSelectionChange && !fitsArray) {
+        if (!onSelectionChange && !fitsArray) {
             onSelectionRefused({
                 kind: 'page-count-limit',
                 limit: LEGACY_SELECTION_MATERIALIZATION_LIMIT,
@@ -151,7 +157,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
             });
             return false;
         }
-        onPageSelectionChange?.(selection);
+        onSelectionChange?.(selection);
         // A large lazy selection has no safe array form; the model is its owner.
         if (fitsArray) {
             onSelectedPagesChange(materializePageSelection(selection));
@@ -208,12 +214,12 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         if (event.shiftKey) {
             const anchor =
                 liveSelectionPage(anchorPage.value) ??
-                (onPageSelectionChange ? getPageSelectionEndpoints(pageSelection.value)?.first : null) ??
+                (getOnPageSelectionChange() ? getPageSelectionEndpoints(pageSelection.value)?.first : null) ??
                 getThumbnailSelectionFallbackAnchor() ??
                 page;
             const nextSelection = createRangePageSelection(totalPages.value, Math.min(anchor, page), Math.max(anchor, page));
             if (notifyPageSelection(nextSelection)) {
-                gestureSelection.value = nextSelection;
+                gestureSelection = nextSelection;
                 anchorPage.value = anchor;
                 selectionFocusPage.value = page;
             }
@@ -225,7 +231,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
                 ? togglePageSelection(pageSelection.value, page)
                 : createExplicitPageSelection(totalPages.value, [page]);
         if (notifyPageSelection(nextSelection)) {
-            gestureSelection.value = nextSelection;
+            gestureSelection = nextSelection;
             anchorPage.value = previousAnchor;
             selectionFocusPage.value = page;
         }
@@ -234,7 +240,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
     function toggleSinglePageSelection(page: number) {
         const nextSelection = togglePageSelection(pageSelection.value, page);
         if (notifyPageSelection(nextSelection)) {
-            gestureSelection.value = nextSelection;
+            gestureSelection = nextSelection;
             anchorPage.value = page;
             selectionFocusPage.value = page;
         }
@@ -284,7 +290,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
         if (!notifyPageSelection(nextSelection)) {
             return;
         }
-        gestureSelection.value = nextSelection;
+        gestureSelection = nextSelection;
         anchorPage.value = anchor;
         selectionFocusPage.value = nextFocusPage;
         onGoToPage(nextFocusPage);
@@ -339,7 +345,8 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
     }
 
     function moveFocusedPagesByKeyboard(event: KeyboardEvent, direction: -1 | 1) {
-        if (!onMove && !onReorder) {
+        const moveHandler = getOnMove();
+        if (!moveHandler && !onReorder) {
             return false;
         }
 
@@ -371,8 +378,8 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
             move.ranges.length === 1
                 ? createPageMoveRange(move.pageCount, firstMoveRange.startPage, firstMoveRange.endPage, move.insertAt)
                 : move;
-        if (onMove) {
-            onMove(operation);
+        if (moveHandler) {
+            moveHandler(operation);
         } else if (onReorder) {
             onReorder(buildPageMoveOrder(operation));
         }

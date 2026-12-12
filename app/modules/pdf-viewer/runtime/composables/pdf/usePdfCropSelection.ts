@@ -2,7 +2,7 @@ import { parsePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 
 import type { InjectionKey, Ref } from 'vue';
-import { useEventListener } from '@vueuse/core';
+import { tryOnScopeDispose, useEventListener } from '@vueuse/core';
 import type { ICropSelectionResult } from '@app/types/crop';
 import type { TPdfViewRotation } from '@contracts/shared';
 import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
@@ -46,7 +46,7 @@ const MIN_SELECTION_SIZE = 5;
 
 export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
     const state = ref<TCropSelectionState>('idle');
-    const selectionRect = ref<ILocalRect | null>(null);
+    const selectionRect = shallowRef<ILocalRect | null>(null);
     const isSelecting = computed(() => state.value === 'selecting');
 
     let dragStartPoint: IClientPoint | null = null;
@@ -340,7 +340,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         });
     }
 
-    onUnmounted(() => {
+    tryOnScopeDispose(() => {
         abortPendingSession();
         detachEscapeListener();
     });

@@ -71,7 +71,7 @@ function isEditorElement(value: EventTarget | null): value is HTMLElement {
 }
 
 export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextBoxInlineEdit => {
-    const editorRef = ref<HTMLElement | null>(null);
+    const editorRef = shallowRef<HTMLElement | null>(null);
     const draftText = ref(options.entity.value.text);
     let completion: Promise<void> | null = null;
 
@@ -83,14 +83,13 @@ export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextB
         }
     }
 
+    useEventListener(() => (options.editing.value && typeof document !== 'undefined' ? document : null), 'focusout', handleContextFocusOut);
+
     watch(
         options.editing,
-        (editing, _previous, onCleanup) => {
+        (editing) => {
             if (!editing) {
                 return;
-            }
-            if (typeof document !== 'undefined') {
-                onCleanup(useEventListener(document, 'focusout', handleContextFocusOut));
             }
             completion = null;
             draftText.value = options.recoveredDraftText?.value ?? options.entity.value.text;

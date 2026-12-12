@@ -435,9 +435,8 @@ const thumbnailList = useTemplateRef<{ revealPage?: (position: number) => Promis
 // rows, the leader is brought into view; the later placement wins.
 watch(
     needsReviewOnly,
-    async () => {
-        await nextTick();
-        await thumbnailList.value?.revealPage?.(leaderPosition.value);
+    () => {
+        void thumbnailList.value?.revealPage?.(leaderPosition.value);
     },
     { flush: 'post' },
 );
@@ -889,6 +888,18 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-active {
     flex: none;
     color: var(--ui-primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .is-spinning {
+        animation: scan-thumbnail-spin 1s linear infinite;
+    }
+}
+
+@keyframes scan-thumbnail-spin {
+    to {
+        transform: rotate(1turn);
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -834,11 +834,9 @@ async function refreshReleaseData() {
    Its height is about 0.67 of its width plus the controls; the column stops growing before the fold. */
 .home-hero {
   display: grid;
-  grid-template-areas:
-    'intro film'
-    'get film';
-  grid-template-rows: auto 1fr;
-  grid-template-columns: minmax(18rem, 26rem) minmax(0, calc((100vh - 11rem) * 1.45));
+  grid-template:
+    'intro film' auto
+    'get film' 1fr / minmax(18rem, 26rem) minmax(0, calc((100vh - 11rem) * 1.45));
   gap: 1.75rem clamp(2rem, 4vw, 3.5rem);
   justify-content: center;
   padding: clamp(1.75rem, 3.5vw, 2.75rem) 0 clamp(2.5rem, 5vw, 4rem);
@@ -980,12 +978,10 @@ async function refreshReleaseData() {
 
 @media (width <= 64rem) {
   .home-hero {
-    grid-template-areas:
-      'intro'
-      'film'
-      'get';
-    grid-template-rows: none;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template:
+      'intro' auto
+      'film' auto
+      'get' auto / minmax(0, 1fr);
   }
 
   .home-hero-get {

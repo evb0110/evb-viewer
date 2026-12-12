@@ -17,13 +17,13 @@ interface IUseWorkspaceCropOptions {
 export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
     const cropDialogOpen = ref(false);
     const cropDialogLoading = ref(false);
-    const cropDialogMargins = ref<ICropMargins>({
+    const cropDialogMargins = shallowRef<ICropMargins>({
         top: 0,
         bottom: 0,
         left: 0,
         right: 0,
     });
-    const cropDialogGeometry = ref<IPageGeometry | null>(null);
+    const cropDialogGeometry = shallowRef<IPageGeometry | null>(null);
     const cropDialogPageNumber = ref(1);
     let cropRequestToken = 0;
 
