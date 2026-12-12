@@ -1,8 +1,10 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {registerHooks} from 'node:module';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH} from './build-scan-primitives-simd-oracle.mjs';
 import {browserWasmCohorts} from './stage-browser-wasm.mjs';
@@ -109,11 +111,50 @@ function releaseOutputPaths(root, directory, activePdf) {
     });
 }
 
+let contractsAliasHookRegistered = false;
+
+function ensureContractsAliasHook() {
+    if (contractsAliasHookRegistered) {
+        return;
+    }
+    contractsAliasHookRegistered = true;
+    const contractsDir = fileURLToPath(new URL('../packages/contracts/', import.meta.url));
+    registerHooks({
+        resolve(specifier, context, nextResolve) {
+            if (specifier.startsWith('@contracts/')) {
+                const subpath = specifier.slice('@contracts/'.length);
+                const target = path.join(contractsDir, /\.(?:[cm]?js|ts)$/u.test(subpath) ? subpath : `${subpath}.ts`);
+                return nextResolve(pathToFileURL(target).href, context);
+            }
+            return nextResolve(specifier, context);
+        },
+    });
+}
+
 /** @returns {Promise<ITransferOcr>} */
 async function bundledOcr() {
-    const {BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} =
-        await import('../packages/contracts/ocrLanguages.js');
-    const {TESSDATA_RUNTIME_DATA_ENTRY: source} = await import('./runtimeBinaryManifest.js');
+    /** @type {typeof import('../packages/contracts/ocrLanguages.js')} */
+    let ocrLanguagesModule;
+    /** @type {typeof import('./runtimeBinaryManifest.js')} */
+    let runtimeManifestModule;
+    try {
+        [ocrLanguagesModule, runtimeManifestModule] = await Promise.all([
+            import('../packages/contracts/ocrLanguages.js'),
+            import('./runtimeBinaryManifest.js'),
+        ]);
+    } catch (error) {
+        if (/** @type {{code?: string}} */ (error)?.code !== 'ERR_MODULE_NOT_FOUND') {
+            throw error;
+        }
+        // Plain Node 26 runs release finalization without pnpm or tsx; strip
+        // types natively and map `@contracts/*` to packages/contracts/*.ts.
+        ensureContractsAliasHook();
+        const ocrLanguagesUrl = new URL('../packages/contracts/ocrLanguages.ts', import.meta.url).href;
+        const runtimeManifestUrl = new URL('./runtimeBinaryManifest.ts', import.meta.url).href;
+        [ocrLanguagesModule, runtimeManifestModule] = await Promise.all([import(ocrLanguagesUrl), import(runtimeManifestUrl)]);
+    }
+    const {BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} = ocrLanguagesModule;
+    const {TESSDATA_RUNTIME_DATA_ENTRY: source} = runtimeManifestModule;
     return {
         source: {bytes: source.archiveBytes, sha256: source.archiveSha256},
         models: BUNDLED_OCR_LANGUAGE_CODES.map((code) => ({
@@ -416,7 +457,22 @@ export async function restoreWasmTransfer({
         assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
     }
     const ocr = expected.kind === 'release' ? await bundledOcr() : null;
-    const activePdf = ocr ? readJson(destination, 'public/pdf/assets.json')[0] : null;
+    /** @type {string | null} */
+    let activePdf = null;
+    if (ocr) {
+        const archivePdfManifest = `${DESKTOP_RENDERER}pdf/assets.json`;
+        if (names.includes(archivePdfManifest)) {
+            const parsed = JSON.parse(command(destination, 'tar', ['-xOf', '-', archivePdfManifest], {input: archiveBytes}));
+            const candidate = Array.isArray(parsed) ? parsed[0] : null;
+            if (typeof candidate === 'string' && SHA256.test(candidate)) {
+                activePdf = candidate;
+            }
+        }
+        if (activePdf === null && existsSync(path.join(destination, 'public/pdf/assets.json'))) {
+            const parsed = readJson(destination, 'public/pdf/assets.json');
+            activePdf = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : null;
+        }
+    }
     assertManifest(manifest, expected, ocr, activePdf);
     const paths = manifest.files.map((entry) => entry.path);
     if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {

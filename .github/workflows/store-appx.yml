@@ -78,6 +78,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           bundled-tessdata: ${{ steps.cohort.outputs.shared }}
+          skip-install-scripts: ${{ steps.cohort.outputs.shared }}
           rust-targets: ${{ matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
 
       # Release commits no longer carry the version; the tag does.
@@ -97,7 +98,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.ref }}
           EVB_RELEASE_BUNDLED_TESSDATA: '1'
         run: |
-          node --import tsx scripts/release/restore-store-inputs.mjs "$RELEASE_TAG"
+          node scripts/release/restore-store-inputs.mjs "$RELEASE_TAG"
           pnpm run generate:build-artifacts
 
       - name: Build Store native tools
@@ -138,8 +139,12 @@ jobs:
       - name: Package Microsoft Store AppX
         shell: bash
         run: |
+          eb_args=(--publish never --win appx "--${{ matrix.arch }}")
+          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
+            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
+          fi
           bash scripts/release/run-with-retries.sh 3 20 "Microsoft Store AppX packaging" \
-            pnpm exec electron-builder --publish never --win appx --${{ matrix.arch }}
+            pnpm exec electron-builder "${eb_args[@]}"
 
       - name: Verify Microsoft Store AppX
         shell: pwsh
@@ -286,6 +291,8 @@ jobs:
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          electron-cache: 'false'
 
       - name: Download Store AppX artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -368,7 +375,7 @@ jobs:
               throw "Store AppX launch did not start $installedExecutable before the deadline."
             }
             Stop-Process -Id $launchedProcess.ProcessId -Force -ErrorAction SilentlyContinue
-            pnpm run test:packaged-core-pdf-smoke -- --executable $installedExecutable
+            node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable $installedExecutable
             if ($LASTEXITCODE -ne 0) {
               throw "Installed Store AppX core-PDF smoke failed with exit code $LASTEXITCODE."
             }

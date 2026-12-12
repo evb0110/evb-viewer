@@ -440,6 +440,86 @@ describe('release policy', () => {
                 });
             }
         });
+
+        it.skipIf(process.platform === 'win32')(
+            'inserts the stapled DMG entry into latest-mac.yml when dmg.writeUpdateInfo is false',
+            () => {
+                const projectRoot = mkdtempSync(join(tmpdir(), 'evb-dmg-notary-insert-'));
+
+                try {
+                    const artifactsDir = join(projectRoot, 'release');
+                    const binDir = join(projectRoot, 'bin');
+                    mkdirSync(artifactsDir, {recursive: true});
+                    mkdirSync(binDir, {recursive: true});
+
+                    const appBuilderPath = createFakeDmgNotaryTools(binDir);
+                    const dmgName = 'EVB-Viewer-0.1.0-arm64.dmg';
+                    const zipName = 'EVB-Viewer-0.1.0-arm64.zip';
+                    const dmgPath = join(artifactsDir, dmgName);
+                    const zipPath = join(artifactsDir, zipName);
+                    const metadataPath = join(artifactsDir, 'latest-mac.yml');
+                    writeFileSync(dmgPath, 'dmg-before-staple');
+                    writeFileSync(zipPath, 'zip-bytes');
+
+                    const zipInfo = computeArtifactFileInfo(zipPath);
+                    writeFileSync(
+                        metadataPath,
+                        [
+                            'version: 0.1.0',
+                            'files:',
+                            `  - url: ${zipName}`,
+                            `    sha512: ${zipInfo.sha512}`,
+                            `    size: ${zipInfo.size}`,
+                            `path: ${zipName}`,
+                            `sha512: ${zipInfo.sha512}`,
+                            "releaseDate: '2026-12-12T00:00:00.000Z'",
+                        ].join('\n'),
+                    );
+
+                    expect(
+                        notarizeMacDmgArtifacts({
+                            arch: 'arm64',
+                            artifactsDir: 'release',
+                            env: {
+                                APP_BUILDER_BINARY: appBuilderPath,
+                                APPLE_API_ISSUER: 'issuer',
+                                APPLE_API_KEY: '/tmp/AuthKey_Test.p8',
+                                APPLE_API_KEY_ID: 'key-id',
+                                CSC_NAME: 'Developer ID Application: Example (TEAMID)',
+                                PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+                            },
+                            platform: 'darwin',
+                            projectRoot,
+                        }),
+                    ).toEqual({
+                        processed: 1,
+                        skipped: false,
+                    });
+
+                    const updatedMetadata = readFileSync(metadataPath, 'utf8');
+                    const dmgInfo = computeArtifactFileInfo(dmgPath);
+                    expect(readFileSync(`${dmgPath}.blockmap`, 'utf8')).toBe('blockmap');
+                    expect(parseMacUpdaterFileEntries('latest-mac.yml', updatedMetadata)).toEqual([
+                        {
+                            sha512: zipInfo.sha512,
+                            size: zipInfo.size,
+                            url: zipName,
+                        },
+                        {
+                            sha512: dmgInfo.sha512,
+                            size: dmgInfo.size,
+                            url: dmgName,
+                        },
+                    ]);
+                    expect(updatedMetadata).toContain(`path: ${zipName}\nsha512: ${zipInfo.sha512}`);
+                } finally {
+                    rmSync(projectRoot, {
+                        force: true,
+                        recursive: true,
+                    });
+                }
+            },
+        );
     });
 
     it.skipIf(process.platform === 'win32')('requires packaging credentials only when the gate builds packages', () => {
@@ -640,12 +720,15 @@ describe('release policy', () => {
                 finalize: {
                     env?: Record<string, string>;
                     permissions?: Record<string, string>;
-                    steps: Array<IWorkflowStep & {uses?: string; with?: Record<string, string>}>;
+                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
                 };
                 gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
                 package: {
                     needs?: string[];
                     permissions?: Record<string, string>;
+                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                };
+                prepare_shared: {
                     steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
                 };
             };
@@ -659,33 +742,65 @@ describe('release policy', () => {
         expect(gateCheckout?.with?.filter).toBe('blob:none');
         expect(releaseWorkflow.jobs.gate.steps.some((step) => step.name === 'Require exact-SHA push CI verdict')).toBe(false);
 
-        expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBe('tsconfig.scripts.json');
+        // prepare_shared builds desktop-only renderer and defers Sentry upload
+        // until after release-shared-build.tar is uploaded.
+        const prepareSharedSteps = releaseWorkflow.jobs.prepare_shared.steps;
+        const buildSharedStep = prepareSharedSteps.find((step) => step.name === 'Build shared renderer and Electron bundles');
+        expect(buildSharedStep?.env?.EVB_DESKTOP_ONLY_BUILD).toBe('1');
+        expect(buildSharedStep?.env?.EVB_SENTRY_SOURCEMAPS_STAGE_DIR).toBe('.tmp/sentry-renderer-maps');
+        const injectDebugIdsIdx = prepareSharedSteps.findIndex((step) => step.name === 'Inject Sentry Debug IDs');
+        const uploadSharedIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload shared build');
+        const uploadSentryIdx = prepareSharedSteps.findIndex((step) => step.name === 'Upload Sentry source maps');
+        expect(injectDebugIdsIdx).toBeGreaterThan(-1);
+        expect(uploadSharedIdx).toBeGreaterThan(injectDebugIdsIdx);
+        expect(uploadSentryIdx).toBeGreaterThan(uploadSharedIdx);
+        expect(prepareSharedSteps[injectDebugIdsIdx]?.run).toContain('--inject-only');
+        expect(prepareSharedSteps[uploadSentryIdx]?.run).toContain('--upload-only');
+
+        // Zero-pnpm finalize: plain setup-node, depth 1 checkout, no tsx, and
+        // concurrent GitHub draft + S3 mirror staging before atomic promotion.
+        expect(releaseWorkflow.jobs.finalize.env?.TSX_TSCONFIG_PATH).toBeUndefined();
         expect(releaseWorkflow.jobs.finalize.permissions).toMatchObject({
             actions: 'read',
             contents: 'write',
         });
         const finalizeCheckout = releaseWorkflow.jobs.finalize.steps[0];
-        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(2);
-        const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
-        expect(finalizeSetup?.with).toMatchObject({
-            electron: 'false',
-            'runtime-data-cache': 'false',
-            'skip-install-scripts': 'true',
-        });
+        expect(finalizeCheckout?.with?.['fetch-depth']).toBe(1);
+        const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.name === 'Setup finalize environment');
+        expect(finalizeSetup?.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
+        expect(releaseWorkflow.jobs.finalize.steps.some((step) => step.uses === './.github/actions/setup-ci-env')).toBe(false);
+        expect(releaseWorkflow.jobs.finalize.steps.some((step) => (step.run ?? '').includes('--import tsx'))).toBe(false);
 
         const finalizeSteps = releaseWorkflow.jobs.finalize.steps;
+        const verdictStartIdx = finalizeSteps.findIndex((step) => step.name === 'Start exact-SHA push CI verdict lookup');
         const validateIdx = finalizeSteps.findIndex((step) => step.name === 'Validate final updater artifacts');
         const verdictIdx = finalizeSteps.findIndex((step) => step.name === 'Require exact-SHA push CI verdict before publication');
         const createTagIdx = finalizeSteps.findIndex((step) => step.name === 'Create release tag for the verified candidate');
+        const checksumsIdx = finalizeSteps.findIndex((step) => step.name === 'Generate and verify checksums');
+        const mirrorStartIdx = finalizeSteps.findIndex((step) => step.name === 'Start mirror staging');
         const draftIdx = finalizeSteps.findIndex((step) => step.name === 'Create or reuse draft release and upload immutable assets');
-        expect(validateIdx).toBeGreaterThan(-1);
+        const attestIdx = finalizeSteps.findIndex((step) => step.name === 'Attest final release assets');
+        const mirrorWaitIdx = finalizeSteps.findIndex((step) => step.name === 'Wait for mirror staging');
+        const promoteIdx = finalizeSteps.findIndex((step) => step.name === 'Promote real release draft');
+        const activateIdx = finalizeSteps.findIndex((step) => step.name === 'Activate mirror transaction');
+        expect(verdictStartIdx).toBeGreaterThan(-1);
+        expect(validateIdx).toBeGreaterThan(verdictStartIdx);
         expect(verdictIdx).toBeGreaterThan(validateIdx);
         expect(createTagIdx).toBe(verdictIdx + 1);
-        expect(draftIdx).toBeGreaterThan(createTagIdx);
-        expect(finalizeSteps[verdictIdx]?.if).toBe(
+        expect(checksumsIdx).toBeGreaterThan(createTagIdx);
+        expect(mirrorStartIdx).toBeGreaterThan(checksumsIdx);
+        expect(draftIdx).toBeGreaterThan(mirrorStartIdx);
+        expect(attestIdx).toBeGreaterThan(draftIdx);
+        expect(mirrorWaitIdx).toBeGreaterThan(attestIdx);
+        expect(promoteIdx).toBeGreaterThan(mirrorWaitIdx);
+        expect(activateIdx).toBeGreaterThan(promoteIdx);
+        expect(finalizeSteps[verdictStartIdx]?.if).toBe(
             "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
         );
-        expect(finalizeSteps[verdictIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
+        expect(finalizeSteps[verdictStartIdx]?.run).toContain('wait-for-exact-sha-ci.mjs');
+        expect(finalizeSteps[checksumsIdx]?.run).toContain('release-checksums.mjs generate artifacts --verify');
+        expect(finalizeSteps[mirrorStartIdx]?.run).toContain('--stage');
+        expect(finalizeSteps[activateIdx]?.run).toContain('--activate-only --transaction');
         expect(finalizeSteps[createTagIdx]?.if).toBe(
             "${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}",
         );
@@ -704,9 +819,13 @@ describe('release policy', () => {
         const packageSteps = releaseWorkflow.jobs.package.steps;
         const expectedPackagePrefix = [
             'Checkout',
+            'Configure Windows Defender build exclusions',
             'Setup release environment',
             'Set application version from release tag',
+            'Identify macOS PDF print dialog cache key',
+            'Cache macOS PDF print dialog helper',
             'Build macOS PDF print dialog helper',
+            'Cache native tools',
             'Build native tools',
             'Upload strict build log on failure',
             'Wait for shared build',
@@ -717,6 +836,12 @@ describe('release policy', () => {
 
         const configureMacSigningIdx = packageSteps.findIndex((step) => step.name === 'Configure optional macOS signing and notarization');
         expect(configureMacSigningIdx).toBe(expectedPackagePrefix.length);
+
+        const linuxPackageStep = packageSteps.find((step) => step.name === 'Package installer (Linux)');
+        expect(linuxPackageStep?.env?.XZ_OPT).toBe("${{ matrix.arch == 'x64' && '-T0 --x86 --lzma2=preset=7' || '-T0 -7' }}");
+        const winPackageStep = packageSteps.find((step) => step.name === 'Package installer (Windows)');
+        expect(winPackageStep?.env?.ELECTRON_BUILDER_COMPRESSION_LEVEL).toBe('5');
+        expect(packageSteps.some((step) => step.name === 'Verify packaged startup')).toBe(false);
 
         const waitSharedStep = packageSteps.find((step) => step.name === 'Wait for shared build');
         expect(waitSharedStep?.id).toBe('shared-build');

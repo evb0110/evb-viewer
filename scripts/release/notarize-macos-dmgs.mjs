@@ -181,15 +181,30 @@ function replaceTopLevelScalar(metadataText, key, value) {
     return metadataText.replace(pattern, `${key}: ${value}`);
 }
 
-/** @param {string} metadataFileName @param {string} metadataText @param {string} artifactName @param {IArtifactFileInfo} fileInfo */
-export function updateMacUpdaterMetadataArtifactInfo(metadataFileName, metadataText, artifactName, fileInfo) {
+/** @param {string} metadataFileName @param {string} metadataText @param {string} artifactName @param {IArtifactFileInfo} fileInfo @param {{insertIfMissing?: boolean}} [options] */
+export function updateMacUpdaterMetadataArtifactInfo(
+    metadataFileName,
+    metadataText,
+    artifactName,
+    fileInfo,
+    {insertIfMissing = false} = {},
+) {
     const lines = metadataText.split(/\r?\n/u);
     const output = [];
     let found = false;
+    let sawFilesSection = false;
+    let insertedEntry = false;
     let inFiles = false;
     let inTargetEntry = false;
     let replacedSha512 = false;
     let replacedSize = false;
+
+    function pushNewEntry() {
+        output.push(`  - url: ${artifactName}`);
+        output.push(`    sha512: ${fileInfo.sha512}`);
+        output.push(`    size: ${fileInfo.size}`);
+        insertedEntry = true;
+    }
 
     function flushTargetEntry() {
         if (!inTargetEntry) {
@@ -208,6 +223,7 @@ export function updateMacUpdaterMetadataArtifactInfo(metadataFileName, metadataT
 
     for (const line of lines) {
         if (/^files:\s*(?:#.*)?$/u.test(line)) {
+            sawFilesSection = true;
             inFiles = true;
             output.push(line);
             continue;
@@ -225,6 +241,9 @@ export function updateMacUpdaterMetadataArtifactInfo(metadataFileName, metadataT
 
             if (/^\S/u.test(line)) {
                 flushTargetEntry();
+                if (!found && insertIfMissing && !insertedEntry) {
+                    pushNewEntry();
+                }
                 inFiles = false;
                 output.push(line);
                 continue;
@@ -247,6 +266,16 @@ export function updateMacUpdaterMetadataArtifactInfo(metadataFileName, metadataT
     }
 
     flushTargetEntry();
+
+    if (!found && insertIfMissing) {
+        if (!sawFilesSection) {
+            throw new Error(`Updater metadata ${metadataFileName} has no files section`);
+        }
+        if (!insertedEntry) {
+            pushNewEntry();
+        }
+        found = true;
+    }
 
     if (!found) {
         throw new Error(`Updater metadata ${metadataFileName} does not reference ${artifactName}`);
@@ -494,18 +523,51 @@ function regenerateDmgBlockmap(dmgPath, projectRoot, env, {arch = process.arch, 
 /** @param {string} artifactsDir @param {string} dmgPath @param {IArtifactFileInfo} fileInfo */
 function updateMacMetadataFiles(artifactsDir, dmgPath, fileInfo) {
     const artifactName = basename(dmgPath);
-    const metadataFileNames = readdirSync(artifactsDir).filter((fileName) => MAC_METADATA_PATTERN.test(fileName));
+    const siblingZipName = artifactName.replace(/\.dmg$/u, '.zip');
+    const metadataFileNames = readdirSync(artifactsDir)
+        .filter((fileName) => MAC_METADATA_PATTERN.test(fileName))
+        .sort();
 
-    let updateCount = 0;
-    for (const metadataFileName of metadataFileNames) {
+    const metadataRecords = metadataFileNames.map((metadataFileName) => {
         const metadataPath = join(artifactsDir, metadataFileName);
         const metadataText = readFileSync(metadataPath, 'utf8');
-        if (!parseMacUpdaterFileEntries(metadataFileName, metadataText).some((entry) => entry.url === artifactName)) {
+        const entries = parseMacUpdaterFileEntries(metadataFileName, metadataText);
+        return {
+            entries,
+            metadataFileName,
+            metadataPath,
+            metadataText,
+        };
+    });
+
+    let updateCount = 0;
+    for (const record of metadataRecords) {
+        if (!record.entries.some((entry) => entry.url === artifactName)) {
             continue;
         }
 
-        writeFileSync(metadataPath, updateMacUpdaterMetadataArtifactInfo(metadataFileName, metadataText, artifactName, fileInfo));
+        writeFileSync(
+            record.metadataPath,
+            updateMacUpdaterMetadataArtifactInfo(record.metadataFileName, record.metadataText, artifactName, fileInfo),
+        );
         updateCount += 1;
+    }
+
+    // With dmg.writeUpdateInfo: false, electron-builder skips writing the
+    // unsigned DMG entry and blockmap; insert the stapled DMG entry into the
+    // matching macOS updater manifest(s) alongside the sibling ZIP entry.
+    if (updateCount === 0 && metadataRecords.length > 0) {
+        const siblingTargets = metadataRecords.filter((record) => record.entries.some((entry) => entry.url === siblingZipName));
+        const insertTargets = siblingTargets.length > 0 ? siblingTargets : metadataRecords.length === 1 ? metadataRecords : [];
+        for (const record of insertTargets) {
+            writeFileSync(
+                record.metadataPath,
+                updateMacUpdaterMetadataArtifactInfo(record.metadataFileName, record.metadataText, artifactName, fileInfo, {
+                    insertIfMissing: true,
+                }),
+            );
+            updateCount += 1;
+        }
     }
 
     if (metadataFileNames.length > 0 && updateCount === 0) {

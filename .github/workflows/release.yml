@@ -224,8 +224,13 @@ jobs:
       - name: Build shared renderer and Electron bundles
         shell: bash
         env:
-          # With SENTRY_AUTH_TOKEN, `pnpm run build` uploads renderer maps
-          # before pruning them.
+          # Desktop releases only ship nuxt-output/public (/electron); skip SSR
+          # and Nitro server bundling here (full SSR is gated by exact-SHA CI).
+          EVB_DESKTOP_ONLY_BUILD: '1'
+          # Defer Sentry renderer map network upload until after release-shared-build.tar
+          # is uploaded so all 5 package legs unblock ~9s earlier; finalize still
+          # requires prepare_shared.result == 'success'.
+          EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps'
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
         run: |
@@ -245,13 +250,13 @@ jobs:
           path: .tmp/build.log
           if-no-files-found: ignore
 
-      - name: Upload Sentry source maps
+      - name: Inject Sentry Debug IDs
         if: env.SENTRY_AUTH_TOKEN != ''
         shell: bash
         env:
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: node scripts/upload-sentry-sourcemaps.mjs dist-electron
+        run: node scripts/upload-sentry-sourcemaps.mjs --inject-only dist-electron
 
       - name: Pack shared build
         id: pack
@@ -259,7 +264,7 @@ jobs:
         env:
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
-          node --import tsx scripts/run-wasm-transfer.mjs pack release release-shared-build.tar "$TAG"
+          node scripts/run-wasm-transfer.mjs pack release release-shared-build.tar "$TAG"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum release-shared-build.tar | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
 
@@ -269,6 +274,30 @@ jobs:
           name: release-shared-build.tar
           path: release-shared-build.tar
           archive: false
+
+      - name: Upload Sentry source maps
+        if: env.SENTRY_AUTH_TOKEN != ''
+        shell: bash
+        env:
+          SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
+        run: |
+          set -euo pipefail
+          pids=()
+          if [ -d .tmp/sentry-renderer-maps ]; then
+            node scripts/upload-sentry-sourcemaps.mjs --upload-only --url-prefix '~/_nuxt' .tmp/sentry-renderer-maps &
+            pids+=($!)
+          fi
+          node scripts/upload-sentry-sourcemaps.mjs --upload-only dist-electron &
+          pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              status=1
+            fi
+          done
+          rm -rf .tmp/sentry-renderer-maps
+          exit "$status"
 
   package:
     name: Package (${{ matrix.os }}, ${{ matrix.platform }}, ${{ matrix.arch }})
@@ -310,16 +339,36 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.gate.outputs.target_sha }}
 
+      - name: Configure Windows Defender build exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        # Exclude workspace and pnpm/Electron caches to avoid AV I/O overhead
+        # and file-lock retries during packaging, while leaving $RUNNER_TEMP
+        # ($installDir) scanned during installed NSIS verification.
+        run: |
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            $paths = @(
+              $env:GITHUB_WORKSPACE,
+              (Join-Path $env:LOCALAPPDATA 'pnpm'),
+              (Join-Path $env:USERPROFILE 'setup-pnpm'),
+              (Join-Path $env:USERPROFILE '.cache\electron')
+            ) | Where-Object { $_ }
+            foreach ($path in $paths) {
+              try {
+                Add-MpPreference -ExclusionPath $path
+              } catch {
+                Write-Host "Skipping Defender exclusion for ${path}: $($_.Exception.Message)"
+              }
+            }
+          }
+
       - name: Setup release environment
-        # Fresh installs must leave Electron fully usable for later packaging.
-        # The checked-in pnpm-workspace policy should make any drift fail in
-        # the action's install/verify steps.
         uses: ./.github/actions/setup-release-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          rust-targets: ${{ matrix.platform == 'win' && matrix.arch == 'arm64' && 'aarch64-pc-windows-msvc' || '' }}
           needs-system-fpm: ${{ matrix.platform == 'linux' }}
           bundled-tessdata: 'true'
+          skip-install-scripts: 'true'
 
       - name: Set application version from release tag
         shell: bash
@@ -327,17 +376,71 @@ jobs:
           RELEASE_VERSION: ${{ needs.gate.outputs.version }}
         run: node -e "const fs=require('node:fs'); const p=JSON.parse(fs.readFileSync('package.json','utf8')); p.version=process.env.RELEASE_VERSION; fs.writeFileSync('package.json', JSON.stringify(p,null,2)+'\n')"
 
+      - name: Identify macOS PDF print dialog cache key
+        if: runner.os == 'macOS'
+        id: pdf-print-dialog-env
+        shell: bash
+        run: |
+          sdk_version=$(xcrun --show-sdk-version)
+          min_version=$(awk '/^  minimumSystemVersion:/ {gsub(/"/, "", $2); print $2}' electron-builder.yml)
+          printf 'sdk-version=%s\nmin-version=%s\n' "$sdk_version" "$min_version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache macOS PDF print dialog helper
+        if: runner.os == 'macOS'
+        id: pdf-print-dialog-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/pdf-print-dialog
+          key: pdf-print-dialog-v1-${{ runner.os }}-${{ matrix.arch }}-${{ steps.pdf-print-dialog-env.outputs.sdk-version }}-${{ steps.pdf-print-dialog-env.outputs.min-version }}-${{ hashFiles('native/macos-pdf-print-dialog/**', 'scripts/build-macos-pdf-print-dialog.sh') }}
+
       - name: Build macOS PDF print dialog helper
         if: runner.os == 'macOS'
         shell: bash
-        run: bash scripts/build-macos-pdf-print-dialog.sh
+        run: |
+          helper_bin=".tmp/pdf-print-dialog/darwin-${EVB_RELEASE_TARGET_ARCH}/bin/pdf-print-dialog"
+          if [ '${{ steps.pdf-print-dialog-cache.outputs.cache-hit }}' = 'true' ] && [ -f "$helper_bin" ]; then
+            chmod 755 "$helper_bin"
+            "$helper_bin" --version >/dev/null
+            echo "Reusing cached macOS PDF print dialog helper: $helper_bin"
+          else
+            bash scripts/build-macos-pdf-print-dialog.sh
+          fi
+
+      - name: Cache native tools
+        id: native-tools-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/windows-job-launcher
+            .tmp/native-build-manifest
+          key: native-tools-v1-${{ runner.os }}-${{ matrix.platform }}-${{ matrix.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'rust-toolchain.toml', 'scripts/build-native-tool.mjs', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'scripts/native-build-id.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*') }}
 
       - name: Build native tools
         shell: bash
         env:
           EVB_NATIVE_TARGET_ARCH: ${{ matrix.arch }}
           EVB_NATIVE_TARGET_PLATFORM: ${{ matrix.platform }}
+          NATIVE_TOOLS_CACHE_HIT: ${{ steps.native-tools-cache.outputs.cache-hit }}
         run: |
+          exe_suffix=""
+          case "$EVB_NATIVE_TARGET_PLATFORM" in
+            mac) platform_arch="darwin-${EVB_NATIVE_TARGET_ARCH}" ;;
+            win) platform_arch="win32-${EVB_NATIVE_TARGET_ARCH}"; exe_suffix=".exe" ;;
+            linux) platform_arch="linux-${EVB_NATIVE_TARGET_ARCH}" ;;
+            *) echo "::error::Unsupported native target platform: $EVB_NATIVE_TARGET_PLATFORM"; exit 1 ;;
+          esac
+          cached_bin=".tmp/windows-job-launcher/${platform_arch}/bin/evb-windows-job-launcher${exe_suffix}"
+          cached_manifest=".tmp/native-build-manifest/${platform_arch}.json"
+          if [ "$NATIVE_TOOLS_CACHE_HIT" = 'true' ] && [ -f "$cached_bin" ] && [ -f "$cached_manifest" ]; then
+            if [ "$EVB_NATIVE_TARGET_PLATFORM" != 'win' ]; then
+              chmod 755 "$cached_bin"
+            fi
+            echo "Reusing cached native tool binary: $cached_bin"
+            exit 0
+          fi
+          if [ "$EVB_NATIVE_TARGET_PLATFORM" = 'win' ] && [ "$EVB_NATIVE_TARGET_ARCH" = 'arm64' ]; then
+            rustup target add aarch64-pc-windows-msvc
+          fi
           if grep -q -- '--steps' scripts/run-build-strict.mjs; then
             node scripts/run-build-strict.mjs --steps build:native
           else
@@ -382,7 +485,7 @@ jobs:
           EVB_WASM_ARCHIVE_SHA256: ${{ steps.shared-build.outputs.sha256 }}
           EVB_RELEASE_BUNDLED_TESSDATA: '1'
         run: |
-          node --import tsx scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
+          node scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
           rm release-shared-build.tar
           pnpm run generate:build-artifacts
 
@@ -426,8 +529,12 @@ jobs:
             unset APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
           fi
 
+          eb_args=(--publish never --mac "--$EVB_RELEASE_TARGET_ARCH")
+          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
+            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
+          fi
           bash scripts/release/run-with-retries.sh 3 20 "macOS packaging" \
-            pnpm exec electron-builder --publish never --mac "--$EVB_RELEASE_TARGET_ARCH"
+            pnpm exec electron-builder "${eb_args[@]}"
 
       # DMG notarization only mutates *.dmg, *.dmg.blockmap, and latest-mac.yml,
       # while the .app checks below only read release/mac-arm64/EVB Viewer.app.
@@ -495,10 +602,17 @@ jobs:
         if: runner.os == 'Linux'
         env:
           USE_SYSTEM_FPM: "true"
+          # Multi-threaded xz (-T0) preset 7 (16 MiB dict / 48 MiB blocks)
+          # saturates all 4 runner cores (~3.9x faster than single-threaded -9e).
           # Ubuntu 22.04's xz 5.2.5 supports --x86 BCJ on amd64, but rejects
-          # --arm64 (added in xz 5.4.0); keep arm64 on plain -9e.
-          XZ_OPT: ${{ matrix.arch == 'x64' && '--x86 --lzma2=preset=9e' || '-9e' }}
-        run: pnpm exec electron-builder --publish never --linux "--$EVB_RELEASE_TARGET_ARCH"
+          # --arm64 (added in xz 5.4.0); keep arm64 on plain -T0 -7.
+          XZ_OPT: ${{ matrix.arch == 'x64' && '-T0 --x86 --lzma2=preset=7' || '-T0 -7' }}
+        run: |
+          eb_args=(--publish never --linux "--$EVB_RELEASE_TARGET_ARCH")
+          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
+            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
+          fi
+          pnpm exec electron-builder "${eb_args[@]}"
 
       - name: Configure optional Windows signing
         if: runner.os == 'Windows'
@@ -532,6 +646,10 @@ jobs:
       - name: Package installer (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          # Standard 7z compression level 5 (~2x faster NSIS archiving while
+          # afterPack.cjs keeps ELECTRON_BUILDER_7Z_FILTER=BCJ).
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: '5'
         run: |
           if [ -n "${WIN_CSC_LINK_ENV:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD_ENV:-}" ]; then
             export WIN_CSC_LINK="$WIN_CSC_LINK_ENV"
@@ -540,8 +658,12 @@ jobs:
             unset WIN_CSC_LINK WIN_CSC_KEY_PASSWORD
           fi
 
+          eb_args=(--publish never --win "--$EVB_RELEASE_TARGET_ARCH")
+          if [ -n "${EVB_ELECTRON_CACHE_DIR:-}" ]; then
+            eb_args+=("-c.electronDownload.cache=$EVB_ELECTRON_CACHE_DIR")
+          fi
           bash scripts/release/run-with-retries.sh 3 20 "Windows packaging" \
-            pnpm exec electron-builder --publish never --win "--$EVB_RELEASE_TARGET_ARCH"
+            pnpm exec electron-builder "${eb_args[@]}"
 
       - name: Verify Windows signature
         if: runner.os == 'Windows'
@@ -610,15 +732,19 @@ jobs:
 
           package_name="$(dpkg-deb -f "$deb" Package)"
           cleanup_deb() {
-            sudo apt-get remove -y "$package_name" >/dev/null 2>&1 || true
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l dpkg --force-unsafe-io -r "$package_name" >/dev/null 2>&1 || true
           }
           trap cleanup_deb EXIT
-          sudo apt-get install -y "$(realpath "$deb")"
+          DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l sudo -E apt-get install -y --no-install-recommends \
+            -o Dpkg::Options::="--force-unsafe-io" \
+            -o DPkg::Lock::Timeout=60 \
+            -o Acquire::Languages=none \
+            "$(realpath "$deb")"
           installed_executable="$(command -v evb-viewer)"
           test -x "$installed_executable"
           export TMPDIR="$GITHUB_WORKSPACE/.devkit/tmp"
           mkdir -p "$TMPDIR"
-          xvfb-run -a pnpm run test:packaged-core-pdf-smoke -- --executable "$installed_executable"
+          xvfb-run -a node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable "$installed_executable"
           cleanup_deb
           trap - EXIT
           hash -r
@@ -724,7 +850,7 @@ jobs:
           try {
             node scripts/release/build-provenance.mjs --verify-installed-payload $unpackedDir $installDir
             if ($LASTEXITCODE -ne 0) { throw "Installed NSIS payload verification failed with $LASTEXITCODE." }
-            pnpm run test:packaged-core-pdf-smoke -- --executable $app.FullName
+            node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable $app.FullName
             if ($LASTEXITCODE -ne 0) { throw "Installed NSIS smoke failed with $LASTEXITCODE." }
           } finally {
             $uninstallerPath = Join-Path $installDir 'Uninstall EVB Viewer.exe'
@@ -745,7 +871,7 @@ jobs:
         run: |
           export TMPDIR="$GITHUB_WORKSPACE/.devkit/tmp"
           mkdir -p "$TMPDIR"
-          pnpm run test:packaged-core-pdf-smoke -- --executable "release/mac-arm64/EVB Viewer.app/Contents/MacOS/EVB Viewer"
+          node --import tsx scripts/release/verifyPackagedCorePdfSmoke.ts --executable "release/mac-arm64/EVB Viewer.app/Contents/MacOS/EVB Viewer"
 
       - name: Upload packaged core PDF diagnostics
         if: failure() || steps.nsis_journey.outcome == 'failure'
@@ -755,12 +881,6 @@ jobs:
           path: .devkit/test/packaged-core-pdf-smoke/**
           include-hidden-files: true
           if-no-files-found: ignore
-
-      - name: Verify packaged startup
-        if: runner.os == 'macOS'
-        shell: bash
-        # Keep the fast startup marker alongside the stronger macOS arm64 core-PDF journey.
-        run: bash scripts/verify-packaged-startup.sh "$EVB_RELEASE_TARGET_PLATFORM" "$EVB_RELEASE_TARGET_ARCH"
 
       - name: Wait for macOS DMG notarization
         if: always() && runner.os == 'macOS' && env.MAC_EXPECT_DEVELOPER_ID == 'true' && steps.start_dmg_notarize.outcome == 'success'
@@ -882,10 +1002,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
-    env:
-      # Lean finalize skips install scripts (no .nuxt/tsconfig.json), so tsx
-      # resolves @contracts/* and @scripts/* through tsconfig.scripts.json.
-      TSX_TSCONFIG_PATH: tsconfig.scripts.json
     permissions:
       actions: read
       attestations: write
@@ -895,15 +1011,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.target_sha }}
-          fetch-depth: 2
+          fetch-depth: 1
           persist-credentials: false
       - name: Setup finalize environment
-        uses: ./.github/actions/setup-ci-env
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          skip-install-scripts: 'true'
-          electron: 'false'
-          runtime-data-cache: 'false'
+      - name: Start exact-SHA push CI verdict lookup
+        id: ci_verdict_start
+        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          verdict_dir="$RUNNER_TEMP/ci-verdict"
+          rm -rf "$verdict_dir"
+          mkdir -p "$verdict_dir"
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            set +e
+            args=("$TARGET_SHA")
+            if [ "${DRY_RUN:-}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
+            node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
+            rc=$?
+            printf "%s\n" "$rc" > "$1/exit-code.tmp"
+            mv "$1/exit-code.tmp" "$1/exit-code"
+            exit "$rc"
+          ' _ "$verdict_dir" </dev/null >"$verdict_dir/ci-verdict.log" 2>&1 &
+          pid=$!
+          printf '%s\n' "$pid" > "$verdict_dir/pid"
+          echo "Started background exact-SHA CI verdict lookup (pid $pid)."
       - name: Download package matrix
         if: ${{ needs.package.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -922,10 +1063,10 @@ jobs:
             name="$(basename "$file")"
             if [[ "$name" == shared-build-binding-*.json ]]; then
               test ! -e "shared-bindings/$name" || { echo "::error::Duplicate shared build binding $name"; exit 1; }
-              cp "$file" "shared-bindings/$name"
+              mv "$file" "shared-bindings/$name"
             else
               test ! -e "final-assets/$name" || { echo "::error::Duplicate asset $name"; exit 1; }
-              cp "$file" "final-assets/$name"
+              mv "$file" "final-assets/$name"
             fi
           done < <(find artifacts -type f -print0)
           rm -rf artifacts
@@ -970,7 +1111,7 @@ jobs:
               }
             }
           '
-          node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+          node scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
       - name: Download published release assets
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
@@ -994,16 +1135,43 @@ jobs:
           node scripts/release/assert-final-release-assets.mjs artifacts "${{ needs.gate.outputs.version }}" "$EVB_RELEASE_HAS_MAC_SIGNING"
         shell: bash
       - name: Require exact-SHA push CI verdict before publication
-        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ always() && steps.ci_verdict_start.outcome == 'success' }}
         env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          JOB_STATUS: ${{ job.status }}
         shell: bash
         run: |
-          args=("$TARGET_SHA")
-          if [ "${{ inputs.dry_run }}" = true ]; then args+=(--notice-if-no-main-run --fail-on-lookup-error); fi
-          node scripts/release/wait-for-exact-sha-ci.mjs "${args[@]}"
+          set -euo pipefail
+          verdict_dir="$RUNNER_TEMP/ci-verdict"
+          pid="$(cat "$verdict_dir/pid" 2>/dev/null || true)"
+          if [ "$JOB_STATUS" != "success" ]; then
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+              pkill -TERM -P "$pid" 2>/dev/null || true
+              kill -TERM "$pid" 2>/dev/null || true
+              sleep 1
+              pkill -KILL -P "$pid" 2>/dev/null || true
+              kill -KILL "$pid" 2>/dev/null || true
+            fi
+            if [ -f "$verdict_dir/ci-verdict.log" ]; then
+              cat "$verdict_dir/ci-verdict.log"
+            fi
+            exit 0
+          fi
+          if [ -z "$pid" ]; then
+            echo "::error::Background exact-SHA CI verdict PID file is missing."
+            exit 1
+          fi
+          while kill -0 "$pid" 2>/dev/null; do
+            sleep 1
+          done
+          if [ -f "$verdict_dir/ci-verdict.log" ]; then
+            cat "$verdict_dir/ci-verdict.log"
+          fi
+          if [ ! -f "$verdict_dir/exit-code" ]; then
+            echo "::error::Background exact-SHA CI verdict exited without writing an exit code."
+            exit 1
+          fi
+          rc="$(cat "$verdict_dir/exit-code")"
+          exit "$rc"
       - name: Create release tag for the verified candidate
         if: ${{ inputs.candidate_sha != '' && needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
         env:
@@ -1039,6 +1207,65 @@ jobs:
           else
             echo "Created release tag ${TAG} at ${TARGET_SHA}."
           fi
+      - name: Generate and verify checksums
+        if: ${{ needs.package.result == 'success' }}
+        shell: bash
+        run: node scripts/release/release-checksums.mjs generate artifacts --verify
+      - name: Verify published checksums
+        if: ${{ needs.gate.outputs.public_release == 'true' }}
+        shell: bash
+        run: node scripts/release/release-checksums.mjs verify artifacts
+      - name: Start mirror staging
+        id: mirror_stage_start
+        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        env:
+          MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
+          MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
+          MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
+          MIRROR_RELEASE_PREFIX: ${{ needs.gate.outputs.drill == 'true' && format('evb-viewer/drill/{0}/releases/', github.run_id) || '' }}
+          MIRROR_CHANNEL_KEY: ${{ needs.gate.outputs.drill == 'true' && format('evb-viewer/drill/{0}/channels/stable.json', github.run_id) || '' }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          DRILL: ${{ needs.gate.outputs.drill }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$MIRROR_S3_ENDPOINT" ] || [ -z "$MIRROR_S3_BUCKET" ] || [ -z "$MIRROR_S3_ACCESS_KEY_ID" ] || [ -z "$MIRROR_S3_SECRET_KEY" ]; then
+            echo '::error::Release mirror credentials are missing.'
+            exit 1
+          fi
+          if [ "$DRILL" = true ]; then
+            if aws s3api get-object --endpoint-url "$MIRROR_S3_ENDPOINT" --bucket "$MIRROR_S3_BUCKET" --key evb-viewer/channels/stable.json "$RUNNER_TEMP/stable-channel-before.json" >/dev/null 2>"$RUNNER_TEMP/stable-channel-error.log"; then
+              sha256sum "$RUNNER_TEMP/stable-channel-before.json"
+            elif grep -q 'NoSuchKey' "$RUNNER_TEMP/stable-channel-error.log"; then
+              touch "$RUNNER_TEMP/stable-channel-before.missing"
+            else
+              cat "$RUNNER_TEMP/stable-channel-error.log" >&2
+              exit 1
+            fi
+          fi
+          stage_dir="$RUNNER_TEMP/mirror-stage"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          # Stage immutable S3 objects + manifest.json concurrently with GitHub
+          # draft upload and build-provenance attestation; channels/stable.json
+          # is never modified until both tracks succeed.
+          # shellcheck disable=SC2016
+          nohup bash -c '
+            set +e
+            args=(artifacts "$TAG" --stage)
+            if [ "${DRILL:-}" = true ]; then args+=(--drill); fi
+            node scripts/release/publish-release-mirror.mjs "${args[@]}"
+            rc=$?
+            printf "%s\n" "$rc" > "$1/exit-code.tmp"
+            mv "$1/exit-code.tmp" "$1/exit-code"
+            exit "$rc"
+          ' _ "$stage_dir" </dev/null >"$stage_dir/stage.log" 2>&1 &
+          pid=$!
+          printf '%s\n' "$pid" > "$stage_dir/pid"
+          echo "Started background S3 mirror staging (pid $pid)."
       - name: Create or reuse draft release and upload immutable assets
         if: ${{ needs.package.result == 'success' }}
         env:
@@ -1071,26 +1298,50 @@ jobs:
           else
             node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/*
           fi
-      - name: Generate and upload checksums
-        if: ${{ needs.package.result == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.gate.outputs.tag }}
-        run: |
-          set -euo pipefail
-          node scripts/release/release-checksums.mjs generate artifacts
-          if [ "${{ needs.gate.outputs.drill }}" = true ]; then node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/SHA256SUMS --drill; else node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/SHA256SUMS; fi
-          node scripts/release/release-checksums.mjs verify artifacts
-      - name: Verify published checksums
-        if: ${{ needs.gate.outputs.public_release == 'true' }}
-        shell: bash
-        run: node scripts/release/release-checksums.mjs verify artifacts
       - name: Attest final release assets
         if: ${{ needs.package.result == 'success' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*
+      - name: Wait for mirror staging
+        id: mirror_stage_wait
+        if: ${{ always() && steps.mirror_stage_start.outcome == 'success' }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage_dir="$RUNNER_TEMP/mirror-stage"
+          pid="$(cat "$stage_dir/pid" 2>/dev/null || true)"
+          if [ "$JOB_STATUS" != "success" ]; then
+            if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+              pkill -TERM -P "$pid" 2>/dev/null || true
+              kill -TERM "$pid" 2>/dev/null || true
+              sleep 1
+              pkill -KILL -P "$pid" 2>/dev/null || true
+              kill -KILL "$pid" 2>/dev/null || true
+            fi
+            if [ -f "$stage_dir/stage.log" ]; then
+              cat "$stage_dir/stage.log"
+            fi
+            exit 0
+          fi
+          if [ -z "$pid" ]; then
+            echo "::error::Background S3 mirror staging PID file is missing."
+            exit 1
+          fi
+          while kill -0 "$pid" 2>/dev/null; do
+            sleep 1
+          done
+          if [ -f "$stage_dir/stage.log" ]; then
+            cat "$stage_dir/stage.log"
+          fi
+          if [ ! -f "$stage_dir/exit-code" ]; then
+            echo "::error::Background S3 mirror staging exited without writing an exit code."
+            exit 1
+          fi
+          rc="$(cat "$stage_dir/exit-code")"
+          exit "$rc"
       - name: Promote real release draft
         id: promote
         if: ${{ needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}
@@ -1098,7 +1349,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
         run: gh release edit "$TAG" --draft=false
-      - name: Stage and activate mirror transaction
+      - name: Activate mirror transaction
         id: mirror_stage
         if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
@@ -1110,25 +1361,10 @@ jobs:
           MIRROR_CHANNEL_KEY: ${{ needs.gate.outputs.drill == 'true' && format('evb-viewer/drill/{0}/channels/stable.json', github.run_id) || '' }}
           TAG: ${{ needs.gate.outputs.tag }}
           DRILL: ${{ needs.gate.outputs.drill }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
+        shell: bash
         run: |
           set -euo pipefail
-          if [ -z "$MIRROR_S3_ENDPOINT" ] || [ -z "$MIRROR_S3_BUCKET" ] || [ -z "$MIRROR_S3_ACCESS_KEY_ID" ] || [ -z "$MIRROR_S3_SECRET_KEY" ]; then
-            echo '::error::Release mirror credentials are missing.'
-            exit 1
-          fi
-          if [ "$DRILL" = true ]; then
-            if aws s3api get-object --endpoint-url "$MIRROR_S3_ENDPOINT" --bucket "$MIRROR_S3_BUCKET" --key evb-viewer/channels/stable.json "$RUNNER_TEMP/stable-channel-before.json" >/dev/null 2>"$RUNNER_TEMP/stable-channel-error.log"; then
-              sha256sum "$RUNNER_TEMP/stable-channel-before.json"
-            elif grep -q 'NoSuchKey' "$RUNNER_TEMP/stable-channel-error.log"; then
-              touch "$RUNNER_TEMP/stable-channel-before.missing"
-            else
-              cat "$RUNNER_TEMP/stable-channel-error.log" >&2
-              exit 1
-            fi
-          fi
-          args=(artifacts "$TAG" --transaction)
+          args=(artifacts "$TAG" --activate-only --transaction)
           if [ "$DRILL" = true ]; then args+=(--drill); fi
           node scripts/release/publish-release-mirror.mjs "${args[@]}"
       - name: Verify public release and updater mirror
@@ -1145,9 +1381,9 @@ jobs:
           MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
         run: |
           if [ "$DRILL" = true ]; then
-            node --import tsx scripts/release/verifyReleaseMirror.mjs "$TAG" --drill "${{ github.run_id }}"
+            node scripts/release/verifyReleaseMirror.mjs "$TAG" --drill "${{ github.run_id }}"
           else
-            node --import tsx scripts/release/verifyReleaseMirror.mjs "$TAG"
+            node scripts/release/verifyReleaseMirror.mjs "$TAG"
           fi
       - name: Verify drill stable channel is untouched and clean up
         if: ${{ always() && needs.gate.outputs.drill == 'true' }}

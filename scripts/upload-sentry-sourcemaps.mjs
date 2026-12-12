@@ -1,15 +1,21 @@
 // Adds Sentry Debug IDs to the built bundles, uploads their source maps, and
 // deletes the maps so no release artifact or deployment serves them.
 // sentry-cli reads SENTRY_AUTH_TOKEN, SENTRY_ORG and SENTRY_PROJECT from the
-// environment. Usage: node scripts/upload-sentry-sourcemaps.mjs [<dir>...]
+// environment.
+// Usage:
+//   node scripts/upload-sentry-sourcemaps.mjs [--inject-only|--upload-only] [--stage-dir <dir>] [--url-prefix <prefix>] [<dir>...]
 // Explicit directories must hold only generated bundles (dist-electron).
 // Without directories it handles the renderer output of the Nuxt build that just
 // ran (`pnpm run build`, before pruning), and does nothing without a token.
+// Setting EVB_SENTRY_SOURCEMAPS_STAGE_DIR during an implicit renderer run injects
+// Debug IDs and moves the renderer maps + bundles into the staging directory so
+// `prune-build-artifacts.mjs` and `check-web-deploy-assets.mjs` see no stray maps
+// while the network upload can run after packing/uploading the shared build.
 
 import {spawnSync} from 'node:child_process';
-import {readdirSync, rmSync} from 'node:fs';
+import {copyFileSync, linkSync, mkdirSync, readdirSync, rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {join, sep} from 'node:path';
+import {dirname, join, relative, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv} from './check-web-deploy-assets.mjs';
 
@@ -18,6 +24,102 @@ import {getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv} from './check-w
 // loaders and PDF.js files whose bytes are verified, so sentry-cli must never
 // rewrite them.
 export const NUXT_BUILD_ASSETS_DIRECTORY = '_nuxt';
+
+/**
+ * Parses CLI options for Sentry sourcemap injection and upload.
+ *
+ * @param {string[]} rawArgs
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{
+ *   directories: string[],
+ *   mode: 'both' | 'inject-only' | 'upload-only',
+ *   stageDir: string | null,
+ *   urlPrefixOverride: string | null,
+ * }}
+ */
+export function parseSourcemapCliOptions(rawArgs, env = process.env) {
+    let injectOnly = false;
+    let uploadOnly = false;
+    /** @type {string | null} */
+    let stageDir = null;
+    /** @type {string | null} */
+    let urlPrefixOverride = null;
+    /** @type {string[]} */
+    const directories = [];
+
+    for (let index = 0; index < rawArgs.length; index += 1) {
+        const arg = rawArgs[index];
+        if (arg === undefined) {
+            continue;
+        }
+        if (arg === '--inject-only') {
+            injectOnly = true;
+            continue;
+        }
+        if (arg === '--upload-only') {
+            uploadOnly = true;
+            continue;
+        }
+        if (arg === '--stage-dir') {
+            const value = rawArgs[index + 1]?.trim();
+            if (!value || value.startsWith('-')) {
+                throw new Error('Option --stage-dir requires a directory path.');
+            }
+            stageDir = value;
+            index += 1;
+            continue;
+        }
+        if (arg.startsWith('--stage-dir=')) {
+            const value = arg.slice('--stage-dir='.length).trim();
+            if (!value) {
+                throw new Error('Option --stage-dir requires a directory path.');
+            }
+            stageDir = value;
+            continue;
+        }
+        if (arg === '--url-prefix') {
+            const value = rawArgs[index + 1]?.trim();
+            if (!value || value.startsWith('-')) {
+                throw new Error('Option --url-prefix requires a URL prefix.');
+            }
+            urlPrefixOverride = value;
+            index += 1;
+            continue;
+        }
+        if (arg.startsWith('--url-prefix=')) {
+            const value = arg.slice('--url-prefix='.length).trim();
+            if (!value) {
+                throw new Error('Option --url-prefix requires a URL prefix.');
+            }
+            urlPrefixOverride = value;
+            continue;
+        }
+        if (arg.startsWith('-')) {
+            throw new Error(`Unsupported option: ${arg}`);
+        }
+        directories.push(arg);
+    }
+
+    if (injectOnly && uploadOnly) {
+        throw new Error('Cannot combine --inject-only and --upload-only.');
+    }
+
+    if (!injectOnly && !uploadOnly && directories.length === 0 && env.EVB_SENTRY_SOURCEMAPS_STAGE_DIR?.trim()) {
+        injectOnly = true;
+        stageDir ??= env.EVB_SENTRY_SOURCEMAPS_STAGE_DIR.trim();
+    }
+
+    if (uploadOnly && stageDir !== null) {
+        throw new Error('Cannot combine --upload-only and --stage-dir.');
+    }
+
+    return {
+        directories,
+        mode: injectOnly ? 'inject-only' : uploadOnly ? 'upload-only' : 'both',
+        stageDir,
+        urlPrefixOverride,
+    };
+}
 
 /**
  * Directories to inject and upload: the explicit ones as given, otherwise the
@@ -40,6 +142,56 @@ function listSourceMaps(directory) {
     return readdirSync(directory, {recursive: true, encoding: 'utf8'}).filter((entry) => entry.endsWith('.map'));
 }
 
+function listFilesRecursive(directory) {
+    return readdirSync(directory, {recursive: true, withFileTypes: true})
+        .filter((entry) => entry.isFile())
+        .map((entry) => relative(directory, join(entry.parentPath, entry.name)));
+}
+
+function linkOrCopyFile(sourcePath, destinationPath) {
+    mkdirSync(dirname(destinationPath), {recursive: true});
+    try {
+        linkSync(sourcePath, destinationPath);
+    } catch {
+        copyFileSync(sourcePath, destinationPath);
+    }
+}
+
+/**
+ * Stages injected bundles and their source maps into `stageDir` for a deferred
+ * `--upload-only` run, then deletes the `.map` files from the source directory
+ * so build hygiene checks see no stray source maps in public output.
+ *
+ * @param {string[]} directories
+ * @param {string} stageDir
+ */
+export function stageSourceMapsForDeferredUpload(directories, stageDir) {
+    if (directories.length !== 1) {
+        throw new Error(`Staging deferred source maps requires exactly one source directory (received ${directories.length}).`);
+    }
+    const sourceDirectory = directories[0];
+    if (!sourceDirectory) {
+        throw new Error('Staging deferred source maps requires a source directory.');
+    }
+    rmSync(stageDir, {recursive: true, force: true});
+    mkdirSync(stageDir, {recursive: true});
+    const mapEntries = [];
+    for (const relativeEntry of listFilesRecursive(sourceDirectory)) {
+        const sourcePath = join(sourceDirectory, relativeEntry);
+        if (relativeEntry.endsWith('.map')) {
+            const destinationPath = join(stageDir, relativeEntry);
+            mkdirSync(dirname(destinationPath), {recursive: true});
+            copyFileSync(sourcePath, destinationPath);
+            mapEntries.push(sourcePath);
+        } else if (/\.(?:c?js|mjs)$/u.test(relativeEntry)) {
+            linkOrCopyFile(sourcePath, join(stageDir, relativeEntry));
+        }
+    }
+    for (const mapPath of mapEntries) {
+        rmSync(mapPath, {force: true});
+    }
+}
+
 /**
  * Source maps in a Nuxt public root outside its build assets directory. Their
  * bundles would get no Debug ID and their maps no upload.
@@ -49,7 +201,8 @@ export function findSourceMapsOutsideBuildAssets(publicRoot) {
 }
 
 function main(args) {
-    if (args.length === 0 && !process.env.SENTRY_AUTH_TOKEN) {
+    const options = parseSourcemapCliOptions(args);
+    if (options.directories.length === 0 && !process.env.SENTRY_AUTH_TOKEN) {
         // A hosted build that reports to Sentry must carry Debug IDs, or its
         // stacks can never be symbolicated.
         if (isVercelBuildOutputEnv() && process.env.SENTRY_BROWSER_DSN?.trim()) {
@@ -60,7 +213,8 @@ function main(args) {
         }
         return 0;
     }
-    const {directories, publicRoots, urlPrefix} = resolveSourcemapTargets(args);
+    const {directories, publicRoots, urlPrefix: resolvedUrlPrefix} = resolveSourcemapTargets(options.directories);
+    const urlPrefix = options.urlPrefixOverride ?? resolvedUrlPrefix;
     for (const publicRoot of publicRoots) {
         const strayMaps = findSourceMapsOutsideBuildAssets(publicRoot);
         if (strayMaps.length > 0) {
@@ -73,19 +227,27 @@ function main(args) {
     }
 
     const sentryCli = createRequire(import.meta.url).resolve('@sentry/cli/bin/sentry-cli');
-    const commands = [
-        ['inject', ...directories],
-        ['upload', ...(urlPrefix ? ['--url-prefix', urlPrefix] : []), ...directories],
-    ];
+    const commands = [];
+    if (options.mode === 'both' || options.mode === 'inject-only') {
+        commands.push(['inject', ...directories]);
+    }
+    if (options.mode === 'both' || options.mode === 'upload-only') {
+        commands.push(['upload', ...(urlPrefix ? ['--url-prefix', urlPrefix] : []), ...directories]);
+    }
     for (const command of commands) {
         const result = spawnSync(process.execPath, [sentryCli, 'sourcemaps', ...command], {stdio: 'inherit'});
         if (result.status !== 0) {
             return result.status ?? 1;
         }
     }
-    for (const directory of directories) {
-        for (const entry of listSourceMaps(directory)) {
-            rmSync(join(directory, entry));
+    if (options.mode === 'inject-only' && options.stageDir) {
+        stageSourceMapsForDeferredUpload(directories, options.stageDir);
+    }
+    if (options.mode === 'both' || options.mode === 'upload-only') {
+        for (const directory of directories) {
+            for (const entry of listSourceMaps(directory)) {
+                rmSync(join(directory, entry));
+            }
         }
     }
     return 0;

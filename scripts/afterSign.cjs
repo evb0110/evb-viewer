@@ -31,7 +31,7 @@ function notarizeAndStapleApp(appPath, identity) {
 
     const zipPath = `${appPath}.notarize.zip`;
     console.log('[afterSign] Zipping app for notarization submission.');
-    execFileSync('ditto', ['-c', '-k', '--keepParent', appPath, zipPath], {stdio: 'inherit'});
+    execFileSync('ditto', ['-c', '-k', '--keepParent', '--zlibCompressionLevel', '1', appPath, zipPath], {stdio: 'inherit'});
 
     try {
         console.log('[afterSign] Submitting to Apple notary service (waits for the result).');

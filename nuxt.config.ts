@@ -125,11 +125,16 @@ const isolatedNuxtBuildDir = buildEnv.EVB_NUXT_BUILD_DIR?.trim();
 // /index.html (scripts/build-browser-extension.mjs). Chrome reserves file names
 // that start with "_", and an extension serves no route but its own files.
 const isBrowserExtensionBuild = buildEnv.EVB_BROWSER_EXTENSION_BUILD === '1';
+// Release shared builds only pack `nuxt-output/public` for the Electron
+// desktop shell (`/electron`). Skipping SSR, Nitro `node-server` bundling, and
+// web-only prerendered routes avoids ~33s of unused server work on every cut;
+// exact-SHA `ci.yml` `strict_build` still gates the full SSR/Nitro web build.
+const isDesktopOnlyBuild = process.env.EVB_DESKTOP_ONLY_BUILD === '1';
 // Dynamic web hosts (Nitro / Vercel) render `/` with request-time SSR using
 // first-party state cookies so menubar tools, theme, UI scale, install hint,
 // and Recent Files paint without jumps. Static-only targets (Yandex Object
 // Storage mirror and the Chrome extension) explicitly opt into prerendering `/`.
-const shouldPrerenderRoot = isBrowserExtensionBuild || buildEnv.NUXT_PRERENDER_ROOT === '1';
+const shouldPrerenderRoot = isBrowserExtensionBuild || (!isDesktopOnlyBuild && buildEnv.NUXT_PRERENDER_ROOT === '1');
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -306,7 +311,7 @@ export default defineNuxtConfig({
     // Keep Nuxt's server renderer active so `/` renders personalized browser
     // state directly from first-party cookies on dynamic web hosts (Vercel /
     // Node), while static-only targets opt into prerendering via NUXT_PRERENDER_ROOT=1.
-    ssr: !isBrowserExtensionBuild,
+    ssr: !isBrowserExtensionBuild && !isDesktopOnlyBuild,
     // An extension page runs no inline script, and an inline import map counts as one.
     ...(isBrowserExtensionBuild
         ? {
@@ -381,66 +386,79 @@ export default defineNuxtConfig({
         },
     },
 
-    routeRules: {
-        '/robots.txt': {prerender: true, headers: withAppSecurityHeaders()},
-        '/sitemap.xml': {prerender: true, headers: withAppSecurityHeaders()},
-        '/electron': {
-            prerender: true,
-            ssr: false,
-            headers: electronShellHeaders,
-        },
-        '/electron/**': {
-            prerender: true,
-            ssr: false,
-            headers: electronShellHeaders,
-        },
-        '/': shouldPrerenderRoot
-            ? {
+    routeRules: isDesktopOnlyBuild
+        ? {
+              '/electron': {
                   prerender: true,
+                  ssr: false,
+                  headers: electronShellHeaders,
+              },
+              '/electron/**': {
+                  prerender: true,
+                  ssr: false,
+                  headers: electronShellHeaders,
+              },
+          }
+        : {
+              '/robots.txt': {prerender: true, headers: withAppSecurityHeaders()},
+              '/sitemap.xml': {prerender: true, headers: withAppSecurityHeaders()},
+              '/electron': {
+                  prerender: true,
+                  ssr: false,
+                  headers: electronShellHeaders,
+              },
+              '/electron/**': {
+                  prerender: true,
+                  ssr: false,
+                  headers: electronShellHeaders,
+              },
+              '/': shouldPrerenderRoot
+                  ? {
+                        prerender: true,
+                        headers: withAppSecurityHeaders(appShellCacheHeaders),
+                    }
+                  : {
+                        // DO NOT REVERT `/` TO PRERENDERING on dynamic web hosts:
+                        // request-time SSR reads first-party state cookies (locale,
+                        // theme, uiScale, browser capabilities, install hint, Recent
+                        // Files) to prevent menubar and Start-page jumps. `private,
+                        // no-cache` + `Vary: Cookie` prevents shared CDN caching while
+                        // keeping browser BFCache working (never use `no-store`).
+                        headers: withAppSecurityHeaders({
+                            ...appShellCacheHeaders,
+                            'cache-control': 'private, no-cache, max-age=0, must-revalidate',
+                            vary: 'Cookie',
+                        }),
+                    },
+              '/_payload.json': {
                   headers: withAppSecurityHeaders(appShellCacheHeaders),
-              }
-            : {
-                  // DO NOT REVERT `/` TO PRERENDERING on dynamic web hosts:
-                  // request-time SSR reads first-party state cookies (locale,
-                  // theme, uiScale, browser capabilities, install hint, Recent
-                  // Files) to prevent menubar and Start-page jumps. `private,
-                  // no-cache` + `Vary: Cookie` prevents shared CDN caching while
-                  // keeping browser BFCache working (never use `no-store`).
+              },
+              '/**/_payload.json': {
+                  headers: withAppSecurityHeaders(appShellCacheHeaders),
+              },
+              '/wasm/by-content/**': {
+                  headers: withAppSecurityHeaders({'cache-control': BROWSER_WASM_IMMUTABLE_CACHE}),
+              },
+              '/_nuxt/builds/**': {
+                  headers: withAppSecurityHeaders(appShellCacheHeaders),
+              },
+              '/workspace': {
+                  // Compatibility entry only. Keep the browser workspace SSR/SSG surface
+                  // canonical at `/` so refresh does not hit a SPA-only shell.
+                  redirect: {to: '/', statusCode: 302},
                   headers: withAppSecurityHeaders({
                       ...appShellCacheHeaders,
-                      'cache-control': 'private, no-cache, max-age=0, must-revalidate',
-                      vary: 'Cookie',
+                      'X-Robots-Tag': 'noindex, nofollow',
                   }),
               },
-        '/_payload.json': {
-            headers: withAppSecurityHeaders(appShellCacheHeaders),
-        },
-        '/**/_payload.json': {
-            headers: withAppSecurityHeaders(appShellCacheHeaders),
-        },
-        '/wasm/by-content/**': {
-            headers: withAppSecurityHeaders({'cache-control': BROWSER_WASM_IMMUTABLE_CACHE}),
-        },
-        '/_nuxt/builds/**': {
-            headers: withAppSecurityHeaders(appShellCacheHeaders),
-        },
-        '/workspace': {
-            // Compatibility entry only. Keep the browser workspace SSR/SSG surface
-            // canonical at `/` so refresh does not hit a SPA-only shell.
-            redirect: {to: '/', statusCode: 302},
-            headers: withAppSecurityHeaders({
-                ...appShellCacheHeaders,
-                'X-Robots-Tag': 'noindex, nofollow',
-            }),
-        },
-        '/privacy': {
-            prerender: true,
-            headers: withAppSecurityHeaders(),
-        },
-        '/**': {
-            headers: appSecurityHeaders,
-        },
-    },
+              '/privacy': {
+                  prerender: true,
+                  headers: withAppSecurityHeaders(),
+              },
+              '/**': {
+                  headers: appSecurityHeaders,
+              },
+          },
 
     sourcemap: {
         server: false,
@@ -771,8 +789,11 @@ export default defineNuxtConfig({
                   ignore: ['**/wasm/evb-*'],
               }
             : {}),
+        ...(isDesktopOnlyBuild ? {preset: 'static'} : {}),
         prerender: {
-            routes: [...(shouldPrerenderRoot ? ['/'] : []), '/electron', '/workspace', '/privacy', '/robots.txt', '/sitemap.xml'],
+            routes: isDesktopOnlyBuild
+                ? ['/electron']
+                : [...(shouldPrerenderRoot ? ['/'] : []), '/electron', '/workspace', '/privacy', '/robots.txt', '/sitemap.xml'],
         },
     },
 
