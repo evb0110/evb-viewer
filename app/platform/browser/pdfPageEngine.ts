@@ -238,6 +238,10 @@ export async function withOpenFiles<T>(files: IPageStructureFiles, task: (open: 
     }
 }
 
+// One viewer source per worker instance. Rust retains up to 2 MiB of ranges, 8 MiB of
+// decoded object streams and its bounded xref indexes inside the existing WASM high-water limit.
+export const VIEWER_SOURCE_SESSION = 1;
+
 export interface IFileRequest {
     operation: number;
     sourceCount: number;
@@ -247,7 +251,7 @@ export interface IFileRequest {
     payload?: Uint8Array;
 }
 
-export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest, options?: { skipHighWaterRelease?: boolean }) {
+export function buildFileRequestFrame(file: IFileRequest) {
     const pages = file.pages ?? [];
     const payload = file.payload ?? new Uint8Array();
     const request = new Uint8Array(FILE_REQUEST_HEADER.bytes + pages.length * U32_BYTES + payload.byteLength);
@@ -262,7 +266,11 @@ export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest,
         offset = writeU32(view, offset, toWasmU32(page));
     }
     request.set(payload, offset);
-    const result = callPdfPageOpsWasm(tool, request, {
+    return request;
+}
+
+export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest, options?: { skipHighWaterRelease?: boolean }) {
+    const result = callPdfPageOpsWasm(tool, buildFileRequestFrame(file), {
         afterRun: () => {
             if (openFiles?.error !== undefined) {
                 throw openFiles.error;

@@ -14,22 +14,14 @@ import { createNativeWasmToolLoader, type INativeWasmTool } from '@app/platform/
 import {
     PAGE_OPS_SLICE_RETAIN_BYTES,
     PDF_PAGE_OPS_WASM_PATH,
-    toWasmU32,
-    writeMagic,
-    writeU32,
+    buildFileRequestFrame,
+    VIEWER_SOURCE_SESSION,
     type IFileRequest,
 } from '@app/platform/browser/pdfPageEngine';
 import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import { getErrorMessage } from '@app/utils/error';
 import { BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
-import {
-    BYTES_HEADER,
-    FILE_REQUEST_HEADER,
-    OPERATION_CODES,
-    REQUEST_VERSION_FILES,
-    RESPONSE_JSON,
-    U32_BYTES,
-} from '@contracts/browserPageOpsWasm.generated';
+import { BYTES_HEADER, OPERATION_CODES, RESPONSE_JSON } from '@contracts/browserPageOpsWasm.generated';
 import { fillCheckedWasmCryptoRandom, getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
 import { PDF_PAGE_IMAGE_RESULT_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
@@ -105,24 +97,6 @@ function isWasmTrapError(error: unknown): boolean {
             error instanceof WebAssembly.RuntimeError) ||
         (error instanceof Error && error.name === 'RuntimeError')
     );
-}
-
-function buildFileRequestFrame(file: IFileRequest): Uint8Array<ArrayBuffer> {
-    const pages = file.pages ?? [];
-    const payload = file.payload ?? new Uint8Array();
-    const request = new Uint8Array(FILE_REQUEST_HEADER.bytes + pages.length * U32_BYTES + payload.byteLength);
-    const view = new DataView(request.buffer);
-    writeMagic(request, FILE_REQUEST_HEADER.magic);
-    writeU32(view, FILE_REQUEST_HEADER.version, REQUEST_VERSION_FILES);
-    writeU32(view, FILE_REQUEST_HEADER.operation, file.operation);
-    writeU32(view, FILE_REQUEST_HEADER.sourceCount, file.sourceCount);
-    writeU32(view, FILE_REQUEST_HEADER.afterPage, toWasmU32(file.afterPage ?? 0));
-    let offset = writeU32(view, FILE_REQUEST_HEADER.pageCount, pages.length);
-    for (const page of pages) {
-        offset = writeU32(view, offset, toWasmU32(page));
-    }
-    request.set(payload, offset);
-    return request;
 }
 
 function readToolErrorEnvelope(tool: INativeWasmTool, resultCode: number): INativeErrorEnvelope {
@@ -496,6 +470,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             const result = await runPageOpsFileRequest({
                 operation: OPERATION_CODES.readViewerData,
                 sourceCount: 1,
+                afterPage: VIEWER_SOURCE_SESSION,
                 payload: new TextEncoder().encode(JSON.stringify(query)),
             });
             if (disposed) {
@@ -547,7 +522,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             result = await runPageOpsFileRequest({
                 operation: OPERATION_CODES.readViewerSlice,
                 sourceCount: 1,
-                afterPage: 0,
+                afterPage: VIEWER_SOURCE_SESSION,
                 pages: [pageNumber],
                 payload: tail,
             });
@@ -740,6 +715,8 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         if (message.type === 'init') {
+            // A new reader replaces the entire document, even when the length is unchanged.
+            pageOpsLoader?.discard();
             disposePreparedPageSession();
             blockReader?.clear();
             blockReader = createAsyncRangeBlockReader({

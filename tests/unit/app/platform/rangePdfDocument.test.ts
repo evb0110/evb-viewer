@@ -822,9 +822,9 @@ function buildLargeImageLetterPdf(imageWidth = 800, imageHeight = 800): Uint8Arr
  * Builds a valid 2-page PDF where Page 1 has CropBox != MediaBox and a visible Square annotation
  * (`5 0 R`, annotationId `5R`) with an appearance stream (`4 0 R`), and Page 2 is solid green.
  */
-function buildAnnotatedCroppedMultiPagePdf(): Uint8Array {
+function buildAnnotatedCroppedMultiPagePdf(color = '0.1 0.25 0.85'): Uint8Array {
     const encoder = new TextEncoder();
-    const page1Content = '0.1 0.25 0.85 rg 0 0 200 200 re f\n0.95 0.95 0.1 rg 0 0 20 200 re f\n';
+    const page1Content = color + ' rg 0 0 200 200 re f\n0.95 0.95 0.1 rg 0 0 20 200 re f\n';
     const annotAppearance = '0.95 0.1 0.1 rg 0 0 80 80 re f\n';
     const page2Content = '0.1 0.75 0.25 rg 0 0 200 200 re f\n';
     return buildPdfFromObjects([
@@ -1001,6 +1001,48 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         vi.doUnmock('@app/platform/browser-api/loadPdfTileWasm');
         vi.doUnmock('@wasm-runtime/pdfPageTile');
         vi.unstubAllGlobals();
+    });
+
+    it('shares parsed ranges between a query and a tile only until the next document init', async () => {
+        stubWasmFetchAndGlobals();
+        const first = buildAnnotatedCroppedMultiPagePdf();
+        const second = buildAnnotatedCroppedMultiPagePdf('0.9 0.25 0.15');
+        expect(second.byteLength).toBe(first.byteLength);
+        let source = first;
+        const maxRangeBytes = 64 * 1024;
+        const harness = await createDirectRangeWorkerHarness(first, maxRangeBytes, {
+            onRangeRequest: (offset, length) => source.slice(offset, offset + length),
+        });
+        const request: TPdfPageTileRequest = {
+            pageNumber: 1,
+            width: 160,
+            height: 160,
+            matrix: [1, 0, 0, -1, -20, 180],
+            opaque: true,
+            intent: 'display',
+        };
+        try {
+            await harness.controller.handleMessage({ type: 'query', id: 10, query: { kind: 'page', pageNumber: 1 } });
+            const reads = harness.controller.getCacheStats();
+            expect(reads?.fetchedRanges).toBeGreaterThan(0);
+            const before = await harness.sendTile(request).promise;
+            expect(before.ok).toBe(true);
+            // The engine already holds this small document. No host reads, even from the JS block cache.
+            expect(harness.controller.getCacheStats()).toEqual(reads);
+
+            source = second;
+            await harness.controller.handleMessage({ type: 'init', length: source.byteLength, maxRangeBytes });
+            const after = await harness.sendTile(request).promise;
+            expect(after.ok).toBe(true);
+            if (before.ok && after.ok) {
+                expect(Buffer.compare(before.pixels, after.pixels)).not.toBe(0);
+                expect(Buffer.compare(after.pixels, await renderFreshTileReference(second, request))).toBe(0);
+            }
+            await harness.sendCleanup();
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ active: false, pageOpsLinearMemoryBytes: 0 });
+        } finally {
+            harness.controller.dispose();
+        }
     });
 
     it('reuses one prepared Rust page session across repeated 600 DPI translated subregions of a >1 MiB image page with zero extra range reads and exact pixels', async () => {
@@ -1615,12 +1657,18 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 }
                 expect(createdWorkers[0]!.getCacheStats()!.cachedBlocks).toBe(cacheBeforePageCleanup.cachedBlocks);
 
-                // Subsequent page 2 query + render still succeeds cleanly and hits the retained xref cache.
-                const hitsBeforePage2 = createdWorkers[0]!.getCacheStats()!.cacheHits;
+                // The retained engine can serve page 2 directly. After a high-water discard,
+                // the JS block cache still serves the xref without fetching the source again.
                 const page2 = await doc.getPage(2);
                 const { context: ctx2 } = createMockCanvasContext(64, 64);
                 await page2.render({ canvas: null, canvasContext: ctx2, viewport: page2.getViewport({ scale: 0.32 }) }).promise;
-                expect(createdWorkers[0]!.getCacheStats()!.cacheHits).toBeGreaterThan(hitsBeforePage2);
+                const afterPage2 = createdWorkers[0]!.getCacheStats()!;
+                expect(afterPage2.fetchedRanges).toBe(cacheBeforePageCleanup.fetchedRanges);
+                if (retainPageOps) {
+                    expect(afterPage2.cacheHits).toBe(cacheBeforePageCleanup.cacheHits);
+                } else {
+                    expect(afterPage2.cacheHits).toBeGreaterThan(cacheBeforePageCleanup.cacheHits);
+                }
                 expect(createdWorkers[0]!.getPageSessionStats()!.pageNumber).toBe(2);
                 page2.cleanup();
             } finally {
