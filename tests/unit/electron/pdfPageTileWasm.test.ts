@@ -24,7 +24,7 @@ function request(tile: TPdfPageTileRequest): TDesktopPageOpsRequest<'decodePageI
 }
 
 describe('desktop single-page PDF rendering using the shipped WASM pair', () => {
-    async function tileReader() {
+    async function tileReader(width = 300, height = 120, scale = 1) {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
         const host = {tileWasmModule: await loadPdfTileWasmModule()};
         return (inputPath: string, pageNumber: number, intent: TPdfPageTileRequest['intent'], hiddenAnnotationIds: string[] = []) => {
@@ -35,9 +35,9 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                     inputPath,
                     request: {
                         pageNumber,
-                        width: 300,
-                        height: 120,
-                        matrix: [1, 0, 0, -1, 0, 120],
+                        width,
+                        height,
+                        matrix: [scale, 0, 0, -scale, 0, height],
                         opaque: true,
                         intent,
                         hiddenAnnotationIds,
@@ -45,7 +45,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 },
                 host,
             );
-            expect(pixels).toHaveLength(300 * 120 * 4);
+            expect(pixels).toHaveLength(width * height * 4);
             return pixels!;
         };
     }
@@ -217,6 +217,15 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         } finally {
             await rm(scratch, {recursive: true, force: true});
         }
+    });
+
+    it('uses the PDF DeviceRGB samples when the embedded JP2 declares sYCC', async () => {
+        const read = await tileReader(64, 48, 4 / 3);
+        const fixtures = resolve('native/pdf-page-ops/tests/fixtures/scan-raster-jpx');
+        const actual = read(join(fixtures, 'sycc444.pdf'), 1, 'display');
+        const reference = read(join(fixtures, 'rgb-alpha.pdf'), 1, 'display');
+        expect(rgbaAt(actual, 64, 0, 0)).toEqual([0, 71, 142, 255]);
+        expect(Buffer.compare(actual, reference)).toBe(0);
     });
 
     it('matches a separate translated render across both internal tile seams, including a blend boundary', async () => {

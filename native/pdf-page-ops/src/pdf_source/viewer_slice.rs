@@ -9,6 +9,8 @@
 
 use super::*;
 
+#[path = "viewer_jpx.rs"]
+mod jpx;
 #[cfg(test)]
 #[path = "viewer_slice_tests.rs"]
 mod tests;
@@ -498,9 +500,15 @@ pub(super) fn write_slice<S: ByteSource>(
     }
     let hint = (payload as usize).saturating_add(overhead);
     let mut writer = BoundedPdfWriter::with_prefix_and_capacity(max_bytes, prefix_len, hint);
+    let plain = jpx::SliceStream::original(source);
+    let rgb = jpx::rgb_streams(source, doc, streams)?;
     let result = write_document(
         doc,
-        |id| streams.get(&id).map(|&(offset, len)| (source, offset, len)),
+        |id| {
+            streams
+                .get(&id)
+                .map(|&(start, len)| (rgb.get(&id).unwrap_or(&plain), start, len))
+        },
         |_, _, _| None,
         &mut writer,
     )

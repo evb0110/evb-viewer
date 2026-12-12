@@ -2249,3 +2249,132 @@ fn shared_scans_keep_resources_for_selected_appearances_and_live_edits() {
         );
     }
 }
+
+fn first_image_stream_bytes(doc: &Document) -> Vec<u8> {
+    for object in doc.objects.values() {
+        if let Object::Stream(stream) = object {
+            if matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Image") {
+                return stream.content.clone();
+            }
+        }
+    }
+    panic!("expected an Image XObject stream in document");
+}
+
+#[test]
+fn normalizes_explicit_device_rgb_jpx_sycc_colr_in_viewer_slice_only() {
+    let fixture_dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan-raster-jpx");
+    let sycc_pdf = std::fs::read(fixture_dir.join("sycc444.pdf")).unwrap();
+    let src_doc = Document::load_mem(&sycc_pdf).unwrap();
+    let src_jp2 = first_image_stream_bytes(&src_doc);
+    let colr_pos = find_subslice(&src_jp2, b"colr").expect("colr box");
+    assert_eq!(&src_jp2[colr_pos + 7..colr_pos + 11], &18_u32.to_be_bytes());
+
+    let sliced =
+        read_viewer_page_slice(sycc_pdf.as_slice(), sycc_pdf.len() as u64, 1, 256 * 1024).unwrap();
+    let slice_doc = load_slice(&sliced);
+    let slice_jp2 = first_image_stream_bytes(&slice_doc);
+    assert_eq!(slice_jp2.len(), src_jp2.len());
+    assert_eq!(
+        &slice_jp2[colr_pos + 7..colr_pos + 11],
+        &16_u32.to_be_bytes()
+    );
+    let mut expected_jp2 = src_jp2.clone();
+    expected_jp2[colr_pos + 7..colr_pos + 11].copy_from_slice(&16_u32.to_be_bytes());
+    assert_eq!(slice_jp2, expected_jp2);
+
+    // Adjacent unaffected JPX fixtures must pass through byte-for-byte unchanged.
+    for unaffected in [
+        "gray",
+        "gray1",
+        "gray16",
+        "gray-signed",
+        "gray-alpha",
+        "rgb",
+        "rgb16",
+        "rgb-alpha",
+    ] {
+        let bytes = std::fs::read(fixture_dir.join(format!("{unaffected}.pdf"))).unwrap();
+        let before = first_image_stream_bytes(&Document::load_mem(&bytes).unwrap());
+        let out =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 256 * 1024).unwrap();
+        let after = first_image_stream_bytes(&load_slice(&out));
+        assert_eq!(
+            after, before,
+            "adjacent JPX fixture {unaffected}.pdf changed"
+        );
+    }
+}
+
+#[test]
+fn jpx_color_changes_only_for_explicit_rgb_without_a_mask_or_palette() {
+    let input = include_bytes!("../../tests/fixtures/scan-raster-jpx/sycc444.pdf");
+    let original = load_slice(input);
+    let id = original
+        .objects
+        .iter()
+        .find_map(|(&id, o)| {
+            let stream = o.as_stream().ok()?;
+            (stream.dict.get(b"Subtype").ok()?.as_name().ok()? == b"Image").then_some(id)
+        })
+        .unwrap();
+    let samples = first_image_stream_bytes(&original);
+    let colr = find_subslice(&samples, b"colr").unwrap();
+    let mut expected = samples.clone();
+    expected[colr + 10] = 16;
+    for case in [
+        "array",
+        "implicit",
+        "icc",
+        "palette",
+        "stencil",
+        "mask",
+        "chained",
+        "alpha",
+        "gray",
+        "truncated",
+    ] {
+        let mut doc = original.clone();
+        let cs = doc.add_object(vec![Object::Name(b"DeviceRGB".to_vec())]);
+        let image = doc.get_object_mut(id).unwrap().as_stream_mut().unwrap();
+        let dict = &mut image.dict;
+        match case {
+            "array" => {
+                dict.set("ColorSpace", cs);
+                dict.set("Filter", vec![Object::Name(b"JPXDecode".to_vec())]);
+            }
+            "implicit" => {
+                dict.remove(b"ColorSpace");
+            }
+            "icc" => image.content[colr + 4] = 2,
+            "palette" => image.content[colr..colr + 4].copy_from_slice(b"pclr"),
+            "stencil" => dict.set("ImageMask", true),
+            "mask" => dict.set("SMask", id),
+            "chained" => dict.set(
+                "Filter",
+                vec![
+                    Object::Name(b"FlateDecode".to_vec()),
+                    Object::Name(b"JPXDecode".to_vec()),
+                ],
+            ),
+            "alpha" => dict.set("SMaskInData", 1),
+            "gray" => {
+                let ihdr = find_subslice(&image.content, b"ihdr").unwrap();
+                image.content[ihdr + 13] = 1;
+            }
+            "truncated" => image.content.truncate(colr + 10),
+            _ => unreachable!(),
+        }
+        let unchanged = image.content.clone();
+        let pdf = save_pdf(&mut doc);
+        let slice =
+            read_viewer_page_slice(pdf.as_slice(), pdf.len() as u64, 1, 256 * 1024).unwrap();
+        let actual = first_image_stream_bytes(&load_slice(&slice));
+        if matches!(case, "array" | "alpha") {
+            assert_eq!(actual, expected, "{case}");
+        } else {
+            assert_eq!(actual, unchanged, "{case}");
+        }
+    }
+}
