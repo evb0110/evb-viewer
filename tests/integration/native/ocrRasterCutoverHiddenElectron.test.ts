@@ -578,6 +578,13 @@ describe('W05-raster Cutover 2 (Desktop OCR) multilingual English and Greek reco
             tessdataPath: TESSDATA_DIR,
             cases: [
                 {
+                    id: 'native-scan',
+                    inputPath: join(REPO_ROOT, 'tests/fixtures/release/packaged-core-ocr-smoke.pdf'),
+                    outputPath: join(prep.outputsDir, 'native-scan.candidate.pdf'),
+                    pages: [{pageNumber: 1, languages: ['eng']}],
+                    options: {renderDpi: 144, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                },
+                {
                     id: 'multilingual-scan',
                     inputPath: prep.multilingualFixture,
                     outputPath: join(prep.outputsDir, 'multilingual-scan.candidate.pdf'),
@@ -589,6 +596,20 @@ describe('W05-raster Cutover 2 (Desktop OCR) multilingual English and Greek reco
                 },
             ],
         });
+    });
+
+    it('recognizes a lossless scan at source DPI without opening a raster window', async () => {
+        const scan = sliceResult.cases.find((entry) => entry.id === 'native-scan')!.candidate;
+        expect(scan.errors).toEqual([]);
+        expect(scan.success).toBe(true);
+        expect(scan.rasterWindowsCreated).toBe(0);
+        expect(scan.pdftoppmInvocations).toBe(0);
+        expect(scan.leakedRasterHostDirs).toBe(0);
+        expect(scan.brokerNativeProcessesAfter).toBe(0);
+        expect(sliceResult.finalBrokerWorkingLeases).toBe(0);
+        const output = join(preparedOcrHarness!.outputsDir, 'native-scan.candidate.pdf');
+        expect(extractPdftotext(output, 1)).toContain('Harbor lantern signal');
+        expect(await extractPdfjsCatalogText(output, 1)).toContain('Harbor lantern signal');
     });
 
     it('recognizes English and Greek (ell-registry) scans with selectable coordinates and zero pdftoppm invocations', async () => {
