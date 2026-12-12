@@ -572,6 +572,54 @@ pub fn rgb_to_luma(pixels: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// Decodes a JPEG for recompression into its pixels and channel count. A
+/// color JPEG bound for gray stores its luma: a YCbCr frame decodes the Y
+/// channel alone, skipping the chroma transform and upsampling, and any other
+/// color frame decodes as RGB for [`rgb_to_luma`].
+fn decode_for_recompress(
+    bytes: &[u8],
+    metadata: &JpegMetadata,
+    grayscale: bool,
+) -> Result<(Vec<u8>, u8)> {
+    let options = |color_space| {
+        DecoderOptions::default()
+            .set_strict_mode(true)
+            .set_max_width(metadata.width as usize)
+            .set_max_height(metadata.height as usize)
+            .jpeg_set_out_colorspace(color_space)
+    };
+    let not_decodable = |error| format!("JPEG scan data is not decodable: {error}");
+    let channels = match metadata.components {
+        1 => 1u8,
+        3 if grayscale => {
+            let mut decoder =
+                JpegDecoder::new_with_options(Cursor::new(bytes), options(ColorSpace::RGB));
+            decoder.decode_headers().map_err(not_decodable)?;
+            if decoder.input_colorspace() == Some(ColorSpace::YCbCr) {
+                1
+            } else {
+                3
+            }
+        }
+        3 => 3,
+        components => {
+            return Err(format!("Unsupported JPEG component count: {components}").into());
+        }
+    };
+    let color_space = if channels == 1 {
+        ColorSpace::Luma
+    } else {
+        ColorSpace::RGB
+    };
+    let pixels = JpegDecoder::new_with_options(Cursor::new(bytes), options(color_space))
+        .decode()
+        .map_err(not_decodable)?;
+    if pixels.len() != metadata.width as usize * metadata.height as usize * usize::from(channels) {
+        return Err("Decoded JPEG does not match its frame size".into());
+    }
+    Ok((pixels, channels))
+}
+
 /// [`recompress_jpeg`] that, with `grayscale`, stores a color source as one
 /// luma channel instead of keeping its color.
 pub fn recompress_jpeg_with_options(
@@ -587,24 +635,7 @@ pub fn recompress_jpeg_with_options(
         return Err("A recompressed JPEG cannot be larger than its source".into());
     }
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
-    let (channels, color_space) = match metadata.components {
-        1 => (1u8, ColorSpace::Luma),
-        3 => (3u8, ColorSpace::RGB),
-        components => {
-            return Err(format!("Unsupported JPEG component count: {components}").into());
-        }
-    };
-    let options = DecoderOptions::default()
-        .set_strict_mode(true)
-        .set_max_width(metadata.width as usize)
-        .set_max_height(metadata.height as usize)
-        .jpeg_set_out_colorspace(color_space);
-    let pixels = JpegDecoder::new_with_options(Cursor::new(bytes), options)
-        .decode()
-        .map_err(|error| format!("JPEG scan data is not decodable: {error}"))?;
-    if pixels.len() != metadata.width as usize * metadata.height as usize * channels as usize {
-        return Err("Decoded JPEG does not match its frame size".into());
-    }
+    let (pixels, channels) = decode_for_recompress(bytes, &metadata, grayscale)?;
     let resized = if width == metadata.width && height == metadata.height {
         pixels
     } else {
@@ -1452,5 +1483,94 @@ mod tests {
                 assert!(differing * 1000 <= actual.len(), "{case}: {differing}");
             }
         }
+    }
+
+    #[test]
+    fn gray_recompression_of_a_ycbcr_scan_keeps_the_rgb_luma() {
+        let metadata = parse_jpeg_metadata(COLOR_SCAN).unwrap();
+        let (luma, channels) = decode_for_recompress(COLOR_SCAN, &metadata, true).unwrap();
+        assert_eq!(channels, 1);
+        let (rgb, width, height) = decode_scan(COLOR_SCAN, ColorSpace::RGB);
+        // The JPEG's own Y channel is the BT.601 luma of its RGB decode up to
+        // rounding: a few clamped saturated pixels differ at full size, and a
+        // resized RGB image rounds twice, once per channel and once for luma.
+        for (num, den, identical_per_mille) in [(1, 1, 999), (1, 2, 900), (1, 3, 900)] {
+            let (next_width, next_height) = (width * num / den, height * num / den);
+            let actual =
+                resize_pixels(&luma, width, height, 1, next_width, next_height, u64::MAX).unwrap();
+            let expected = rgb_to_luma(
+                &resize_pixels(&rgb, width, height, 3, next_width, next_height, u64::MAX).unwrap(),
+            );
+            let differences: Vec<u8> = actual
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| a.abs_diff(*b))
+                .collect();
+            let identical = differences
+                .iter()
+                .filter(|&&difference| difference == 0)
+                .count();
+            let total: usize = differences
+                .iter()
+                .map(|&difference| usize::from(difference))
+                .sum();
+            assert!(
+                differences.iter().all(|&difference| difference <= 3),
+                "{num}/{den}"
+            );
+            assert!(
+                identical * 1000 >= differences.len() * identical_per_mille,
+                "{num}/{den}"
+            );
+            assert!(
+                total * 10 <= differences.len(),
+                "{num}/{den}: mean above 0.1"
+            );
+        }
+
+        // A color JPEG stored as RGB, without JFIF and with its components
+        // named R, G and B as jpegli writes them, keeps the RGB decode and
+        // BT.601 luma.
+        let jfif_end = 4 + usize::from(read_u16_be(COLOR_SCAN, 4).unwrap());
+        assert_eq!(COLOR_SCAN[3], JPEG_APP0_MARKER);
+        let mut raw_rgb = [&COLOR_SCAN[..2], &COLOR_SCAN[jfif_end..]].concat();
+        let mut offset = 2;
+        while offset + 4 <= raw_rgb.len() {
+            let marker = raw_rgb[offset + 1];
+            let length = usize::from(u16::from_be_bytes([
+                raw_rgb[offset + 2],
+                raw_rgb[offset + 3],
+            ]));
+            let (count_at, stride) = match marker {
+                0xc0..=0xc2 => (offset + 9, 3),
+                JPEG_START_OF_SCAN_MARKER => (offset + 4, 2),
+                _ => {
+                    offset += 2 + length;
+                    continue;
+                }
+            };
+            for (component, name) in [b'R', b'G', b'B'].into_iter().enumerate() {
+                raw_rgb[count_at + 1 + component * stride] = name;
+            }
+            if marker == JPEG_START_OF_SCAN_MARKER {
+                break;
+            }
+            offset += 2 + length;
+        }
+        let raw_metadata = parse_jpeg_metadata(&raw_rgb).unwrap();
+        assert_eq!(
+            decode_for_recompress(&raw_rgb, &raw_metadata, true)
+                .unwrap()
+                .1,
+            3
+        );
+        let recompressed =
+            recompress_jpeg_with_options(&raw_rgb, width / 2, height / 2, 75, u64::MAX, true)
+                .unwrap();
+        assert!(recompressed.grayscale);
+        assert_eq!(
+            parse_jpeg_metadata(&recompressed.data).unwrap().components,
+            1
+        );
     }
 }
