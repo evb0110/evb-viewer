@@ -18,7 +18,7 @@ import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geo
 import {parseCssRgbColor} from '@app/modules/pdf-viewer/engine/textMarkupColor';
 import type {ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {formatPdfJsAnnotationRef, parsePdfAnnotationRef, normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {formatCompactPdfAnnotationRef, parsePdfAnnotationRef, normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 
 interface IPdfTextBoxPageReader {
     getPage(pageNumber: number): Promise<Pick<IPdfPage, 'rotate' | 'view'>>;
@@ -66,7 +66,7 @@ export function toNativeTextBox(
         // New native text boxes use the canonical id as /NM so the writer's
         // identity binding can be acknowledged by the annotation store.
         stableKey: entity.identity.id,
-        ...(parsedPdfRef ? {annotationId: formatPdfJsAnnotationRef(parsedPdfRef)} : {}),
+        ...(parsedPdfRef ? {annotationId: formatCompactPdfAnnotationRef(parsedPdfRef)} : {}),
         text: entity.text,
         rect,
         rotation: entity.rotation,
@@ -105,7 +105,7 @@ function getParsedAnnotationIndex(parsed: IPdfAnnotationParseResult | null) {
             if (!index.byName.has(entry.name)) {
                 index.byName.set(entry.name, entry);
             }
-            const ref = normalizePdfJsAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`);
+            const ref = normalizePdfAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`);
             if (ref !== null && !index.byRef.has(ref)) {
                 index.byRef.set(ref, entry);
             }
@@ -132,13 +132,13 @@ export function parsedAnnotationForEntity(entity: AnnotationEntity, parsed: IPdf
     if (!index) {
         return undefined;
     }
-    const ref = normalizePdfJsAnnotationId(entity.identity.pdfRef);
+    const ref = normalizePdfAnnotationId(entity.identity.pdfRef);
     return index.byName.get(entity.identity.id) ?? (ref === null ? undefined : index.byRef.get(ref));
 }
 
 export function originalAnnotationPaintRef(document: IPdfDocument | null, entity: AnnotationEntity) {
     const entry = document && parsedAnnotationForEntity(entity, readPdfDocumentOriginalAnnotations(document));
-    return entry ? normalizePdfJsAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`) : null;
+    return entry ? normalizePdfAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`) : null;
 }
 
 function matchesParsed(entity: AnnotationEntity, parsed: TPdfAnnotationParseEntity | undefined) {
@@ -283,22 +283,22 @@ export async function prepareNativeTextBoxPagePaint(options: {
     const {document, page, annotations, entities, writerParse, signal} = options;
     const original = readPdfDocumentOriginalAnnotations(document);
     const excludedIds = new Set(options.excludedIds);
-    const loadedIds = new Set(annotations.flatMap((annotation) => normalizePdfJsAnnotationId(annotation.id) ?? []));
+    const loadedIds = new Set(annotations.flatMap((annotation) => normalizePdfAnnotationId(annotation.id) ?? []));
     const originalEntries = getParsedAnnotationIndex(original)?.byPage.get(page.pageNumber - 1) ?? [];
     originalEntries.forEach((entry) => {
         if (entry.kind !== 'text-box' || !entry.readOnly) {
-            excludedIds.add(normalizePdfJsAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`)!);
+            excludedIds.add(normalizePdfAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`)!);
         }
     });
     const originalById = new Map(originalEntries.flatMap((entry) => (entry.name ? [[entry.name, entry] as const] : [])));
     const originalByRef = new Map(
-        originalEntries.map((entry) => [normalizePdfJsAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`), entry]),
+        originalEntries.map((entry) => [normalizePdfAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`), entry]),
     );
     const entryFor = (entity: AnnotationEntity) =>
-        originalById.get(entity.identity.id) ?? originalByRef.get(normalizePdfJsAnnotationId(entity.identity.pdfRef));
+        originalById.get(entity.identity.id) ?? originalByRef.get(normalizePdfAnnotationId(entity.identity.pdfRef));
     const sourceId = (entity: AnnotationEntity) => {
         const entry = entryFor(entity);
-        const ref = entry && normalizePdfJsAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`);
+        const ref = entry && normalizePdfAnnotationId(`${entry.objectNumber} ${entry.generationNumber} R`);
         return ref && loadedIds.has(ref) ? ref : null;
     };
     const retained = entities.filter(

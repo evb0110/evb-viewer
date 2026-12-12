@@ -31,6 +31,7 @@ import {resolveBrowserPageLanes} from '@app/platform/browser-api/browserWorkerCl
 import {createOrderedPdfMerge} from '@app/platform/browser-api/browserPageOpsCore';
 import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {appendPdfMutationsToBytes} from '@app/platform/browser/pdfPageEngine';
 import {toPdfDateString} from '@app/utils/pdfDate';
 import {toOwnedArrayBuffer} from '@app/platform/browser-api/browserDjvuCanvas';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
@@ -427,7 +428,6 @@ async function embedBrowserPdfBookmarks(data: Uint8Array, pageCount: number, boo
         return data;
     }
     signal?.throwIfAborted();
-    const {appendPdfMutationsToBytes} = await import('@app/platform/browser/pdfPageEngine');
     const result = await appendPdfMutationsToBytes(data, {
         mutations: {
             bookmarks: {

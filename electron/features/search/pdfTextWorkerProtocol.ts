@@ -4,7 +4,7 @@ import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IPageText} from '@electron/features/search/pageText';
 import {DesktopEngineHostProtocolError} from '@electron/utils/desktopEngineHostProtocol';
 import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import type {TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
+import type {TPdfPageTextResult} from '@pdf-core/pdfPageText';
 import * as v from 'valibot';
 
 export const PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES = 1024 * 1024;
@@ -71,6 +71,8 @@ const PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA = v.object({
     pageNumber: positiveSafeInt,
     text: v.string(),
     overBudget: v.optional(v.literal(true)),
+    textUnavailable: v.optional(v.literal(true)),
+    incompleteText: v.optional(v.literal(true)),
 });
 
 const PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA = v.variant('kind', [
@@ -86,6 +88,7 @@ const PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA = v.variant('kind', [
                 status: v.literal('unavailable'),
                 reason: v.union([
                     v.literal('extraction-failed'),
+                    v.literal('unsupported-text'),
                     v.literal('unsupported-actual-text'),
                     v.literal('output-budget-exceeded'),
                 ]),
@@ -410,6 +413,12 @@ export function createAuthorizedPdfTextExtractReader(
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained an invalid page record');
         }
         const page = parsed.output;
+        if (
+            (page.textUnavailable && (page.text !== '' || page.overBudget)) ||
+            (page.incompleteText && (!page.text.trim() || page.overBudget))
+        ) {
+            throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained contradictory page status');
+        }
         if (sawOverBudget) {
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained records after overBudget marker');
         }
@@ -452,6 +461,8 @@ export function createAuthorizedPdfTextExtractReader(
             pageNumber: page.pageNumber,
             text: page.text,
             ...(page.overBudget === true ? {overBudget: true as const} : {}),
+            ...(page.textUnavailable === true ? {textUnavailable: true as const} : {}),
+            ...(page.incompleteText === true ? {incompleteText: true as const} : {}),
         };
     };
 
@@ -645,7 +656,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
         firstPage: number;
         lastPage: number;
     },
-): Promise<{entries: Array<[number, TPdfjsPageTextResult]>; warnings: string[]}> {
+): Promise<{entries: Array<[number, TPdfPageTextResult]>; warnings: string[]}> {
     const maxPages = Math.max(0, bounds.lastPage - bounds.firstPage + 1);
     if (result.entryCount > maxPages) {
         throw new DesktopEngineHostProtocolError(
@@ -653,7 +664,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
             `PDF OCR probe entry count (${result.entryCount}) exceeds batch page count (${maxPages})`,
         );
     }
-    const entries: Array<[number, TPdfjsPageTextResult]> = [];
+    const entries: Array<[number, TPdfPageTextResult]> = [];
     const warnings: string[] = [];
 
     await readAuthorizedBatchRecords(

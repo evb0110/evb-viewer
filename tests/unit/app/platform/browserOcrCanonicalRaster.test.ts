@@ -10,7 +10,7 @@ const MOCKED_MODULES = [
     '@app/platform/browser-api/browserOcrModels',
     '@app/platform/browser-api/browserOcrRaster',
     '@app/platform/browser-api/browserPageOpsWorkerClient',
-    '@app/platform/browser-api/loadBrowserPdfjsDocument',
+    '@app/platform/browser-api/loadBrowserPdfDocument',
     '@app/platform/browserDocumentStore',
     '@app/platform/browser/browserStorePort',
 ] as const;
@@ -174,16 +174,18 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             isBrowserOcrStorageFullError: () => false,
             readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-            BROWSER_OCR_ANNOTATION_MODE: 1,
-            getBrowserOcrRasterSize: () => ({width: 200, height: 200}),
-            readBrowserOcrPageSourceDpi: async () => config.sourceDpi ?? 200,
-            renderBrowserOcrRaster: vi.fn(async (page: {pageNumber: number}, dpi: number) => {
-                const tile = makeFakeTile();
-                renderedTiles.push({pageNumber: page.pageNumber, dpi, tile});
-                return {image: {width: 200, height: 200, tiles: [tile]}};
-            }),
-        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+            return {
+                ...actual,
+                getBrowserOcrRasterSize: () => ({width: 200, height: 200}),
+                renderBrowserOcrRaster: vi.fn(async (page: {pageNumber: number}, dpi: number) => {
+                    const tile = makeFakeTile();
+                    renderedTiles.push({pageNumber: page.pageNumber, dpi, tile});
+                    return {image: {width: 200, height: 200, tiles: [tile]}};
+                }),
+            };
+        });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
@@ -191,14 +193,14 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 pages: [],
             })),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async () => ({
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async () => ({
                 numPages: 3,
                 getPage: async (pageNumber: number) => ({
                     pageNumber,
                     getTextContent: async () => ({items: []}),
                     getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                    getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                    getSourceDpi: vi.fn(async () => config.sourceDpi ?? 200),
                     cleanup: vi.fn(),
                 }),
                 loadingTask: {destroy: vi.fn(async () => undefined)},

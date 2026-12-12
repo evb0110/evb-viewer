@@ -158,6 +158,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
     } | null>(null);
     const isSaving = ref(false);
     const isSavingAs = ref(false);
+    const isAnySaving = computed(() => isSaving.value || isSavingAs.value);
     const runExclusive = controller.operationLease.runExclusive;
     // A byte mutation clears the drafts, so it starts once they hold the unsaved state, recovered drafts included.
     const runAfterDrafts: typeof runExclusive = (kind, operation) =>
@@ -166,6 +167,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
             return operation(ownership);
         });
     const pdfDocumentSessionSlot = createPdfDocumentSessionSlot({
+        isAnySaving,
         documentRevisionToken: file.documentRevisionToken,
         workingCopyPath: file.workingCopyPath,
         admitOpeningSource: file.admitOpeningSource,
@@ -203,7 +205,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         source: file.pdfSrc,
         documentRevisionToken: file.documentRevisionToken,
         documentSession: computed(() => controller.snapshot.value.identity.documentSessionKey),
-        isSaving: computed(() => isSaving.value || isSavingAs.value),
+        isSaving: isAnySaving,
     });
     const {clearCache: clearOcrCache} = useOcrTextContent();
 

@@ -3,14 +3,14 @@ import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geo
 import type {IPdfNativeFreeTextNote} from '@contracts/electronApiDocuments';
 import {parsePageIndex} from '@contracts/pageNumbers';
 import {parseEpochMs} from '@contracts/timestamps';
-import {parsePdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {parseCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
 export function isReplayableEditorOnlyFreeTextNote(comment: IAnnotationCommentSummary) {
     const subtype = comment.subtype?.trim().toLowerCase();
     return (
         comment.source === 'editor' &&
-        !parsePdfJsAnnotationRef(comment.annotationId) &&
+        !parseCompactPdfAnnotationRef(comment.annotationId) &&
         Boolean(comment.hasNote) &&
         Boolean(normalizeMarkerRect(comment.markerRect)) &&
         (subtype === 'freetext' || subtype === 'typewriter')
@@ -22,7 +22,7 @@ export function isReplayableCanonicalStickyNote(comment: IAnnotationCommentSumma
     const subtype = comment.subtype?.trim().toLowerCase();
     return (
         comment.source === 'editor' &&
-        !parsePdfJsAnnotationRef(comment.annotationId) &&
+        !parseCompactPdfAnnotationRef(comment.annotationId) &&
         Boolean(comment.hasNote) &&
         Boolean(normalizeMarkerRect(comment.markerRect)) &&
         subtype === 'text'
@@ -50,7 +50,7 @@ export function toNativeFreeTextNote(comment: IAnnotationCommentSummary): IPdfNa
     };
 }
 
-/** Builds native payloads for replayable PDF.js notes and EVB-owned sticky notes. */
+/** Builds native payloads for replayable FreeText annotations and EVB-owned sticky notes. */
 export function buildNativeFreeTextNotesForSave(opts: {
     canonicalComments: IAnnotationCommentSummary[];
     replayableCanonicalStickyNoteStableKeys?: ReadonlySet<string>;

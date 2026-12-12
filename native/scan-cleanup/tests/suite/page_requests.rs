@@ -1564,7 +1564,7 @@ fn a_scan_placed_at_one_pixel_per_point_cleans_as_the_scan_it_is() {
         while x < 940 {
             let letters = 2 + (seed >> 7) as usize % 6;
             for _ in 0..letters {
-                let tall = (seed >> 3) % 4 == 0;
+                let tall = (seed >> 3).is_multiple_of(4);
                 for y in top - if tall { 9 } else { 0 }..top + 20 {
                     for dx in 0..13 {
                         let stroke = !(3..10).contains(&dx) || !(top + 3..top + 17).contains(&y);

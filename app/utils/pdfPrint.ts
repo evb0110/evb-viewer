@@ -1,7 +1,6 @@
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {range} from 'es-toolkit/math';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import pdfjsLib, {createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {resolvePerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
 import {
@@ -91,18 +90,6 @@ function throwIfBrowserPrintAborted(signal: AbortSignal | undefined) {
     if (signal?.aborted) {
         throw createBrowserPrintAbortError();
     }
-}
-
-async function getPdfjsPrintLib() {
-    await preparePdfjsBrowserRuntime(pdfjsLib);
-    return pdfjsLib;
-}
-
-function clonePdfBytes(data: Uint8Array | ArrayBufferLike) {
-    const source = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const copy = new Uint8Array(source.byteLength);
-    copy.set(source);
-    return copy;
 }
 
 function getBrowserPrintRoot(targetDocument: IBrowserPrintDocument) {
@@ -309,104 +296,26 @@ export async function renderPdfPagesForBrowserPrint(
     const root = getBrowserPrintRoot(targetDocument);
     root.replaceChildren();
 
-    const pdfjsLib = await getPdfjsPrintLib();
-    const renderAbortController = new AbortController();
-    let rangeFailureError: Error | null = null;
-    let rejectRangeReadFailure: ((error: Error) => void) | null = null;
-    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
-    let destroyPromise: Promise<void> | null = null;
-    // Set once a range transport exists; its source stays readable until this settles.
-    let abortAndDrainRangeTransport: (() => Promise<void>) | null = null;
-    const destroyLoadingTask = () => {
-        if (!loadingTask) {
-            return Promise.resolve();
-        }
-        return (destroyPromise ??= loadingTask.destroy());
-    };
-    const rangeReadFailure = new Promise<never>((_resolve, reject) => {
-        rejectRangeReadFailure = reject;
-    });
-    rangeReadFailure.catch(() => undefined);
-
-    const onExternalAbort = () => {
-        renderAbortController.abort();
-        void destroyLoadingTask().catch(() => undefined);
-    };
-    options.signal?.addEventListener('abort', onExternalAbort, {once: true});
-
+    throwIfBrowserPrintAborted(options.signal);
+    const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/public');
+    throwIfBrowserPrintAborted(options.signal);
+    const source = printablePdf instanceof Blob ? printablePdf : new Blob([new Uint8Array(printablePdf)], {type: 'application/pdf'});
+    const pdfDocument = await loadBrowserPdfDocument(source, options.signal ? {signal: options.signal} : {});
     try {
         throwIfBrowserPrintAborted(options.signal);
-        let documentInit: Parameters<typeof pdfjsLib.getDocument>[0];
-        if (printablePdf instanceof Blob) {
-            const {createBrowserPdfjsDocumentInit} = await import('@app/platform/browser-api/public');
-            throwIfBrowserPrintAborted(options.signal);
-            const rangeInit = await createBrowserPdfjsDocumentInit(pdfjsLib, printablePdf, {
-                onRangeReadFailure: (error) => {
-                    rangeFailureError ??= error;
-                    renderAbortController.abort(error);
-                    rejectRangeReadFailure?.(error);
-                    void destroyLoadingTask().catch(() => undefined);
-                },
-            });
-            if ('range' in rangeInit) {
-                abortAndDrainRangeTransport = () => rangeInit.range.abortAndDrain();
-            }
-            documentInit = rangeInit;
-        } else {
-            documentInit = {
-                data: clonePdfBytes(printablePdf),
-                ...createPdfjsDocumentOptions(pdfjsLib),
-            };
-        }
-        throwIfBrowserPrintAborted(options.signal);
-        loadingTask = pdfjsLib.getDocument(documentInit);
-        loadingTask.promise.catch(() => undefined);
-
-        let pdfDocument: IPdfDocument;
-        try {
-            throwIfBrowserPrintAborted(options.signal);
-            pdfDocument = await awaitWithAbort(Promise.race([loadingTask.promise, rangeReadFailure]), options.signal);
-            throwIfBrowserPrintAborted(options.signal);
-        } catch (error) {
-            throwIfBrowserPrintAborted(options.signal);
-            throw rangeFailureError ?? error;
-        }
-
         const pageNumbers =
-            options.pageNumbers !== undefined
-                ? normalizePrintPageNumbers(options.pageNumbers, pdfDocument.numPages)
-                : range(1, pdfDocument.numPages + 1);
-        try {
-            await awaitWithAbort(
-                Promise.race([
-                    renderPdfPageNumbersForBrowserPrint(
-                        targetDocument,
-                        root,
-                        pageNumbers,
-                        (pageNumber) => pdfDocument.getPage(pageNumber),
-                        {
-                            ...options,
-                            signal: renderAbortController.signal,
-                        },
-                    ),
-                    rangeReadFailure,
-                ]),
-                options.signal,
-            );
-            if (rangeFailureError) {
-                throw rangeFailureError;
-            }
-        } catch (error) {
-            throwIfBrowserPrintAborted(options.signal);
-            throw rangeFailureError ?? error;
-        }
+            options.pageNumbers === undefined
+                ? range(1, pdfDocument.numPages + 1)
+                : normalizePrintPageNumbers(options.pageNumbers, pdfDocument.numPages);
+        await renderPdfPageNumbersForBrowserPrint(
+            targetDocument,
+            root,
+            pageNumbers,
+            (pageNumber) => pdfDocument.getPage(pageNumber),
+            options,
+        );
     } finally {
-        options.signal?.removeEventListener('abort', onExternalAbort);
-        rejectRangeReadFailure = null;
-        // The loading task owns the document and its worker; the range transport's
-        // last read settles after it, including when PDF.js never took the transport.
-        await destroyLoadingTask().catch(() => undefined);
-        await abortAndDrainRangeTransport?.();
+        await pdfDocument.loadingTask.destroy();
     }
 }
 
@@ -450,7 +359,7 @@ async function renderPdfPageNumbersForBrowserPrint(
     try {
         for (const [pageIndex, pageNumber] of pageNumbers.entries()) {
             throwIfBrowserPrintAborted(options.signal);
-            const page = await getPage(pageNumber);
+            const page = await awaitWithAbort(getPage(pageNumber), options.signal);
             let canvas: IBrowserPrintCanvas | null = null;
 
             try {

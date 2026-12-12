@@ -5,7 +5,7 @@ function isPdfPathSource(source: TPdfSource): source is Extract<TPdfSource, {kin
 }
 
 /**
- * Compares the source identity accepted by PDF.js with the current viewer
+ * Compares the source identity accepted by the document session with the current viewer
  * source. Vue may wrap or replace the serialized path descriptor while its
  * underlying file stays unchanged, so reference equality is only meaningful
  * for Blob sources.

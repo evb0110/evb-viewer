@@ -40,12 +40,9 @@ export function settlePdfSourceJob(job: IPdfSourceJob, outcome: TPdfSourceJobOut
 }
 
 /**
- * Where a document keeps its one PDF session. The session module loads
- * PDF.js, which only the lazily loaded viewer may import, so the document's
- * first viewer creates the session here, in the document's effect scope: it
- * lives as long as the document, not as long as that viewer. The document
- * reads it here, without a view (null until a viewer created it), and admits
- * each source it publishes here; a job admitted before then waits for it.
+ * The first viewer creates a session in the document's effect scope. All views
+ * share that session until the document closes. Source jobs published before
+ * the viewer module loads wait here.
  */
 export function createPdfDocumentSessionSlot(options: ICreatePdfDocumentSessionOptions) {
     const scope = effectScope();

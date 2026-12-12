@@ -35,12 +35,12 @@ export async function renderPdfCanvasFidelityMetrics(
         // The legacy build still accepts this Node option although current
         // PDF.js declarations omit it.
         disableWorker: true,
-        wasmUrl: vendoredPdfjsDirectory('public/pdf/wasm'),
+        wasmUrl: vendoredPdfjsDirectory('node_modules/pdfjs-dist/wasm'),
         // Fidelity fixtures contain unembedded standard fonts. Resolve those
-        // from the same vendored PDF.js payload as the app so this corpus
+        // from the pinned development dependency so this corpus
         // measures rendering rather than whichever Helvetica substitute is
         // installed on the current macOS/Linux runner image.
-        standardFontDataUrl: vendoredPdfjsDirectory('public/pdf/standard_fonts'),
+        standardFontDataUrl: vendoredPdfjsDirectory('node_modules/pdfjs-dist/standard_fonts'),
         useSystemFonts: false,
         useWorkerFetch: false,
     } satisfies Extract<Parameters<typeof pdfjs.getDocument>[0], {data?: unknown}> & {disableWorker: boolean};

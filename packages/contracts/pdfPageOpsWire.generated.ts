@@ -15,6 +15,7 @@ export interface IPdfConformanceFactsWire {
     isEncrypted: boolean;
     isTagged: boolean;
     hasAcroForm: boolean;
+    hasAcroFormFields: boolean | null;
     hasXfa: boolean;
     needsRendering: boolean | null;
     pdfaLevel: string | null;

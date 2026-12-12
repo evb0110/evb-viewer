@@ -30,7 +30,7 @@ import {
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import type {TPdfNativeMutationSetNativeToolPayload} from '@contracts/nativePdfMutations';
 import {requirePageIndex} from '@contracts/pageNumbers';
-import {formatPdfJsAnnotationRef} from '@contracts/pdfAnnotationRefs';
+import {formatCompactPdfAnnotationRef} from '@contracts/pdfAnnotationRefs';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
@@ -207,7 +207,7 @@ describe('native placed-image lifecycle integration', () => {
 
         await runMutation({placedImages: [{
             ...imageSource,
-            annotationId: formatPdfJsAnnotationRef({
+            annotationId: formatCompactPdfAnnotationRef({
                 generationNumber: placed.stampRef.generationNumber,
                 objectNumber: placed.stampRef.objectNumber,
             }),

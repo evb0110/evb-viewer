@@ -7,9 +7,8 @@ interface IPdfOriginalAnnotationSource {
     release: () => Promise<void>;
 }
 
-// A save that rewrites the working copy in place mints a new revision but
-// keeps the PDF.js document every view shows, which still holds the older
-// bytes. The revision the document was loaded from tells them apart.
+// An immutable Blob may outlive a working-copy save. Record its original
+// revision once, even when another view joins after the save.
 const loadedRevisions = new WeakMap<
     IPdfDocument,
     {
@@ -30,7 +29,7 @@ export function recordPdfDocumentLoadedRevision(document: IPdfDocument, revision
     }
 }
 
-/** The working-copy revision a PDF.js document holds, or null when unknown. */
+/** The working-copy revision of the loaded document, or null when unknown. */
 export function readPdfDocumentLoadedRevision(document: IPdfDocument) {
     // A reactive ref hands out a proxy of the document; the record is on the document itself.
     return loadedRevisions.get(toRaw(document))?.revision ?? null;
@@ -79,7 +78,7 @@ export function readPdfDocumentOriginalAnnotationSource(document: IPdfDocument) 
     return loadedRevisions.get(toRaw(document))?.originalSource?.then((source) => source.ref) ?? Promise.resolve(null);
 }
 
-/** The document owner releases these immutable bytes after its PDF.js proxy retires. */
+/** The document owner releases these immutable bytes after the last view releases the document. */
 export async function releasePdfDocumentOriginalAnnotations(document: IPdfDocument) {
     const raw = toRaw(document);
     const loaded = loadedRevisions.get(raw);

@@ -25,7 +25,7 @@ export const PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS = {
     textBoxTextBytes: 64 * 1024,
     totalTextBytes: 1024 * 1024,
     requestBytes: 8 * 1024 * 1024,
-    /** Encoded PDF bytes; decoded PDF.js resources use their own admission. */
+    /** Encoded PDF bytes. Decoded resources have separate limits. */
     outputBytes: 16 * 1024 * 1024,
 } as const;
 

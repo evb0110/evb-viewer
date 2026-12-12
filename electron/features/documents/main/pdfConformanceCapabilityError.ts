@@ -10,7 +10,7 @@ export interface IPdfConformanceCapabilityErrorOptions {
 /**
  * Path-backed conformance could not be established without materializing the
  * document. Callers must keep the path flow fail-closed instead of retrying
- * with PDF.js or a whole-document byte read.
+ * with a whole-document byte read.
  */
 export class PdfConformanceCapabilityError extends Error {
     public readonly operation: string | undefined;

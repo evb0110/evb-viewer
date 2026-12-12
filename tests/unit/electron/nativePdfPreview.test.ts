@@ -20,7 +20,7 @@ import {
     handlePdfNativePageSizes,
     parseNativePdfPageLabelRanges,
 } from '@electron/features/documents/main/nativePdfMetadata';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
 import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
 
 const mocks = vi.hoisted(() => ({

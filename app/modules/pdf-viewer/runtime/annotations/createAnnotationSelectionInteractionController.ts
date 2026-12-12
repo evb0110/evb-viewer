@@ -28,7 +28,7 @@ interface ISelectionCaret {
     readonly offset: number;
 }
 
-// A search result is an inline span nested inside PDF.js's absolutely
+// A search result is an inline span nested inside the text layer's absolutely
 // positioned text span. Chromium can resolve a native drag's start at the
 // outer span boundary, so marked-text drags keep the pointer's caret explicitly.
 function selectionCaretFromPoint(event: PointerEvent): ISelectionCaret | null {

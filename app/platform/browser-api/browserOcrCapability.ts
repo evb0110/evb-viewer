@@ -178,7 +178,7 @@ async function runJob(
     };
     let terminal: IOcrCompleteResult;
     try {
-        // The job brings PDF.js rendering and the engine client; load them on first use.
+        // The job brings PDF rendering and the engine client; load them on first use.
         const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
         const outcome = await runBrowserOcrJob({
             sourceRef,

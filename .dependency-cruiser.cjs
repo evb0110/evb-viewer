@@ -98,6 +98,7 @@ for (const [source, allowed] of [
             'pdf-core/qpdfCommands.ts',
             'pdf-core/qpdfPositionalFileSystem.ts',
             'pdf-core/rasterImageMetadata.ts',
+            'wasm-runtime/pdfPageTile.ts',
             'wasm-runtime/wasmJobTelemetry.ts',
         ],
     ],
@@ -270,28 +271,17 @@ boundaryRules.push(
     },
 );
 
-// PDF.js is a renderer dependency; portable wire contracts cannot load Node.
+// Production owns its PDF types. Only reference fixtures use the PDF.js runtime.
 boundaryRules.push(
     {
-        name: 'pdfjs-renderer-only',
+        name: 'pdfjs-types-no-runtime',
+        comment: 'Keep both PDF.js builds and their types out of production.',
         severity: 'error',
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
-            // This corpus oracle imports pdfjs-dist-codex-preview, outside the former canonical-package restriction.
-            // The shared PDF.js structural types borrow PDF.js's render-parameter type and load no runtime code.
-            pathNot:
-                '^(app/modules/pdf-viewer/|app/services/pdfjs/|app/modules/document-viewer/source/|electron/features/search/|app/platform/browser-api/browserPdfjsDocumentInit\\.ts$|app/types/pdfDocument\\.ts$|scripts/generate-interop-corpus\\.mjs$|scripts/scanCleanupCliAdapters\\.ts$)',
+            pathNot: '^scripts/generate-interop-corpus\\.mjs$',
         },
-        to: {path: '(^|/)node_modules/pdfjs-dist(/|$)'},
-    },
-    {
-        name: 'pdfjs-types-no-runtime',
-        severity: 'error',
-        from: {path: '^app/types/pdfDocument\\.ts$'},
-        to: {
-            path: '(^|/)node_modules/pdfjs-dist(/|$)',
-            pathNot: '(^|/)node_modules/pdfjs-dist/types/.*\\.d\\.ts$',
-        },
+        to: {path: '(^|/)node_modules/pdfjs-dist(?:-codex-preview)?(/|$)'},
     },
     {
         name: 'contracts-no-node-runtime',
@@ -330,7 +320,7 @@ boundaryRules.push(
         from: {
             path: '^(app|electron|landing|packages|scripts|server)/',
             pathNot:
-                '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
+                '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
         },
         // Every WASM host owner keeps its own local job telemetry.
         to: {path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$'},

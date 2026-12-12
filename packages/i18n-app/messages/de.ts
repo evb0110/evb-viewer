@@ -852,6 +852,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX gespeichert',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} fehlt der nicht lesbare Text folgender Seiten ({pages}).',
         documentBusyTitle: 'Dokument ist beschäftigt',
         closingAfterPageProcessing: 'Das Schließen wird nach der Seitenverarbeitung fortgesetzt.',
         closingWhenFinished: 'Wird geschlossen, sobald dieser Vorgang beendet ist.',
@@ -1741,6 +1742,7 @@ export default {
         }),
         noResults: 'Keine Ergebnisse gefunden',
         noResultsInCoverage: 'Keine Treffer auf den durchsuchten Seiten',
+        incompleteText: 'Ein Teil des Textes konnte nicht gelesen werden. Die Suchergebnisse sind möglicherweise unvollständig.',
         incompleteCoverage: 'Nur {processed} von {total} Seiten wurden durchsucht, da der Textindex seine Größenbegrenzung erreicht hat.',
         incompleteCoverageHint:
             'Um fortzufahren, extrahieren Sie die Seiten {nextPage}–{total} in eine neue PDF-Datei und durchsuchen Sie diese.',
@@ -2191,11 +2193,6 @@ export default {
             invalidDjvu:
                 'Dieses DjVu-Dokument ist unvollständig oder beschädigt. Laden Sie das vollständige Dokument erneut herunter oder kopieren Sie es erneut.',
 
-            pdfjsAssetMismatch:
-                'Der PDF-Viewer muss seine Entwicklungsabhängigkeiten synchronisieren, bevor diese Datei geöffnet werden kann.',
-            pdfjsAssetRepairAction: 'Reparaturbefehl kopieren',
-            pdfjsAssetRepairCopied: 'Reparaturbefehl kopiert',
-            pdfjsAssetRepairCopyFailed: 'Der Reparaturbefehl konnte nicht kopiert werden',
             openNotFound:
                 '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben, gelöscht oder ihr Speicher wurde geleert.',
             passwordPromptTitle: 'Passwort erforderlich',

@@ -188,15 +188,15 @@ export function parsePdftotextBboxPages(
     return pages.slice(0, expectedPageCount);
 }
 
-const DEFAULT_PDFJS_FONT_ASCENT = 0.8;
+const DEFAULT_PDF_FONT_ASCENT = 0.8;
 
-interface IPdfjsTextStyleLike {
+interface IPdfTextStyleLike {
     vertical?: boolean;
     ascent?: number;
     descent?: number;
 }
 
-interface IPdfjsTextItemLike {
+interface IPdfTextItemLike {
     str: string;
     dir?: string;
     fontName?: string;
@@ -206,12 +206,12 @@ interface IPdfjsTextItemLike {
     height?: number;
 }
 
-interface IPdfjsTextPageLike {
+interface IPdfTextPageLike {
     getViewport(params: {scale: number}): {width: number; height: number; transform?: readonly number[]};
-    getTextContent(): Promise<{items: readonly unknown[]; styles?: Readonly<Record<string, IPdfjsTextStyleLike>>}>;
+    getTextContent(): Promise<{items: readonly unknown[]; styles?: Readonly<Record<string, IPdfTextStyleLike>>}>;
 }
 
-function isPdfjsTextItem(item: unknown): item is IPdfjsTextItemLike {
+function isPdfTextItem(item: unknown): item is IPdfTextItemLike {
     return typeof item === 'object' && item !== null && 'str' in item && typeof (item as {str: unknown}).str === 'string';
 }
 
@@ -224,11 +224,11 @@ function finiteMetric(value: number | undefined): number | undefined {
 }
 
 /**
- * Reads a PDF.js page's text and normalized displayed-page text-item boxes in
+ * Reads a PDF page's text and normalized displayed-page text-item boxes in
  * one `getTextContent()` call, matching desktop's `pdftotext` + `-cropbox -bbox`.
  * Returns `boxes: undefined` when viewport projection metadata is unavailable.
  */
-export async function extractPdfjsPageTextAndBoxes(page: IPdfjsTextPageLike): Promise<{
+export async function extractPdfPageTextAndBoxes(page: IPdfTextPageLike): Promise<{
     text: string;
     boxes: TPdfOcrNormalizedBox[] | undefined;
 }> {
@@ -251,7 +251,7 @@ export async function extractPdfjsPageTextAndBoxes(page: IPdfjsTextPageLike): Pr
     const boxes: TPdfOcrNormalizedBox[] | undefined = canProject ? [] : undefined;
 
     for (const item of content.items) {
-        if (!isPdfjsTextItem(item)) {
+        if (!isPdfTextItem(item)) {
             continue;
         }
         parts.push(`${item.str}${item.hasEOL ? '\n' : ''}`);
@@ -270,13 +270,13 @@ export async function extractPdfjsPageTextAndBoxes(page: IPdfjsTextPageLike): Pr
         }
         const rawAscent = finiteMetric(style?.ascent);
         const rawDescent = finiteMetric(style?.descent);
-        const ascent = rawAscent ?? (rawDescent !== undefined ? 1 + rawDescent : DEFAULT_PDFJS_FONT_ASCENT);
+        const ascent = rawAscent ?? (rawDescent !== undefined ? 1 + rawDescent : DEFAULT_PDF_FONT_ASCENT);
         const descent = rawDescent ?? ascent - 1;
         const [crossMin, crossMax] =
             Math.abs(ascent - descent) > 0.05 ? [Math.min(descent, ascent) * cross, Math.max(descent, ascent) * cross] : [0, cross];
         const baseUx = sx > 0 ? ta / sx : 1;
         const baseUy = sx > 0 ? tb / sx : 0;
-        // Match PDF.js TextLayer and pdfjsTextItems.ts: vertical runs advance 90° CW from the baseline.
+        // Vertical runs advance 90° clockwise from the baseline, as in the text layer.
         const ux = vertical ? baseUy : baseUx;
         const uy = vertical ? -baseUx : baseUy;
         const vx = vertical ? baseUx : sy > 0 ? tc / sy : -baseUy;
@@ -309,11 +309,11 @@ export async function extractPdfjsPageTextAndBoxes(page: IPdfjsTextPageLike): Pr
 }
 
 /**
- * Probes a PDF.js page's text and normalized boxes for classification; failure
+ * Probes a PDF page's text and normalized boxes for classification; failure
  * returns `unavailableText` so the page is never misclassified as empty.
  */
-export async function probePdfjsPageTextAndBoxes(
-    page: IPdfjsTextPageLike | null,
+export async function probePdfPageTextAndBoxes(
+    page: IPdfTextPageLike | null,
     unavailableText: string,
 ): Promise<{
     text: string;
@@ -323,7 +323,7 @@ export async function probePdfjsPageTextAndBoxes(
         return {text: unavailableText, boxes: undefined};
     }
     try {
-        return await extractPdfjsPageTextAndBoxes(page);
+        return await extractPdfPageTextAndBoxes(page);
     } catch {
         return {text: unavailableText, boxes: undefined};
     }

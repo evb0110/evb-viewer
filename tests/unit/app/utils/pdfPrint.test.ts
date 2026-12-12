@@ -3,28 +3,12 @@ import {renderPdfDocumentPagesForBrowserPrint, renderPdfPagesForBrowserPrint, sh
 import {buildBrowserPrintFrameMarkup, parsePrintPageRangeInput, type IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
 import {cast} from '@tests/helpers/cast';
 
-const pdfjsModule = vi.hoisted(
-    (): {
-        version: string;
-        GlobalWorkerOptions: {workerSrc?: string};
-        PDFDataRangeTransport: () => void;
-        VerbosityLevel: {ERRORS: number};
-        getDocument: ReturnType<typeof vi.fn>;
-    } => ({
-        version: '6.3.311',
-        GlobalWorkerOptions: {},
-        PDFDataRangeTransport: function MockPdfDataRangeTransport() {},
-        VerbosityLevel: {ERRORS: 0},
-        getDocument: vi.fn(),
-    }),
-);
-
-vi.mock('pdfjs-dist', () => pdfjsModule);
+const openDocument = vi.hoisted(() => vi.fn());
+vi.mock('@app/platform/browser-api/public', () => ({loadBrowserPdfDocument: openDocument}));
 
 describe('pdfPrint', () => {
     beforeEach(() => {
-        delete (pdfjsModule.GlobalWorkerOptions as Partial<typeof pdfjsModule.GlobalWorkerOptions>).workerSrc;
-        pdfjsModule.getDocument.mockReset();
+        openDocument.mockReset();
     });
 
     it('parses comma-separated page ranges into unique sorted page numbers', () => {
@@ -221,12 +205,11 @@ describe('pdfPrint', () => {
         const environment = createPrintEnvironment();
         // Forty letter pages at 300 DPI: 1.3 GB of RGBA if every canvas stayed resident.
         const pages = Array.from({length: 40}, () => environment.createPage(612, 792));
-        pdfjsModule.getDocument.mockReturnValue({
-            destroy: vi.fn(async () => {}),
-            promise: Promise.resolve({
-                getPage: async (pageNumber: number) => pages[pageNumber - 1],
-                numPages: pages.length,
-            }),
+        const destroy = vi.fn(async () => {});
+        openDocument.mockResolvedValueOnce({
+            loadingTask: {destroy},
+            getPage: async (pageNumber: number) => pages[pageNumber - 1],
+            numPages: pages.length,
         });
 
         await renderPdfPagesForBrowserPrint(environment.targetDocument, Uint8Array.of(1, 2, 3));
@@ -246,7 +229,10 @@ describe('pdfPrint', () => {
             height: Math.ceil(792 * (300 / 72)),
         });
         expect(environment.peakCanvasesHoldingPixels()).toBe(1);
-        // PDF.js picks annotations by their Print flag only with print intent.
+        expect(destroy).toHaveBeenCalledOnce();
+        const [input] = openDocument.mock.calls[0]!;
+        expect(input).toBeInstanceOf(Blob);
+        expect(new Uint8Array(await input.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
         expect(pages[0]!.render).toHaveBeenCalledWith(expect.objectContaining({intent: 'print'}));
         vi.unstubAllGlobals();
     });
@@ -312,187 +298,90 @@ describe('pdfPrint', () => {
         vi.unstubAllGlobals();
     });
 
-    it('opens large prepared Blobs through PDF.js range loading without reading the full Blob into memory and tears down on range failure', async () => {
-        vi.stubGlobal('document', undefined);
-        try {
-            const environment = createPrintEnvironment();
-            const largeBlob = new Blob([new Uint8Array(2 * 1024 * 1024)]);
-            const fullArrayBufferSpy = vi.spyOn(largeBlob, 'arrayBuffer');
-            const destroy = vi.fn(async () => {});
-            const page = environment.createPage(360, 240);
-            pdfjsModule.getDocument.mockImplementationOnce((init: {range?: {requestDataRange?: (begin: number, end: number) => void}}) => {
-                expect(init.range).toBeDefined();
-                expect(fullArrayBufferSpy).not.toHaveBeenCalled();
-                return {
-                    destroy,
-                    promise: Promise.resolve({
-                        getPage: async () => page,
-                        numPages: 1,
-                    }),
-                };
-            });
-
-            await renderPdfPagesForBrowserPrint(environment.targetDocument, largeBlob, {pageNumbers: [1]});
-            expect(fullArrayBufferSpy).not.toHaveBeenCalled();
-            expect(environment.images).toHaveLength(1);
-            expect(destroy).toHaveBeenCalledTimes(1);
-
-            // Range failure after opening propagates into teardown and destroys the loading task.
-            const failingBlob = new Blob([new Uint8Array(2 * 1024 * 1024)]);
-            const originalSlice = failingBlob.slice.bind(failingBlob);
-            let sliceCount = 0;
-            vi.spyOn(failingBlob, 'slice').mockImplementation((start, end, contentType) => {
-                sliceCount += 1;
-                if (sliceCount > 2) {
-                    return {
-                        arrayBuffer: async () => {
-                            throw new Error('Range read failed');
-                        },
-                    } as unknown as Blob;
-                }
-                return originalSlice(start, end, contentType);
-            });
-            const destroyOnFailure = vi.fn(async () => {});
-            let capturedRange: {requestDataRange: (begin: number, end: number) => void} | undefined;
-            pdfjsModule.getDocument.mockImplementationOnce((init: {range?: {requestDataRange: (begin: number, end: number) => void}}) => {
-                capturedRange = init.range;
-                return {
-                    destroy: destroyOnFailure,
-                    promise: Promise.resolve({
-                        getPage: async () => {
-                            capturedRange?.requestDataRange(512 * 1024, 1024 * 1024);
-                            return new Promise(() => undefined);
-                        },
-                        numPages: 1,
-                    }),
-                };
-            });
-
-            await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, failingBlob, {pageNumbers: [1]})).rejects.toThrow(
-                'Range read failed',
-            );
-            expect(destroyOnFailure).toHaveBeenCalledTimes(1);
-        } finally {
-            vi.unstubAllGlobals();
-        }
-    });
-
-    it('drains an aborted range before its caller releases the Blob, with no stale render or delivery', async () => {
-        vi.stubGlobal('document', undefined);
-        const heldRead = Promise.withResolvers<void>();
-        const reading = Promise.withResolvers<void>();
-        const disposed = Promise.withResolvers<void>();
-        const events: string[] = [];
+    it('sends the original large Blob to the range reader and releases the print document on a failed read', async () => {
         const environment = createPrintEnvironment();
-        const controller = new AbortController();
-        const source = new Blob([new Uint8Array(4 * 1024 * 1024)]);
+        const source = new Blob([new Uint8Array(9 * 1024 * 1024)]);
         const readWhole = vi.spyOn(source, 'arrayBuffer').mockRejectedValue(new Error('Read by range'));
-        const slice = source.slice.bind(source);
-        const lengths: number[] = [];
-        vi.spyOn(source, 'slice').mockImplementation((begin, end) => {
-            const part = slice(begin, end);
-            lengths.push(part.size);
-            if (lengths.length === 3) {
-                const read = part.arrayBuffer.bind(part);
-                vi.spyOn(part, 'arrayBuffer').mockImplementationOnce(async () => {
-                    reading.resolve();
-                    await heldRead.promise;
-                    const bytes = await read();
-                    events.push('range settled');
-                    return bytes;
-                });
-            }
-            return part;
+        const failure = new Error('Failed to read the print source');
+        const page = environment.createPage(612, 792);
+        const destroy = vi.fn(async () => {});
+        openDocument.mockImplementationOnce(async (input: Blob) => {
+            expect(input).toBe(source);
+            return {
+                numPages: 3,
+                getPage: async (pageNumber: number) => {
+                    if (pageNumber === 3) {
+                        throw failure;
+                    }
+                    return page;
+                },
+                loadingTask: {destroy},
+            };
         });
-        const delivered = vi.fn();
-        const page = environment.createPage(360, 240);
-        const getPage = vi.fn(async () => page);
-        const loaded = Promise.withResolvers<{numPages: number; getPage: typeof getPage}>();
-        const destroy = vi.fn(async () => {
-            events.push('task destroyed');
-            disposed.resolve();
-        });
-        let chunkSize = 0;
-        pdfjsModule.getDocument.mockImplementationOnce(
-            (init: {
-                range: {requestDataRange(begin: number, end: number): void; onDataRange: typeof delivered};
-                rangeChunkSize: number;
-            }) => {
-                chunkSize = init.rangeChunkSize;
-                init.range.onDataRange = delivered;
-                init.range.requestDataRange(chunkSize, 3 * chunkSize);
-                return {destroy, promise: loaded.promise};
-            },
-        );
-        const print = renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: controller.signal}).finally(() => {
-            events.push('caller released');
-        });
-        const outcome = print.catch((error: unknown) => error);
-        try {
-            await Promise.race([
-                reading.promise,
-                print.then(() => {
-                    throw new Error('Print completed before the requested range started');
-                }),
-            ]);
-            controller.abort();
-            await disposed.promise;
-            expect(events).toEqual(['task destroyed']);
-            loaded.resolve({numPages: 1, getPage});
-            heldRead.resolve();
-            expect(await outcome).toMatchObject({name: 'AbortError'});
-            expect(events).toEqual(['task destroyed', 'range settled', 'caller released']);
-            expect(destroy).toHaveBeenCalledTimes(1);
-            expect(lengths).toHaveLength(3);
-            expect(Math.max(...lengths)).toBe(chunkSize);
-            expect(readWhole).not.toHaveBeenCalled();
-            expect(delivered).not.toHaveBeenCalled();
-            expect(getPage).not.toHaveBeenCalled();
-            expect(environment.images).toHaveLength(0);
-        } finally {
-            heldRead.resolve();
-            await outcome;
-            vi.unstubAllGlobals();
-        }
+
+        await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, source, {pageNumbers: [1, 3]})).rejects.toBe(failure);
+        expect(readWhole).not.toHaveBeenCalled();
+        expect(page.render).toHaveBeenCalledOnce();
+        expect(page.cleanup).toHaveBeenCalledOnce();
+        expect(environment.revokedObjectUrls).toEqual(environment.createdObjectUrls);
+        expect(environment.canvases.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
+        expect(destroy).toHaveBeenCalledOnce();
     });
 
-    it('keeps the original initialization error and drains the other initial read before releasing', async () => {
-        vi.stubGlobal('document', undefined);
-        const tail = Promise.withResolvers<ArrayBuffer>();
-        const tailStarted = Promise.withResolvers<void>();
-        const headFailed = Promise.withResolvers<void>();
-        const source = new Blob([new Uint8Array(4 * 1024 * 1024)]);
-        const failure = new Error('Head failed');
-        const slice = source.slice.bind(source);
-        vi.spyOn(source, 'slice').mockImplementation((begin, end) => {
-            const part = slice(begin, end);
-            vi.spyOn(part, 'arrayBuffer').mockImplementationOnce(async () => {
-                if (begin === 0) {
-                    headFailed.resolve();
-                    throw failure;
-                }
-                tailStarted.resolve();
-                return tail.promise;
-            });
-            return part;
+    it('cancels an in-flight range request before releasing the source and never renders a stale page', async () => {
+        const environment = createPrintEnvironment();
+        const source = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+        const readWhole = vi.spyOn(source, 'arrayBuffer').mockRejectedValue(new Error('Read by range'));
+        const controller = new AbortController();
+        const page = environment.createPage(612, 792);
+        const started = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<typeof page>();
+        const events: string[] = [];
+        openDocument.mockImplementationOnce(async (blob: Blob, {signal}: {signal: AbortSignal}) => {
+            expect(blob).toBe(source);
+            return {
+                numPages: 1,
+                getPage: () => {
+                    signal.addEventListener(
+                        'abort',
+                        () => {
+                            events.push('read canceled');
+                            pending.reject(signal.reason);
+                        },
+                        {once: true},
+                    );
+                    started.resolve();
+                    return pending.promise;
+                },
+                loadingTask: {
+                    destroy: async () => {
+                        events.push('document closed');
+                    },
+                },
+            };
         });
-        const release = vi.fn();
-        const outcome = renderPdfPagesForBrowserPrint(createPrintEnvironment().targetDocument, source)
-            .finally(release)
-            .catch((error: unknown) => error);
-        try {
-            await Promise.all([tailStarted.promise, headFailed.promise]);
-            // Let the head rejection propagate while the source's tail stays blocked.
-            await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(release).not.toHaveBeenCalled();
-            tail.reject(new Error('Tail failed too'));
-            expect(await outcome).toBe(failure);
-            expect(release).toHaveBeenCalledTimes(1);
-            expect(pdfjsModule.getDocument).not.toHaveBeenCalled();
-        } finally {
-            tail.resolve(new ArrayBuffer(0));
-            await outcome;
-            vi.unstubAllGlobals();
-        }
+        const print = renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: controller.signal}).finally(() =>
+            events.push('caller released'),
+        );
+        await started.promise;
+        controller.abort();
+        await expect(print).rejects.toMatchObject({name: 'AbortError'});
+        expect(events).toEqual(['read canceled', 'document closed', 'caller released']);
+        expect(readWhole).not.toHaveBeenCalled();
+        expect(page.render).not.toHaveBeenCalled();
+        expect(environment.images).toHaveLength(0);
+    });
+
+    it('propagates initialization errors and starts no work for a pre-aborted print', async () => {
+        const environment = createPrintEnvironment();
+        const source = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+        const failure = new Error('Initial read failed');
+        openDocument.mockRejectedValueOnce(failure);
+        await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, source)).rejects.toBe(failure);
+        await expect(
+            renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: AbortSignal.abort()}),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(openDocument).toHaveBeenCalledOnce();
+        expect(environment.createdObjectUrls).toHaveLength(0);
     });
 });

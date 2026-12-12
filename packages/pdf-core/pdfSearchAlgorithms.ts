@@ -897,7 +897,7 @@ function roundDownToCodePoint(text: string, offset: number) {
     return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff ? offset - 1 : offset;
 }
 
-/** Hebrew, Syriac, Arabic and their presentation forms: text PDF.js reads in logical order only through text content. */
+/** Hebrew, Syriac, Arabic and their presentation forms require logical-order text extraction. */
 export function hasRightToLeftSearchText(text: string) {
     return /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/u.test(text);
 }

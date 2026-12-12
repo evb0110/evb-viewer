@@ -1204,10 +1204,9 @@ export function computeScanCleanupRasterRecipeDigest(identity: IScanCleanupRaste
             recipeVersion: identity.recipeVersion,
             policyVersion: identity.policyVersion,
             rasterProtocolVersion: identity.rasterProtocolVersion,
-            pdfjsVersion: identity.pdfjsVersion,
-            pdfjsAssetDigest: identity.pdfjsAssetDigest,
             rasterHostBundleDigest: identity.rasterHostBundleDigest,
             pageOpsWasmSha256: identity.pageOpsWasmSha256,
+            tileWasmSha256: identity.tileWasmSha256,
             paintPolicy: identity.paintPolicy,
         }),
     );
@@ -1224,9 +1223,10 @@ export function isWasmScanCleanupPath(toolPath: string): boolean {
 /**
  * Resolves real content-hashed tool and raster producer identities for
  * witness-bound conversion checkpoints. Under host rasterization, binds the
- * PDF.js artifact/assets digest, raster protocol and policy versions, paint
- * policy (layer/annotation/intent/channels), and page-ops Wasm digest — and
- * never records a Poppler (`pdftoppm`) binary hash as producer.
+ * isolated renderer bundle digest, raster protocol and policy versions, paint
+ * policy (layer/annotation/intent/channels), and Rust WASM
+ * (`evb-pdf-page-ops.wasm` + `evb-pdf-tile.wasm`) digests — and never records
+ * a Poppler (`pdftoppm`) binary hash as producer.
  */
 export async function resolveScanCleanupCheckpointNativeToolIdentity(
     paths: IScanCleanupWorkerPaths,
@@ -1245,17 +1245,14 @@ export async function resolveScanCleanupCheckpointNativeToolIdentity(
         identity.rasterProtocol = String(rasterIdentity.rasterProtocolVersion);
         identity.rasterPolicy = String(rasterIdentity.policyVersion);
         identity.rasterPaintPolicy = sha256Utf8Hex(canonicalScanCleanupJson(rasterIdentity.paintPolicy));
-        if (rasterIdentity.pdfjsVersion !== null) {
-            identity.pdfjsVersion = rasterIdentity.pdfjsVersion;
-        }
-        if (rasterIdentity.pdfjsAssetDigest !== null) {
-            identity.pdfjsAssets = `sha256:${rasterIdentity.pdfjsAssetDigest}`;
-        }
         if (rasterIdentity.rasterHostBundleDigest !== null) {
             identity.rasterHostBundle = `sha256:${rasterIdentity.rasterHostBundleDigest}`;
         }
         if (rasterIdentity.pageOpsWasmSha256 !== null) {
             identity.pageOpsWasm = `wasm-sha256:${rasterIdentity.pageOpsWasmSha256}`;
+        }
+        if (rasterIdentity.tileWasmSha256 !== null) {
+            identity.tileWasm = `wasm-sha256:${rasterIdentity.tileWasmSha256}`;
         }
     }
     const entries: Array<[string, string | undefined, boolean]> = [

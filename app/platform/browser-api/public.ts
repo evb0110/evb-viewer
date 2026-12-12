@@ -1,6 +1,5 @@
 import type {preparePdfPrintAppearances} from '@app/platform/browser-api/browserPageOpsCore';
 import type {prepareBrowserPdfForPrint} from '@app/platform/browser-api/browserPrintLayout';
-import type {createPdfjsDocumentInitFromBrowserDocument} from '@app/platform/browser-api/browserPdfjsDocumentInit';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 export {isBrowserFullReadTooLargeError} from '@app/platform/browser/browserDocumentReadError';
 export {isBrowserQpdfEngineUnavailableError} from '@app/utils/browserOpenErrors';
@@ -38,7 +37,7 @@ export {
     streamBrowserPdfRasterTiles,
     type IBrowserPdfBoxRaster,
     type IBrowserPdfRasterTileInfo,
-    type IStreamBrowserPdfRasterTilesOptions,
+    type TStreamBrowserPdfRasterTilesOptions,
 } from '@app/platform/browser-api/browserPdfRaster';
 export type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/browserPrintLayout';
 
@@ -53,23 +52,10 @@ export async function prepareBrowserPdfPrintAppearances(...args: Parameters<type
 }
 
 export async function openBrowserPrintableRevision(ref: string, expectedToken?: TDocumentRevisionToken | null) {
-    const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
-    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(
-        ref,
-        expectedToken ? {token: expectedToken} : undefined,
-    );
-    return {
-        blob,
-        assertCurrent: () =>
-            browserDocumentStore.assertDocumentRevisionCurrent(ref, token, {
-                strict: true,
-                expectedInstance: instance,
-                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
-            }),
-    };
+    const {openBrowserPdfRevision} = await import('@app/platform/browser-api/browserPdfRevision');
+    const revision = await openBrowserPdfRevision(ref, expectedToken ?? undefined);
+    return {blob: revision.getBlob(), assertCurrent: revision.assertCurrent};
 }
 
-export async function createBrowserPdfjsDocumentInit(...args: Parameters<typeof createPdfjsDocumentInitFromBrowserDocument>) {
-    const init = await import('@app/platform/browser-api/browserPdfjsDocumentInit');
-    return init.createPdfjsDocumentInitFromBrowserDocument(...args);
-}
+export {loadBrowserPdfDocument} from './loadBrowserPdfDocument';
+export {openRangePdfDocument} from './openRangePdfDocument';

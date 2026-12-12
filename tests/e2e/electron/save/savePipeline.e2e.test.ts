@@ -36,7 +36,7 @@ import {
     waitForWorkspaceToolbarIdle,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {getErrorMessage} from '@contracts/getErrorMessage';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 
 const E2E_TIMEOUT_MS = 180_000;
@@ -208,7 +208,7 @@ const DAMAGED_XREF_CASES = [
 // every page's original text.
 async function expectSavedPdfKeepsGeneratedText(path: string) {
     await runDesktopQpdfWasm({command: 'check', inputPath: path}, {commandLabel: 'qpdf(e2e-save-pipeline-check)'});
-    expect(await extractTextWithPdfjs(path)).toEqual(await extractTextWithPdfjs(GENERATED_TEXT_FIXTURE));
+    expect(await extractPdfDocumentText(path)).toEqual(await extractPdfDocumentText(GENERATED_TEXT_FIXTURE));
 }
 
 async function waitForVisibleSidebarNoteText(page: Page, text: string) {

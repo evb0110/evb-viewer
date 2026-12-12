@@ -379,8 +379,8 @@ function mockScanCleanupPreviewSource() {
             })),
         })),
     }));
-    vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-        loadBrowserPdfjsDocument: vi.fn(async () => ({
+    vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+        loadBrowserPdfDocument: vi.fn(async () => ({
             numPages: 2,
             loadingTask: {
                 destroy: vi.fn(async () => {
@@ -459,7 +459,7 @@ describe('browser scan cleanup preview admission', () => {
             '@app/platform/browser-api/browserScanCleanupJob',
             '@app/platform/browserDocumentStore',
             '@app/platform/browser-api/browserPageOpsWorkerClient',
-            '@app/platform/browser-api/loadBrowserPdfjsDocument',
+            '@app/platform/browser-api/loadBrowserPdfDocument',
         ]) {
             vi.doUnmock(path);
         }
@@ -740,12 +740,14 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             ensureBrowserOcrModel: vi.fn(async () => undefined),
             readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-            BROWSER_OCR_ANNOTATION_MODE: 1,
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            readPageSourceDpi: () => 150,
-            renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
-        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+            return {
+                ...actual,
+                getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+                renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
+            };
+        });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
@@ -753,12 +755,12 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 pages: [],
             })),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async () => ({
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async () => ({
                 getPage: vi.fn(async () => ({
                     getTextContent: async () => ({items: []}),
                     getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                    getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                    getSourceDpi: vi.fn(async () => 150),
                     cleanup: () => undefined,
                 })),
                 loadingTask: {destroy: vi.fn(async () => undefined)},
@@ -852,7 +854,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 '@app/platform/browser-api/browserOcrModels',
                 '@app/platform/browser-api/browserOcrRaster',
                 '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfjsDocument',
+                '@app/platform/browser-api/loadBrowserPdfDocument',
                 '@app/platform/browserDocumentStore',
                 '@app/platform/browser/browserStorePort',
             ]) {
@@ -909,12 +911,14 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             ensureBrowserOcrModel: vi.fn(async () => undefined),
             readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-            BROWSER_OCR_ANNOTATION_MODE: 1,
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            readPageSourceDpi: () => 150,
-            renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
-        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+            return {
+                ...actual,
+                getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+                renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
+            };
+        });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
@@ -922,12 +926,12 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 pages: [],
             })),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async () => ({
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async () => ({
                 getPage: vi.fn(async () => ({
                     getTextContent: async () => ({items: []}),
                     getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                    getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                    getSourceDpi: vi.fn(async () => 150),
                     cleanup: () => undefined,
                 })),
                 loadingTask: {
@@ -950,7 +954,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                         const tail = new TextEncoder().encode('\n%ocr-incremental-tail\n%%EOF\n');
                         await file.writeAt(base, tail);
                         // Arm the cleanup destroy pause only after stageAppend writes the tail,
-                        // so earlier text-probe PDF.js handles finish unimpeded.
+                        // so earlier text-probe document handles finish unimpeded.
                         destroyPauseArmed = true;
                         return {
                             pageCount: 1,
@@ -1048,7 +1052,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 '@app/platform/browser-api/browserOcrModels',
                 '@app/platform/browser-api/browserOcrRaster',
                 '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfjsDocument',
+                '@app/platform/browser-api/loadBrowserPdfDocument',
                 '@app/platform/browser/browserStorePort',
             ]) {
                 vi.doUnmock(path);
@@ -1271,12 +1275,14 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             ensureBrowserOcrModel: vi.fn(async () => undefined),
             readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-            BROWSER_OCR_ANNOTATION_MODE: 1,
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            readPageSourceDpi: () => 150,
-            renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
-        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+            return {
+                ...actual,
+                getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+                renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
+            };
+        });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
                 format: 'evb-pdf-ocr-text-visibility',
@@ -1284,12 +1290,12 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 pages: [],
             })),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async () => ({
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async () => ({
                 getPage: vi.fn(async () => ({
                     getTextContent: async () => ({items: []}),
                     getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                    getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                    getSourceDpi: vi.fn(async () => 150),
                     cleanup: () => undefined,
                 })),
                 loadingTask: {destroy: vi.fn(async () => undefined)},
@@ -1329,7 +1335,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
                 '@app/platform/browser-api/browserOcrModels',
                 '@app/platform/browser-api/browserOcrRaster',
                 '@app/platform/browser-api/browserPageOpsWorkerClient',
-                '@app/platform/browser-api/loadBrowserPdfjsDocument',
+                '@app/platform/browser-api/loadBrowserPdfDocument',
             ]) {
                 vi.doUnmock(path);
             }

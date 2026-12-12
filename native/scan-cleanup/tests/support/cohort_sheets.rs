@@ -72,7 +72,11 @@ fn title(gray: &mut GrayImage, x1: usize, x2: usize, top: usize) {
                 gray.set(x + 7 + dx, y, INK);
             }
         }
-        let bar = if letter % 2 == 0 { top + 7 } else { top };
+        let bar = if letter.is_multiple_of(2) {
+            top + 7
+        } else {
+            top
+        };
         for px in x..x + 9 {
             for dy in 0..2 {
                 gray.set(px, bar + dy, INK);

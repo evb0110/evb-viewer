@@ -1042,7 +1042,7 @@ async function recognizeOcrJobPages(stage: {
                                 prefetchedRasters.set(rendered.pageNumber, {
                                     path: rendered.outputPath,
                                     dpi: planByPage.get(rendered.pageNumber)!.dpi,
-                                    rasterBackend: 'rust-scan-with-pdfjs-fallback',
+                                    rasterBackend: activeRasterBackend,
                                 });
                             }
                         }
@@ -1309,7 +1309,7 @@ async function recognizeOcrJobPages(stage: {
                     if (renderedPath === undefined) {
                         throw new Error(`PDF raster host did not produce a raster for page ${pageNumber}`);
                     }
-                    rasterBackendByPage.set(pageNumber, 'rust-scan-with-pdfjs-fallback');
+                    rasterBackendByPage.set(pageNumber, activeRasterBackend);
                     if (tookPrefetchedRaster && prefetchedRasters.size === 0) {
                         maybeStartEagerRasterPrefetch();
                     }
@@ -1578,7 +1578,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             throw new Error('replace-all OCR requires explicit acknowledgement');
         }
 
-        const activeRasterBackend: TOcrRasterBackend = 'rust-scan-with-pdfjs-fallback';
+        const activeRasterBackend: TOcrRasterBackend = 'rust-scan-with-rust-host-fallback';
         throwIfAborted(jobSignal);
         const scanCleanup = await raceWithAbortSignal(getScanCleanupEngineIdentity(), jobSignal);
         throwIfAborted(jobSignal);
@@ -1587,7 +1587,11 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             createOcrCheckpointFingerprint({
                 ...job,
                 pages: requestedSelection,
-                raster: job.rasterRecipeIdentity ?? resolveOcrRasterRecipeIdentity(),
+                raster:
+                    job.rasterRecipeIdentity ??
+                    resolveOcrRasterRecipeIdentity({
+                        ...(paths.pdfPageOpsBinary === undefined ? {} : {pageOpsWasmPath: paths.pdfPageOpsBinary}),
+                    }),
                 scanCleanup,
             }),
         );

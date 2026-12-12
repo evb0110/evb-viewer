@@ -19,7 +19,7 @@ import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
 const probe = vi.hoisted(() => {
     const state = {
         workerTaskCalls: [] as Array<Record<string, unknown>>,
-        getDocumentCalls: [] as Array<Record<string, unknown>>,
+        openDocumentCalls: [] as Array<Record<string, unknown>>,
         getPageCalls: [] as number[],
         bboxGetPageCalls: [] as number[],
         getTextContentCalls: [] as Array<{pageNumber: number; options: Record<string, unknown> | undefined}>,
@@ -30,6 +30,7 @@ const probe = vi.hoisted(() => {
         visibilityMaxResponseBytes: 0,
         textByPage: new Map<number, string>(),
         unsupportedActualTextPages: new Set<number>(),
+        unsupportedAnnotationPages: new Set<number>(),
         failOpen: null as string | null,
         failPages: new Map<number, string>(),
         visibilityByPage: new Map<number, Record<string, unknown>>(),
@@ -80,99 +81,120 @@ const probe = vi.hoisted(() => {
         }
         return report;
     };
-    const getDocument = (params: Record<string, unknown>) => {
-        state.getDocumentCalls.push(params);
-        const isBoxProbe = !('url' in params);
-        const promise =
-            state.failOpen !== null
-                ? Promise.reject(new Error(state.failOpen))
-                : isBoxProbe && state.failBbox
-                  ? Promise.reject(new Error('pdfjs bbox probe exploded'))
-                  : Promise.resolve({
-                        numPages: state.numPages,
-                        getPage: async (pageNumber: number) => {
-                            if (isBoxProbe) {
-                                state.bboxGetPageCalls.push(pageNumber);
-                            } else {
-                                state.getPageCalls.push(pageNumber);
-                            }
-                            const pageFailure = state.failPages.get(pageNumber);
-                            if (pageFailure !== undefined) {
-                                throw new Error(pageFailure);
-                            }
-                            return {
-                                getViewport: () => ({
-                                    width: 100,
-                                    height: 200,
-                                    transform: [1, 0, 0, -1, 0, 200],
-                                }),
-                                getTextContent: async (options?: Record<string, unknown>) => {
-                                    if (!isBoxProbe) {
-                                        state.getTextContentCalls.push({pageNumber, options});
-                                    }
-                                    if (state.unsupportedActualTextPages.has(pageNumber)) {
-                                        return {
-                                            items: [],
-                                            styles: {},
-                                            lang: null,
-                                            hasUnsupportedActualText: true,
-                                        };
-                                    }
-                                    const text = state.textByPage.get(pageNumber) ?? '';
-                                    return {
-                                        items:
-                                            text.length > 0
-                                                ? [
-                                                      {
-                                                          str: text,
-                                                          dir: 'ltr',
-                                                          hasEOL: false,
-                                                          fontName: 'F1',
-                                                          transform: [10, 0, 0, 10, 10, 180],
-                                                          width: 10,
-                                                          height: 10,
-                                                      },
-                                                  ]
-                                                : [],
-                                        styles: {
-                                            F1: {
-                                                ascent: 1,
-                                                descent: 0,
-                                            },
-                                        },
-                                        lang: null,
-                                    };
-                                },
-                                cleanup: () => {
-                                    state.cleanupCalls.push(pageNumber);
-                                },
-                            };
-                        },
-                    });
+    const openRustPdfViewerDocument = async (params: {pdfPath: string; increment?: Uint8Array; signal?: AbortSignal}) => {
+        if (params.signal?.aborted) {
+            throw params.signal.reason instanceof Error ? params.signal.reason : new DOMException('aborted', 'AbortError');
+        }
+        state.openDocumentCalls.push(params as unknown as Record<string, unknown>);
+        const isBoxProbe = params.increment !== undefined;
+        if (state.failOpen !== null) {
+            throw new Error(state.failOpen);
+        }
+        if (isBoxProbe && state.failBbox) {
+            throw new Error('rust bbox probe exploded');
+        }
         return {
-            promise,
+            numPages: state.numPages,
+            hasLabels: false,
+            hasDestinations: false,
+            getPage: async (pageNumber: number) => {
+                if (isBoxProbe) {
+                    state.bboxGetPageCalls.push(pageNumber);
+                } else {
+                    state.getPageCalls.push(pageNumber);
+                }
+                const pageFailure = state.failPages.get(pageNumber);
+                if (pageFailure !== undefined) {
+                    throw new Error(pageFailure);
+                }
+                return {
+                    pageNumber,
+                    view: [0, 0, 100, 200] as const,
+                    rotate: 0 as const,
+                    userUnit: 1,
+                    hasAnnotations: state.unsupportedAnnotationPages.has(pageNumber),
+                    hasStructure: false,
+                    getViewport: () => ({
+                        width: 100,
+                        height: 200,
+                        transform: [1, 0, 0, -1, 0, 200] as const,
+                    }),
+                    getTextContent: async (options?: Record<string, unknown>) => {
+                        if (!isBoxProbe) {
+                            state.getTextContentCalls.push({pageNumber, options});
+                        }
+                        if (options?.includeAnnotationText === true && state.unsupportedAnnotationPages.has(pageNumber)) {
+                            throw new Error(
+                                `Rust viewer text query is unsupported for page ${pageNumber}: annotation text extraction is not supported when page has annotations`,
+                            );
+                        }
+                        if (state.unsupportedActualTextPages.has(pageNumber)) {
+                            return {
+                                items: [],
+                                styles: {},
+                                lang: null,
+                                hasUnsupportedActualText: true,
+                            };
+                        }
+                        const text = state.textByPage.get(pageNumber) ?? '';
+                        return {
+                            items:
+                                text.length > 0
+                                    ? [
+                                          {
+                                              str: text,
+                                              dir: 'ltr',
+                                              hasEOL: false,
+                                              fontName: 'F1',
+                                              transform: [10, 0, 0, 10, 10, 180],
+                                              width: 10,
+                                              height: 10,
+                                          },
+                                      ]
+                                    : [],
+                            styles: {
+                                F1: {
+                                    fontFamily: 'sans-serif',
+                                    ascent: 1,
+                                    descent: 0,
+                                },
+                            },
+                            lang: null,
+                        };
+                    },
+                    getStructTree: async () => null,
+                    getOperatorList: async () => {
+                        throw new Error('operator list unsupported');
+                    },
+                    cleanup: () => {
+                        state.cleanupCalls.push(pageNumber);
+                    },
+                };
+            },
+            cleanup: async () => {},
             destroy: async () => {
                 state.destroyCount += 1;
             },
+            memoryBytes: () => 0,
         };
     };
     return {
         state,
         runDesktopPageOpsWasm,
-        getDocument,
+        openRustPdfViewerDocument,
     };
 });
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({runDesktopPageOpsWasm: probe.runDesktopPageOpsWasm}));
-vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('pdfjs-dist/legacy/build/pdf.mjs')>();
+vi.mock('@electron/features/search/rustPdfViewerSource', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@electron/features/search/rustPdfViewerSource')>();
     return {
         ...actual,
-        getDocument: probe.getDocument,
+        openRustPdfViewerDocument: probe.openRustPdfViewerDocument,
     };
 });
 const {setPdfTextLaneFactoryForTests} = await import('@electron/features/search/pdfPageTexts');
-const {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatchInWorker} = await import('@electron/features/search/pdfjsPageTexts');
+const {extractPdfAppendedPageTextBoxes, probePdfOcrPageBatchInWorker} = await import('@electron/features/search/pdfTextExtraction');
 const {selectOcrPagesForSupersession} = await import('@electron/features/ocr/pipeline/selectOcrPagesForSupersession');
 const {validateCreateSearchablePdfPayload} = await import('@electron/features/ocr/contracts');
 
@@ -184,7 +206,7 @@ function installNodePdfTextProbeLane() {
         const wd = (start.workerData ?? {}) as {
             op?: string;
             pdfPath?: string;
-            pdfjsAssetRoot?: string;
+            pageOpsWasmPath?: string;
             outputPath?: string;
             incrementPath?: string;
             maxResultBytes?: number;
@@ -225,18 +247,14 @@ function installNodePdfTextProbeLane() {
                     return;
                 }
                 try {
-                    // The bundled worker cannot locate PDF.js on its own; main must pass the snapshot root.
-                    if (typeof wd.pdfjsAssetRoot !== 'string' || wd.pdfjsAssetRoot.length === 0) {
-                        throw new Error('PDF text worker payload has no pdfjsAssetRoot');
-                    }
                     if (typeof wd.outputPath !== 'string' || wd.outputPath.length === 0) {
                         throw new Error('PDF text worker payload has no outputPath');
                     }
                     if (wd.op === 'extract-appended-text-boxes') {
                         const increment = wd.incrementPath ? new Uint8Array(await readFile(wd.incrementPath)) : new Uint8Array(0);
-                        const boxesByPage = await extractPdfjsAppendedPageTextBoxes({
+                        const boxesByPage = await extractPdfAppendedPageTextBoxes({
                             pdfPath: wd.pdfPath!,
-                            pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                            ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
                             increment,
                             pageNumbers: wd.pageNumbers ?? [],
                             ...(options?.signal === undefined ? {} : {signal: options.signal}),
@@ -273,9 +291,9 @@ function installNodePdfTextProbeLane() {
                     if (wd.op !== 'probe-ocr-batch') {
                         throw new Error(`Unexpected worker op: ${String(wd.op)}`);
                     }
-                    const data = await probePdfjsOcrPageBatchInWorker({
+                    const data = await probePdfOcrPageBatchInWorker({
                         pdfPath: wd.pdfPath!,
-                        pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                        ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
                         firstPage: wd.firstPage!,
                         lastPage: wd.lastPage!,
                         maxOutputBytes: wd.maxOutputBytes!,
@@ -380,7 +398,7 @@ beforeEach(() => {
 afterEach(async () => {
     setPdfTextLaneFactoryForTests(null);
     probe.state.workerTaskCalls = [];
-    probe.state.getDocumentCalls = [];
+    probe.state.openDocumentCalls = [];
     probe.state.getPageCalls = [];
     probe.state.bboxGetPageCalls = [];
     probe.state.getTextContentCalls = [];
@@ -391,6 +409,7 @@ afterEach(async () => {
     probe.state.visibilityMaxResponseBytes = 0;
     probe.state.textByPage = new Map();
     probe.state.unsupportedActualTextPages = new Set();
+    probe.state.unsupportedAnnotationPages = new Set();
     probe.state.failOpen = null;
     probe.state.failPages = new Map();
     probe.state.visibilityByPage = new Map();
@@ -638,5 +657,24 @@ describe('OCR supersession page selection', () => {
             expect.objectContaining({pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
             expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
         ]);
+    });
+
+    it('fails closed on annotation-bearing pages when Rust viewer annotation text is unsupported without affecting sibling pages', async () => {
+        const sourcePdfPath = await createSourcePdf(2);
+        probe.state.numPages = 2;
+        probe.state.unsupportedAnnotationPages = new Set([1]);
+        const logs: Array<[string, string]> = [];
+
+        const selection = await runSelection(sourcePdfPath, [1, 2], logs);
+
+        expect(selection.pages.map((page) => page.pageNumber)).toEqual([2]);
+        expect(selection.diagnostics).toEqual([
+            expect.objectContaining({
+                pageNumber: 1,
+                severity: 'warning',
+                code: 'OCR_EXISTING_TEXT_SKIPPED',
+            }),
+        ]);
+        expect(logs.some(([level, message]) => level === 'warn' && /annotation text/iu.test(message))).toBe(true);
     });
 });

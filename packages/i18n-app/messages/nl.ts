@@ -844,6 +844,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX opgeslagen',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} ontbreekt de onleesbare tekst van de volgende pagina’s ({pages}).',
         documentBusyTitle: 'Document is bezig',
         closingAfterPageProcessing: 'Sluiten gaat verder zodra de paginaverwerking is voltooid.',
         closingWhenFinished: 'Sluiten gaat verder zodra dit is voltooid.',
@@ -1727,6 +1728,7 @@ export default {
         }),
         noResults: 'Geen resultaten gevonden',
         noResultsInCoverage: 'Geen overeenkomsten op de doorzochte pagina’s',
+        incompleteText: 'Een deel van de tekst kon niet worden gelezen. De zoekresultaten zijn mogelijk onvolledig.',
         incompleteCoverage:
             'Slechts {processed} van de {total} pagina’s zijn doorzocht omdat de tekstindex de maximale grootte heeft bereikt.',
         incompleteCoverageHint: 'Extraheer pagina’s {nextPage}–{total} naar een nieuwe PDF en doorzoek die om verder te zoeken.',
@@ -2170,10 +2172,6 @@ export default {
                 'Dit bestand is geen DjVu-document. Controleer het bestandstype of download het document opnieuw van de oorspronkelijke bron.',
             invalidDjvu: 'Dit DjVu-document is onvolledig of beschadigd. Download of kopieer het volledige document opnieuw.',
 
-            pdfjsAssetMismatch: 'De PDF-viewer moet de ontwikkelafhankelijkheden synchroniseren voordat dit bestand kan worden geopend.',
-            pdfjsAssetRepairAction: 'Reparatieopdracht kopiëren',
-            pdfjsAssetRepairCopied: 'Reparatieopdracht gekopieerd',
-            pdfjsAssetRepairCopyFailed: 'De reparatieopdracht kon niet worden gekopieerd',
             openNotFound: '"{name}" kon niet worden geopend. Het bestand is mogelijk verplaatst, verwijderd, of de opslag is gewist.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor "{name}" in om deze PDF te openen.',

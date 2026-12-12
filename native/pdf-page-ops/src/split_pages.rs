@@ -126,7 +126,7 @@ fn transformed_point_array(
     matrix: [f64; 6],
     shape_is_valid: impl Fn(usize) -> bool,
 ) -> Option<Vec<Object>> {
-    if values.is_empty() || values.len() % 2 != 0 || !shape_is_valid(values.len()) {
+    if values.is_empty() || !values.len().is_multiple_of(2) || !shape_is_valid(values.len()) {
         return None;
     }
     values

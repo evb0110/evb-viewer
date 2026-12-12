@@ -10,7 +10,7 @@ import type {
     TCreateBookmarkId,
 } from '@app/types/pdfOutline';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {getOptionalString, isRecord} from '@app/services/pdfjs/runtime';
+import {isRecord} from '@contracts/runtimeGuards';
 
 interface IRefProxy {
     num: number;
@@ -50,7 +50,7 @@ function getDestinationKind(destinationArray: unknown[]) {
         return normalizeDestinationKind(rawKind);
     }
     if (isRecord(rawKind)) {
-        const name = getOptionalString(rawKind, 'name');
+        const name = typeof rawKind.name === 'string' ? rawKind.name : null;
         return name ? normalizeDestinationKind(name) : null;
     }
     return null;
@@ -607,9 +607,8 @@ export function resolveActiveBookmarkForPage(
 
 /**
  * Black is the PDF outline default (ISO 32000-1 table 153 gives `/C` a default
- * of `[0 0 0]`, and pdf.js reports absent colors as black), so it normalizes
- * to `null`: the bookmark then follows the theme text color instead of pinning
- * black onto a dark theme.
+ * of `[0 0 0]`). Normalize it to `null` so the bookmark follows the theme
+ * text color even in dark mode.
  */
 const DEFAULT_BOOKMARK_COLOR = '#000000';
 

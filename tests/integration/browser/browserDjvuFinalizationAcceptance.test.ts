@@ -1,7 +1,7 @@
 import {execFileSync} from 'node:child_process';
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
-import {createServer, type Server, type ServerResponse} from 'node:http';
+import {createServer, type Server} from 'node:http';
 import {join, resolve} from 'node:path';
 import {build} from 'esbuild';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
@@ -9,7 +9,6 @@ import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream} from 'pdf-lib';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-const PDFJS_ASSET_DIR = resolve(process.cwd(), 'public/pdf');
 
 let server: Server;
 let origin = '';
@@ -19,20 +18,6 @@ let djvuBytes: Buffer;
 let mixedDpiDjvuBytes: Buffer;
 let combineWorkerBytes: Buffer;
 let combineWasmBytes: Buffer;
-
-// pdf.js loads its worker and version stamp from the vendored directory; nothing outside it is served.
-async function respondWithPdfjsAsset(requestUrl: string, response: ServerResponse) {
-    const assetPath = resolve(PDFJS_ASSET_DIR, requestUrl.slice('/pdf/'.length));
-    const bytes = assetPath.startsWith(`${PDFJS_ASSET_DIR}/`) ? await readFile(assetPath).catch(() => null) : null;
-    if (bytes === null) {
-        response.writeHead(404);
-        response.end();
-        return;
-    }
-    // A module worker is refused unless its script is served as JavaScript.
-    response.writeHead(200, {'content-type': assetPath.endsWith('.mjs') ? 'text/javascript' : 'application/octet-stream'});
-    response.end(bytes);
-}
 
 beforeAll(async () => {
     await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
@@ -82,6 +67,7 @@ beforeAll(async () => {
                 'evb-qpdf.mjs',
                 'evb-qpdf.wasm',
                 'evb-pdf-page-ops.wasm',
+                'evb-pdf-tile.wasm',
                 'evb-raster-io.wasm',
             ] as const
         ).map(browserWasmPath),
@@ -125,10 +111,6 @@ beforeAll(async () => {
         if (_request.url === '/fixtures/mixed-dpi.djvu') {
             response.writeHead(200, {'content-type': 'application/octet-stream'});
             response.end(mixedDpiDjvuBytes);
-            return;
-        }
-        if (_request.url?.startsWith('/pdf/')) {
-            void respondWithPdfjsAsset(_request.url, response);
             return;
         }
         response.writeHead(200, {'content-type': 'text/html'});

@@ -10,7 +10,8 @@ import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {createPdfjsNodeDocumentOptions, extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
@@ -42,7 +43,7 @@ interface IPopplerWordBox {
     yMax: number;
 }
 
-interface IPdfjsRawTextItem {
+interface IPdfRawTextItem {
     str: string;
     dir: string;
     width: number;
@@ -128,7 +129,7 @@ async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly numb
     });
     try {
         const doc = await loadingTask.promise;
-        const result = new Map<number, {items: IPdfjsRawTextItem[]; elapsedMs: number}>();
+        const result = new Map<number, {items: IPdfRawTextItem[]; elapsedMs: number}>();
         for (const pageNumber of pageNumbers) {
             const page = await doc.getPage(pageNumber);
             try {
@@ -138,7 +139,7 @@ async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly numb
                     disableNormalization: true,
                 });
                 const elapsedMs = performance.now() - startedAt;
-                const items: IPdfjsRawTextItem[] = [];
+                const items: IPdfRawTextItem[] = [];
                 for (const item of content.items) {
                     if ('str' in item) {
                         items.push({
@@ -284,7 +285,7 @@ describe('OCR text layers the page tool writes', () => {
         const expected = PAGES.map(({layer}) => ocrPageLayerText(layer));
         // PDF.js shows a right-to-left word one code at a time; EVB joins the
         // glyphs of each word, the marks included, and nothing else.
-        expect((await extractTextWithPdfjs(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
+        expect((await extractPdfDocumentText(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
 
         const report = await runDesktopPageOpsWasm(
             pageOps!,
@@ -355,7 +356,7 @@ describe('OCR text layers the page tool writes', () => {
         );
 
         const expected = astralPages.map(({layer}) => ocrPageLayerText(layer));
-        expect((await extractTextWithPdfjs(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
+        expect((await extractPdfDocumentText(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
 
         // Verify raw PDF.js item widths, RTL origins, font isolation, and steady-state latency.
         const pageNumbers = astralPages.map((_, index) => index + 1);

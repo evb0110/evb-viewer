@@ -67,8 +67,8 @@ export interface IWorkspaceDocumentDriverLifecycle {
 
 export interface IWorkspaceDocumentDriverView {
     component: Component;
-    isPdfjs: boolean;
-    rendererKind: 'pdfjs' | 'page-source';
+    isPdf: boolean;
+    rendererKind: 'pdf' | 'page-source';
     sourceKind: 'pdf' | 'djvu';
     sourcePath: TDocumentRef | null;
     defaultSourceCapabilities: IDocumentSourceCapabilities | null;
@@ -327,7 +327,7 @@ export function createWorkspaceDocumentDriverForAdapter(
         get view(): IWorkspaceDocumentDriverView {
             return {
                 component: adapter.component,
-                isPdfjs: driverProfile.isPdfjs,
+                isPdf: driverProfile.isPdf,
                 rendererKind: driverProfile.rendererKind,
                 sourceKind: driverProfile.sourceKind,
                 sourcePath: isDjvu ? sources.djvuSourcePath.value : null,
@@ -362,9 +362,9 @@ export const useWorkspaceDocumentDriver = (options: IWorkspaceDocumentDriverOpti
     };
     const drivers = {
         djvu: createWorkspaceDocumentDriverForAdapter(getWorkspaceViewerAdapter('djvu'), sources),
-        pdfjs: createWorkspaceDocumentDriverForAdapter(getWorkspaceViewerAdapter('pdf'), sources),
+        pdf: createWorkspaceDocumentDriverForAdapter(getWorkspaceViewerAdapter('pdf'), sources),
     };
-    const driverList = [drivers.djvu, drivers.pdfjs] as const;
+    const driverList = [drivers.djvu, drivers.pdf] as const;
     const activeDocumentDriver = computed(() => {
         const adapter = resolveWorkspaceViewerAdapter({
             djvuSourcePath:
@@ -387,7 +387,7 @@ export const useWorkspaceDocumentDriver = (options: IWorkspaceDocumentDriverOpti
         handleSave: (onCommitted?: TDocumentCommitReceipt) =>
             activeDocumentDriver.value?.operations.save.execute('save', onCommitted) ?? Promise.resolve(false),
         handleSaveAs: () => activeDocumentDriver.value?.operations.save.execute('save-as') ?? Promise.resolve(false),
-        mountedDocumentDriver: computed(() => activeDocumentDriver.value ?? drivers.pdfjs),
+        mountedDocumentDriver: computed(() => activeDocumentDriver.value ?? drivers.pdf),
         createLifecycleHooks: (context: IWorkspaceViewerLifecycleContext) =>
             driverList.flatMap((driver) => {
                 const hooks = driver.lifecycle.createHooks(context);
@@ -468,10 +468,10 @@ export const useWorkspaceDocumentDriverBinding = (options: IWorkspaceDocumentDri
 
     const activeViewerProps = computed<Record<string, unknown>>(() => {
         const driver = options.activeDocumentDriver.value;
-        if (driver.view.isPdfjs) {
+        if (driver.view.isPdf) {
             return {
                 sourceKind: 'pdf',
-                rendererKind: 'pdfjs',
+                rendererKind: 'pdf',
                 ...createViewerProps(options.pdfSrc.value),
                 rasterDisplayProfile: options.pdfRasterDisplayProfile.value,
                 sourcePdfData: options.sourcePdfData.value,
@@ -517,7 +517,7 @@ export const useWorkspaceDocumentDriverBinding = (options: IWorkspaceDocumentDri
     };
 
     const activeViewerListeners = computed<Record<string, unknown>>(() => {
-        if (!options.activeDocumentDriver.value.view.isPdfjs) {
+        if (!options.activeDocumentDriver.value.view.isPdf) {
             return nativeViewerListeners;
         }
 
@@ -538,7 +538,7 @@ export const useWorkspaceDocumentDriverBinding = (options: IWorkspaceDocumentDri
 
     function bindActiveViewerRef(instance: unknown) {
         const driverView = options.activeDocumentDriver.value.view;
-        setViewerRef(options.pdfViewerRef, driverView.isPdfjs && instance ? (instance as IPdfViewerExpose) : null);
+        setViewerRef(options.pdfViewerRef, driverView.isPdf && instance ? (instance as IPdfViewerExpose) : null);
         setViewerRef(options.djvuViewerRef, driverView.showDjvuSource && instance ? (instance as IDocumentViewerExpose) : null);
     }
 

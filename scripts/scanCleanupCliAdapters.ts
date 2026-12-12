@@ -1,14 +1,11 @@
-import {createHash} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {spawn, type ChildProcess} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import {constants as fsConstants, existsSync} from 'node:fs';
-import {access, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
+import {access, mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {tmpdir} from 'node:os';
-import {createCanvas} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
-import {getDocument, type PDFDocumentLoadingTask, type PDFDocumentProxy} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
     findExternalExecutableOnPath,
     isBundledPopplerResourcePath,
@@ -20,16 +17,23 @@ import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/a
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
 import {createImageCombineHostBinder} from '@contracts/pdfImageCombineHostImports';
+import {PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
+import type {TPdfRasterLayerPolicy} from '@contracts/pdfRasterJob';
+import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
 import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import {writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import {resolvePdfPageOpsWasmPath, resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
     loadPdfPageOpsWasmModule,
-    resolvePdfPageOpsWasmPath,
+    loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
+import {readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';
+import {normalizePdfPageRotation, normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
 import {buildQpdfCommandArgs} from '@pdf-core/qpdfCommands';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
@@ -692,13 +696,18 @@ function terminateCliChild(child: ChildProcess) {
 
 const cliPageOpsRunners = new Map<string, Promise<IPdfPageOpsWasmRunner>>();
 
+async function loadCliVerifiedPageOpsWasmModule(wasmPath: string, expectedSha256?: string): Promise<WebAssembly.Module> {
+    const verifiedSha256 = readExpectedDesktopWasmSha256('page-ops', {
+        explicit: expectedSha256,
+        stagedArtifactId: 'pdf-page-ops',
+    });
+    return loadPdfPageOpsWasmModule(wasmPath, undefined, verifiedSha256);
+}
+
 function getCliPageOpsRunner(wasmPath: string) {
     let runnerPromise = cliPageOpsRunners.get(wasmPath);
     if (!runnerPromise) {
-        runnerPromise = readFile(wasmPath)
-            .then((bytes) => createHash('sha256').update(bytes).digest('hex'))
-            .then((sha256) => loadPdfPageOpsWasmModule(wasmPath, undefined, sha256))
-            .then((mod) => createPdfPageOpsWasmRunner(mod));
+        runnerPromise = loadCliVerifiedPageOpsWasmModule(wasmPath).then((mod) => createPdfPageOpsWasmRunner(mod));
         const pending = runnerPromise;
         void pending.catch(() => {
             if (cliPageOpsRunners.get(wasmPath) === pending) {
@@ -826,7 +835,7 @@ export async function runCliNativeToolCommand(
     });
 }
 
-export const CLI_PDFJS_RASTER_IDENTITY = 'cli-pdfjs-node-v2' as const;
+export const CLI_RUST_RASTER_IDENTITY = 'cli-rust-tile-v1' as const;
 
 export function resolveCliScanCleanupEngine() {
     const singleWasm = resolveScanCleanupSingleWasmPath();
@@ -931,198 +940,411 @@ export function createCliRenderers(runCommand: TScanCleanupRunCommand) {
     };
 }
 
-function encodeRgbPpmFromRgba(rgba: Uint8ClampedArray, width: number, height: number): Uint8Array {
-    const header = Buffer.from(`P6\n${String(width)} ${String(height)}\n255\n`, 'ascii');
-    const pixelCount = width * height;
-    const output = new Uint8Array(header.byteLength + pixelCount * 3);
-    output.set(header, 0);
+const CLI_RUST_MAX_TILE_EDGE_PX = 32_768;
+
+function normalizeZero(value: number): number {
+    return value === 0 ? 0 : value;
+}
+
+function normalizeCliPdfBox(raw: readonly [number, number, number, number]): readonly [number, number, number, number] {
+    const x0 = Math.min(raw[0], raw[2]);
+    const y0 = Math.min(raw[1], raw[3]);
+    const x1 = Math.max(raw[0], raw[2]);
+    const y1 = Math.max(raw[1], raw[3]);
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(x1) || !Number.isFinite(y1) || x1 <= x0 || y1 <= y0) {
+        throw new RangeError('CLI Rust raster resolved an empty or non-finite PDF page box');
+    }
+    return [x0, y0, x1, y1];
+}
+
+function computeCliRustViewport(
+    viewBox: readonly [number, number, number, number],
+    rotation: 0 | 90 | 180 | 270,
+    userUnit: number,
+    scale: number,
+): {width: number; height: number; transform: readonly [number, number, number, number, number, number]} {
+    const [x0, y0, x1, y1] = viewBox;
+    const totalScale = scale * userUnit;
+    const pageWidth = x1 - x0;
+    const pageHeight = y1 - y0;
+    const swapsAxes = rotation === 90 || rotation === 270;
+    const width = normalizeZero((swapsAxes ? pageHeight : pageWidth) * totalScale);
+    const height = normalizeZero((swapsAxes ? pageWidth : pageHeight) * totalScale);
+    let a: number;
+    let b: number;
+    let c: number;
+    let d: number;
+    switch (rotation) {
+        case 0:
+            a = totalScale;
+            b = 0;
+            c = 0;
+            d = -totalScale;
+            break;
+        case 90:
+            a = 0;
+            b = totalScale;
+            c = totalScale;
+            d = 0;
+            break;
+        case 180:
+            a = -totalScale;
+            b = 0;
+            c = 0;
+            d = totalScale;
+            break;
+        case 270:
+            a = 0;
+            b = -totalScale;
+            c = -totalScale;
+            d = 0;
+            break;
+    }
+    const corner0X = a * x0 + c * y0;
+    const corner0Y = b * x0 + d * y0;
+    const corner1X = a * x1 + c * y1;
+    const corner1Y = b * x1 + d * y1;
+    const e = normalizeZero(-Math.min(corner0X, corner1X));
+    const f = normalizeZero(-Math.min(corner0Y, corner1Y));
+    return {
+        width,
+        height,
+        transform: [normalizeZero(a), normalizeZero(b), normalizeZero(c), normalizeZero(d), e, f],
+    };
+}
+
+function validateCliRustRenderInputs(
+    pageNumber: number,
+    dpi: number,
+    crop: Parameters<TScanCleanupRenderPage>[8],
+    limits: Parameters<TScanCleanupRenderPage>[9],
+) {
+    if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
+        throw new RangeError(`CLI Rust raster page number must be a positive safe integer (received ${String(pageNumber)})`);
+    }
+    if (!Number.isFinite(dpi) || dpi <= 0) {
+        throw new RangeError(`CLI Rust raster DPI must be a positive finite number (received ${String(dpi)})`);
+    }
+    if (crop !== undefined) {
+        for (const field of ['x', 'y', 'width', 'height'] as const) {
+            const value = crop[field];
+            const minimum = field === 'x' || field === 'y' ? 0 : 1;
+            if (!Number.isSafeInteger(value) || value < minimum) {
+                throw new TypeError(`CLI Rust pixel crop ${field} must be a ${minimum === 0 ? 'non-negative' : 'positive'} safe integer`);
+            }
+        }
+    }
+    if (limits !== undefined) {
+        for (const [label, value] of Object.entries(limits)) {
+            if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
+                throw new TypeError(`CLI Rust raster ${label} must be a positive safe integer`);
+            }
+        }
+        if (
+            limits.expectedWidthPx > limits.maxDimensionPx ||
+            limits.expectedHeightPx > limits.maxDimensionPx ||
+            limits.expectedWidthPx * limits.expectedHeightPx > limits.maxPixels
+        ) {
+            throw new RangeError(`CLI Rust raster ${String(limits.expectedWidthPx)}x${String(limits.expectedHeightPx)} exceeds limits`);
+        }
+    }
+}
+
+interface ICliRustPageGeometry {
+    viewBox: readonly [number, number, number, number];
+    rotation: 0 | 90 | 180 | 270;
+    userUnit: number;
+    hasAnnotations: boolean;
+}
+
+function resolveCliRustPageGeometry(
+    runner: IPdfPageOpsWasmRunner,
+    sourcePdfPath: string,
+    pageNumber: number,
+    tileBox: 'media' | 'view',
+): ICliRustPageGeometry {
+    if (tileBox === 'media') {
+        const geometry = executeDesktopPageOpsRequest(runner, {
+            kind: 'pageGeometry',
+            inputPath: sourcePdfPath,
+            pageNumber,
+        });
+        const {x, y, width, height} = geometry.mediaBox;
+        return {
+            viewBox: normalizeCliPdfBox([x, y, x + width, y + height]),
+            rotation: normalizePdfPageRotation(geometry.rotation),
+            userUnit: normalizePdfUserUnit(geometry.userUnit),
+            hasAnnotations: true,
+        };
+    }
+    const pageData = executeDesktopPageOpsRequest(
+        runner,
+        {
+            kind: 'readViewerData',
+            inputPath: sourcePdfPath,
+            query: {kind: 'page', pageNumber},
+        },
+        {maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES},
+    );
+    if (pageData.kind !== 'page') {
+        throw new Error(`CLI Rust viewer metadata query is unsupported for page ${String(pageNumber)}`);
+    }
+    return {
+        viewBox: normalizeCliPdfBox(pageData.view),
+        rotation: normalizePdfPageRotation(pageData.rotation),
+        userUnit: normalizePdfUserUnit(pageData.userUnit),
+        hasAnnotations: pageData.hasAnnotations,
+    };
+}
+
+function packRgbaToRgb(rgba: Uint8Array, rgb: Uint8Array, pixelCount: number): void {
     let src = 0;
-    let dst = header.byteLength;
+    let dst = 0;
     for (let i = 0; i < pixelCount; i += 1) {
-        output[dst] = rgba[src]!;
-        output[dst + 1] = rgba[src + 1]!;
-        output[dst + 2] = rgba[src + 2]!;
+        rgb[dst] = rgba[src]!;
+        rgb[dst + 1] = rgba[src + 1]!;
+        rgb[dst + 2] = rgba[src + 2]!;
         src += 4;
         dst += 3;
     }
-    return output;
 }
 
-export interface ICreateCliPdfjsRenderersOptions {
-    runPageOps?: TScanCleanupRunPageOps;
-    pdfPageOpsBinary?: string;
-    tempDir?: string;
+async function writeFullBuffer(
+    handle: Awaited<ReturnType<typeof open>>,
+    buffer: Uint8Array,
+    position: number,
+    signal?: AbortSignal,
+): Promise<void> {
+    let offset = 0;
+    while (offset < buffer.byteLength) {
+        signal?.throwIfAborted();
+        const {bytesWritten} = await handle.write(buffer, offset, buffer.byteLength - offset, position + offset);
+        if (bytesWritten <= 0) {
+            throw new Error('Short write while staging CLI Rust raster');
+        }
+        offset += bytesWritten;
+    }
+}
+
+interface ICliRustRendererRuntime {
+    runner: IPdfPageOpsWasmRunner;
+    tileWasmModule: WebAssembly.Module;
+}
+
+export interface ICreateCliRustRenderersOptions {
+    pdfPageOpsBinary?: string | undefined;
+    pdfTileBinary?: string | undefined;
+    expectedPageOpsSha256?: string | undefined;
+    expectedTileSha256?: string | undefined;
+    layerPolicy?: TPdfRasterLayerPolicy | undefined;
 }
 
 /**
- * Default Poppler-free PDF.js + `@napi-rs/canvas` renderer for standalone CLI
- * Scan Cleanup runs. Honors DPI (with `/UserUnit` normalization matching
- * Poppler-scaled detection DPI), `renderBox === 'mediabox'` via `pdf-page-ops`
- * `remove-crop`, `scaleToFitPx`, crop rectangles, dimension/pixel ceilings,
- * and annotation visibility without spawning `pdftoppm`.
+ * Default Poppler-free Rust (`evb-pdf-page-ops.wasm` + `evb-pdf-tile.wasm`)
+ * renderer for standalone CLI Scan Cleanup runs. Uses native range requests
+ * (`readViewerData` op54 / `pageGeometry` op8 for metadata and `decodePageImage`
+ * op55 tile rendering with `box: 'media' | 'view'`), avoiding full-file reads
+ * and derived remove-crop PDFs while honoring `/UserUnit`, `scaleToFitPx`,
+ * pixel ROI crops, page rotation, dimension/pixel ceilings, layer policy, and
+ * annotation visibility.
  */
-export function createCliPdfjsRenderers(
+export function createCliRustRenderers(
     repoRoot: string,
-    options: ICreateCliPdfjsRenderersOptions = {},
+    options: ICreateCliRustRenderersOptions = {},
 ): {
     renderPage: TScanCleanupRenderPage;
     renderPagePpm: TScanCleanupRenderPage;
     dispose: () => Promise<void>;
 } {
-    const pdfjsRoot = join(repoRoot, 'node_modules', 'pdfjs-dist');
-    // PDF.js's Node asset loaders pass these paths directly to fs.readFile and
-    // require a literal trailing '/' on all platforms (including Windows).
-    const cMapUrl = `${join(pdfjsRoot, 'cmaps')}/`;
-    const standardFontDataUrl = `${join(pdfjsRoot, 'standard_fonts')}/`;
-    const wasmUrl = `${join(pdfjsRoot, 'wasm')}/`;
-    const runPageOps = options.runPageOps ?? runCliPageOps;
-    const documents = new Map<string, Promise<{doc: PDFDocumentProxy; loadingTask: PDFDocumentLoadingTask}>>();
-    const mediaBoxDerivedPdfs = new Map<string, Promise<string>>();
-    let ownedScratchDir: Promise<string> | null = null;
-    let derivedCounter = 0;
+    let runtimePromise: Promise<ICliRustRendererRuntime> | null = null;
 
-    const getScratchDir = () => {
-        if (ownedScratchDir === null) {
-            ownedScratchDir = mkdtemp(join(options.tempDir ?? tmpdir(), 'cli-pdfjs-mediabox-'));
-        }
-        return ownedScratchDir;
-    };
-
-    const openDocument = (pdfPath: string): Promise<{doc: PDFDocumentProxy; loadingTask: PDFDocumentLoadingTask}> => {
-        let pending = documents.get(pdfPath);
-        if (!pending) {
-            pending = (async () => {
-                const bytes = await readFile(pdfPath);
-                const loadingTask = getDocument({
-                    data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-                    cMapUrl,
-                    cMapPacked: true,
-                    standardFontDataUrl,
-                    wasmUrl,
-                    useSystemFonts: false,
-                    verbosity: 0,
-                });
-                const doc = await loadingTask.promise;
-                return {doc, loadingTask};
-            })();
-            documents.set(pdfPath, pending);
-        }
-        return pending;
-    };
-
-    const resolveMediaBoxPdfPath = (sourcePdfPath: string, pageCount: number, signal: AbortSignal | undefined): Promise<string> => {
-        let pending = mediaBoxDerivedPdfs.get(sourcePdfPath);
-        if (!pending) {
-            pending = (async () => {
-                const pdfPageOpsBinary =
+    const ensureRuntime = (): Promise<ICliRustRendererRuntime> => {
+        if (runtimePromise === null) {
+            const pending = (async () => {
+                const pageOpsWasmPath =
                     options.pdfPageOpsBinary ??
                     resolvePdfPageOpsWasmPath({
                         currentDir: repoRoot,
                         isPackaged: false,
                     });
-                if (!pdfPageOpsBinary) {
-                    throw new Error('CLI PDF.js MediaBox render requires evb-pdf-page-ops.wasm for remove-crop');
+                if (!pageOpsWasmPath) {
+                    throw new Error('CLI Rust PDF renderer requires evb-pdf-page-ops.wasm');
                 }
-                const scratchDir = await getScratchDir();
-                derivedCounter += 1;
-                const uncroppedPath = join(scratchDir, `mediabox-${String(derivedCounter)}.pdf`);
-                await runPageOps(
-                    pdfPageOpsBinary,
-                    {
-                        kind: 'removeCrop',
-                        inputPath: sourcePdfPath,
-                        outputPath: uncroppedPath,
-                        pages: Array.from({length: pageCount}, (_, index) => index + 1),
-                    },
-                    {
-                        commandLabel: 'evb-pdf-page-ops(cli-remove-crop)',
-                        ...(signal === undefined ? {} : {signal}),
-                    },
-                );
-                return uncroppedPath;
+                const tileWasmPath =
+                    options.pdfTileBinary ??
+                    resolvePdfTileWasmPath({
+                        pageOpsWasmPath,
+                        currentDir: repoRoot,
+                        isPackaged: false,
+                    });
+                if (!tileWasmPath) {
+                    throw new Error('CLI Rust PDF renderer requires evb-pdf-tile.wasm');
+                }
+                const [pageOpsModule, tileWasmModule] = await Promise.all([
+                    loadCliVerifiedPageOpsWasmModule(pageOpsWasmPath, options.expectedPageOpsSha256),
+                    loadPdfTileWasmModule({
+                        wasmPath: tileWasmPath,
+                        pageOpsWasmPath,
+                        expectedSha256: options.expectedTileSha256,
+                    }),
+                ]);
+                return {
+                    runner: createPdfPageOpsWasmRunner(pageOpsModule),
+                    tileWasmModule,
+                };
             })();
-            mediaBoxDerivedPdfs.set(sourcePdfPath, pending);
-            pending.catch(() => {
-                if (mediaBoxDerivedPdfs.get(sourcePdfPath) === pending) {
-                    mediaBoxDerivedPdfs.delete(sourcePdfPath);
+            runtimePromise = pending;
+            void pending.catch(() => {
+                if (runtimePromise === pending) {
+                    runtimePromise = null;
                 }
             });
         }
-        return pending;
+        return runtimePromise;
     };
 
     const render =
         (format: 'png' | 'ppm'): TScanCleanupRenderPage =>
-        async (_paths, log, pageNumber, sourcePdfPath, outputPath, dpi, _popplerEnv, signal, crop, limits, renderBox, annotations) => {
+        async (_paths, _log, pageNumber, sourcePdfPath, outputPath, dpi, _popplerEnv, signal, crop, limits, renderBox, annotations) => {
             signal?.throwIfAborted();
+            validateCliRustRenderInputs(pageNumber, dpi, crop, limits);
             const maxDimensionPx = limits?.maxDimensionPx ?? SCAN_CLEANUP_MAX_DIMENSION_PX;
             const maxPixels = limits?.maxPixels ?? SCAN_CLEANUP_MAX_BILEVEL_PIXELS;
-            if (
-                limits !== undefined &&
-                (limits.expectedWidthPx > limits.maxDimensionPx ||
-                    limits.expectedHeightPx > limits.maxDimensionPx ||
-                    limits.expectedWidthPx * limits.expectedHeightPx > limits.maxPixels)
-            ) {
-                throw new RangeError(
-                    `CLI PDF.js raster ${String(limits.expectedWidthPx)}x${String(limits.expectedHeightPx)} exceeds limits`,
-                );
-            }
-            let effectivePdfPath = sourcePdfPath;
-            if (renderBox === 'mediabox') {
-                const {doc: sourceDoc} = await openDocument(sourcePdfPath);
-                signal?.throwIfAborted();
-                effectivePdfPath = await resolveMediaBoxPdfPath(sourcePdfPath, sourceDoc.numPages, signal);
-                signal?.throwIfAborted();
-            }
-            const {doc} = await openDocument(effectivePdfPath);
+            const tileBox: 'media' | 'view' = renderBox === 'mediabox' ? 'media' : 'view';
+            const runtime = await ensureRuntime();
             signal?.throwIfAborted();
-            const page = await doc.getPage(pageNumber);
+
+            const pageMeta = resolveCliRustPageGeometry(runtime.runner, sourcePdfPath, pageNumber, tileBox);
+            signal?.throwIfAborted();
+
+            // Detection/conversion pass a Poppler-scaled DPI (already multiplied
+            // by /UserUnit), while viewport scaling multiplies by page userUnit.
+            let scale = dpi / (72 * pageMeta.userUnit);
+            let viewport = computeCliRustViewport(pageMeta.viewBox, pageMeta.rotation, pageMeta.userUnit, scale);
+            if (limits?.scaleToFitPx !== undefined) {
+                const maxSide = Math.max(viewport.width, viewport.height);
+                if (maxSide > limits.scaleToFitPx && maxSide > 0) {
+                    scale *= limits.scaleToFitPx / maxSide;
+                    viewport = computeCliRustViewport(pageMeta.viewBox, pageMeta.rotation, pageMeta.userUnit, scale);
+                }
+            }
+            const fullWidth = Math.max(1, Math.round(viewport.width));
+            const fullHeight = Math.max(1, Math.round(viewport.height));
+            const targetWidth = crop === undefined ? fullWidth : crop.width;
+            const targetHeight = crop === undefined ? fullHeight : crop.height;
+            if (
+                !Number.isSafeInteger(targetWidth) ||
+                !Number.isSafeInteger(targetHeight) ||
+                targetWidth < 1 ||
+                targetHeight < 1 ||
+                targetWidth > maxDimensionPx ||
+                targetHeight > maxDimensionPx ||
+                targetWidth * targetHeight > maxPixels ||
+                !Number.isSafeInteger(targetWidth * targetHeight * 3 + 64)
+            ) {
+                throw new RangeError(`${format.toUpperCase()} raster ${String(targetWidth)}x${String(targetHeight)} exceeds limits`);
+            }
+
+            const stagingPrefix = `.${basename(outputPath)}.${randomUUID()}`;
+            const stagedPpmPath = join(dirname(outputPath), `${stagingPrefix}.ppm.tmp`);
+            const stagedPngPath = format === 'png' ? join(dirname(outputPath), `${stagingPrefix}.png.tmp`) : undefined;
+            const maxTileWidth = Math.min(targetWidth, CLI_RUST_MAX_TILE_EDGE_PX);
+            const maxTileHeight = Math.max(
+                1,
+                Math.min(targetHeight, CLI_RUST_MAX_TILE_EDGE_PX, Math.floor(PDF_PAGE_IMAGE_MAX_PIXELS / maxTileWidth)),
+            );
+            const fullWidthBands = maxTileWidth === targetWidth;
+            const [a, b, c, d, e, f] = viewport.transform;
+            const originX = crop === undefined ? 0 : crop.x;
+            const originY = crop === undefined ? 0 : crop.y;
+            const intent: TPdfPageTileRequest['intent'] = annotations === 'exclude' || !pageMeta.hasAnnotations ? 'none' : 'display';
+            const layerPolicy = options.layerPolicy;
+
             try {
-                // Detection/conversion pass a Poppler-scaled DPI (already multiplied
-                // by /UserUnit), while PDF.js applies page.userUnit inside getViewport.
-                const userUnit = Number.isFinite(page.userUnit) && page.userUnit > 0 ? page.userUnit : 1;
-                let scale = dpi / (72 * userUnit);
-                let viewport = page.getViewport({scale});
-                if (limits?.scaleToFitPx !== undefined) {
-                    const maxSide = Math.max(viewport.width, viewport.height);
-                    if (maxSide > limits.scaleToFitPx && maxSide > 0) {
-                        scale *= limits.scaleToFitPx / maxSide;
-                        viewport = page.getViewport({scale});
+                const header = Buffer.from(`P6\n${String(targetWidth)} ${String(targetHeight)}\n255\n`, 'ascii');
+                const headerBytes = header.byteLength;
+                const rowStrideBytes = targetWidth * 3;
+                const handle = await open(stagedPpmPath, 'w');
+                try {
+                    await writeFullBuffer(handle, header, 0, signal);
+                    let reusableRgb = new Uint8Array(fullWidthBands ? maxTileWidth * maxTileHeight * 3 : maxTileWidth * 3);
+                    for (let top = 0; top < targetHeight; top += maxTileHeight) {
+                        const tileHeight = Math.min(maxTileHeight, targetHeight - top);
+                        for (let left = 0; left < targetWidth; left += maxTileWidth) {
+                            signal?.throwIfAborted();
+                            const tileWidth = Math.min(maxTileWidth, targetWidth - left);
+                            const tileRequest: TPdfPageTileRequest = {
+                                pageNumber,
+                                width: tileWidth,
+                                height: tileHeight,
+                                matrix: [a, b, c, d, normalizeZero(e - (originX + left)), normalizeZero(f - (originY + top))],
+                                opaque: true,
+                                intent,
+                                box: tileBox,
+                                ...(layerPolicy === undefined ? {} : {layerPolicy}),
+                            };
+                            const {pixels} = executeDesktopPageOpsRequest(
+                                runtime.runner,
+                                {
+                                    kind: 'decodePageImage',
+                                    inputPath: sourcePdfPath,
+                                    request: tileRequest,
+                                },
+                                {tileWasmModule: runtime.tileWasmModule},
+                            );
+                            signal?.throwIfAborted();
+                            const expectedBytes = tileWidth * tileHeight * 4;
+                            if (pixels === null || pixels.byteLength !== expectedBytes) {
+                                throw new Error(
+                                    `CLI Rust tile render for page ${String(pageNumber)} returned ${
+                                        pixels === null ? 'null' : String(pixels.byteLength)
+                                    } bytes (expected ${String(expectedBytes)})`,
+                                );
+                            }
+                            if (fullWidthBands) {
+                                const rgbByteLength = tileWidth * tileHeight * 3;
+                                if (reusableRgb.byteLength < rgbByteLength) {
+                                    reusableRgb = new Uint8Array(rgbByteLength);
+                                }
+                                const rgbSlice = reusableRgb.subarray(0, rgbByteLength);
+                                packRgbaToRgb(pixels, rgbSlice, tileWidth * tileHeight);
+                                await writeFullBuffer(handle, rgbSlice, headerBytes + top * rowStrideBytes, signal);
+                            } else {
+                                const tileRowBytes = tileWidth * 3;
+                                const rowSlice = reusableRgb.subarray(0, tileRowBytes);
+                                for (let row = 0; row < tileHeight; row += 1) {
+                                    const rgbaRow = pixels.subarray(row * tileWidth * 4, (row + 1) * tileWidth * 4);
+                                    packRgbaToRgb(rgbaRow, rowSlice, tileWidth);
+                                    await writeFullBuffer(handle, rowSlice, headerBytes + (top + row) * rowStrideBytes + left * 3, signal);
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    await handle.close();
                 }
-                const fullWidth = Math.max(1, Math.round(viewport.width));
-                const fullHeight = Math.max(1, Math.round(viewport.height));
-                const targetWidth = crop === undefined ? fullWidth : crop.width;
-                const targetHeight = crop === undefined ? fullHeight : crop.height;
-                if (targetWidth > maxDimensionPx || targetHeight > maxDimensionPx || targetWidth * targetHeight > maxPixels) {
-                    throw new RangeError(`${format.toUpperCase()} raster ${String(targetWidth)}x${String(targetHeight)} exceeds limits`);
-                }
-                const canvas = createCanvas(targetWidth, targetHeight);
-                const context = canvas.getContext('2d');
-                context.fillStyle = '#ffffff';
-                context.fillRect(0, 0, targetWidth, targetHeight);
-                if (crop !== undefined) {
-                    context.translate(-crop.x, -crop.y);
-                }
-                const renderTask = page.render({
-                    canvas: canvas as unknown as HTMLCanvasElement,
-                    canvasContext: context as unknown as CanvasRenderingContext2D,
-                    viewport,
-                    annotationMode: annotations === 'exclude' ? 0 : 1,
-                });
-                await renderTask.promise;
-                signal?.throwIfAborted();
-                if (format === 'png') {
-                    await writeFile(outputPath, canvas.toBuffer('image/png'));
+
+                if (format === 'ppm') {
+                    signal?.throwIfAborted();
+                    await rename(stagedPpmPath, outputPath);
                 } else {
-                    const rgba = context.getImageData(0, 0, targetWidth, targetHeight).data;
-                    await writeFile(outputPath, encodeRgbPpmFromRgba(rgba, targetWidth, targetHeight));
+                    signal?.throwIfAborted();
+                    await writePngFromPpm(stagedPpmPath, stagedPngPath!, {
+                        maxPixels,
+                        maxDimensionPx,
+                        ...(signal === undefined ? {} : {signal}),
+                    });
+                    signal?.throwIfAborted();
+                    await rename(stagedPngPath!, outputPath);
+                    await rm(stagedPpmPath, {force: true}).catch(() => undefined);
                 }
             } catch (error) {
-                await rm(outputPath, {force: true}).catch(() => undefined);
+                await Promise.all([
+                    rm(stagedPpmPath, {force: true}).catch(() => undefined),
+                    ...(stagedPngPath === undefined ? [] : [rm(stagedPngPath, {force: true}).catch(() => undefined)]),
+                    rm(outputPath, {force: true}).catch(() => undefined),
+                ]);
                 throw error;
-            } finally {
-                page.cleanup();
             }
         };
 
@@ -1130,21 +1352,11 @@ export function createCliPdfjsRenderers(
         renderPage: render('png'),
         renderPagePpm: render('ppm'),
         dispose: async () => {
-            const entries = [...documents.values()];
-            documents.clear();
-            mediaBoxDerivedPdfs.clear();
-            await Promise.all(
-                entries.map(async (pending) => {
-                    const entry = await pending.catch(() => null);
-                    await entry?.loadingTask.destroy().catch(() => undefined);
-                }),
-            );
-            if (ownedScratchDir !== null) {
-                const scratchDir = await ownedScratchDir.catch(() => null);
-                ownedScratchDir = null;
-                if (scratchDir !== null) {
-                    await rm(scratchDir, {recursive: true, force: true}).catch(() => undefined);
-                }
+            const pending = runtimePromise;
+            runtimePromise = null;
+            if (pending !== null) {
+                const runtime = await pending.catch(() => null);
+                runtime?.runner.dispose();
             }
         },
     };

@@ -16,7 +16,7 @@ import {
     QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
     QPDF_VALIDATE_MAX_TIMEOUT_MS,
 } from '@pdf-core/qpdfCommands';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {
     BrowserQpdfEngineTimeoutError,
@@ -201,7 +201,7 @@ export function validateBrowserPdfFile(
 
 /**
  * Above the whole-input engine ceiling only browser loadability is checked, preserving range-based viewing and
- * unchanged-ref saves: PDF.js reads `source`, one revision's Blob, by range, so no larger document enters memory
+ * unchanged-ref saves. The viewer reads `source`, one revision's Blob, by range, so no larger document enters memory
  * and the bytes checked are the bytes a caller publishes.
  */
 export async function validateBrowserPdfLoadability(
@@ -210,10 +210,10 @@ export async function validateBrowserPdfLoadability(
 ): Promise<IPdfValidationResult> {
     try {
         await yieldToBrowser();
-        const pdfDocument = await loadBrowserPdfjsDocument(source);
+        const pdfDocument = await loadBrowserPdfDocument(source);
         const {numPages} = pdfDocument;
         await pdfDocument.loadingTask.destroy().catch((error: unknown) => {
-            BrowserLogger.warn('pdf-validation', 'PDF.js teardown failed after a successful load', error);
+            BrowserLogger.warn('pdf-validation', 'PDF reader teardown failed after a successful load', error);
         });
         if (numPages === 0) {
             if (purpose === 'opening') {
@@ -241,7 +241,7 @@ export async function validateBrowserPdfLoadability(
 }
 
 export async function validateBrowserPdfPath(path: string, options?: IPdfPathValidationOptions): Promise<IPdfValidationResult> {
-    // The engine's worker, or PDF.js above its ceiling, reads the document's file by range; the window never holds
+    // The validation worker, or the viewer above its ceiling, reads the document's file by range; the window never holds
     // it whole. Every check reads the same revision, the one `token` names, and a result for a revision the document
     // no longer has is not its result.
     const {blob: source, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);

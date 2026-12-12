@@ -810,7 +810,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     }
 
                     // A nonempty FreeText editor remains outside annotation
-                    // storage until PDF.js commits it. Save planning must run
+                    // storage until editing commits it. Save planning must run
                     // after that commit, otherwise the toolbar can start a save
                     // whose captured dirty state still describes a clean file.
                     // It also joins a pending re-read, so dirty geometry is in the written page frame.

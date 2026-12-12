@@ -3,4 +3,18 @@ Copyright (c) 2026 Eugene Barsky
 
 EVB Viewer is licensed under the MIT License. See LICENSE for details.
 
-This project bundles or references third-party open-source components for PDF rendering, OCR, native document processing, and packaged desktop workflows. See THIRD_PARTY_NOTICES.md and the embedded upstream license files in this repository for additional notices.
+This project bundles third-party open-source components for PDF rendering
+(including Hayro 0.10 with embedded PDFium/Foxit standard fonts, Adobe CMap
+resources, and CC0 ICC profiles; Vello/Linebender; Brotli; and ICU4X Unicode-3.0
+crates), PDF page operations (including PDFium/Foxit
+fallback fonts, Tesseract glyphless pdf.ttf, libjpeg-turbo, OpenJPEG, and
+wasi-libc/musl), adapted Mozilla PDF.js page layer CSS and font tables
+(Apache License 2.0), OCR, DjVu, qpdf, bundled UI/annotation fonts, and
+packaged desktop workflows.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+See THIRD_PARTY_NOTICES.md, resources/third-party-notices/ (packaged with
+desktop builds), and public/licenses/THIRD-PARTY-NOTICES.txt (shipped with
+browser and Chrome extension builds) for complete attribution and upstream
+license texts.

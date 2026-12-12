@@ -12,7 +12,7 @@ inputs:
     description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile and verify the Electron install.
     default: 'true'
   skip-install-scripts:
-    description: Skip pnpm lifecycle scripts (nuxi prepare, copy:pdfjs, Electron postinstall, husky) when packaging from a restored shared build.
+    description: Skip pnpm lifecycle scripts (nuxi prepare, Electron postinstall, husky) when packaging from a restored shared build.
     default: 'true'
   electron-cache:
     description: Restore ~/.cache/electron for electron-builder even when skip-install-scripts skips extracting node_modules/electron/dist.

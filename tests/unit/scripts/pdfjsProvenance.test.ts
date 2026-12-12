@@ -198,7 +198,7 @@ describe('PDF.js provenance attack fixtures', () => {
             await writeFile(receiptPath, JSON.stringify(receipt));
             await Promise.all([
                 symlink(resolve(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'junction'),
-                symlink(resolve(process.cwd(), 'public'), join(root, 'public'), 'junction'),
+                symlink(resolve(process.cwd(), 'tests'), join(root, 'tests'), 'junction'),
                 copyFile(resolve(process.cwd(), 'package.json'), join(root, 'package.json')),
             ]);
             const lockfile = await readFile(resolve(process.cwd(), 'pnpm-lock.yaml'), 'utf8');

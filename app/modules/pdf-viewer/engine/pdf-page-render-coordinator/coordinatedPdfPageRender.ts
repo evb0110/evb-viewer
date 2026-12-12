@@ -113,7 +113,7 @@ function cancelPdfPageRender(cancel: (() => void) | undefined) {
     try {
         cancel();
     } catch {
-        // PDF.js cancellation is best-effort and the render promise still settles.
+        // Render cancellation is best-effort and the render promise still settles.
     }
 }
 
@@ -355,11 +355,8 @@ function bindRenderTaskContinuation(
     };
     return () => {
         disposePending();
-        if (previousOnContinue) {
-            task.onContinue = previousOnContinue;
-        } else {
-            delete task.onContinue;
-        }
+        // Wrapped render tasks forward this assignment through a setter.
+        task.onContinue = previousOnContinue;
     };
 }
 

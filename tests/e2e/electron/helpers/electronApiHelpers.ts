@@ -5,7 +5,7 @@ import type {IOcrCompleteResult, IOcrSearchablePdfOptions} from '@contracts/elec
 import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
 import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 
 /** The OCR request options a test passes into the page; a mapped type so it stays serializable. */
 type TOcrRequestOptions = Pick<IOcrSearchablePdfOptions, 'renderDpi' | 'supersessionPolicy' | 'replaceAllAcknowledged'>;
@@ -15,7 +15,7 @@ function normalizeSemanticText(value: string) {
 }
 
 export async function assertOcrPdfSemanticOutput(pdfPath: string, expectedText: string) {
-    const recognizedText = (await extractTextWithPdfjs(pdfPath))
+    const recognizedText = (await extractPdfDocumentText(pdfPath))
         .map((page) => page.text)
         .join(' ')
         .replace(/\s+/gu, ' ')

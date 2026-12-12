@@ -20,8 +20,9 @@ import {MIN_MARKER_RECT_SIZE} from '@app/modules/pdf-viewer/engine/annotation-ge
  *   comparison therefore cross `toMarkerRectFromPdfRect` with the same page
  *   view box and the same rotation.
  * - **Corner order.** The PDF specification orders a quad's four points
- *   upper-left, upper-right, lower-left, lower-right; PDF.js writes the same
- *   order but many producers do not, and PDF.js's own reader re-sorts them.
+ *   upper-left, upper-right, lower-left, lower-right. The Rust markup writer in
+ *   `native/pdf-page-ops` emits that order while many external producers use
+ *   other orders, and the Rust parser collapses each quad to its bounding box.
  *   Each quad is therefore converted to its min/max bounds before
  *   {@link toCanonicalTextMarkupRect} normalizes the rect, so any corner order
  *   yields one rect.
@@ -29,9 +30,10 @@ import {MIN_MARKER_RECT_SIZE} from '@app/modules/pdf-viewer/engine/annotation-ge
  *   `/QuadPoints`. {@link matchCanonicalTextMarkupGeometry} compares the two
  *   lists as multisets instead of index by index, so a reordered array is not
  *   a fidelity failure while a moved rect still is.
- * - **Float representation.** A quad round trip loses precision twice: PDF.js
- *   keeps quad points in a `Float32Array`, and its writer emits at most two
- *   decimals of a PDF unit. Canonical coordinates are rounded to
+ * - **Float representation.** A quad round trip can lose float precision. The
+ *   Rust writer serializes non-integer coordinates as 32-bit floats, and
+ *   external writers including legacy PDF.js saves may round to two decimals of
+ *   a PDF unit. Canonical coordinates are rounded to
  *   {@link CANONICAL_COORDINATE_STEP} so equal geometry compares equal, and
  *   the residue is bounded by {@link TEXT_MARKUP_COORDINATE_TOLERANCE}.
  * - **Degenerate rects.** A selection fragment can be narrower than the
@@ -51,12 +53,12 @@ const CANONICAL_COORDINATE_STEP = 1e-6;
 
 /**
  * Largest per-coordinate difference a faithful text-markup round trip may show,
- * in page-normalized units. PDF.js writes coordinates with `numberToString`,
- * which rounds to two decimals of a PDF unit, and stores quad points as
- * `Float32Array`. On the smallest page this project supports that is well under
- * 1e-4 of the page box (≈0.06 pt on US Letter, roughly a fifteenth of a text
- * pixel at 100% zoom), so the tolerance covers representation loss without
- * covering any movement a reader could see.
+ * in page-normalized units. The Rust writer serializes non-integer coordinates
+ * as 32-bit floats, and external writers including legacy PDF.js saves may
+ * round to two decimals of a PDF unit. On the smallest page this project
+ * supports that is well under 1e-4 of the page box (≈0.06 pt on US Letter,
+ * roughly a fifteenth of a text pixel at 100% zoom), so the tolerance covers
+ * representation loss without covering any movement a reader could see.
  */
 export const TEXT_MARKUP_COORDINATE_TOLERANCE = 0.0001;
 

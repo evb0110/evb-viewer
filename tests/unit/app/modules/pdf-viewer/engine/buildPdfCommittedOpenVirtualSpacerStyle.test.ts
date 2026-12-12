@@ -29,7 +29,7 @@ function createSnapshot(): IDocumentOpenSurfaceSnapshot {
         },
         openingPageFrame: {
             generation: 3,
-            ownerId: 'pdfjs',
+            ownerId: 'pdf',
             pageNumber: 1,
             intentKey: 'fit-width:1',
             style: {

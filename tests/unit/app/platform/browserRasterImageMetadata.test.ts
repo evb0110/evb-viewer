@@ -1,9 +1,21 @@
 import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {describe, expect, it, vi} from 'vitest';
+import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
 import {assertBrowserCombinedPdfOutputBytes} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import {probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/browserImageResourcePolicy';
+
+const NativeWebAssembly = WebAssembly;
+
+const pageOpsWorkerMock = vi.hoisted(() => ({
+    run: vi.fn(),
+}));
+
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+    runBrowserPageOpsWorkerRequest: pageOpsWorkerMock.run,
+}));
 
 function jpegWithExifOrientation(orientation: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) {
     return new Uint8Array([
@@ -299,13 +311,63 @@ describe('browserRasterImageMetadata', () => {
 
 describe('browser image export DPI planning', () => {
     it('samples source DPI within the selected pages and guards even unprobed page dimensions', async () => {
-        const {createCanvas, DOMMatrix, ImageData, Path2D} = await import('@napi-rs/canvas');
-        vi.stubGlobal('DOMMatrix', DOMMatrix);
-        vi.stubGlobal('ImageData', ImageData);
-        vi.stubGlobal('Path2D', Path2D);
+        const {createCanvas} = await import('@napi-rs/canvas');
         const {PDFDocument} = await import('pdf-lib');
-        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
         const {browserImageExportConfig} = await import('@app/platform/browser-api/browserImageExportConfig');
+        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
+
+        class RangeBlob extends Blob {
+            public readonly log: {wholeReads: number};
+
+            public constructor(
+                private readonly payload: Uint8Array,
+                log: {wholeReads: number} = {wholeReads: 0},
+            ) {
+                super([]);
+                this.log = log;
+            }
+
+            public override get size() {
+                return this.payload.byteLength;
+            }
+
+            public override slice(start = 0, end = this.payload.byteLength) {
+                return new RangeBlob(this.payload.subarray(start, end), this.log);
+            }
+
+            public read(): ArrayBuffer {
+                return this.payload.slice().buffer;
+            }
+
+            public override arrayBuffer(): Promise<ArrayBuffer> {
+                this.log.wholeReads += 1;
+                return Promise.reject(new Error('DPI planning must read the PDF by range, never whole'));
+            }
+        }
+
+        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('WebAssembly', NativeWebAssembly);
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(Uint8Array.from(wasmBytes).buffer)),
+        );
+        vi.stubGlobal(
+            'FileReaderSync',
+            class {
+                public readAsArrayBuffer(blob: Blob) {
+                    if (!(blob instanceof RangeBlob)) {
+                        throw new TypeError('Expected a RangeBlob slice');
+                    }
+                    return blob.read();
+                }
+            },
+        );
+        pageOpsWorkerMock.run.mockImplementation(async (type: 'readViewerData', payload: {source: Blob; query: TPdfViewerQuery}) =>
+            tryRunBrowserPageOpsWithWasm(type, payload),
+        );
+
         const pdf = await PDFDocument.create();
         const scan = createCanvas(96, 144);
         scan.getContext('2d').fillRect(0, 0, scan.width, scan.height);
@@ -323,14 +385,15 @@ describe('browser image export DPI planning', () => {
                 });
             }
         }
-        const task = pdfjs.getDocument({data: await pdf.save()});
+        const source = new RangeBlob(new Uint8Array(await pdf.save()));
+        const document = await loadBrowserPdfDocument(source);
         try {
-            const document = await task.promise;
             expect(await browserImageExportConfig(document, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])).toBe(58);
             expect(await browserImageExportConfig(document, [1, 2, 4, 5, 6, 7, 9, 10])).toBe(96);
             expect(await browserImageExportConfig(document, [3])).toBe(1200);
+            expect(source.log.wholeReads).toBe(0);
         } finally {
-            await task.destroy();
+            await document.loadingTask.destroy();
             vi.unstubAllGlobals();
         }
     });

@@ -15,6 +15,7 @@ import {
     type IDocumentViewerRuntime,
     type IDocumentOpenSurfaceRenderOwner,
 } from '@app/modules/document-viewer/public';
+import {createPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import {renderPdfDocumentThumbnail} from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
 import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import {usePdfPageRenderer} from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
@@ -155,7 +156,14 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const toPageNumber = (candidate: number) => requirePageNumber(candidate, documentSession.numPages.value);
     const performanceProfile = getPerformanceProfile();
     const isConstrainedOrSoftwareGpu = performanceProfile.tier === 'low' || performanceProfile.softwareGpu;
+    const paintPage = createPdfPagePainter(() => ({
+        document: documentSession.pdfDocument.value,
+        source: documentSession.acceptedSource.value,
+        path: options.workingCopyPath.value,
+        revision: options.documentRevisionToken.value,
+    }));
     const canvasRenderer = usePdfCanvasRenderer({
+        paintPage,
         outputScale: options.outputScale,
         ...(options.viewRotation === undefined ? {} : {viewRotation: options.viewRotation}),
         defaultMaxCanvasPixels: performanceProfile.settledMaxCanvasPixels,
@@ -1955,6 +1963,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                         throw new DOMException('The PDF document closed', 'AbortError');
                     }
                     return renderPdfDocumentThumbnail({
+                        paintPage,
                         surfaceBudget: authority.surfaceBudget,
                         scheduler,
                         sourceId: thumbnailRasterSourceId,

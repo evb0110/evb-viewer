@@ -4,9 +4,22 @@ import {tmpdir} from 'node:os';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import type {Page} from 'puppeteer-core';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString, rgb} from 'pdf-lib';
+import {
+    decodePDFRawStream,
+    PDFArray,
+    PDFDict,
+    PDFDocument,
+    PDFHexString,
+    PDFName,
+    PDFRawStream,
+    PDFRef,
+    PDFStream,
+    PDFString,
+    rgb,
+} from 'pdf-lib';
 import type {PDFObject} from 'pdf-lib';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {freeTextAppearanceFixture} from '@tests/helpers/freeTextAppearanceFixture';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {createBlankFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -89,11 +102,7 @@ describe('Electron E2E - annotation controls', () => {
     });
 
     it('preserves the original normal appearance until a supported semantic edit', async () => {
-        // Core61, A1/A5/T4: original r12 857-byte input, not the distinct repository fixture.
-        const original = Buffer.from(
-            'JVBERi0xLjcKJYGBgYEKCjUgMCBvYmoKPDwKL1R5cGUgL1hPYmplY3QKL1N1YnR5cGUgL0Zvcm0KL0JCb3ggWyAwIDAgMzAwIDQwIF0KL1Jlc291cmNlcyA8PAovRm9udCA8PAovSGVsdiA0IDAgUgo+Pgo+PgovRmlsdGVyIC9GbGF0ZURlY29kZQovTGVuZ3RoIDEwMwo+PgpzdHJlYW0KeJwlyr0OgjAYheFeyjvK1BYcmFv+uql8iTsKRlOjMHj9tDFvcs7yrFTGkDv+7/bGBfQVix7yuJOnRvsRfekdoUEpRRs44ySZOf6wJbIknNseidsKuXPonjHy3T7TXCAvWtkBE9YZMgplbmRzdHJlYW0KZW5kb2JqCgo3IDAgb2JqCjw8Ci9GaWx0ZXIgL0ZsYXRlRGVjb2RlCi9UeXBlIC9PYmpTdG0KL04gNQovRmlyc3QgMjYKL0xlbmd0aCAyNzkKPj4Kc3RyZWFtCnicVVDLasMwELzrK+aYnlZynMchBJy0plBaQmzIIfTg2KoRGCnYSkn/vis5oQ0rIbQzuzuzChIJ0hRTLJZIoRYKcySzKVYrQeXPWYN2VasHQW+mGXBkosQen4K27mI9lFivxR93W/mqc60Yi6AC+ZERgAD3OlRHnPZ6cJe+5gLmMZvedWOqjbvyPMkxlxJLvjw1s9b5oGN+0/HQPHfWCyouJx+/IakEbapBBwT0qrtv7U1dCXqxtWuMbUEHYzM7mHvisWOc969l3mtd6qsPomvPOpQc9aXhTeW4GevZ3YBJbroO596d9JOg5wyTqAAqQfnF5kP0LUObIu77gIRHgYq4hO3NfeyZI2Xzu0j7wOy+Vz6/FP12egplbmRzdHJlYW0KZW5kb2JqCgo4IDAgb2JqCjw8Ci9TaXplIDkKL1Jvb3QgMiAwIFIKL0ZpbHRlciAvRmxhdGVEZWNvZGUKL1R5cGUgL1hSZWYKL0xlbmd0aCA0MQovVyBbIDEgMiAyIF0KL0luZGV4IFsgMCA5IF0KPj4Kc3RyZWFtCnicY2Bg+P+fiYGdgQFEMIIIJhDBzMggABFjYWSUYQDKzGRgAABcagMBCmVuZHN0cmVhbQplbmRvYmoKCnN0YXJ0eHJlZgo2NjUKJSVFT0Y=',
-            'base64',
-        );
+        const original = freeTextAppearanceFixture();
         const evidence = mkdtempSync(join(tmpdir(), 'evb-core61-'));
         const saved = join(evidence, 'original.pdf');
         writeFileSync(saved, original);
@@ -151,101 +160,54 @@ describe('Electron E2E - annotation controls', () => {
                 const screenshot = Buffer.from(await page.screenshot());
                 writeFileSync(join(evidence, `${label}-viewport.png`), screenshot);
                 const full = await loadImage(screenshot);
-                const browserReference = await page.evaluate(
-                    async ({data, pageWidth, pageHeight, dpr, expectedVersion, expectedBuild}) => {
-                        // The existing vendored public API opens independent bytes, not the live document or raster.
-                        const browserPdfjs = Object.getOwnPropertyDescriptor(globalThis, 'pdfjsLib')?.value as typeof pdfjs | undefined;
-                        if (
-                            !browserPdfjs ||
-                            browserPdfjs.version !== expectedVersion ||
-                            browserPdfjs.build !== expectedBuild ||
-                            typeof browserPdfjs.getDocument !== 'function'
-                        ) {
-                            throw new Error('Independent Browser PDF.js reference runtime is unavailable or mismatched');
-                        }
-                        if (browserPdfjs.GlobalWorkerOptions.workerPort !== null) {
-                            throw new Error('Independent reference cannot own a shared explicit worker port');
-                        }
-                        const workerSrc = browserPdfjs.GlobalWorkerOptions.workerSrc;
-                        const options = {
-                            verbosity: browserPdfjs.VerbosityLevel.ERRORS,
-                            standardFontDataUrl: '/pdf/standard_fonts/',
-                            cMapUrl: '/pdf/cmaps/',
-                            cMapPacked: true,
-                            wasmUrl: '/pdf/wasm/',
-                            iccUrl: '/pdf/iccs/',
-                            useSystemFonts: false,
-                            canvasMaxAreaInBytes: 128 * 1024 * 1024,
-                        };
-                        const task = browserPdfjs.getDocument({
-                            data: new Uint8Array(data),
-                            ...options,
-                        });
-                        try {
-                            const referencePage = await (await task.promise).getPage(1);
-                            const scale = pageWidth / referencePage.getViewport({scale: 1}).width;
-                            const viewport = referencePage.getViewport({scale: scale * dpr});
-                            const reference = document.createElement('canvas');
-                            // Match the opaque page surface and its independently snapped axes.
-                            // The editor's CSS text color does not determine canvas antialiasing.
-                            reference.width = Math.round(pageWidth * dpr);
-                            reference.height = Math.round(pageHeight * dpr);
-                            const context = reference.getContext('2d', {alpha: false});
-                            if (!context) {
-                                throw new Error('Independent Browser reference has no 2D canvas context');
-                            }
-                            if (typeof context.getContextAttributes !== 'function') {
-                                throw new Error('Independent Browser reference context attributes are unavailable');
-                            }
-                            const contextAttributes = context.getContextAttributes();
-                            if (contextAttributes.alpha) {
-                                throw new Error('Independent Browser reference alpha does not match public text paint');
-                            }
-                            await referencePage.render({
-                                canvas: reference,
-                                transform: [reference.width / viewport.width, 0, 0, reference.height / viewport.height, 0, 0],
-                                canvasContext: context,
-                                viewport,
-                                annotationMode: browserPdfjs.AnnotationMode.ENABLE_FORMS,
-                            }).promise;
-                            return {
-                                png: reference.toDataURL('image/png'),
-                                scale,
-                                backend: {
-                                    version: browserPdfjs.version,
-                                    build: browserPdfjs.build,
-                                    workerSrc,
-                                    options,
-                                    requestedAlpha: false,
-                                    contextAttributes,
-                                    canvasWidth: reference.width,
-                                    canvasHeight: reference.height,
-                                    viewportWidth: viewport.width,
-                                    viewportHeight: viewport.height,
-                                    viewportTransform: viewport.transform,
-                                    canvasIsDOM: reference instanceof HTMLCanvasElement,
-                                    ownerDocumentIsCurrent: reference.ownerDocument === document,
-                                },
-                            };
-                        } finally {
-                            await task.destroy();
-                        }
-                    },
-                    {
-                        data: Array.from(bytes),
-                        pageWidth: layout.page.width,
-                        pageHeight: layout.page.height,
-                        dpr: layout.dpr,
-                        expectedVersion: pdfjs.version,
-                        expectedBuild: pdfjs.build,
-                    },
-                );
+                const referenceOptions = createPdfjsNodeDocumentOptions();
+                const referenceTask = pdfjs.getDocument({
+                    data: new Uint8Array(bytes),
+                    ...referenceOptions,
+                });
+                let referencePng: Buffer;
+                let scale: number;
+                let referenceBackend: Record<string, unknown>;
+                try {
+                    const referencePage = await (await referenceTask.promise).getPage(1);
+                    scale = layout.page.width / referencePage.getViewport({scale: 1}).width;
+                    const viewport = referencePage.getViewport({scale: scale * layout.dpr});
+                    const referenceCanvas = createCanvas(
+                        Math.round(layout.page.width * layout.dpr),
+                        Math.round(layout.page.height * layout.dpr),
+                    );
+                    // Match the opaque white page surface and its independently snapped axes.
+                    const context = referenceCanvas.getContext('2d');
+                    context.fillStyle = '#ffffff';
+                    context.fillRect(0, 0, referenceCanvas.width, referenceCanvas.height);
+                    await Reflect.apply(referencePage.render, referencePage, [
+                        {
+                            canvas: referenceCanvas,
+                            transform: [referenceCanvas.width / viewport.width, 0, 0, referenceCanvas.height / viewport.height, 0, 0],
+                            canvasContext: context,
+                            viewport,
+                            annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+                        },
+                    ]).promise;
+                    referencePng = referenceCanvas.toBuffer('image/png');
+                    referenceBackend = {
+                        runtime: 'node-pdfjs-oracle',
+                        version: pdfjs.version,
+                        build: pdfjs.build,
+                        options: referenceOptions,
+                        canvasWidth: referenceCanvas.width,
+                        canvasHeight: referenceCanvas.height,
+                        viewportWidth: viewport.width,
+                        viewportHeight: viewport.height,
+                        viewportTransform: viewport.transform,
+                    };
+                } finally {
+                    await referenceTask.destroy();
+                }
                 {
-                    const scale = browserReference.scale;
-                    const referencePng = Buffer.from(browserReference.png.slice('data:image/png;base64,'.length), 'base64');
                     const reference = await loadImage(referencePng);
                     writeFileSync(join(evidence, `${label}-reference.png`), referencePng);
-                    writeFileSync(join(evidence, `${label}-reference-backend.json`), JSON.stringify(browserReference.backend, null, 2));
+                    writeFileSync(join(evidence, `${label}-reference-backend.json`), JSON.stringify(referenceBackend, null, 2));
                     // Exclude the original 2pt border and all selection chrome. Compare glyphs,
                     // including horizontal extent and silhouette, in the full-viewport pixels.
                     const inset = 4 * scale;
@@ -253,7 +215,8 @@ describe('Electron E2E - annotation controls', () => {
                     const height = Math.floor((layout.box.height - 2 * inset) * layout.dpr);
                     const sample = (image: typeof full | typeof reference, x: number, y: number) => {
                         const canvas = createCanvas(width, height);
-                        canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, width, height);
+                        // A fractional crop resamples already antialiased strokes a second time.
+                        canvas.getContext('2d').drawImage(image, -Math.round(x), -Math.round(y));
                         return canvas.getContext('2d').getImageData(0, 0, width, height).data;
                     };
                     const actual = sample(full, (layout.box.left + inset) * layout.dpr, (layout.box.top + inset) * layout.dpr);
@@ -276,11 +239,11 @@ describe('Electron E2E - annotation controls', () => {
                                     continue;
                                 }
                                 const offset = (y * width + x) * 4;
-                                if (
-                                    lightGlyphs
-                                        ? Math.min(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!) > 200
-                                        : Math.max(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!) < 160
-                                ) {
+                                // Apply the same contrast cutoff to white-on-black and black-on-white.
+                                const intensity = lightGlyphs
+                                    ? 255 - Math.min(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!)
+                                    : Math.max(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!);
+                                if (intensity < 160) {
                                     result.push({
                                         x,
                                         y,
@@ -295,6 +258,7 @@ describe('Electron E2E - annotation controls', () => {
                     if (blank) {
                         expect(originalInk.length, `${label} independent normal appearance is blank`).toBe(0);
                         expect(liveInk.length, `${label} nonempty Contents must not invent glyphs`).toBe(0);
+                        expect(actual, `${label} background matches the reference`).toEqual(expected);
                         return;
                     }
                     expect(originalInk.length, 'Independent original appearance has glyph ink').toBeGreaterThan(0);
@@ -513,14 +477,24 @@ describe('Electron E2E - annotation controls', () => {
         await waitForViewerInteractive(restarted.page);
         await originalPaint('saved-edit-reopened', readFileSync(saved));
         // Local controls keep the same semantic text while changing only the selected normal appearance.
-        for (const mode of ['selected-state', 'blank-state', 'missing-appearance', 'malformed-decode']) {
+        for (const mode of ['selected-state', 'blank-state', 'malformed-decode', 'missing-appearance', 'missing-appearance-black']) {
             const pdf = await PDFDocument.load(original);
-            const annotation = pdf.context.lookup(pdf.getPage(0).node.Annots()!.get(0), PDFDict);
+            const sheet = pdf.getPage(0);
+            const annotation = pdf.context.lookup(sheet.node.Annots()!.get(0), PDFDict);
             const ap = annotation.lookup(PDFName.of('AP'), PDFDict);
             const normal = ap.get(PDFName.of('N'))!;
-            if (mode === 'missing-appearance') {
+            const missing = mode.startsWith('missing-appearance');
+            if (missing) {
                 annotation.delete(PDFName.of('AP'));
                 annotation.set(PDFName.of('DA'), PDFString.of('/Helv 12 Tf 0 0 0 rg'));
+                if (mode === 'missing-appearance') {
+                    // Keep the named font available and make black text visible against the page.
+                    sheet.node.set(
+                        PDFName.of('Resources'),
+                        ap.lookup(PDFName.of('N'), PDFStream).dict.lookup(PDFName.of('Resources'), PDFDict),
+                    );
+                    annotation.delete(PDFName.of('C'));
+                }
             } else {
                 const blankStream = pdf.context.stream(mode === 'malformed-decode' ? 'invalid flate bytes' : '', {
                     Type: 'XObject',
@@ -554,7 +528,21 @@ describe('Electron E2E - annotation controls', () => {
             writeFileSync(path, bytes);
             await openPdfInApp(page, path);
             await waitForViewerInteractive(page);
-            await originalPaint(mode, bytes, mode === 'blank-state' || mode === 'malformed-decode');
+            if (missing) {
+                // Node PDF.js cannot synthesize FreeText without OffscreenCanvas. Give the
+                // independent renderer ordinary PDF marks at the expected 12 pt layout.
+                sheet.node.delete(PDFName.of('Annots'));
+                const black = mode === 'missing-appearance-black';
+                if (black) {
+                    sheet.drawRectangle({x: 100, y: 600, width: 300, height: 40, color: rgb(0, 0, 0)});
+                } else {
+                    // 2 pt frame, 0.3 em left padding, baseline 16 pt below the top.
+                    sheet.drawText('Fill probe', {x: 105.6, y: 624, size: 12});
+                }
+                await originalPaint(mode, Buffer.from(await pdf.save()), black);
+            } else {
+                await originalPaint(mode, bytes, mode === 'blank-state' || mode === 'malformed-decode');
+            }
         }
         // Keep PDF annotation order and Multiply against the actual whole-page backdrop.
         for (const mode of ['shape-before-text', 'text-before-shape', 'multiply-stamp-overlap']) {

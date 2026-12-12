@@ -604,7 +604,7 @@ export interface IScanCleanupHostPageGeometryPlan {
     readonly physicalDpi: number;
     /**
      * True when the requested box extends outside `CropBox ∩ MediaBox`, so
-     * PDF.js requires a private `createPdfDerivedView({kind: 'remove-crop'})`
+     * the raster host uses a private `createPdfDerivedView({kind: 'remove-crop'})`
      * view to expose off-crop MediaBox pixels.
      */
     readonly offCropMediaBox: boolean;

@@ -2,6 +2,7 @@ use std::{
     alloc::{alloc, dealloc, Layout},
     cell::RefCell,
     ptr::NonNull,
+    sync::Arc,
 };
 
 pub const WASM_REQUEST_ALLOCATION_ABI_VERSION: u32 = 1;
@@ -12,10 +13,32 @@ pub const WASM_REQUEST_ALLOCATION_ABI_VERSION: u32 = 1;
 /// allocation failure rather than at a policy.
 pub const WASM_MAX_BUFFER_BYTES: usize = 0x7fff_ffff;
 
-#[derive(Clone, Copy)]
-struct LiveAllocation {
-    pointer: NonNull<u8>,
-    layout: Layout,
+enum LiveAllocation {
+    Writable {
+        pointer: NonNull<u8>,
+        layout: Layout,
+    },
+    // The host still owes the matching free, while a reader may keep
+    // immutable access after that call (e.g. the active PDF tile session).
+    Shared(Arc<Vec<u8>>),
+}
+
+impl LiveAllocation {
+    fn matches(&self, ptr: *const u8, len: usize) -> bool {
+        match self {
+            Self::Writable { pointer, layout } => {
+                pointer.as_ptr().cast_const() == ptr && layout.size() == len
+            }
+            Self::Shared(bytes) => bytes.as_ptr() == ptr && bytes.len() == len,
+        }
+    }
+
+    fn release(self) {
+        if let Self::Writable { pointer, layout } = self {
+            // SAFETY: Still the unique allocation returned by alloc below.
+            unsafe { dealloc(pointer.as_ptr(), layout) };
+        }
+    }
 }
 
 /// Owns at most one request allocation for one single-threaded WASM module instance.
@@ -49,7 +72,7 @@ impl WasmRequestAllocation {
         let Some(pointer) = NonNull::new(unsafe { alloc(layout) }) else {
             return std::ptr::null_mut();
         };
-        *live = Some(LiveAllocation { pointer, layout });
+        *live = Some(LiveAllocation::Writable { pointer, layout });
         pointer.as_ptr()
     }
 
@@ -58,9 +81,33 @@ impl WasmRequestAllocation {
             return false;
         };
         live.as_ref().is_some_and(|allocation| {
-            allocation.pointer.as_ptr().cast_const() == pointer
-                && allocation.layout.size() == byte_length
+            matches!(allocation, LiveAllocation::Writable { .. })
+                && allocation.matches(pointer, byte_length)
         })
+    }
+
+    /// Seal a request for immutable access across later calls, without
+    /// copying it. The owner must still call `free` with the original pair.
+    /// The slot cannot accept a second dispatch until that call.
+    ///
+    /// # Safety
+    /// All bytes of the matching request must be initialized. The caller
+    /// must relinquish write access, including any host-side scrubbing.
+    pub unsafe fn share_initialized(&self, ptr: *const u8, len: usize) -> Option<Arc<Vec<u8>>> {
+        let mut live = self.live.try_borrow_mut().ok()?;
+        let allocation = live.as_mut()?;
+        let LiveAllocation::Writable { pointer, layout } = allocation else {
+            return None;
+        };
+        if pointer.as_ptr().cast_const() != ptr || layout.size() != len {
+            return None;
+        }
+        // SAFETY: allocate uses the global allocator with Layout::array::<u8>(len).
+        // The caller initialized exactly that allocation and gave up write access.
+        // Replacing the writable slot transfers sole ownership to the vector.
+        let bytes = Arc::new(unsafe { Vec::from_raw_parts(pointer.as_ptr(), len, len) });
+        *allocation = LiveAllocation::Shared(Arc::clone(&bytes));
+        Some(bytes)
     }
 
     pub fn free(&self, pointer: *mut u8, byte_length: usize) -> bool {
@@ -70,12 +117,12 @@ impl WasmRequestAllocation {
         let Some(allocation) = live.as_ref() else {
             return false;
         };
-        if allocation.pointer.as_ptr() != pointer || allocation.layout.size() != byte_length {
+        if !allocation.matches(pointer, byte_length) {
             return false;
         }
 
         let allocation = live.take().expect("checked live WASM request allocation");
-        unsafe { dealloc(allocation.pointer.as_ptr(), allocation.layout) };
+        allocation.release();
         true
     }
 
@@ -92,7 +139,7 @@ impl Drop for WasmRequestAllocation {
         let Some(allocation) = self.live.get_mut().take() else {
             return;
         };
-        unsafe { dealloc(allocation.pointer.as_ptr(), allocation.layout) };
+        allocation.release();
     }
 }
 
@@ -122,6 +169,32 @@ mod tests {
             assert!(!allocation.matches(pointer, byte_length));
             assert!(!allocation.free(pointer, byte_length));
         }
+    }
+
+    #[test]
+    fn shared_requests_retain_the_matching_free_obligation_and_outlive_the_slot() {
+        let slot = WasmRequestAllocation::new(32);
+        let ptr = slot.allocate(17);
+        assert!(!ptr.is_null());
+        let bytes = unsafe {
+            std::ptr::write_bytes(ptr, 0xa5, 17);
+            assert!(slot.share_initialized(ptr, 16).is_none());
+            assert!(slot.share_initialized(ptr.wrapping_add(1), 17).is_none());
+            let shared = slot.share_initialized(ptr, 17).unwrap();
+            assert!(slot.share_initialized(ptr, 17).is_none());
+            shared
+        };
+        assert_eq!(bytes.as_ptr(), ptr.cast_const());
+        assert!(!slot.matches(ptr, 17));
+        assert!(!slot.free(ptr, 16));
+        assert!(!slot.free(ptr.wrapping_add(1), 17));
+        assert!(slot.allocate(1).is_null());
+        assert!(slot.free(ptr, 17));
+        assert!(!slot.free(ptr, 17));
+        assert!(!slot.allocate(17).is_null());
+        drop(slot);
+        assert_eq!(bytes.as_slice(), &[0xa5; 17]);
+        assert_eq!(Arc::strong_count(&bytes), 1);
     }
 
     #[test]

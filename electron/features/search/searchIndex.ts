@@ -70,7 +70,7 @@ function searchIndexIdentityKey(document: ISearchIndexedDocument) {
  * indexes built the old way no longer match their document and are rebuilt.
  */
 function indexRevision(document: ISearchIndexedDocument) {
-    return `text-9:${searchIndexIdentityKey(document)}`;
+    return `text-10:${searchIndexIdentityKey(document)}`;
 }
 
 export function getSearchIndexPath(documentPath: string) {
@@ -155,10 +155,7 @@ async function collectIndexInputToSpool(
             input.committedBytes += overBudgetRecord.byteLength;
             return;
         }
-        const record = encodePdfSearchPageRecord({
-            pageNumber: page.pageNumber,
-            text: page.text,
-        });
+        const record = encodePdfSearchPageRecord(page);
         await writeRecordToHandle(handle, record, input.committedBytes);
         input.committedBytes += record.byteLength;
         onPage(page);
@@ -596,7 +593,7 @@ export async function searchExistingIndex(
 /** Searches a bounded set of extracted page texts through the search worker without building a full index. */
 export async function searchPdfPages(
     document: ISearchIndexedDocument,
-    pages: ReadonlyArray<{pageNumber: number; text: string}>,
+    pages: readonly IPageText[],
     query: string,
     options: ISearchQueryOptions,
     context: {signal?: AbortSignal} = {},
@@ -611,10 +608,7 @@ export async function searchPdfPages(
         handle = await open(spoolPath, 'wx', 0o600);
         let writtenBytes = 0;
         for (const page of pages) {
-            const record = encodePdfSearchPageRecord({
-                pageNumber: page.pageNumber,
-                text: page.text,
-            });
+            const record = encodePdfSearchPageRecord(page);
             await writeRecordToHandle(handle, record, writtenBytes);
             writtenBytes += record.byteLength;
         }

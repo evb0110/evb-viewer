@@ -2058,7 +2058,7 @@ export async function withScanCleanupEngineSession<T>(
 
 /**
  * Terminates and awaits exit of idle engine lanes still attached to a broker
- * lease. Call at phase boundaries (e.g. before PDF.js raster production resumes
+ * lease. Call at phase boundaries (e.g. before PDF raster production resumes
  * or PDF combine begins) or in a lease's `finally` block when deterministic
  * exit before lease release is required.
  */

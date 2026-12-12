@@ -33,14 +33,14 @@ export const createPageAnnotationDeleteActions = <TViewer extends TPageAnnotatio
     let annotationDeleteQueue: Promise<void> = Promise.resolve();
 
     function resolveEmbeddedPdfAnnotationId(comment: IAnnotationCommentSummary) {
-        const annotationId = pdfAnnotationRefs.normalizePdfJsAnnotationId(comment.annotationId);
-        if (pdfAnnotationRefs.parsePdfJsAnnotationRef(annotationId)) {
+        const annotationId = pdfAnnotationRefs.normalizePdfAnnotationId(comment.annotationId);
+        if (pdfAnnotationRefs.parseCompactPdfAnnotationRef(annotationId)) {
             return annotationId;
         }
 
         const stableRef = comment.stableKey.trim().match(/^ann:\d+:(\d+R(?:\d+)?)$/iu)?.[1];
-        const stableAnnotationId = pdfAnnotationRefs.normalizePdfJsAnnotationId(stableRef);
-        if (pdfAnnotationRefs.parsePdfJsAnnotationRef(stableAnnotationId)) {
+        const stableAnnotationId = pdfAnnotationRefs.normalizePdfAnnotationId(stableRef);
+        if (pdfAnnotationRefs.parseCompactPdfAnnotationRef(stableAnnotationId)) {
             return stableAnnotationId;
         }
 

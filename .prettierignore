@@ -37,7 +37,7 @@ app/assets/css/vendor/
 tests/fixtures/
 scripts/fixtures/
 
-# Generated artifacts (kept drift-free for `pnpm run generate:build-artifacts` and `copy:pdfjs`)
+# Generated artifacts (kept drift-free for `pnpm run generate:build-artifacts`)
 **/generated/**
 **/*.generated.ts
 **/*.min.*

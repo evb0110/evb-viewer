@@ -25,7 +25,7 @@ import {
     type IWasmRangeSource,
     type IWasmSeekableStage,
 } from '@pdf-core/qpdfPositionalFileSystem';
-import {createTempSiblingPath, PdfPageOpsNativeError, type IPageOpsProcessResult} from '@node-runtime/pdfPageOpsWasmRunner';
+import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
 import {openAppendExtentChain, type IAppendExtentChain, type IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -92,7 +92,13 @@ interface IHostFaultLatch {
     error: unknown;
 }
 
-export interface IDesktopQpdfResult extends IPageOpsProcessResult, IWasmLinearMemorySample {}
+interface IQpdfProcessResult {
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+}
+
+export interface IDesktopQpdfResult extends IQpdfProcessResult, IWasmLinearMemorySample {}
 
 export interface IResolveQpdfWasmPathOptions {
     currentDir?: string;
@@ -847,7 +853,7 @@ export async function executeDesktopQpdfCommand(
         let outputCommitted = false;
         // A plain stage is always this command's to remove; an exclusive stage only once this command created it.
         let stageOwned = options.appendExtentInput === undefined;
-        let result: IPageOpsProcessResult;
+        let result: IQpdfProcessResult;
 
         telemetry?.observeIo();
         const faults: {latched: IHostFaultLatch | null} | null = options.appendExtentInput === undefined ? null : {latched: null};

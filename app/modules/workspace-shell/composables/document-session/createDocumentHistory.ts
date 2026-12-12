@@ -231,8 +231,8 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
         if (!state.isActiveWorkingCopy(path)) {
             return null;
         }
-        const {token} = await deps.documentFiles().getDocumentRevision(path);
-        if (!state.isActiveWorkingCopy(path) || !pushHistoryEntry(token, opts?.pageIdentityDelta)) {
+        const revision = await deps.documentFiles().getDocumentRevision(path);
+        if (!state.isActiveWorkingCopy(path) || !pushHistoryEntry(revision.token, opts?.pageIdentityDelta)) {
             return null;
         }
         const afterPageIdentityMap = opts?.beforePageIdentityMap?.();
@@ -240,6 +240,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
             deps.mapPageIdentity?.(opts.pageIdentityDelta);
         }
         afterPageIdentityMap?.();
+        state.documentRevisionInfo.value = revision;
         state.pdfData.value = nextState.pdfData;
         return state.publishPdfSource(nextState.pdfSrc, 'reload');
     }

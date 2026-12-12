@@ -9,7 +9,6 @@ import {
     shouldScanPublicArtifactContent,
 } from '../check-build-artifacts-hygiene.mjs';
 import {assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
-import {activePdfjsManifest, isExcludedDesktopPdfjsSnapshotEntry, readActivePdfjsSnapshot} from '../package-pdfjs.cjs';
 import {WASM_ARTIFACTS} from '../wasm-artifacts.mjs';
 
 /** @typedef {{fileName: string}} IWorkerBundle */
@@ -28,10 +27,16 @@ const WEB_ONLY_WASM_ENTRIES = [];
 export const REQUIRED_ASAR_ENTRIES = [
     '/package.json',
     '/dist-electron/main.js',
+    '/dist-electron/pdf-raster/index.html',
+    '/dist-electron/pdf-raster/entry.js',
+    '/dist-electron/pdf-raster/preload.cjs',
+    '/dist-electron/pdf-raster/rangePdf.worker.js',
+    '/dist-electron/pdf-raster/sink.worker.js',
     '/dist-electron/preload.cjs',
     '/dist-electron/package.json',
     ...WORKER_BUNDLES.map((bundle) => `/dist-electron/${bundle.fileName}`),
     '/nuxt-output/public/electron/index.html',
+    '/nuxt-output/public/licenses/THIRD-PARTY-NOTICES.txt',
     '/nuxt-output/public/_nuxt',
     ...WASM_ARTIFACTS.map((artifact) =>
         artifact.desktopRelativePath
@@ -67,6 +72,8 @@ export const FORBIDDEN_PREFIXES = [
     '/scan-cleanup',
     '/resources/scan-cleanup',
     '/nuxt-output/public/wasm/by-content',
+    '/nuxt-output/public/pdf',
+    '/nuxt-output/public/pdfjs',
 ];
 
 export const EXPECTED_UNPACKED_DIST_ELECTRON = [...WORKER_BUNDLES.map((bundle) => bundle.fileName), 'package.json'].sort();
@@ -168,7 +175,7 @@ export function collectEntryViolations(entries) {
         }
         if (
             /\/(?:pdfjs-dist|pdfjs-dist-codex-preview)(?:\/|$)/u.test(entry) ||
-            /(?:^|\/)(?:pdf\.sandbox|pdf\.min)\.mjs$/u.test(entry) ||
+            /(?:^|\/)(?:pdf\.sandbox|pdf\.min|pdf\.worker(?:\.min)?|pdf_viewer)\.mjs$/u.test(entry) ||
             /(?:^|\/)(?:pdf_viewer|pdf\.worker)\.mjs\.map$/u.test(entry) ||
             /(?:^|\/)image_decoders\//u.test(entry)
         ) {
@@ -243,6 +250,7 @@ export function collectUnpackedViolations(asarPath) {
         'evb-tesseract.wasm',
         'evb-pdf-search.wasm',
         'evb-pdf-page-ops.wasm',
+        'evb-pdf-tile.wasm',
         'evb-qpdf.mjs',
         'evb-qpdf.wasm',
         'evb-scan-cleanup.wasm',
@@ -269,52 +277,6 @@ export function collectUnpackedViolations(asarPath) {
     return problems;
 }
 
-const PACKAGED_PDFJS_ROOT = '/nuxt-output/public/pdf';
-// The runtime entries the main-process PDF.js owner validates before any Node
-// consumer reads them (PDFJS_SNAPSHOT_REQUIRED_ENTRIES in electron/pdf/pdfjsSnapshot.ts).
-export const REQUIRED_PDFJS_SNAPSHOT_ENTRIES = ['standard_fonts', 'cmaps', 'wasm', 'iccs', 'pdf.worker.min.mjs', '.pdfjs-version'];
-
-/**
- * Checks that app.asar carries every file of the active PDF.js snapshot,
- * dotfiles such as `.pdfjs-version` included, and nothing else under `pdf/`
- * besides `assets.json`.
- * @param {string[]} entries normalized `/a/b` ASAR entries
- * @param {string} activePdf active snapshot digest
- * @param {string[]} snapshotFiles snapshot-relative paths from the source tree, in platform form
- * @returns {string[]}
- */
-export function collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshotFiles) {
-    const problems = [];
-    const entrySet = new Set(entries);
-    const manifestEntry = `${PACKAGED_PDFJS_ROOT}/assets.json`;
-    const snapshotEntry = `${PACKAGED_PDFJS_ROOT}/${activePdf}`;
-    const requiredRelatives = new Set([
-        ...REQUIRED_PDFJS_SNAPSHOT_ENTRIES,
-        ...snapshotFiles.map((file) => file.split(path.sep).join('/')).filter((relative) => !isExcludedDesktopPdfjsSnapshotEntry(relative)),
-    ]);
-    for (const relative of requiredRelatives) {
-        const required = `${snapshotEntry}/${relative}`;
-        if (!entrySet.has(required)) {
-            problems.push(`Missing active PDF.js entry: ${required}`);
-        }
-    }
-    for (const entry of entries) {
-        if (entry.startsWith(`${snapshotEntry}/`) && isExcludedDesktopPdfjsSnapshotEntry(entry.slice(`${snapshotEntry}/`.length))) {
-            problems.push(`Excluded desktop PDF.js entry should not ship: ${entry}`);
-            continue;
-        }
-        if (
-            entry.startsWith(`${PACKAGED_PDFJS_ROOT}/`) &&
-            entry !== manifestEntry &&
-            entry !== snapshotEntry &&
-            !entry.startsWith(`${snapshotEntry}/`)
-        ) {
-            problems.push(`Redundant PDF.js entry: ${entry}`);
-        }
-    }
-    return problems;
-}
-
 /** @returns {Promise<void>} */
 export async function main() {
     const asar = await import('@electron/asar');
@@ -327,10 +289,6 @@ export async function main() {
 
     const failures = [];
     const wasmManifest = readDesktopWasmManifest(process.cwd());
-    const publicRoot = path.join(process.cwd(), 'public');
-    const activePdf = readActivePdfjsSnapshot(publicRoot);
-    const manifestEntry = `${PACKAGED_PDFJS_ROOT}/assets.json`;
-    const snapshotFiles = readdirSync(path.join(publicRoot, 'pdf', activePdf), {recursive: true, encoding: 'utf8'});
     for (const asarPath of archives) {
         assertPackagedDesktopWasm(asarPath, wasmManifest, asar);
         assertPackagedBrowserWasmAliases(asarPath, process.cwd(), asar);
@@ -352,14 +310,6 @@ export async function main() {
             }
         }
         const problems = [...collectEntryViolations(entries), ...collectUnpackedViolations(asarPath), ...contentProblems];
-        const entrySet = new Set(entries);
-        if (
-            !entrySet.has(manifestEntry) ||
-            asar.extractFile(asarPath, toAsarLookupName(manifestEntry)).toString('utf8') !== activePdfjsManifest(activePdf)
-        ) {
-            problems.push('Packaged PDF.js manifest must name only the active snapshot');
-        }
-        problems.push(...collectPdfjsSnapshotEntryViolations(entries, activePdf, snapshotFiles));
         if (problems.length > 0) {
             failures.push({
                 asarPath,

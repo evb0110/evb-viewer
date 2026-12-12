@@ -52,15 +52,20 @@ import {
     shutdownPdfSearchWorkers,
 } from '@electron/features/search/pdfSearchWorkerClient';
 import {
+    ensureSearchIndex,
     searchIndexedDocument,
     searchPdfPages,
+    type ISearchIndexedDocument,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
 import {pdfSearchDocument} from '@electron/features/search/main/ipc';
 import {readPdfPageTexts, setPdfTextLaneFactoryForTests, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
 import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
+import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
+import {getAppTempDir} from '@electron/utils/appTempDir';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -69,6 +74,7 @@ beforeAll(() => {
 });
 
 afterAll(async () => {
+    await shutdownPdfPageOpsWorkers();
     await shutdownQpdfWasmWorkers();
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
@@ -1239,6 +1245,40 @@ describe('native PDF search integration', () => {
         }
     });
 
+    it('indexes readable pages after an unsupported font and distinguishes unavailable from blank catalog pages', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'evb-partial-text-'));
+        try {
+            const pdfPath = join(tempDir, 'mixed.pdf');
+            await writeFile(pdfPath, await buildPdfWithUnsupportedText());
+            expect(await readPdfPageTexts(pdfPath, [1, 2, 3, 4, 5])).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+            const document: ISearchIndexedDocument = {
+                indexPath: join(tempDir, 'mixed.evb-search-index'),
+                documentRevision: 'mixed',
+                readPages: (signal, _, onProgress) => streamPdfPageTexts(pdfPath, {signal, visiblePageOnly: true}, onProgress),
+            };
+            const search = await searchIndexedDocument(document, 'readable', {matchCase: false, wholeWord: false, useRegex: false});
+            expect(search.results.map((result) => result.pageNumber)).toEqual([1, 3, 5]);
+            expect(await ensureSearchIndex(document)).toMatchObject({
+                pageCount: 5,
+                pagesScanned: 5,
+                pagesWritten: 3,
+                incompleteText: true,
+                missingTextPageSample: [2, 4],
+                truncated: false,
+            });
+            await setDocumentStoreRootForTests(join(tempDir, 'store'));
+            const opened = await openDocumentFromFile(pdfPath, {});
+            const snapshot = await runWithWorkingCopyReadBacking(opened.ref, (physicalPath) =>
+                readDocumentTextSnapshot(opened.ref, physicalPath, requireDocumentRevisionToken(opened.session.token()), 5),
+            );
+            expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.filter((page) => page.pageNumber !== 4));
+            expectNativeCommandSlotsFree();
+        } finally {
+            await setDocumentStoreRootForTests(null);
+            await rm(tempDir, {recursive: true, force: true});
+        }
+    });
+
     it('handles encrypted empty password, unreadable corrupt xref, catalog snapshot, and indexed search with zero pdftotext launches', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-p207-enc-corrupt-'));
         const pdftotextCalls: string[] = [];
@@ -1255,10 +1295,39 @@ describe('native PDF search integration', () => {
             // 5. Encrypted PDF with empty user password extracts cleanly.
             const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');
             await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: encryptedPdfPath});
+            const encryptedBytes = await readFile(encryptedPdfPath);
+            const stagedViews = async () => (await readdir(getAppTempDir())).filter((name) => name.startsWith('pdf-derived-decrypt-')).sort();
+            const existingViews = await stagedViews();
             const encryptedPages = await readPdfPageTexts(encryptedPdfPath, [1, 40]);
             expect(encryptedPages.map((p) => p.pageNumber)).toEqual([1, 40]);
             expect(encryptedPages[0]!.text).toContain('PAGE_MARKER_01');
             expect(encryptedPages[1]!.text).toContain('PAGE_MARKER_40');
+            expect(await stagedViews()).toEqual(existingViews);
+            const seen: number[] = [];
+            for await (const page of streamPdfPageTexts(encryptedPdfPath, {visiblePageOnly: true})) {
+                seen.push(page.pageNumber);
+                if (page.pageNumber === 3) {
+                    break;
+                }
+            }
+            expect(seen).toEqual([1, 2, 3]);
+            expect(await readFile(encryptedPdfPath)).toEqual(encryptedBytes);
+            expect(await stagedViews()).toEqual(existingViews);
+
+            const lockedPath = join(tempDir, 'requires-password.pdf');
+            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'test', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: lockedPath});
+            await expect(readPdfPageTexts(lockedPath, [1])).rejects.toMatchObject({code: 'needs-password'});
+            expect(await stagedViews()).toEqual(existingViews);
+
+            // Decryption can leave a warm page-ops lane charged for memory only.
+            const broker = mainJobBroker.getSnapshot();
+            expect(broker).toMatchObject({
+                queued: 0,
+                active: broker.parked.tokens,
+                used: {cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: broker.parked.standaloneBytes},
+            });
+            await shutdownPdfPageOpsWorkers();
+            expectNativeCommandSlotsFree();
 
             // 6. Unreadable corrupt xref fails extraction cleanly (never turns into empty text).
             const brokenPdfPath = join(tempDir, 'corrupt-unreadable.pdf');

@@ -15,7 +15,7 @@ const pdfPageBorrowsByOwner = new Map<string, IScanCleanupPdfPageBorrow>();
 
 /**
  * Registers the active PDF viewer's narrow page borrow for a Scan Cleanup
- * workspace owner so desktop renderer preview can paint PDF.js fallback pages
+ * workspace owner so desktop renderer preview can render pages the scan fast path declined
  * without opening a second loading task or reading the whole working copy.
  */
 export function registerDesktopScanCleanupPdfPageBorrow(ownerId: string, borrow: IScanCleanupPdfPageBorrow): () => void {

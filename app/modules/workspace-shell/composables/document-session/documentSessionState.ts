@@ -6,7 +6,7 @@ import type {IFailurePresentation} from '@app/composables/useFailureToast';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
 import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IPdfSourceJob, TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
+import {isPathPdfSource, type IPdfSourceJob, type TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
 import {getDocumentRefBaseName} from '@app/utils/documentRef';
 
 export type TPdfConformanceAnalysisState =
@@ -88,8 +88,12 @@ export function createDocumentSessionState(deps: {
     const pendingDjvu = ref<TDocumentRef | null>(null);
 
     function publishPdfSource(source: TPdfSource | null, intent: TPdfSourceJobIntent) {
-        pdfSrc.value = source;
-        pdfReloadSrc.value = source;
+        // A store revision event can arrive before the Save reply. Keep the
+        // viewer's opening token on the source itself for the entire job.
+        const revision = documentRevisionToken.value;
+        const published = isPathPdfSource(source) && !source.revision && revision ? {...source, revision} : source;
+        pdfSrc.value = published;
+        pdfReloadSrc.value = published;
         return deps.admitPdfSource(intent);
     }
 

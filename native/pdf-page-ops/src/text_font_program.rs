@@ -144,7 +144,7 @@ pub(crate) struct SimpleFont {
 /// Rounded advance widths (in 1/1000 em) for WinAnsi byte codes 0x00..=0xFF
 /// from the pinned Liberation Sans metric-compatible Helvetica faces.
 /// `UNMAPPED_ADVANCE` marks control/undefined WinAnsi codes.
-/// Verified against all four TTFs in `public/pdf/standard_fonts/` by tests.
+/// Verified against all four TTFs in `tests/fixtures/fonts/liberation-sans/` by tests.
 const UNMAPPED_ADVANCE: u16 = u16::MAX;
 
 #[rustfmt::skip]
@@ -311,19 +311,27 @@ mod tests {
         let faces: [(&[u8], &[u8]); 4] = [
             (
                 b"Helvetica",
-                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Regular.ttf"),
+                include_bytes!(
+                    "../../../tests/fixtures/fonts/liberation-sans/LiberationSans-Regular.ttf"
+                ),
             ),
             (
                 b"Helvetica-Bold",
-                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Bold.ttf"),
+                include_bytes!(
+                    "../../../tests/fixtures/fonts/liberation-sans/LiberationSans-Bold.ttf"
+                ),
             ),
             (
                 b"Helvetica-Oblique",
-                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-Italic.ttf"),
+                include_bytes!(
+                    "../../../tests/fixtures/fonts/liberation-sans/LiberationSans-Italic.ttf"
+                ),
             ),
             (
                 b"Helvetica-BoldOblique",
-                include_bytes!("../../../public/pdf/standard_fonts/LiberationSans-BoldItalic.ttf"),
+                include_bytes!(
+                    "../../../tests/fixtures/fonts/liberation-sans/LiberationSans-BoldItalic.ttf"
+                ),
             ),
         ];
         let win_ansi = lopdf::Encoding::SimpleEncoding(b"WinAnsiEncoding");

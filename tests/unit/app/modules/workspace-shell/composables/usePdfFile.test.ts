@@ -122,6 +122,39 @@ function pdfResult(name: string): TOpenFileResult {
     };
 }
 
+function stagedMutation(size: number) {
+    return {
+        applied: true,
+        validation: {
+            isValid: true,
+            tool: 'native',
+            errors: [],
+            warnings: [],
+        },
+        nativeMutationPostconditionsVerified: true,
+        identityBindings: [],
+        stagedOutput: {
+            receiptVersion: 2,
+            artifactKind: 'pdf',
+            path: '/tmp/staged-output.pdf',
+            size,
+            leaseId: 'staged-save-lease',
+            revision: null,
+            fileIdentity: {
+                platform: 'posix',
+                deviceId: '1',
+                inode: '2',
+            },
+            validations: {
+                qpdfCheck: false,
+                tailCheck: true,
+                semanticCheck: false,
+                fsynced: true,
+            },
+        },
+    };
+}
+
 type TOpenEntryPoint = 'picker' | 'direct' | 'batch';
 
 /** Each open runs under its own controller claim, as the shell's opens do. */
@@ -435,41 +468,94 @@ describe('usePdfFile façade', () => {
         });
     });
 
+    it.each([
+        {desktop: true, growth: 4096},
+        {desktop: true, growth: 0},
+        {desktop: false, growth: 4096},
+    ])('adopts the new revision after a path-backed mutation ($desktop, $growth bytes added)', async ({desktop, growth}) => {
+        mocks.hasElectronApi.mockReturnValue(desktop);
+        const size = 32 * 1024 * 1024;
+        mocks.stat.mockResolvedValue({size});
+        const file = createFacade();
+        await file.openFile(pdfResult('large-mutation'));
+        const loaded = file.pdfSrc.value;
+        const path = file.workingCopyPath.value;
+        expect(loaded).toMatchObject({kind: 'path', path, size});
+        const original = {...loaded};
+        const staged = stagedMutation(size + growth);
+        mocks.nativeApply.mockResolvedValueOnce(staged);
+        mocks.nativeCommit.mockImplementationOnce(async () => {
+            mocks.getRevision.mockResolvedValue({
+                version: 1,
+                documentRef: path,
+                authority: desktop ? 'electron-working-copy' : 'browser-document-store',
+                contentRevision: 2,
+                mintedAt: 2,
+                token: 'saved-revision',
+            });
+            // The store can publish the committed revision before the IPC reply.
+            file.documentRevisionInfo.value = await mocks.getRevision(path);
+            mocks.stat.mockResolvedValue({size: size + growth});
+            return {applied: true, validation: staged.validation};
+        });
+
+        const result = await file.trySavePdfNativeMutations(
+            {bookmarks: {totalPages: 1, untitledLabel: 'Untitled', items: []}},
+            {
+                preserveLoadedSource: true,
+                saveMode: 'incremental',
+                modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                expectedWorkingPath: path,
+            },
+        );
+        expect(result).toMatchObject({success: true, adoption: expect.any(Promise)});
+        expect(file.pdfSrc.value).not.toBe(loaded);
+        expect(file.pdfSrc.value).toEqual({kind: 'path', path, size: size + growth, revision: 'saved-revision'});
+        expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
+        expect(file.documentRevisionToken.value).toBe('saved-revision');
+        expect(loaded).toEqual(original);
+        expect(mocks.read).not.toHaveBeenCalled();
+    });
+
+    it('keeps the loaded path reader when the saved revision is unchanged', async () => {
+        mocks.stat.mockResolvedValue({size: 32 * 1024 * 1024});
+        const file = createFacade();
+        await file.openFile(pdfResult('large-unchanged'));
+        const loaded = file.pdfSrc.value;
+        expect(loaded).toMatchObject({kind: 'path'});
+        const result = await file.saveWorkingCopy({preserveLoadedSource: true});
+        expect(result.success).toBe(true);
+        expect(result.adoption).toBeUndefined();
+        expect(file.pdfSrc.value).toBe(loaded);
+        expect(mocks.read).not.toHaveBeenCalled();
+    });
+
+    it('preserves immutable bytes across an in-place save that changes the working copy', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('small-mutation'));
+        const loaded = file.pdfSrc.value;
+        expect(loaded).toBeInstanceOf(Blob);
+        mocks.getRevision.mockResolvedValue({
+            version: 1,
+            documentRef: file.workingCopyPath.value,
+            authority: 'electron-working-copy',
+            contentRevision: 2,
+            mintedAt: 2,
+            token: 'saved-revision',
+        });
+        const result = await file.saveWorkingCopy({preserveLoadedSource: true});
+        expect(result.success).toBe(true);
+        expect(result.adoption).toBeUndefined();
+        expect(file.pdfSrc.value).toBe(loaded);
+        expect(file.pdfReloadSrc.value).toMatchObject({kind: 'path', revision: 'saved-revision'});
+    });
+
     it('finishes a staged Save As while its staging lease cleanup is pending', async () => {
         const file = createFacade();
         await file.openFile(pdfResult('staged-save-cleanup'));
         file.isDirty.value = true;
         const cleanup = Promise.withResolvers<boolean>();
-        mocks.nativeApply.mockResolvedValueOnce({
-            applied: true,
-            validation: {
-                isValid: true,
-                tool: 'native',
-                errors: [],
-                warnings: [],
-            },
-            nativeMutationPostconditionsVerified: true,
-            identityBindings: [],
-            stagedOutput: {
-                receiptVersion: 2,
-                artifactKind: 'pdf',
-                path: '/tmp/staged-output.pdf',
-                size: PDF_BYTES.byteLength,
-                leaseId: 'staged-save-lease',
-                revision: null,
-                fileIdentity: {
-                    platform: 'posix',
-                    deviceId: '1',
-                    inode: '2',
-                },
-                validations: {
-                    qpdfCheck: false,
-                    tailCheck: true,
-                    semanticCheck: false,
-                    fsynced: true,
-                },
-            },
-        });
+        mocks.nativeApply.mockResolvedValueOnce(stagedMutation(PDF_BYTES.byteLength));
         mocks.saveAs.mockResolvedValueOnce('/saved-staged.pdf');
         mocks.releaseStaged.mockReturnValueOnce(cleanup.promise);
         let completed = false;

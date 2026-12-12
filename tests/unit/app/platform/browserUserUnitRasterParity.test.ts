@@ -1,13 +1,12 @@
-import {describe, expect, it} from 'vitest';
-import {OPS} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import {describe, expect, it, vi} from 'vitest';
 import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {createBrowserPdfBoxRaster} from '@app/platform/browser-api/browserPdfRaster';
-import {getBrowserOcrRasterSize, readPageSourceDpi} from '@app/platform/browser-api/browserOcrRaster';
+import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi} from '@app/platform/browser-api/browserOcrRaster';
 import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
 import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {cast} from '@tests/helpers/cast';
 
-function makePdfjsPageStub(options: {
+function makePdfPageStub(options: {
     mediaWidth: number;
     mediaHeight: number;
     cropX?: number;
@@ -16,6 +15,7 @@ function makePdfjsPageStub(options: {
     cropHeight?: number;
     rotation?: number | undefined;
     userUnit?: number | undefined;
+    sourceDpi?: number | undefined;
 }) {
     const userUnit = options.userUnit ?? 1;
     const rotation = options.rotation ?? 0;
@@ -56,7 +56,7 @@ function makePdfjsPageStub(options: {
                 },
             };
         },
-        getOperatorList: async () => ({fnArray: [], argsArray: []}),
+        getSourceDpi: async () => options.sourceDpi,
         cleanup: () => undefined,
     });
 }
@@ -105,7 +105,7 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
         for (const {pageSize, dpi} of cases) {
             const desktopRaster = resolvePdfRasterDimensions(pageSize, dpi);
 
-            const pageStub = makePdfjsPageStub({
+            const pageStub = makePdfPageStub({
                 mediaWidth: pageSize.widthPoints + pageSize.xPoints,
                 mediaHeight: pageSize.heightPoints + pageSize.yPoints,
                 cropX: pageSize.xPoints,
@@ -141,27 +141,24 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
         }
     });
 
-    it('divides operator-list image source DPI by UserUnit and keeps browser image export DPI physical', async () => {
-        // 600x600 image drawn into a 200x200 user-space box => raw 216 DPI, physical 108 DPI at UserUnit=2.
-        const operatorList = {
-            fnArray: [OPS.transform, OPS.paintImageXObject],
-            argsArray: [
-                [200, 0, 0, 200, 0, 0],
-                ['img0', 600, 600],
-            ],
-        };
-        expect(readPageSourceDpi(operatorList, 1)).toBe(216);
-        expect(readPageSourceDpi(operatorList, 2)).toBe(108);
+    it('keeps physical UserUnit-adjusted source DPI across browser OCR and image export without getOperatorList', async () => {
+        const getOperatorList = vi.fn(() => {
+            throw new Error('getOperatorList must not be called');
+        });
+        // 600x600 image drawn into a 200x200 user-space box => physical 108 DPI at UserUnit=2.
+        const page = cast<Parameters<typeof readBrowserOcrPageSourceDpi>[0]>({
+            getViewport: () => ({width: 400, height: 400, userUnit: 2}),
+            getSourceDpi: vi.fn(async () => 108),
+            getOperatorList,
+            cleanup: () => undefined,
+        });
+
+        await expect(readBrowserOcrPageSourceDpi(page)).resolves.toBe(108);
 
         const doc = cast<Parameters<typeof browserImageExportConfig>[0]>({
-            getPage: async () =>
-                cast({
-                    getViewport: () => ({width: 400, height: 400, userUnit: 2}),
-                    getOperatorList: async () => operatorList,
-                    cleanup: () => undefined,
-                }),
+            getPage: async () => page,
         });
-        const dpi = await browserImageExportConfig(doc, [1]);
-        expect(dpi).toBe(108);
+        await expect(browserImageExportConfig(doc, [1])).resolves.toBe(108);
+        expect(getOperatorList).not.toHaveBeenCalled();
     });
 });

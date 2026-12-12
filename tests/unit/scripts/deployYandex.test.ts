@@ -8,13 +8,16 @@ const ENGINE_BINARY = browserWasmPath('evb-tesseract.wasm').slice(1);
 
 describe('Yandex mirror public verification', () => {
     it('checks each engine factory module with its WebAssembly binary and the hashed bundles before the home page switches', () => {
+        const tileBinary = browserWasmPath('evb-pdf-tile.wasm').slice(1);
+        const pageOpsBinary = browserWasmPath('evb-pdf-page-ops.wasm').slice(1);
         const keys = [
             'index.html',
             ENGINE_MODULE,
             ENGINE_BINARY,
+            tileBinary,
+            pageOpsBinary,
             browserWasmPath('evb-djvulibre.mjs').slice(1),
             browserWasmPath('evb-djvulibre.wasm').slice(1),
-            'pdfjs/web/viewer.mjs',
             '_nuxt/entry.abc123.js',
             '_nuxt/entry.abc123.css',
             'ocr-models/eng.traineddata',
@@ -26,6 +29,8 @@ describe('Yandex mirror public verification', () => {
             new Set([
                 ENGINE_MODULE,
                 ENGINE_BINARY,
+                tileBinary,
+                pageOpsBinary,
                 browserWasmPath('evb-djvulibre.mjs').slice(1),
                 browserWasmPath('evb-djvulibre.wasm').slice(1),
                 '_nuxt/entry.abc123.js',
@@ -34,12 +39,16 @@ describe('Yandex mirror public verification', () => {
         );
     });
 
-    it('freezes all legacy engine paths and omits the threaded cohort', () => {
+    it('freezes legacy engine paths, omits threaded and PDF.js payloads, and publishes Rust PDF engines', () => {
         const engineKeys = mirrorWasmKeys(process.cwd());
+        expect(isPublishedToMirror(browserWasmPath('evb-pdf-tile.wasm').slice(1), engineKeys)).toBe(true);
+        expect(isPublishedToMirror(browserWasmPath('evb-pdf-page-ops.wasm').slice(1), engineKeys)).toBe(true);
         expect(isPublishedToMirror(browserWasmPath('evb-pdf-image-combine-host.wasm').slice(1), engineKeys)).toBe(true);
         expect(isPublishedToMirror(browserWasmPath('evb-scan-cleanup-threads.wasm').slice(1), engineKeys)).toBe(false);
         expect(isPublishedToMirror('wasm/evb-qpdf.wasm', engineKeys)).toBe(false);
         expect(isPublishedToMirror('wasm/evb-tesseract-5.5.3-r3.mjs', engineKeys)).toBe(false);
+        expect(isPublishedToMirror('pdf/pdf.worker.min.mjs', engineKeys)).toBe(false);
+        expect(isPublishedToMirror('pdfjs/web/viewer.mjs', engineKeys)).toBe(false);
         expect(isPublishedToMirror(ENGINE_MODULE, engineKeys)).toBe(true);
         expect(isPublishedToMirror(ENGINE_BINARY, engineKeys)).toBe(true);
     });

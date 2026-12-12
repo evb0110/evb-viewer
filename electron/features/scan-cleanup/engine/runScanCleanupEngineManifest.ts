@@ -1748,7 +1748,7 @@ async function executeAnalyzeManifest(
 
         try {
             if (leaseEnabled) {
-                // Phase boundary: retire any idle grown WASM workers before PDF.js raster production resumes.
+                // Phase boundary: retire any idle grown WASM workers before PDF raster production resumes.
                 await releaseScanCleanupEngineLeaseWorkers(brokerRun, {grownOnly: true});
                 await announceLease('page-input-required', job.index, alternateView);
                 leaseAcquired = true;

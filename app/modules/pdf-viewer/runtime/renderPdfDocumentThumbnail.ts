@@ -1,8 +1,9 @@
+import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import type {IPdfPage} from '@app/types/pdfDocument';
 import {requirePageNumber} from '@contracts/pageNumbers';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
+import {AnnotationMode} from '@app/types/pdfDocument';
 import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfjsHiddenAnnotationIds';
+import {toPdfHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
 import type {
     IWorkspaceSurfaceBudgetController,
     IDocumentPageRenderRequest,
@@ -33,6 +34,7 @@ interface IPreparedPdfThumbnail {
  */
 export async function renderPdfDocumentThumbnail(options: {
     scheduler: IPdfPageRasterScheduler;
+    paintPage?: TPdfPagePainter;
     /** The view's own thumbnail source on the scheduler its linked views share. */
     sourceId: string;
     request: IDocumentPageRenderRequest;
@@ -154,14 +156,15 @@ export async function renderPdfDocumentThumbnail(options: {
                             promise: Promise.resolve(),
                         };
                     }
-                    const hiddenAnnotationIds = toPdfjsHiddenAnnotationIds(options.hiddenAnnotationIds);
-                    return page.render({
-                        annotationMode: AnnotationMode?.ENABLE_STORAGE ?? AnnotationMode?.ENABLE_FORMS ?? 1,
+                    const hiddenAnnotationIds = toPdfHiddenAnnotationIds(options.hiddenAnnotationIds);
+                    const renderOptions = {
+                        annotationMode: AnnotationMode.ENABLE_STORAGE,
                         canvas: prepared.canvas,
                         canvasContext: prepared.context,
                         viewport: prepared.viewport,
                         ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
-                    });
+                    };
+                    return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
                 },
                 commit(prepared) {
                     const {canvas, stopContextWatch} = prepared;

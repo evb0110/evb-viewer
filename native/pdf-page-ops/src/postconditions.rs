@@ -1029,7 +1029,7 @@ fn validate_raw_page_labels_nums(
     if total_pages == 0 {
         return Err("PageLabels postcondition requires a positive page count".into());
     }
-    if nums.len() % 2 != 0 {
+    if !nums.len().is_multiple_of(2) {
         return Err("PageLabels Nums must contain key/value pairs".into());
     }
     let max_key = i64::from(total_pages - 1);

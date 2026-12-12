@@ -4,11 +4,11 @@ import {isRecord} from '@contracts/runtimeGuards';
 import {getErrorMessage} from '@electron/utils/error';
 import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
 import {
-    extractPdfjsAppendedPageTextBoxes,
-    extractPdfjsPageTexts,
-    probePdfjsOcrPageBatchInWorker,
-    type TExtractPdfjsPageTextPurpose,
-} from '@electron/features/search/pdfjsPageTexts';
+    extractPdfAppendedPageTextBoxes,
+    extractPdfPageTexts,
+    probePdfOcrPageBatchInWorker,
+    type TExtractPdfPageTextPurpose,
+} from '@electron/features/search/pdfTextExtraction';
 import {
     createPdfTextBatchWriter,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
@@ -42,7 +42,7 @@ function optionalPageNumbers(value: unknown): number[] | undefined {
     return pages;
 }
 
-function resolveWorkerPurpose(value: unknown, visiblePageOnly: boolean): TExtractPdfjsPageTextPurpose {
+function resolveWorkerPurpose(value: unknown, visiblePageOnly: boolean): TExtractPdfPageTextPurpose {
     if (value === 'catalog' || value === 'visible-search') {
         return value;
     }
@@ -52,17 +52,23 @@ function resolveWorkerPurpose(value: unknown, visiblePageOnly: boolean): TExtrac
     return visiblePageOnly ? 'visible-search' : 'catalog';
 }
 
+function optionalNonEmptyString(value: unknown): string | undefined {
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 async function run() {
     if (!parentPort || !isRecord(workerData) || typeof workerData.pdfPath !== 'string') {
         throw new Error('Invalid PDF text worker payload');
     }
     const port = parentPort;
-    // The main process resolves the PDF.js snapshot once and passes it here, so
-    // this bundle never guesses an asset location from cwd or its own path.
-    const pdfjsAssetRoot = workerData.pdfjsAssetRoot;
-    if (typeof pdfjsAssetRoot !== 'string' || pdfjsAssetRoot.length === 0) {
-        throw new Error('PDF text worker payload has no pdfjsAssetRoot');
-    }
+    const pageOpsWasmPath = optionalNonEmptyString(workerData.pageOpsWasmPath);
+    const pageOpsWasmIdentity = optionalNonEmptyString(workerData.pageOpsWasmIdentity);
+    const pageOpsWasmSha256 = optionalNonEmptyString(workerData.pageOpsWasmSha256);
+    const wasmOptions = {
+        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
+        ...(pageOpsWasmIdentity === undefined ? {} : {pageOpsWasmIdentity}),
+        ...(pageOpsWasmSha256 === undefined ? {} : {pageOpsWasmSha256}),
+    };
     const outputPath = workerData.outputPath;
     if (typeof outputPath !== 'string' || outputPath.length === 0) {
         throw new Error('PDF text worker payload has no outputPath');
@@ -76,9 +82,9 @@ async function run() {
                 throw new Error('Invalid OCR text probe worker payload');
             }
             const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? maxOutputBytes * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
-            const data = await probePdfjsOcrPageBatchInWorker({
+            const data = await probePdfOcrPageBatchInWorker({
                 pdfPath: workerData.pdfPath,
-                pdfjsAssetRoot,
+                ...wasmOptions,
                 firstPage,
                 lastPage,
                 maxOutputBytes,
@@ -128,9 +134,9 @@ async function run() {
             const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? DEFAULT_WORKER_MAX_BATCH_BYTES;
             const increment = incrementPath === undefined ? new Uint8Array(0) : await readFile(incrementPath);
             const {witness, nextPage} = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
-                await extractPdfjsAppendedPageTextBoxes({
+                await extractPdfAppendedPageTextBoxes({
                     pdfPath: workerData.pdfPath,
-                    pdfjsAssetRoot,
+                    ...wasmOptions,
                     increment,
                     pageNumbers,
                     onPage,
@@ -166,7 +172,7 @@ async function run() {
             positiveInteger(workerData.maxResultBytes) ?? Math.max(maxBatchBytes, maxPageBytes) * 2 + PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES;
         const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
         try {
-            const extractResult = await extractPdfjsPageTexts(
+            const extractResult = await extractPdfPageTexts(
                 workerData.pdfPath,
                 {
                     ...(firstPage === undefined ? {} : {firstPage}),
@@ -188,7 +194,7 @@ async function run() {
                     maxPageBytes,
                     maxBatchBytes,
                     ...(maxTotalTextBytes === undefined ? {} : {maxTotalTextBytes}),
-                    pdfjsAssetRoot,
+                    ...wasmOptions,
                 },
             );
             const witness = writer.closeAndWitness();

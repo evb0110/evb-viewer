@@ -1411,7 +1411,7 @@ fn walk_chunks<R: Read>(mut reader: R, mode: WalkMode) -> Result<WalkedPng, Rast
                 }
             }
             b"PLTE" if matches!(mode, WalkMode::Decode(_)) => {
-                if palette.is_some() || length == 0 || length > 768 || length % 3 != 0 {
+                if palette.is_some() || length == 0 || length > 768 || !length.is_multiple_of(3) {
                     return Err(RasterError::invalid("Invalid PNG palette"));
                 }
                 let mut data = vec![0; length];

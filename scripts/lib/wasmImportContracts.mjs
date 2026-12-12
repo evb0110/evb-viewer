@@ -310,6 +310,7 @@ const IMPORT_CONTRACTS = new Map([
         ]),
     ],
     ['evb-pdf-search.wasm', []],
+    ['evb-pdf-tile.wasm', []],
     [
         'evb-qpdf.wasm',
         functions('a', [

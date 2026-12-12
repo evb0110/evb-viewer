@@ -139,19 +139,24 @@ export async function exportTextAsDocx(params: {
 
         try {
             throwIfAborted(params.signal);
+            // Keep a short sample even when streaming a very large document.
+            const unavailable: number[] = [];
+            const noteUnavailable = (pageNumber: number) => {
+                if (unavailable.length <= 5) {
+                    unavailable.push(pageNumber);
+                }
+            };
             const pageCount = params.pdfDocument?.numPages;
             const knownPageCount =
                 typeof pageCount === 'number' && Number.isSafeInteger(pageCount) && pageCount > 0 ? pageCount : undefined;
             if (params.workingCopyPath && params.documentRevisionToken && knownPageCount !== undefined) {
-                const textPages =
-                    params.signal === undefined
-                        ? await prepareDocumentTextCatalogTextPages(params.workingCopyPath, params.documentRevisionToken, knownPageCount)
-                        : await prepareDocumentTextCatalogTextPages(
-                              params.workingCopyPath,
-                              params.documentRevisionToken,
-                              knownPageCount,
-                              params.signal,
-                          );
+                const textPages = await prepareDocumentTextCatalogTextPages(
+                    params.workingCopyPath,
+                    params.documentRevisionToken,
+                    knownPageCount,
+                    params.signal,
+                    noteUnavailable,
+                );
                 if (!textPages) {
                     throwIfAborted(params.signal);
                     params.setError(params.t('errors.ocr.noText'));
@@ -179,6 +184,11 @@ export async function exportTextAsDocx(params: {
                     params.setError(params.t('errors.ocr.noText'));
                     return false;
                 }
+                for (const page of catalogPages ?? []) {
+                    if (page.textUnavailable) {
+                        noteUnavailable(page.pageNumber);
+                    }
+                }
                 documentHasRtlLanguage ||= hasRtlOcrLanguage((catalogPages ?? []).flatMap((page) => page.languages ?? []));
 
                 const docxChunks =
@@ -193,10 +203,14 @@ export async function exportTextAsDocx(params: {
                 logScope: 'ocr',
                 logMessage: 'Exported DOCX reveal failed',
             });
+            const name = getDocumentRefBaseName(outPath) ?? outPath;
+            const pages = unavailable.slice(0, 5).join(', ') + (unavailable.length > 5 ? '…' : '');
             params.toast.add({
-                color: 'success',
+                color: pages ? 'warning' : 'success',
                 title: params.t('notifications.docxSavedTitle'),
-                description: params.t('notifications.docxSavedDescription', {name: getDocumentRefBaseName(outPath) ?? outPath}),
+                description: pages
+                    ? params.t('notifications.docxPartialDescription', {name, pages})
+                    : params.t('notifications.docxSavedDescription', {name}),
                 ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
             });
             return true;

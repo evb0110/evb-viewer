@@ -1,5 +1,4 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
-import {readPageSourceDpi} from '@app/platform/browser-api/browserOcrRaster';
 import {resolveExportRenderDpi, selectDpiProbePages} from '@pdf-core/imageExportResolution';
 
 /** Plan the selected document just as desktop plans its prepared PDF subset. */
@@ -13,10 +12,7 @@ export async function browserImageExportConfig(pdfDocument: Pick<IPdfDocument, '
             const viewport = page.getViewport({scale: 1});
             longestSidePts = Math.max(longestSidePts, viewport.width, viewport.height);
             if (probePages.has(pageNumber)) {
-                const dpi = await page
-                    .getOperatorList()
-                    .then((operatorList) => readPageSourceDpi(operatorList, viewport.userUnit))
-                    .catch(() => undefined);
+                const dpi = await page.getSourceDpi().catch(() => undefined);
                 sourceDpi = Math.max(sourceDpi ?? 0, dpi ?? 0) || null;
             }
         } finally {

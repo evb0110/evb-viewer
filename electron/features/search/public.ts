@@ -8,11 +8,11 @@ export {
     type ISearchIndexedDocument,
 } from '@electron/features/search/searchIndex';
 export {
-    extractPdfjsAppendedPageTextBoxes,
-    probePdfjsOcrPageBatches,
+    extractPdfAppendedPageTextBoxes,
+    probePdfOcrPageBatches,
     readPdfPageTexts,
     streamPdfPageTexts,
 } from '@electron/features/search/pdfPageTexts';
-export type {IPdfjsOcrProbeBatch} from '@electron/features/search/pdfjsPageTexts';
+export type {IPdfOcrProbeBatch} from '@electron/features/search/pdfTextExtraction';
 export {streamItems} from '@electron/features/search/streamItems';
 export type {IPageText} from '@electron/features/search/pageText';

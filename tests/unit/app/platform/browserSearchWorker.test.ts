@@ -72,8 +72,8 @@ describe('browserSearch worker (evb-pdf-search.wasm)', () => {
         vi.unstubAllGlobals();
     });
 
-    // Page text comes from the renderer's PDF.js document; the worker never
-    // opens one, so a document request is not part of its protocol.
+    // Page text comes from the renderer's own PDF or DjVu document. The worker
+    // never opens a document, so a document request is outside its protocol.
     it('refuses a document text request instead of opening a PDF', async () => {
         const {dispatch, postMessage} = await loadWorker();
 

@@ -1,6 +1,8 @@
 import {createHash, randomUUID} from 'node:crypto';
+import {existsSync, readFileSync, statSync} from 'node:fs';
 import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {uniqBy} from 'es-toolkit/array';
 import * as v from 'valibot';
 import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
@@ -18,7 +20,14 @@ import {
     encodeOcrStructuredPageLayer,
     OCR_STRUCTURED_PAGE_LAYER_MAX_BYTES,
 } from '@contracts/ocrStructuredPageLayer';
-import type {TPdfRasterAnnotationMode, TPdfRasterChannels, TPdfRasterIntent} from '@contracts/pdfRasterJob';
+import {
+    PDF_RASTER_PROTOCOL_VERSION,
+    type TPdfRasterAnnotationMode,
+    type TPdfRasterChannels,
+    type TPdfRasterIntent,
+} from '@contracts/pdfRasterJob';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
+import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
 import {EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
 import {
     canReadEarlyPrintForSelection,
@@ -27,7 +36,7 @@ import {
 } from '@ocr-core/multilingualFusion';
 import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
 import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
-import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
 import {getScanCleanupEngineIdentitySync, type IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
@@ -36,7 +45,108 @@ import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCo
 const CHECKPOINT_VERSION = 6;
 const OCR_JOB_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const OCR_RASTER_BACKEND_SCHEMA = v.literal('rust-scan-with-pdfjs-fallback');
+const OCR_RASTER_BACKEND_SCHEMA = v.literal('rust-scan-with-rust-host-fallback');
+const OCR_RASTER_HOST_BUNDLE_FILES = ['entry.js', 'rangePdf.worker.js', 'sink.worker.js', 'preload.cjs'] as const;
+
+interface IOcrFileDigestCacheEntry {
+    fingerprint: string;
+    digest: string;
+}
+
+const ocrFileDigestCache = new Map<string, IOcrFileDigestCacheEntry>();
+const ocrSingleFileSha256Cache = new Map<string, IOcrFileDigestCacheEntry>();
+
+function hashFilesDeterministicallySync(filePaths: readonly string[]): string | null {
+    const fingerprints: string[] = [];
+    for (const filePath of filePaths) {
+        try {
+            const st = statSync(filePath, {bigint: true});
+            if (!st.isFile()) {
+                return null;
+            }
+            fingerprints.push(`${filePath}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`);
+        } catch {
+            return null;
+        }
+    }
+    const cacheKey = filePaths.join('\u0000');
+    const fingerprint = fingerprints.join('|');
+    const cached = ocrFileDigestCache.get(cacheKey);
+    if (cached?.fingerprint === fingerprint) {
+        return cached.digest;
+    }
+    const hash = createHash('sha256');
+    for (const filePath of filePaths) {
+        const bytes = readFileSync(filePath);
+        hash.update(String(bytes.byteLength));
+        hash.update('\0');
+        hash.update(bytes);
+        hash.update('\0');
+    }
+    const digest = hash.digest('hex');
+    ocrFileDigestCache.set(cacheKey, {fingerprint, digest});
+    return digest;
+}
+
+function hashSingleFileSyncCached(filePath: string): string | null {
+    try {
+        const st = statSync(filePath, {bigint: true});
+        if (!st.isFile()) {
+            return null;
+        }
+        const fingerprint = `${filePath}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+        const cached = ocrSingleFileSha256Cache.get(filePath);
+        if (cached?.fingerprint === fingerprint) {
+            return cached.digest;
+        }
+        const digest = createHash('sha256').update(readFileSync(filePath)).digest('hex');
+        ocrSingleFileSha256Cache.set(filePath, {fingerprint, digest});
+        return digest;
+    } catch {
+        return null;
+    }
+}
+
+function resolveDefaultOcrRasterHostBundleDir(
+    moduleDir: string = dirname(fileURLToPath(import.meta.url)),
+    cwd: string = process.cwd(),
+): string | null {
+    const candidates = [
+        join(moduleDir, 'pdf-raster'),
+        join(moduleDir, '..', 'pdf-raster'),
+        join(moduleDir, '..', '..', 'pdf-raster'),
+        join(moduleDir, '..', '..', 'dist-electron', 'pdf-raster'),
+        join(moduleDir, '..', '..', '..', '..', 'dist-electron', 'pdf-raster'),
+        join(cwd, 'dist-electron', 'pdf-raster'),
+    ];
+    for (const candidate of candidates) {
+        if (OCR_RASTER_HOST_BUNDLE_FILES.every((name) => existsSync(join(candidate, name)))) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
+function resolveDesktopWasmArtifactSha256Sync(input: {
+    role: Extract<TDesktopWasmRole, 'page-ops' | 'pdf-tile'>;
+    stagedArtifactId: 'pdf-page-ops' | 'pdf-tile';
+    resolvedPath: string | null | undefined;
+    defaultPath: string | null;
+}): string | null {
+    const {role, stagedArtifactId, resolvedPath, defaultPath} = input;
+    if (resolvedPath === null || resolvedPath === undefined || !existsSync(resolvedPath)) {
+        return null;
+    }
+    const isDefaultArtifact = defaultPath !== null && resolve(resolvedPath) === resolve(defaultPath);
+    if (isDefaultArtifact) {
+        try {
+            return readExpectedDesktopWasmSha256(role, {stagedArtifactId});
+        } catch {
+            // Unstaged test or checkout without .tmp/wasm-build-ids.json: fall back to hashing the resolved file.
+        }
+    }
+    return hashSingleFileSyncCached(resolvedPath);
+}
 
 const checkpointSchema = v.object({
     version: v.literal(CHECKPOINT_VERSION),
@@ -157,38 +267,83 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
     });
 }
 
-export type TOcrRasterBackend = 'rust-scan-with-pdfjs-fallback';
+export type TOcrRasterBackend = 'rust-scan-with-rust-host-fallback';
 
 export interface IOcrRasterRecipeIdentity {
     backend: TOcrRasterBackend;
     policyVersion: number;
+    rasterProtocolVersion: number;
     paintOptions: {
         intent: TPdfRasterIntent;
         annotations: TPdfRasterAnnotationMode;
         channels: TPdfRasterChannels;
     };
-    pdfjsVersion: string | null;
-    pdfjsAssetDigest: string | null;
+    pageOpsWasmSha256: string | null;
+    tileWasmSha256: string | null;
+    rasterHostBundleDigest: string | null;
 }
 
 /**
- * Resolves the pinned PDF.js/worker asset digest, paint options, and raster
- * policy version included in OCR checkpoint recipes so checkpoints from
- * different PDF.js runtime assets or paint modes are never silently reused
- * across one another.
+ * Resolves the Rust WASM (`evb-pdf-page-ops.wasm` + `evb-pdf-tile.wasm`)
+ * content digests, isolated renderer bundle digest (`entry.js`,
+ * `rangePdf.worker.js`, `sink.worker.js`, `preload.cjs`, optional
+ * `index.html`), protocol version, paint options, and raster policy version
+ * included in OCR checkpoint recipes so checkpoints from different renderer
+ * bundles, WASM engines, or paint modes are never silently reused.
  */
-export function resolveOcrRasterRecipeIdentity(): IOcrRasterRecipeIdentity {
-    const pdfjs = getBundledPdfjsSnapshot();
+export function resolveOcrRasterRecipeIdentity(options?: {
+    pageOpsWasmPath?: string | null | undefined;
+    tileWasmPath?: string | null | undefined;
+    rasterAssetsDir?: string | undefined;
+}): IOcrRasterRecipeIdentity {
+    const defaultPageOpsPath = resolveNativePageOpsPath();
+    const pageOpsPath = options?.pageOpsWasmPath === undefined ? defaultPageOpsPath : options.pageOpsWasmPath;
+    const pageOpsWasmSha256 = resolveDesktopWasmArtifactSha256Sync({
+        role: 'page-ops',
+        stagedArtifactId: 'pdf-page-ops',
+        resolvedPath: pageOpsPath,
+        defaultPath: defaultPageOpsPath,
+    });
+
+    const defaultTilePath = resolvePdfTileWasmPath({
+        ...(defaultPageOpsPath === null ? {} : {pageOpsWasmPath: defaultPageOpsPath}),
+    });
+    const tilePath =
+        options?.tileWasmPath !== undefined
+            ? options.tileWasmPath
+            : pageOpsPath !== null && pageOpsPath !== undefined
+              ? resolvePdfTileWasmPath({pageOpsWasmPath: pageOpsPath})
+              : defaultTilePath;
+    const tileWasmSha256 = resolveDesktopWasmArtifactSha256Sync({
+        role: 'pdf-tile',
+        stagedArtifactId: 'pdf-tile',
+        resolvedPath: tilePath,
+        defaultPath: defaultTilePath,
+    });
+
+    const rasterDir = options?.rasterAssetsDir ?? resolveDefaultOcrRasterHostBundleDir();
+    let rasterHostBundleDigest: string | null = null;
+    if (rasterDir !== null) {
+        const rasterFiles = OCR_RASTER_HOST_BUNDLE_FILES.map((name) => join(rasterDir, name));
+        const indexHtmlPath = join(rasterDir, 'index.html');
+        if (existsSync(indexHtmlPath)) {
+            rasterFiles.push(indexHtmlPath);
+        }
+        rasterHostBundleDigest = hashFilesDeterministicallySync(rasterFiles);
+    }
+
     return {
-        backend: 'rust-scan-with-pdfjs-fallback',
+        backend: 'rust-scan-with-rust-host-fallback',
         policyVersion: OCR_RASTER_POLICY_VERSION,
+        rasterProtocolVersion: PDF_RASTER_PROTOCOL_VERSION,
         paintOptions: {
             intent: OCR_RASTER_PAINT_OPTIONS.intent,
             annotations: OCR_RASTER_PAINT_OPTIONS.annotations,
             channels: OCR_RASTER_PAINT_OPTIONS.channels,
         },
-        pdfjsVersion: pdfjs.version,
-        pdfjsAssetDigest: pdfjs.snapshotId,
+        pageOpsWasmSha256,
+        tileWasmSha256,
+        rasterHostBundleDigest,
     };
 }
 
@@ -213,7 +368,7 @@ export function createOcrCheckpointFingerprint(job: {
                 pages: job.pages,
                 options: job.options,
                 recipe: {
-                    version: 13,
+                    version: 14,
                     engine: BROWSER_OCR_ENGINE_REVISION,
                     scanCleanup: job.scanCleanup !== undefined ? job.scanCleanup : getScanCleanupEngineIdentitySync(),
                     pageOps: getNativeToolBuildIdentity('evb-pdf-page-ops'),

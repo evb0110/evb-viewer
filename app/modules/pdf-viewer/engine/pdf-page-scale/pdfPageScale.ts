@@ -130,7 +130,7 @@ export function resolvePdfPageScaleRounding(outputScale: number | null | undefin
 
 /**
  * Computes the single pixel-grid sizing decision shared by `.page_container`,
- * PDF.js text/annotation layers (`--scale-round-x/y`), and canvas backing stores.
+ * text and annotation layers (`--scale-round-x/y`), and canvas backing stores.
  */
 export function resolvePdfPagePixelGrid(
     rawWidth: number,

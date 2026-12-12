@@ -79,7 +79,7 @@ function createPage(): TPdfLeasedPage {
             },
         }),
     };
-    // PDF.js supplies the remaining page proxy methods outside this layer test.
+    // The PDF engine supplies the remaining page proxy methods outside this layer test.
     return Object.assign(Object.create(null), page);
 }
 

@@ -2980,7 +2980,7 @@ mod tests {
             push_code(table[&prefix], width);
         }
         push_code(257, width);
-        while bits.len() % 8 != 0 {
+        while !bits.len().is_multiple_of(8) {
             bits.push(0);
         }
         bits.chunks_exact(8)

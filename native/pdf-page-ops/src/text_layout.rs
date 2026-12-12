@@ -198,13 +198,22 @@ pub(crate) fn layout_with_fonts(
         .iter()
         .map(|bytes| FontRef::from_index(bytes, 0).expect("resolved font program"))
         .collect();
-    let data: Vec<_> = faces.iter().map(ShaperData::new).collect();
+    let shaper_faces: Vec<_> = programs
+        .iter()
+        .map(|bytes| harfrust::FontRef::from_index(bytes, 0).expect("resolved font program"))
+        .collect();
+    let data: Vec<_> = shaper_faces.iter().map(ShaperData::new).collect();
     let shapers: Vec<_> = faces
         .iter()
+        .zip(&shaper_faces)
         .zip(&data)
         .zip(programs)
-        .map(|((face, data), program)| {
-            (data.shaper(face).build(), face.clone(), face_range(program))
+        .map(|(((face, shaper_face), data), program)| {
+            (
+                data.shaper(shaper_face).build(),
+                face.clone(),
+                face_range(program),
+            )
         })
         .collect();
     wrap(

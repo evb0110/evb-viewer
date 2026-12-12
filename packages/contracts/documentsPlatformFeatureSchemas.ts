@@ -25,7 +25,13 @@ import {
     PDF_OPENING_GEOMETRY_SCHEMA,
     PDF_NATIVE_PAGE_GEOMETRY_SCHEMA,
     PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA,
+    PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
+    PDF_VIEWER_DATA_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import {PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_DATA_SCHEMA} from '@contracts/pdfViewerData';
 import {
     normalizePdfNativeAnnotationIdentityBindings,
     normalizePdfNativeModifiedAt,
@@ -200,6 +206,8 @@ const managedHandleArgs = pdfPathSchema;
 const releaseManagedHandleArgs = leaseIdArgs;
 const openingGeometryArgs = pdfPathSchema;
 const pageSizesArgs = v.strictTuple([documentRefSchema, PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA]);
+const pageDisplayListArgs = v.strictTuple([documentRefSchema, PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA]);
+const pageImageArgs = v.strictTuple([documentRefSchema, PDF_PAGE_IMAGE_OPTIONS_SCHEMA]);
 const writeFileArgs = v.strictTuple([documentRefSchema, uint8ArraySchema, optionalRevisionOptionsSchema]);
 const restoreDocumentRevisionArgs = v.strictTuple([documentRefSchema, documentRevisionTokenSchema, optionalRevisionOptionsSchema]);
 const retainDocumentRevisionsArgs = v.strictTuple([documentRefSchema, v.pipe(v.array(documentRevisionTokenSchema), v.maxLength(256))]);
@@ -562,6 +570,7 @@ const conformanceResultSchema = v.object({
     pdfaLevel: v.nullable(v.string()),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.exactOptional(v.nullable(v.boolean())),
     needsRendering: v.exactOptional(v.nullable(v.boolean())),
     canIncrementalSave: v.boolean(),
     saveRestrictions: v.array(v.string()),
@@ -590,6 +599,10 @@ const optimizePreviewPairResult = v.nullable(optimizePreviewPairSchema);
 const nativeSaveResult = nativeSaveResultSchema;
 const openingGeometryResult = v.nullable(PDF_OPENING_GEOMETRY_SCHEMA);
 const pageSizesResult = PDF_NATIVE_PAGE_GEOMETRY_SCHEMA;
+const pageDisplayListResult = PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA;
+const pageImageResult = PDF_PAGE_IMAGE_RESULT_SCHEMA;
+const viewerDataArgs = v.strictTuple([documentRefSchema, PDF_VIEWER_DATA_OPTIONS_SCHEMA]);
+const viewerDataResult = PDF_VIEWER_DATA_SCHEMA;
 const managedHandleResult = MANAGED_TEMP_FILE_HANDLE_SCHEMA;
 const fileStatResult = FILE_STAT_RESULT_SCHEMA;
 const booleanResult = v.boolean();
@@ -646,6 +659,12 @@ export {
     optimizeResult,
     openingGeometryArgs,
     openingGeometryResult,
+    pageDisplayListArgs,
+    pageDisplayListResult,
+    pageImageArgs,
+    pageImageResult,
+    viewerDataArgs,
+    viewerDataResult,
     pageSizesArgs,
     pageSizesResult,
     pathArgs,

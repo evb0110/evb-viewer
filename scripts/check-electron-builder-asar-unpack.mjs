@@ -13,6 +13,7 @@ const requiredNonWorkerUnpackEntries = [
     'nuxt-output/public/wasm/evb-djvulibre.*',
     'nuxt-output/public/wasm/evb-pdf-search.wasm',
     'nuxt-output/public/wasm/evb-pdf-page-ops.wasm',
+    'nuxt-output/public/wasm/evb-pdf-tile.wasm',
     'nuxt-output/public/wasm/evb-qpdf.*',
     'nuxt-output/public/wasm/evb-scan-cleanup.wasm',
     'nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm',

@@ -1,0 +1,998 @@
+import * as v from 'valibot';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {AnnotationMode, type IPdfNativeAnnotationAppearance, type TPdfPageRenderOptions} from '@app/types/pdfDocument';
+import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import {renderPdfPageTiles, type TPdfTileReader} from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
+import {
+    PDF_PAGE_IMAGE_MAX_PIXELS,
+    PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    type TPdfPageImageResult,
+    type TPdfPageTileRequest,
+} from '@contracts/pdfPageImage';
+import {isAbortError} from '@contracts/isAbortError';
+import {cast} from '@tests/helpers/cast';
+
+interface IPutCall {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly data: Uint8ClampedArray | null;
+}
+
+class StrictMockImageData {
+    public readonly data: Uint8ClampedArray;
+    public readonly width: number;
+    public readonly height: number;
+
+    public constructor(data: Uint8ClampedArray, width: number, height?: number) {
+        if (!(data instanceof Uint8ClampedArray)) {
+            throw new TypeError('ImageData requires a Uint8ClampedArray');
+        }
+        if (!(data.buffer instanceof ArrayBuffer)) {
+            throw new TypeError('ImageData cannot use a SharedArrayBuffer');
+        }
+        const resolvedHeight = height ?? data.length / (width * 4);
+        if (!Number.isInteger(width) || !Number.isInteger(resolvedHeight) || width < 1 || resolvedHeight < 1) {
+            throw new RangeError('Invalid ImageData dimensions');
+        }
+        if (data.length !== width * resolvedHeight * 4) {
+            throw new RangeError('ImageData buffer length does not match dimensions');
+        }
+        this.data = data;
+        this.width = width;
+        this.height = resolvedHeight;
+    }
+}
+
+function createCanvasFixture(width: number, height: number, options: {retainPixels?: boolean} = {}) {
+    const retainPixels = options.retainPixels ?? true;
+    const puts: IPutCall[] = [];
+    const backing = retainPixels && width > 0 && height > 0 ? new Uint8ClampedArray(width * height * 4) : null;
+    const canvas = {
+        width,
+        height,
+        getContext: vi.fn(),
+    };
+    const context = {
+        canvas,
+        putImageData: vi.fn((imageData: ImageData, x: number, y: number) => {
+            puts.push({
+                x,
+                y,
+                width: imageData.width,
+                height: imageData.height,
+                data: retainPixels ? new Uint8ClampedArray(imageData.data) : null,
+            });
+            if (backing) {
+                for (let row = 0; row < imageData.height; row += 1) {
+                    const dstRow = y + row;
+                    if (dstRow < 0 || dstRow >= canvas.height) {
+                        continue;
+                    }
+                    const srcStart = row * imageData.width * 4;
+                    const dstStart = (dstRow * canvas.width + x) * 4;
+                    backing.set(imageData.data.subarray(srcStart, srcStart + imageData.width * 4), dstStart);
+                }
+            }
+        }),
+    };
+    canvas.getContext.mockReturnValue(context);
+    return {
+        canvas: cast<HTMLCanvasElement>(canvas),
+        rawCanvas: canvas,
+        context: cast<CanvasRenderingContext2D>(context),
+        putImageData: context.putImageData,
+        puts,
+        backing,
+    };
+}
+
+function makeSolidPixels(width: number, height: number, rgba: readonly [number, number, number, number]): Uint8Array {
+    const pixels = new Uint8Array(width * height * 4);
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+        pixels[offset] = rgba[0];
+        pixels[offset + 1] = rgba[1];
+        pixels[offset + 2] = rgba[2];
+        pixels[offset + 3] = rgba[3];
+    }
+    return pixels;
+}
+
+function applyMatrix(matrix: readonly number[], x: number, y: number): [number, number] {
+    return [matrix[0]! * x + matrix[2]! * y + matrix[4]!, matrix[1]! * x + matrix[3]! * y + matrix[5]!];
+}
+
+function decodeBase64Bytes(encoded: string): Uint8Array {
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+}
+
+function assertValidTileRequest(request: TPdfPageTileRequest) {
+    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, request);
+    expect(parsed.success, parsed.success ? undefined : JSON.stringify(parsed.issues)).toBe(true);
+}
+
+describe('renderPdfPageTiles', () => {
+    beforeEach(() => {
+        vi.stubGlobal('ImageData', StrictMockImageData);
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    describe('affine transform composition and canvas output', () => {
+        it('composes device transforms with rotated, scaled, and offset PDF viewports', async () => {
+            // Real rotated + UserUnit + non-zero viewBox viewport, paired with a general affine device transform.
+            const viewport = createPdfPageViewport({
+                viewBox: [10, 20, 210, 120],
+                userUnit: 2,
+                scale: 1.5,
+                rotation: 90,
+            });
+            const deviceTransform = [2, 0.5, -0.25, 1.5, -150, -450];
+            const fixture = createCanvasFixture(4, 3);
+            const requests: TPdfPageTileRequest[] = [];
+            const read: TPdfTileReader = vi.fn(async (request) => {
+                assertValidTileRequest(request);
+                requests.push(request);
+                return {pixels: makeSolidPixels(request.width, request.height, [12, 34, 56, 255])};
+            });
+
+            const task = renderPdfPageTiles(
+                3,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                    transform: deviceTransform,
+                },
+                read,
+                new AbortController().signal,
+            );
+            expect(task.separateAnnots).toBe(false);
+            // Caller mutations after scheduling must not corrupt the captured matrix.
+            deviceTransform[0] = 999;
+
+            await task.promise;
+
+            expect(requests).toHaveLength(1);
+            const request = requests[0]!;
+            expect(request).toEqual({
+                pageNumber: 3,
+                width: 4,
+                height: 3,
+                matrix: [-0.75, 4.5, 6, 1.5, -262.5, -525],
+                opaque: true,
+                intent: 'display',
+            });
+
+            // Verify composed matrix equals deviceTransform * viewport.transform on real PDF points.
+            const samplePdfPoint: [number, number] = [110, 45];
+            const [vx, vy] = viewport.convertToViewportPoint(samplePdfPoint[0], samplePdfPoint[1]);
+            const expected = applyMatrix([2, 0.5, -0.25, 1.5, -150, -450], vx, vy);
+            const actual = applyMatrix(request.matrix, samplePdfPoint[0], samplePdfPoint[1]);
+            expect(actual[0]).toBeCloseTo(expected[0], 10);
+            expect(actual[1]).toBeCloseTo(expected[1], 10);
+
+            // Caller provided canvasContext directly: do not re-query canvas.getContext('2d').
+            expect(fixture.rawCanvas.getContext).not.toHaveBeenCalled();
+            expect(fixture.puts).toHaveLength(1);
+            expect(fixture.puts[0]).toMatchObject({x: 0, y: 0, width: 4, height: 3});
+        });
+
+        it('copies viewport.transform when transform is omitted, falls back to canvas.getContext, and overwrites prior canvas pixels', async () => {
+            const viewport = createPdfPageViewport({viewBox: [0, 0, 100, 200], scale: 1, rotation: 0});
+            const fixture = createCanvasFixture(2, 2);
+            // Mirrors pdfPrint.ts browserPrintCanvasHoldsPixels red probe at the far corner.
+            fixture.backing!.set([255, 0, 0, 255], (2 * 2 - 1) * 4);
+
+            // Return pixels backed by a non-zero byteOffset slice inside a larger ArrayBuffer.
+            const padded = new Uint8Array(2 * 2 * 4 + 16);
+            padded.fill(99);
+            const slice = padded.subarray(8, 8 + 2 * 2 * 4);
+            slice.set(makeSolidPixels(2, 2, [255, 255, 255, 255]));
+            slice.set([10, 20, 30, 255], 0);
+            slice.set([240, 241, 242, 255], (2 * 2 - 1) * 4);
+
+            const requests: TPdfPageTileRequest[] = [];
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    viewport,
+                    background: 'rgb(255,255,255)',
+                },
+                async (request) => {
+                    assertValidTileRequest(request);
+                    requests.push(request);
+                    return {pixels: slice};
+                },
+                new AbortController().signal,
+            );
+            viewport.transform[4] = 999;
+
+            await task.promise;
+
+            expect(fixture.rawCanvas.getContext).toHaveBeenCalledWith('2d');
+            expect(requests).toHaveLength(1);
+            expect(requests[0]!.opaque).toBe(true);
+            expect(requests[0]!.matrix).toEqual([1, 0, 0, -1, 0, 200]);
+            expect([...fixture.backing!.subarray(0, 4)]).toEqual([10, 20, 30, 255]);
+            expect([...fixture.backing!.subarray((2 * 2 - 1) * 4)]).toEqual([240, 241, 242, 255]);
+        });
+    });
+
+    describe('bounded and translated regions', () => {
+        it('subdivides canvases exceeding PDF_PAGE_IMAGE_MAX_PIXELS into bounded translated strips', async () => {
+            const width = 6_000;
+            const height = 4_000;
+            const viewport = createPdfPageViewport({viewBox: [0, 0, 600, 400], scale: 10, rotation: 0});
+            const fixture = createCanvasFixture(width, height, {retainPixels: false});
+            const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
+            const requests: TPdfPageTileRequest[] = [];
+            const signals = new Set<AbortSignal>();
+
+            const task = renderPdfPageTiles(
+                2,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                    transform: [1, 0, 0, 1, -12, -34],
+                },
+                async (request, signal, multiRegion) => {
+                    expect(multiRegion).toBe(true);
+                    expect(signal.aborted).toBe(false);
+                    signals.add(signal);
+                    assertValidTileRequest(request);
+                    requests.push(request);
+                    return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                },
+                new AbortController().signal,
+            );
+
+            await task.promise;
+            expect(signals.size).toBe(1);
+            expect([...signals][0]!.aborted).toBe(true);
+
+            const expectedRowHeight = Math.floor(PDF_PAGE_IMAGE_MAX_PIXELS / width);
+            expect(expectedRowHeight).toBe(2_796);
+            expect(requests).toHaveLength(2);
+            expect(requests[0]).toMatchObject({
+                width: 6_000,
+                height: 2_796,
+                matrix: [10, 0, 0, -10, -12, 3_966],
+            });
+            expect(requests[1]).toMatchObject({
+                width: 6_000,
+                height: 1_204,
+                matrix: [10, 0, 0, -10, -12, 3_966 - 2_796],
+            });
+            expect(fixture.puts.map(({x, y, width: w, height: h}) => ({x, y, width: w, height: h}))).toEqual([
+                {x: 0, y: 0, width: 6_000, height: 2_796},
+                {x: 0, y: 2_796, width: 6_000, height: 1_204},
+            ]);
+        });
+
+        it('caps each tile dimension at 32768 and translates both X and Y origins', async () => {
+            const width = 40_000;
+            const height = 600;
+            const viewport = createPdfPageViewport({viewBox: [0, 0, 400, 60], scale: 100, rotation: 0});
+            const fixture = createCanvasFixture(width, height, {retainPixels: false});
+            const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
+            const requests: TPdfPageTileRequest[] = [];
+
+            await renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async (request) => {
+                    assertValidTileRequest(request);
+                    expect(request.width).toBeLessThanOrEqual(32_768);
+                    expect(request.height).toBeLessThanOrEqual(32_768);
+                    expect(request.width * request.height).toBeLessThanOrEqual(PDF_PAGE_IMAGE_MAX_PIXELS);
+                    requests.push(request);
+                    return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                },
+                new AbortController().signal,
+            ).promise;
+
+            expect(requests.map((r) => ({width: r.width, height: r.height, tx: r.matrix[4], ty: r.matrix[5]}))).toEqual([
+                {width: 32_768, height: 512, tx: 0, ty: 6_000},
+                {width: 7_232, height: 512, tx: -32_768, ty: 6_000},
+                {width: 32_768, height: 88, tx: 0, ty: 6_000 - 512},
+                {width: 7_232, height: 88, tx: -32_768, ty: 6_000 - 512},
+            ]);
+            expect(fixture.puts.map(({x, y, width: w, height: h}) => ({x, y, width: w, height: h}))).toEqual([
+                {x: 0, y: 0, width: 32_768, height: 512},
+                {x: 32_768, y: 0, width: 7_232, height: 512},
+                {x: 0, y: 512, width: 32_768, height: 88},
+                {x: 32_768, y: 512, width: 7_232, height: 88},
+            ]);
+        });
+    });
+
+    describe('annotation selection and captured edits', () => {
+        const viewport = createPdfPageViewport({viewBox: [0, 0, 100, 100], scale: 1, rotation: 0});
+
+        it('maps annotationMode and snapshots hiddenAnnotationIds while omitting empty sets', async () => {
+            const hidden = new Set(['10R', '25R']);
+            const requests: TPdfPageTileRequest[] = [];
+            const runWith = async (overrides: Partial<TPdfPageRenderOptions>) => {
+                const fixture = createCanvasFixture(2, 2);
+                const task = renderPdfPageTiles(
+                    1,
+                    {
+                        canvas: fixture.canvas,
+                        canvasContext: fixture.context,
+                        viewport,
+                        ...overrides,
+                    },
+                    async (request) => {
+                        assertValidTileRequest(request);
+                        requests.push(request);
+                        return {pixels: makeSolidPixels(request.width, request.height, [255, 255, 255, 255])};
+                    },
+                    new AbortController().signal,
+                );
+                // Mutate caller's set after task creation to verify snapshotting.
+                hidden.add('99R');
+                await task.promise;
+            };
+
+            await runWith({annotationMode: AnnotationMode.ENABLE, hiddenAnnotationIds: hidden});
+            await runWith({annotationMode: AnnotationMode.ENABLE_STORAGE, hiddenAnnotationIds: new Set()});
+            await runWith({annotationMode: AnnotationMode.DISABLE});
+
+            expect(requests[0]!.intent).toBe('display');
+            expect(requests[0]!.hiddenAnnotationIds).toEqual(['10R', '25R']);
+            expect(requests[1]!.intent).toBe('display');
+            expect('hiddenAnnotationIds' in requests[1]!).toBe(false);
+            expect(requests[2]!.intent).toBe('none');
+            expect('hiddenAnnotationIds' in requests[2]!).toBe(false);
+        });
+
+        it('captures single multi-chunk PDF edits, defaults appearanceDocument to 0, and isolates caller mutations', async () => {
+            // Exceed 24 KiB chunk boundary with non-zero byteOffset and full 0..255 byte range.
+            const backing = new Uint8Array(24 * 1024 + 21);
+            for (let i = 0; i < backing.length; i += 1) {
+                backing[i] = i & 0xff;
+            }
+            const appearancePdf = backing.subarray(7, 7 + 24 * 1024 + 5);
+            const mutableEntries: Array<IPdfNativeAnnotationAppearance['annotations'][number]> = [
+                {action: 'retain', id: '4R'},
+                {action: 'delete', id: '5R'},
+                {action: 'replace', id: '6R', appearanceIndex: 2},
+                {action: 'append', id: 'new-1', appearanceIndex: 0},
+            ];
+            const fixture = createCanvasFixture(2, 2);
+            const requests: TPdfPageTileRequest[] = [];
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                    nativeAnnotationAppearance: {
+                        digest: 'digest-1',
+                        pdf: appearancePdf,
+                        annotations: mutableEntries,
+                    },
+                },
+                async (request) => {
+                    assertValidTileRequest(request);
+                    requests.push(request);
+                    return {pixels: makeSolidPixels(request.width, request.height, [255, 255, 255, 255])};
+                },
+                new AbortController().signal,
+            );
+            mutableEntries.push({action: 'delete', id: 'late-7R'});
+
+            await task.promise;
+
+            expect(requests).toHaveLength(1);
+            const {edits} = requests[0]!;
+            expect(edits).toBeDefined();
+            expect(edits!.documents).toHaveLength(1);
+            expect(decodeBase64Bytes(edits!.documents[0]!)).toEqual(appearancePdf);
+            expect(edits!.entries).toEqual([
+                {action: 'retain', id: '4R'},
+                {action: 'delete', id: '5R'},
+                {action: 'replace', id: '6R', appearanceIndex: 2, appearanceDocument: 0},
+                {action: 'append', id: 'new-1', appearanceIndex: 0, appearanceDocument: 0},
+            ]);
+            // Strict schema: retain/delete entries must not carry appearanceDocument.
+            expect('appearanceDocument' in edits!.entries[0]!).toBe(false);
+            expect('appearanceDocument' in edits!.entries[1]!).toBe(false);
+        });
+
+        it('handles multi-PDF edit arrays, delete-only null pdf, empty annotation plans, and cached document encoding', async () => {
+            const pdf0 = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+            const pdf1 = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x32, 0x2e, 0x30]);
+            const requests: TPdfPageTileRequest[] = [];
+            const renderOne = async (appearance: TPdfPageRenderOptions['nativeAnnotationAppearance']) => {
+                const fixture = createCanvasFixture(2, 2);
+                await renderPdfPageTiles(
+                    1,
+                    {
+                        canvas: fixture.canvas,
+                        canvasContext: fixture.context,
+                        viewport,
+                        nativeAnnotationAppearance: appearance,
+                    },
+                    async (request) => {
+                        assertValidTileRequest(request);
+                        requests.push(request);
+                        return {pixels: makeSolidPixels(request.width, request.height, [255, 255, 255, 255])};
+                    },
+                    new AbortController().signal,
+                ).promise;
+            };
+
+            await renderOne({
+                digest: 'multi',
+                pdf: [pdf0, pdf1],
+                annotations: [
+                    {action: 'replace', id: '1R', appearanceIndex: 0},
+                    {action: 'append', id: 'new-2', appearanceIndex: 3, appearanceDocument: 1},
+                ],
+            });
+            await renderOne({
+                digest: 'delete-only',
+                pdf: null,
+                annotations: [{action: 'delete', id: '2R'}],
+            });
+            await renderOne({
+                digest: 'empty',
+                pdf: pdf0,
+                annotations: [],
+            });
+            await renderOne({
+                digest: 'cached',
+                pdf: pdf0,
+                annotations: [{action: 'replace', id: '3R', appearanceIndex: 1}],
+            });
+
+            expect(requests[0]!.edits).toEqual({
+                documents: [btoa('%PDF-1.7'), btoa('%PDF-2.0')],
+                entries: [
+                    {action: 'replace', id: '1R', appearanceIndex: 0, appearanceDocument: 0},
+                    {action: 'append', id: 'new-2', appearanceIndex: 3, appearanceDocument: 1},
+                ],
+            });
+            expect(requests[1]!.edits).toEqual({
+                documents: [],
+                entries: [{action: 'delete', id: '2R'}],
+            });
+            expect('edits' in requests[2]!).toBe(false);
+            expect(requests[3]!.edits!.documents).toEqual([btoa('%PDF-1.7')]);
+        });
+    });
+
+    describe('layer and intent forwarding', () => {
+        const viewport = createPdfPageViewport({viewBox: [0, 0, 100, 100], scale: 1, rotation: 0});
+
+        it('forwards intent, layerIntent, layerPolicy, and box across print/display and annotation modes', async () => {
+            const cases: Array<{
+                options: Partial<TPdfPageRenderOptions>;
+                expected: Partial<TPdfPageTileRequest>;
+                omitted: Array<'layerPolicy' | 'layerIntent' | 'box'>;
+            }> = [
+                {
+                    options: {annotationMode: AnnotationMode.DISABLE, intent: 'print', layerPolicy: 'intent-usage', box: 'media'},
+                    expected: {intent: 'none', layerIntent: 'print', layerPolicy: 'intent-usage', box: 'media'},
+                    omitted: [],
+                },
+                {
+                    options: {annotationMode: AnnotationMode.DISABLE, intent: 'display', layerPolicy: 'pdf-default', box: 'view'},
+                    expected: {intent: 'none', layerPolicy: 'pdf-default', box: 'view'},
+                    omitted: ['layerIntent'],
+                },
+                {
+                    options: {annotationMode: AnnotationMode.ENABLE, intent: 'print', layerPolicy: 'intent-usage'},
+                    expected: {intent: 'print', layerPolicy: 'intent-usage'},
+                    omitted: ['layerIntent', 'box'],
+                },
+                {
+                    options: {},
+                    expected: {intent: 'display'},
+                    omitted: ['layerPolicy', 'layerIntent', 'box'],
+                },
+            ];
+
+            for (const testCase of cases) {
+                const fixture = createCanvasFixture(2, 2);
+                const received: TPdfPageTileRequest[] = [];
+                await renderPdfPageTiles(
+                    1,
+                    {
+                        canvas: fixture.canvas,
+                        canvasContext: fixture.context,
+                        viewport,
+                        ...testCase.options,
+                    },
+                    async (request) => {
+                        assertValidTileRequest(request);
+                        received.push(request);
+                        return {pixels: makeSolidPixels(request.width, request.height, [255, 255, 255, 255])};
+                    },
+                    new AbortController().signal,
+                ).promise;
+
+                expect(received).toHaveLength(1);
+                expect(received[0]).toMatchObject(testCase.expected);
+                for (const key of testCase.omitted) {
+                    expect(key in received[0]!).toBe(false);
+                }
+            }
+        });
+    });
+
+    describe('continuation pause/resume and cancellation', () => {
+        const viewport = createPdfPageViewport({viewBox: [0, 0, 600, 400], scale: 10, rotation: 0});
+
+        it('pauses before each tile via onContinue and resumes one tile at a time', async () => {
+            const fixture = createCanvasFixture(6_000, 4_000, {retainPixels: false});
+            const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
+            const events: string[] = [];
+            const resumes: Array<() => void> = [];
+            let firstPauseReady!: () => void;
+            let secondPauseReady!: () => void;
+            const firstPause = new Promise<void>((resolve) => {
+                firstPauseReady = resolve;
+            });
+            const secondPause = new Promise<void>((resolve) => {
+                secondPauseReady = resolve;
+            });
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async (request) => {
+                    events.push(`read:${request.height}`);
+                    return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                },
+                new AbortController().signal,
+            );
+            task.onContinue = (resume) => {
+                events.push(`pause:${resumes.length + 1}`);
+                resumes.push(resume);
+                if (resumes.length === 1) {
+                    firstPauseReady();
+                } else if (resumes.length === 2) {
+                    secondPauseReady();
+                }
+            };
+
+            await firstPause;
+            expect(events).toEqual(['pause:1']);
+            expect(fixture.puts).toHaveLength(0);
+
+            resumes[0]!();
+            await secondPause;
+            expect(events).toEqual(['pause:1', 'read:2796', 'pause:2']);
+            expect(fixture.puts).toHaveLength(1);
+
+            resumes[1]!();
+            await task.promise;
+            expect(events).toEqual(['pause:1', 'read:2796', 'pause:2', 'read:1204']);
+            expect(fixture.puts).toHaveLength(2);
+        });
+
+        it('honors delete task.onContinue both when cleared and when reassigned on multi-tile renders', async () => {
+            const fixture = createCanvasFixture(6_000, 4_000, {retainPixels: false});
+            const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
+            const clearedContinue = vi.fn((resume: () => void) => {
+                resume();
+            });
+            const clearedTask = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async (request) => {
+                    // Mirrors coordinatedPdfPageRender.ts disposeContinuation calling `delete task.onContinue`.
+                    if (clearedContinue.mock.calls.length === 1) {
+                        delete clearedTask.onContinue;
+                        expect(clearedTask.onContinue).toBeUndefined();
+                    }
+                    return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                },
+                new AbortController().signal,
+            );
+            clearedTask.onContinue = clearedContinue;
+            await clearedTask.promise;
+            expect(clearedContinue).toHaveBeenCalledTimes(1);
+
+            const oldContinue = vi.fn((resume: () => void) => {
+                resume();
+            });
+            const replacementContinue = vi.fn((resume: () => void) => {
+                resume();
+            });
+            const reassignedTask = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async (request) => {
+                    if (oldContinue.mock.calls.length === 1) {
+                        delete reassignedTask.onContinue;
+                        reassignedTask.onContinue = replacementContinue;
+                    }
+                    return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                },
+                new AbortController().signal,
+            );
+            reassignedTask.onContinue = oldContinue;
+
+            await reassignedTask.promise;
+
+            expect(oldContinue).toHaveBeenCalledTimes(1);
+            expect(replacementContinue).toHaveBeenCalledTimes(1);
+        });
+
+        it('rejects before paint starts on user cancel or an already-aborted lifetime, including zeroed canvases', async () => {
+            const normal = createCanvasFixture(4, 4);
+            const read = vi.fn<TPdfTileReader>();
+            const onContinue = vi.fn();
+            const normalTask = renderPdfPageTiles(
+                1,
+                {
+                    canvas: normal.canvas,
+                    canvasContext: normal.context,
+                    viewport,
+                },
+                read,
+                new AbortController().signal,
+            );
+            normalTask.onContinue = onContinue;
+            normalTask.cancel();
+
+            const normalError = await normalTask.promise.catch((caught: unknown) => caught);
+            expect(isAbortError(normalError)).toBe(true);
+
+            const zeroed = createCanvasFixture(4, 4);
+            const zeroedTask = renderPdfPageTiles(
+                1,
+                {
+                    canvas: zeroed.canvas,
+                    canvasContext: zeroed.context,
+                    viewport,
+                },
+                read,
+                new AbortController().signal,
+            );
+            zeroedTask.onContinue = onContinue;
+            // Mirrors cleanupCanvas / discard zeroing the canvas immediately upon cancellation.
+            zeroedTask.cancel();
+            zeroed.rawCanvas.width = 0;
+            zeroed.rawCanvas.height = 0;
+
+            const zeroedError = await zeroedTask.promise.catch((caught: unknown) => caught);
+            expect(isAbortError(zeroedError)).toBe(true);
+
+            const lifetime = new AbortController();
+            const closedError = new Error('Document already destroyed');
+            lifetime.abort(closedError);
+            const abortedTask = renderPdfPageTiles(
+                1,
+                {
+                    canvas: normal.canvas,
+                    canvasContext: normal.context,
+                    viewport,
+                },
+                read,
+                lifetime.signal,
+            );
+            abortedTask.onContinue = onContinue;
+            await expect(abortedTask.promise).rejects.toBe(closedError);
+
+            expect(onContinue).not.toHaveBeenCalled();
+            expect(read).not.toHaveBeenCalled();
+            expect(normal.putImageData).not.toHaveBeenCalled();
+            expect(zeroed.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('aborts immediately on user cancel while paused in onContinue without calling read', async () => {
+            const fixture = createCanvasFixture(4, 4);
+            const read = vi.fn<TPdfTileReader>();
+            let pausedResume: (() => void) | undefined;
+            let onPaused!: () => void;
+            const paused = new Promise<void>((resolve) => {
+                onPaused = resolve;
+            });
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                read,
+                new AbortController().signal,
+            );
+            task.onContinue = (resume) => {
+                pausedResume = resume;
+                onPaused();
+            };
+
+            await paused;
+            task.cancel();
+
+            const error = await task.promise.catch((caught: unknown) => caught);
+            expect(isAbortError(error)).toBe(true);
+            // Resuming after cancel must remain a no-op.
+            pausedResume?.();
+            await Promise.resolve();
+            expect(read).not.toHaveBeenCalled();
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('aborts immediately with the lifecycle reason when lifetime aborts while paused', async () => {
+            const fixture = createCanvasFixture(4, 4);
+            const read = vi.fn<TPdfTileReader>();
+            const lifetime = new AbortController();
+            const staleError = new Error('Document revision expired');
+            let onPaused!: () => void;
+            const paused = new Promise<void>((resolve) => {
+                onPaused = resolve;
+            });
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                read,
+                lifetime.signal,
+            );
+            task.onContinue = () => {
+                onPaused();
+            };
+
+            await paused;
+            lifetime.abort(staleError);
+
+            await expect(task.promise).rejects.toBe(staleError);
+            expect(read).not.toHaveBeenCalled();
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('aborts an in-flight read on user cancel and ignores a late result or late error', async () => {
+            const fixture = createCanvasFixture(2, 2);
+            const deferred = Promise.withResolvers<TPdfPageImageResult>();
+            const readStarted = Promise.withResolvers<AbortSignal>();
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                (_request, signal) => {
+                    readStarted.resolve(signal);
+                    return deferred.promise;
+                },
+                new AbortController().signal,
+            );
+
+            const readSignal = await readStarted.promise;
+            expect(readSignal.aborted).toBe(false);
+            task.cancel();
+            expect(readSignal.aborted).toBe(true);
+
+            const error = await task.promise.catch((caught: unknown) => caught);
+            expect(isAbortError(error)).toBe(true);
+
+            // A late resolution arriving after cancellation must never touch the canvas.
+            deferred.resolve({pixels: makeSolidPixels(2, 2, [10, 20, 30, 255])});
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('ignores a late reader rejection after lifecycle abort without leaking unhandled rejections', async () => {
+            const fixture = createCanvasFixture(2, 2);
+            const lifetime = new AbortController();
+            const teardownError = new Error('Document closed');
+            const deferred = Promise.withResolvers<TPdfPageImageResult>();
+            const readStarted = Promise.withResolvers<AbortSignal>();
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                (_request, signal) => {
+                    readStarted.resolve(signal);
+                    return deferred.promise;
+                },
+                lifetime.signal,
+            );
+
+            const readSignal = await readStarted.promise;
+            lifetime.abort(teardownError);
+            expect(readSignal.aborted).toBe(true);
+            await expect(task.promise).rejects.toBe(teardownError);
+
+            deferred.reject(new Error('Late worker failure'));
+            await Promise.resolve();
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('rejects an expired result returned on the same turn as abort without painting the canvas', async () => {
+            const fixture = createCanvasFixture(2, 2);
+            const lifetime = new AbortController();
+            const expiredReason = new Error('Stale revision during tile read');
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async (request) => {
+                    const pixels = makeSolidPixels(request.width, request.height, [42, 43, 44, 255]);
+                    // Result resolves even though lifetime aborts before paint() resumes.
+                    lifetime.abort(expiredReason);
+                    return {pixels};
+                },
+                lifetime.signal,
+            );
+
+            await expect(task.promise).rejects.toBe(expiredReason);
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('reports the abort reason instead of Incomplete PDF page tile when an aborted read resolves null', async () => {
+            const fixture = createCanvasFixture(2, 2);
+            const lifetime = new AbortController();
+            const abortReason = new Error('Cancelled while decoding');
+
+            const task = renderPdfPageTiles(
+                1,
+                {
+                    canvas: fixture.canvas,
+                    canvasContext: fixture.context,
+                    viewport,
+                },
+                async () => {
+                    lifetime.abort(abortReason);
+                    return {pixels: null};
+                },
+                lifetime.signal,
+            );
+
+            await expect(task.promise).rejects.toBe(abortReason);
+            expect(fixture.putImageData).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('validation', () => {
+        const viewport = createPdfPageViewport({viewBox: [0, 0, 100, 100], scale: 1, rotation: 0});
+
+        it('rejects when neither canvasContext nor a 2D canvas context is available', async () => {
+            const read = vi.fn<TPdfTileReader>();
+
+            await expect(renderPdfPageTiles(1, {canvas: null, viewport}, read, new AbortController().signal).promise).rejects.toThrow(
+                'PDF rendering requires a 2D canvas',
+            );
+
+            const brokenCanvas = cast<HTMLCanvasElement>({width: 10, height: 10, getContext: () => null});
+            await expect(
+                renderPdfPageTiles(1, {canvas: brokenCanvas, viewport}, read, new AbortController().signal).promise,
+            ).rejects.toThrow('PDF rendering requires a 2D canvas');
+
+            expect(read).not.toHaveBeenCalled();
+        });
+
+        it('completes without reading tiles when an un-aborted canvas has zero width or height', async () => {
+            const read = vi.fn<TPdfTileReader>();
+            const zero = createCanvasFixture(0, 0);
+            const flat = createCanvasFixture(0, 16);
+
+            await expect(
+                renderPdfPageTiles(1, {canvas: zero.canvas, canvasContext: zero.context, viewport}, read, new AbortController().signal)
+                    .promise,
+            ).resolves.toBeUndefined();
+            await expect(
+                renderPdfPageTiles(1, {canvas: flat.canvas, canvasContext: flat.context, viewport}, read, new AbortController().signal)
+                    .promise,
+            ).resolves.toBeUndefined();
+
+            expect(read).not.toHaveBeenCalled();
+            expect(zero.putImageData).not.toHaveBeenCalled();
+            expect(flat.putImageData).not.toHaveBeenCalled();
+        });
+
+        it('rejects null, truncated, oversized, and SharedArrayBuffer-backed tile pixels without painting', async () => {
+            const badResults: Array<{label: string; result: TPdfPageImageResult}> = [
+                {label: 'null pixels', result: {pixels: null}},
+                {label: 'truncated pixels', result: {pixels: new Uint8Array(2 * 2 * 4 - 4)}},
+                {label: 'oversized pixels', result: {pixels: new Uint8Array(2 * 2 * 4 + 4)}},
+                {label: 'SharedArrayBuffer pixels', result: {pixels: new Uint8Array(new SharedArrayBuffer(2 * 2 * 4))}},
+            ];
+
+            for (const {label, result} of badResults) {
+                const fixture = createCanvasFixture(2, 2);
+                await expect(
+                    renderPdfPageTiles(
+                        1,
+                        {canvas: fixture.canvas, canvasContext: fixture.context, viewport},
+                        async () => result,
+                        new AbortController().signal,
+                    ).promise,
+                    label,
+                ).rejects.toThrow('Incomplete PDF page tile');
+                expect(fixture.putImageData).not.toHaveBeenCalled();
+            }
+        });
+
+        it('stops a multi-tile render immediately when a later tile is incomplete or fails', async () => {
+            const fixture = createCanvasFixture(40_000, 600, {retainPixels: false});
+            const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
+            let calls = 0;
+            const release = vi.fn();
+
+            await expect(
+                renderPdfPageTiles(
+                    1,
+                    {canvas: fixture.canvas, canvasContext: fixture.context, viewport},
+                    async (request, signal) => {
+                        calls += 1;
+                        if (calls === 1) {
+                            signal.addEventListener('abort', release, {once: true});
+                            return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
+                        }
+                        return {pixels: null};
+                    },
+                    new AbortController().signal,
+                ).promise,
+            ).rejects.toThrow('Incomplete PDF page tile');
+
+            expect(calls).toBe(2);
+            expect(release).toHaveBeenCalledOnce();
+            expect(fixture.puts).toHaveLength(1);
+
+            const workerError = new Error('Worker crashed');
+            const single = createCanvasFixture(2, 2);
+            await expect(
+                renderPdfPageTiles(
+                    1,
+                    {canvas: single.canvas, canvasContext: single.context, viewport},
+                    async () => {
+                        throw workerError;
+                    },
+                    new AbortController().signal,
+                ).promise,
+            ).rejects.toBe(workerError);
+            expect(single.putImageData).not.toHaveBeenCalled();
+        });
+    });
+});

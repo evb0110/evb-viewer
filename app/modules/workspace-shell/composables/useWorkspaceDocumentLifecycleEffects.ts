@@ -4,7 +4,6 @@ import {useDocumentTransitions} from '@app/modules/workspace-shell/composables/u
 import type {IDocumentTransitionDeps} from '@app/modules/workspace-shell/composables/useDocumentTransitions';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
-import {isRecord} from '@contracts/runtimeGuards';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import type {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
 import type {IPdfSourceJob, TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
@@ -48,21 +47,6 @@ export function resolveXfaFormNoticeKind(facts: IXfaFormNoticeFacts | null | und
         return 'pure';
     }
     return 'hybrid';
-}
-
-/** PDF.js `IsAcroFormPresent`: AcroForm fields that are not only signatures, or `null` when unknown. */
-export async function readPdfDocumentHasAcroFormFields(pdfDocument: IPdfDocument | null | undefined): Promise<boolean | null> {
-    if (!pdfDocument || !('getMetadata' in pdfDocument) || typeof pdfDocument.getMetadata !== 'function') {
-        return null;
-    }
-    try {
-        const metadata: unknown = await pdfDocument.getMetadata();
-        return isRecord(metadata) && isRecord(metadata.info) && typeof metadata.info.IsAcroFormPresent === 'boolean'
-            ? metadata.info.IsAcroFormPresent
-            : null;
-    } catch {
-        return null;
-    }
 }
 
 interface IOcrCompletePayload extends IOcrSearchablePdfResult {
@@ -136,7 +120,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     const toast = useToast();
     const {presentFailureToast, presentNoticeToast} = useFailureToast();
     let revisionRefreshRequestId = 0;
-    let xfaNoticeRequestId = 0;
     let xfaNoticeSequence = 0;
     let noticedXfaWorkingCopyPath: TDocumentRef | null = null;
     let activeXfaNoticeToastId: string | null = null;
@@ -195,7 +178,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         [workingCopyPath, () => options.pdfConformanceProfile?.value ?? null, () => options.pdfDocument?.value ?? null],
         ([path, profile, currentPdfDocument]) => {
             if (path !== noticedXfaWorkingCopyPath) {
-                xfaNoticeRequestId += 1;
                 noticedXfaWorkingCopyPath = null;
                 dismissActiveXfaNoticeToast();
             }
@@ -205,47 +187,28 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             if (options.pdfDocument && !currentPdfDocument) {
                 return;
             }
-            const requestId = ++xfaNoticeRequestId;
-            void (async () => {
-                const hasAcroFormFields = await readPdfDocumentHasAcroFormFields(currentPdfDocument);
-                if (
-                    requestId !== xfaNoticeRequestId ||
-                    workingCopyPath.value !== path ||
-                    options.pdfConformanceProfile?.value?.hasXfa !== true ||
-                    noticedXfaWorkingCopyPath === path
-                ) {
-                    return;
-                }
-                const noticeKind = resolveXfaFormNoticeKind({
-                    hasXfa: true,
-                    hasAcroForm: profile.hasAcroForm,
-                    hasAcroFormFields,
-                    needsRendering: profile.needsRendering ?? null,
-                });
-                if (!noticeKind) {
-                    return;
-                }
-                noticedXfaWorkingCopyPath = path;
-                const toastId = `xfa-form-unsupported:${++xfaNoticeSequence}:${path}`;
-                activeXfaNoticeToastId = toastId;
-                presentNoticeToast({
-                    id: toastId,
-                    tone: 'warning',
-                    title: t('errors.file.xfaFormUnsupportedTitle'),
-                    description: t(
-                        noticeKind === 'pure'
-                            ? 'errors.file.xfaFormUnsupportedDescription'
-                            : 'errors.file.xfaHybridFormUnsupportedDescription',
-                    ),
-                    duration: Number.POSITIVE_INFINITY,
-                    progress: false,
-                    onDismiss: () => {
-                        if (activeXfaNoticeToastId === toastId) {
-                            activeXfaNoticeToastId = null;
-                        }
-                    },
-                });
-            })();
+            const noticeKind = resolveXfaFormNoticeKind(profile);
+            if (!noticeKind) {
+                return;
+            }
+            noticedXfaWorkingCopyPath = path;
+            const toastId = `xfa-form-unsupported:${++xfaNoticeSequence}:${path}`;
+            activeXfaNoticeToastId = toastId;
+            presentNoticeToast({
+                id: toastId,
+                tone: 'warning',
+                title: t('errors.file.xfaFormUnsupportedTitle'),
+                description: t(
+                    noticeKind === 'pure' ? 'errors.file.xfaFormUnsupportedDescription' : 'errors.file.xfaHybridFormUnsupportedDescription',
+                ),
+                duration: Number.POSITIVE_INFINITY,
+                progress: false,
+                onDismiss: () => {
+                    if (activeXfaNoticeToastId === toastId) {
+                        activeXfaNoticeToastId = null;
+                    }
+                },
+            });
         },
         {immediate: true},
     );
@@ -259,7 +222,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     });
 
     tryOnScopeDispose(() => {
-        xfaNoticeRequestId += 1;
         dismissActiveXfaNoticeToast();
         unsubscribeDocumentRevision();
     });

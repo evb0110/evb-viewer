@@ -2,148 +2,31 @@
 
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {ref} from 'vue';
-import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
+import type {IRenderPdfAnnotationLayerOptions} from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
 
-interface IMockRenderedAnnotation {
-    id?: string;
-    annotationType?: number;
-    subtype?: string;
-    url?: string;
-    dest?: string | unknown[];
-    action?: string;
-    contentsObj?: {str?: string};
-    overlaidText?: string;
-    hidden?: boolean;
-    oc?: string;
-    preExistingAriaLabel?: string;
-    preExistingAriaLabelledBy?: string;
-    quadClipRect?: {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-    };
-}
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-const annotationLayerCtor = vi.fn();
-const annotationLayerRender = vi.fn(
-    async (options: {annotations?: IMockRenderedAnnotation[]; div?: HTMLElement; linkService?: IPdfjsLinkService}) => {
-        const div = options.div;
-        const linkService = options.linkService;
-        if (!div || !linkService) {
-            return;
-        }
-        div.replaceChildren();
-        for (const annotation of options.annotations ?? []) {
-            if (annotation.annotationType !== 2 && annotation.subtype?.toLowerCase() !== 'link') {
-                continue;
-            }
-            const section = document.createElement('section');
-            section.className = 'linkAnnotation';
-            if (annotation.id) {
-                section.dataset.annotationId = annotation.id;
-            }
-            if (annotation.hidden) {
-                section.style.visibility = 'hidden';
-            }
-            if (annotation.quadClipRect && annotation.id) {
-                const clipId = `clippath_${annotation.id}`;
-                const svg = document.createElementNS(SVG_NS, 'svg');
-                svg.classList.add('quadrilateralsContainer');
-                const defs = document.createElementNS(SVG_NS, 'defs');
-                const clipPath = document.createElementNS(SVG_NS, 'clipPath');
-                clipPath.setAttribute('id', clipId);
-                clipPath.setAttribute('clipPathUnits', 'objectBoundingBox');
-                const rect = document.createElementNS(SVG_NS, 'rect');
-                rect.setAttribute('x', String(annotation.quadClipRect.x));
-                rect.setAttribute('y', String(annotation.quadClipRect.y));
-                rect.setAttribute('width', String(annotation.quadClipRect.width));
-                rect.setAttribute('height', String(annotation.quadClipRect.height));
-                clipPath.append(rect);
-                defs.append(clipPath);
-                svg.append(defs);
-                section.append(svg);
-                section.style.clipPath = `url(#${clipId})`;
-            }
-            const anchor = document.createElement('a');
-            if (annotation.id) {
-                anchor.id = `pdfjs_internal_id_${annotation.id}`;
-                anchor.setAttribute('data-element-id', annotation.id);
-            }
-            if (annotation.preExistingAriaLabel) {
-                anchor.setAttribute('aria-label', annotation.preExistingAriaLabel);
-            }
-            if (annotation.preExistingAriaLabelledBy) {
-                anchor.setAttribute('aria-labelledby', annotation.preExistingAriaLabelledBy);
-            }
-            if (annotation.url) {
-                linkService.addLinkAttributes(anchor, annotation.url, false);
-                section.append(anchor);
-            } else if (annotation.action) {
-                anchor.href = linkService.getAnchorUrl('');
-                anchor.onclick = () => {
-                    linkService.executeNamedAction(annotation.action!);
-                    return false;
-                };
-                if (annotation.overlaidText) {
-                    anchor.title = annotation.overlaidText;
-                }
-                section.append(anchor);
-            } else if (annotation.dest) {
-                anchor.href = linkService.getDestinationHash(annotation.dest);
-                anchor.onclick = () => {
-                    void linkService.goToDestination(annotation.dest!);
-                    return false;
-                };
-                section.setAttribute('data-internal-link', '');
-                if (annotation.overlaidText) {
-                    anchor.title = annotation.overlaidText;
-                }
-                section.append(anchor);
-            }
-            div.append(section);
-        }
-    },
-);
 const structTreeLayerFactory = vi.fn();
+const annotationLayerRender = vi.fn();
 
-vi.mock('@app/services/pdfjs/runtimeLib', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@app/services/pdfjs/runtimeLib')>();
+// Exercise the real layer. A host may have already supplied an accessible
+// name before the viewer enhances a link.
+vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer')>();
     return {
         ...actual,
-        default: {version: '6.3.317'},
-        configurePdfjsWorkerSrc: vi.fn(),
-        AnnotationLayer: class MockAnnotationLayer {
-            constructor(options: unknown) {
-                annotationLayerCtor(options);
-            }
-
-            render(options: {annotations?: IMockRenderedAnnotation[]; div?: HTMLElement; linkService?: IPdfjsLinkService}) {
-                return annotationLayerRender(options);
-            }
-        },
-        TextLayer: class MockTextLayer {
-            readonly textDivs: HTMLElement[] = [];
-            readonly textContentItemsStr: string[] = [];
-            render() {
-                return Promise.resolve();
-            }
-            update() {}
-            cancel() {}
+        async renderPdfAnnotationLayer(options: IRenderPdfAnnotationLayerOptions) {
+            annotationLayerRender(options);
+            const layer = await actual.renderPdfAnnotationLayer(options);
+            layer.div.querySelector('[data-element-id="existing-aria-label-link"]')?.setAttribute('aria-label', 'Existing accessible name');
+            layer.div.querySelector('[data-element-id="existing-labelledby-link"]')?.setAttribute('aria-labelledby', 'external-heading-id');
+            return layer;
         },
     };
 });
 
-vi.mock('@app/services/pdfjs/pdfViewerFacade', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@app/services/pdfjs/pdfViewerFacade')>();
-    return {
-        ...actual,
-        createPdfjsStructTreeLayer: (...args: unknown[]) => structTreeLayerFactory(...args),
-    };
-});
+vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', () => ({
+    createPdfStructTreeLayer: (...args: unknown[]) => structTreeLayerFactory(...args),
+}));
 
 const platformApi = createElectronPlatformApiFixture();
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
@@ -180,10 +63,10 @@ function createRenderer(overrides: Record<string, unknown> = {}) {
     };
 }
 
-function createPageProxy(annotations: unknown[] = []) {
+function createPageProxy(annotations: object[] = []) {
     return {
         pageNumber: 1,
-        getAnnotations: vi.fn(async () => annotations),
+        getAnnotations: vi.fn(async () => annotations.map((annotation) => ({rect: [10, 20, 135, 60], ...annotation}))),
         rotate: 0,
         view: [0, 0, 200, 300],
     };
@@ -191,7 +74,6 @@ function createPageProxy(annotations: unknown[] = []) {
 
 describe('usePdfAnnotationLayerRenderer', () => {
     beforeEach(() => {
-        annotationLayerCtor.mockClear();
         annotationLayerRender.mockClear();
         structTreeLayerFactory.mockReset();
         vi.mocked(platformApi.shell.openExternal).mockReset().mockResolvedValue(undefined);
@@ -280,6 +162,13 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     overlaidText: 'Open Example Docs',
                 },
                 {
+                    id: 'external-clipped-link',
+                    annotationType: 2,
+                    url: 'https://example.com/evb-interop-corpus',
+                    overlaidText: 'es.',
+                    overlaidTextClipped: true,
+                },
+                {
                     id: 'external-fallback-link',
                     annotationType: 2,
                     url: 'https://example.com/fallback',
@@ -294,20 +183,23 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     annotationType: 2,
                     dest: ['page-4'],
                     contentsObj: {str: 'Should not overwrite'},
-                    preExistingAriaLabel: 'Existing accessible name',
                 },
                 {
                     id: 'existing-labelledby-link',
                     annotationType: 2,
                     dest: ['page-5'],
                     contentsObj: {str: 'Should not overwrite'},
-                    preExistingAriaLabelledBy: 'external-heading-id',
                 },
                 {
                     id: 'named-action-link',
                     annotationType: 2,
                     action: 'NextPage',
                     contentsObj: {str: 'Ignored for unsupported action'},
+                },
+                {
+                    id: 'blocked-ftp',
+                    annotationType: 2,
+                    blockedUrlLabel: 'ftp://example.com/blocked',
                 },
                 {
                     id: 'oc-gated-link',
@@ -336,6 +228,8 @@ describe('usePdfAnnotationLayerRenderer', () => {
             expect(byId('caption-fallback-link').getAttribute('aria-label')).toBe('Go to page 2');
             expect(byId('blank-internal-link').getAttribute('aria-label')).toBe('Link to another place in this document');
             expect(byId('external-overlaid-link').getAttribute('aria-label')).toBe('Open Example Docs');
+            expect(byId('external-clipped-link').getAttribute('aria-label')).toBe('Link to https://example.com/evb-interop-corpus');
+            expect(byId('external-clipped-link').hasAttribute('title')).toBe(false);
             expect(byId('external-fallback-link').getAttribute('aria-label')).toBe('Link to https://example.com/fallback');
             expect(byId('existing-aria-label-link').getAttribute('aria-label')).toBe('Existing accessible name');
             expect(byId('existing-labelledby-link').getAttribute('aria-label')).toBeNull();
@@ -405,6 +299,13 @@ describe('usePdfAnnotationLayerRenderer', () => {
             externalLink.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);
 
+            // An inert legacy link is discoverable, but never exposes a target to the browser or shell.
+            const blocked = byId('blocked-ftp');
+            expect(blocked.getAttribute('aria-label')).toBe('Link to ftp://example.com/blocked');
+            expect(blocked.hasAttribute('href')).toBe(false);
+            expect(blocked.dataset.href).toBeUndefined();
+            blocked.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            blocked.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
             // Disallowed protocols never invoke shell openExternal.
             byId('disallowed-protocol-link').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);
@@ -413,7 +314,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
         }
     });
 
-    it('rewrites quad link SVG clipPath IDs per rendered annotation layer without colliding across split panes', async () => {
+    it('scopes quad link SVG clipPath IDs per rendered annotation layer without colliding across split panes', async () => {
         const paneA = document.createElement('div');
         const paneB = document.createElement('div');
         document.body.append(paneA, paneB);
@@ -433,7 +334,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
                         annotationType: 2,
                         dest: ['page-2'],
                         contentsObj: {str: 'Pane A quad link'},
-                        quadClipRect: {x: 0.1, y: 0.1, width: 0.4, height: 0.2},
+                        quadPoints: [10, 60, 65, 60, 10, 50, 65, 50, 20, 40, 130, 40, 20, 20, 130, 20],
                     },
                 ]) as never,
                 paneA,
@@ -447,7 +348,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
                         annotationType: 2,
                         dest: ['page-5'],
                         contentsObj: {str: 'Pane B quad link'},
-                        quadClipRect: {x: 0.3, y: 0.5, width: 0.5, height: 0.3},
+                        quadPoints: [10, 60, 110, 60, 10, 45, 110, 45, 10, 40, 135, 40, 10, 20, 135, 20],
                     },
                 ]) as never,
                 paneB,
@@ -519,7 +420,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
         // Arrival order 1: annotation layer renders and works first; deferred struct tree hydrates later.
         const deferredMock = createTaggedLinkStructLayer('Tagged chapter seven');
-        structTreeLayerFactory.mockResolvedValueOnce(deferredMock.structTreeLayer);
+        structTreeLayerFactory.mockReturnValueOnce(deferredMock.structTreeLayer);
         let motionActive = true;
         let settleScroll!: () => void;
         const scrollActivity = {

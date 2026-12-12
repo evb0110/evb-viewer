@@ -1,0 +1,586 @@
+import type {
+    IPdfMarkedContent,
+    IPdfTextContent,
+    IPdfTextContentChunk,
+    IPdfTextItem,
+    IPdfTextStyle,
+    IPdfViewport,
+} from '@app/types/pdfDocument';
+
+export interface ICreatePdfTextLayerOptions {
+    textContentSource: IPdfTextContent | ReadableStream;
+    container: HTMLElement;
+    viewport: IPdfViewport;
+}
+
+export interface IPdfTextLayerUpdateOptions {
+    viewport: IPdfViewport;
+    onBefore?: () => void;
+}
+
+export interface IPdfTextLayer {
+    render(): Promise<void>;
+    update(options: IPdfTextLayerUpdateOptions): void;
+    cancel(): void;
+    readonly textDivs: HTMLElement[];
+    readonly textContentItemsStr: string[];
+}
+
+type TMatrix = readonly [number, number, number, number, number, number];
+type TQuarterRotation = 0 | 90 | 180 | 270;
+
+interface IPageBounds {
+    readonly pageX: number;
+    readonly pageY: number;
+    readonly pageWidth: number;
+    readonly pageHeight: number;
+}
+
+interface IRawDimsLike {
+    readonly pageX?: number;
+    readonly pageY?: number;
+    readonly pageWidth?: number;
+    readonly pageHeight?: number;
+}
+
+const DEFAULT_FONT_ASCENT = 0.8;
+const DEFAULT_FONT_FAMILY = 'sans-serif';
+const MEASURE_FONT_SIZE_PX = 30;
+const SCALE_EPSILON = 1e-4;
+const ANGLE_EPSILON_DEG = 1e-4;
+const MAX_ASPECT_SCALE_X = 100;
+
+function createCancellationError(): DOMException {
+    return new DOMException('Text layer rendering was cancelled', 'AbortError');
+}
+
+function isFiniteNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function normalizeQuarterRotation(rotation: number | undefined): TQuarterRotation {
+    if (!isFiniteNumber(rotation)) {
+        return 0;
+    }
+    const normalized = ((Math.round(rotation) % 360) + 360) % 360;
+    if (normalized === 90 || normalized === 180 || normalized === 270) {
+        return normalized;
+    }
+    return 0;
+}
+
+function resolveTotalScale(viewport: IPdfViewport): {
+    scaleFactor: number;
+    userUnit: number;
+    totalScaleFactor: number;
+} {
+    const scaleFactor = isFiniteNumber(viewport.scale) && viewport.scale > 0 ? viewport.scale : 1;
+    const userUnit = isFiniteNumber(viewport.userUnit) && viewport.userUnit > 0 ? viewport.userUnit : 1;
+    return {
+        scaleFactor,
+        userUnit,
+        totalScaleFactor: scaleFactor * userUnit,
+    };
+}
+
+function resolvePageBounds(viewport: IPdfViewport): IPageBounds {
+    if (Array.isArray(viewport.viewBox) && viewport.viewBox.length >= 4) {
+        const [x0, y0, x1, y1] = viewport.viewBox;
+        if (isFiniteNumber(x0) && isFiniteNumber(y0) && isFiniteNumber(x1) && isFiniteNumber(y1)) {
+            const pageWidth = Math.abs(x1 - x0);
+            const pageHeight = Math.abs(y1 - y0);
+            if (pageWidth > 0 && pageHeight > 0) {
+                return {
+                    pageX: Math.min(x0, x1),
+                    pageY: Math.min(y0, y1),
+                    pageWidth,
+                    pageHeight,
+                };
+            }
+        }
+    }
+
+    const rawDims = viewport.rawDims as IRawDimsLike | undefined;
+    if (
+        rawDims &&
+        isFiniteNumber(rawDims.pageWidth) &&
+        rawDims.pageWidth > 0 &&
+        isFiniteNumber(rawDims.pageHeight) &&
+        rawDims.pageHeight > 0
+    ) {
+        return {
+            pageX: isFiniteNumber(rawDims.pageX) ? rawDims.pageX : 0,
+            pageY: isFiniteNumber(rawDims.pageY) ? rawDims.pageY : 0,
+            pageWidth: rawDims.pageWidth,
+            pageHeight: rawDims.pageHeight,
+        };
+    }
+
+    const {totalScaleFactor} = resolveTotalScale(viewport);
+    const rotation = normalizeQuarterRotation(viewport.rotation);
+    const swapped = rotation === 90 || rotation === 270;
+    const rawW = isFiniteNumber(viewport.width) && viewport.width > 0 ? viewport.width / totalScaleFactor : 1;
+    const rawH = isFiniteNumber(viewport.height) && viewport.height > 0 ? viewport.height / totalScaleFactor : 1;
+    return {
+        pageX: 0,
+        pageY: 0,
+        pageWidth: swapped ? rawH : rawW,
+        pageHeight: swapped ? rawW : rawH,
+    };
+}
+
+function buildUnrotatedPageMatrix(bounds: IPageBounds, dontFlip: boolean | undefined): TMatrix {
+    if (dontFlip === true) {
+        return [1, 0, 0, 1, -bounds.pageX, -bounds.pageY];
+    }
+    return [1, 0, 0, -1, -bounds.pageX, bounds.pageY + bounds.pageHeight];
+}
+
+function multiplyMatrices(left: TMatrix, right: TMatrix): TMatrix {
+    const [a1, b1, c1, d1, e1, f1] = left;
+    const [a2, b2, c2, d2, e2, f2] = right;
+    return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
+}
+
+function isReadableStream(source: IPdfTextContent | ReadableStream): source is ReadableStream {
+    return typeof source === 'object' && source !== null && typeof (source as ReadableStream).getReader === 'function';
+}
+
+function isTextItem(item: IPdfTextItem | IPdfMarkedContent): item is IPdfTextItem {
+    return typeof item === 'object' && item !== null && 'str' in item && typeof item.str === 'string';
+}
+
+function isMarkedContentItem(item: IPdfTextItem | IPdfMarkedContent): item is IPdfMarkedContent {
+    return typeof item === 'object' && item !== null && !('str' in item) && 'type' in item && typeof item.type === 'string';
+}
+
+function createMeasureContext(doc: Document): CanvasRenderingContext2D | null {
+    try {
+        const canvas = doc.createElement('canvas');
+        return canvas.getContext('2d');
+    } catch {
+        return null;
+    }
+}
+
+function measureCanvasTextWidth(
+    ctx: CanvasRenderingContext2D | null,
+    text: string,
+    fontHeight: number,
+    fontFamily: string,
+    lastFontRef: {value: string},
+): number | null {
+    if (!ctx || text.length === 0 || fontHeight <= 0) {
+        return null;
+    }
+    const fontSpec = `${MEASURE_FONT_SIZE_PX}px ${fontFamily}`;
+    if (lastFontRef.value !== fontSpec) {
+        ctx.font = fontSpec;
+        lastFontRef.value = fontSpec;
+    }
+    const width = ctx.measureText(text).width;
+    if (!isFiniteNumber(width) || width <= 0) {
+        return null;
+    }
+    return width * (fontHeight / MEASURE_FONT_SIZE_PX);
+}
+
+function resolveFontAscentRatio(
+    fontAscentCache: Map<string, number>,
+    style: IPdfTextStyle | undefined,
+    ctx: CanvasRenderingContext2D | null,
+    lastFontRef: {value: string},
+): number {
+    const fontFamily = style?.fontFamily || DEFAULT_FONT_FAMILY;
+
+    if (ctx) {
+        const cached = fontAscentCache.get(fontFamily);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const fontSpec = `${MEASURE_FONT_SIZE_PX}px ${fontFamily}`;
+        if (lastFontRef.value !== fontSpec) {
+            ctx.font = fontSpec;
+            lastFontRef.value = fontSpec;
+        }
+        const metrics = ctx.measureText('M');
+        const ascent = metrics.fontBoundingBoxAscent;
+        const descent = metrics.fontBoundingBoxDescent;
+        if (isFiniteNumber(ascent) && isFiniteNumber(descent) && ascent + descent > 0) {
+            const ratio = ascent / (ascent + descent);
+            if (ratio > 0 && ratio <= 1.5) {
+                fontAscentCache.set(fontFamily, ratio);
+                return ratio;
+            }
+        }
+    }
+
+    if (style) {
+        if (isFiniteNumber(style.ascent) && style.ascent > 0) {
+            return style.ascent;
+        }
+        if (isFiniteNumber(style.descent)) {
+            const derived = 1 + style.descent;
+            if (derived > 0 && derived <= 1.5) {
+                return derived;
+            }
+        }
+    }
+
+    return DEFAULT_FONT_ASCENT;
+}
+
+function formatCssNumber(value: number, decimals: number): string {
+    const normalized = Math.abs(value) < 1e-10 ? 0 : value;
+    const fixed = normalized.toFixed(decimals);
+    return fixed.replace(/\.?0+$/u, '') || '0';
+}
+
+function hasInheritedTotalScale(container: HTMLElement): boolean {
+    const parent = container.parentElement;
+    if (!parent) {
+        return false;
+    }
+    const view = container.ownerDocument?.defaultView;
+    if (!view || typeof view.getComputedStyle !== 'function') {
+        return false;
+    }
+    const raw = view.getComputedStyle(parent).getPropertyValue('--total-scale-factor').trim();
+    return raw.length > 0;
+}
+
+function detectBrowserMinFontSize(container: HTMLElement): number {
+    if (!container.isConnected) {
+        return 0;
+    }
+    const doc = container.ownerDocument;
+    const view = doc?.defaultView;
+    if (!view || typeof view.getComputedStyle !== 'function') {
+        return 0;
+    }
+    const probe = doc.createElement('span');
+    probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;font-size:1px;';
+    probe.textContent = 'x';
+    container.appendChild(probe);
+    const computed = Number.parseFloat(view.getComputedStyle(probe).fontSize);
+    probe.remove();
+    return isFiniteNumber(computed) && computed > 1 ? computed : 0;
+}
+
+function extractValidTransform(transform: readonly number[] | undefined): TMatrix | null {
+    if (!transform || transform.length < 6) {
+        return null;
+    }
+    const a = transform[0];
+    const b = transform[1];
+    const c = transform[2];
+    const d = transform[3];
+    const e = transform[4];
+    const f = transform[5];
+    if (!isFiniteNumber(a) || !isFiniteNumber(b) || !isFiniteNumber(c) || !isFiniteNumber(d) || !isFiniteNumber(e) || !isFiniteNumber(f)) {
+        return null;
+    }
+    return [a, b, c, d, e, f];
+}
+
+/**
+ * Independent DOM text layer for selectable and searchable PDF text.
+ *
+ * Positions spans in unrotated percentage coordinates with CSS custom properties
+ * (`--font-height`, `--scale-x`, `--rotate`, `data-main-rotation`) so zoom and
+ * rotation updates mutate the container in place without disturbing active
+ * selections or search highlight ranges.
+ */
+export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTextLayer {
+    const {textContentSource, container} = options;
+    const textDivs: HTMLElement[] = [];
+    const textContentItemsStr: string[] = [];
+
+    let currentViewport = options.viewport;
+    let cancelled = false;
+    let activeReader: ReadableStreamDefaultReader<IPdfTextContentChunk> | null = null;
+    let ownsScaleCssVars = false;
+    let minFontHeight = Number.POSITIVE_INFINITY;
+
+    function syncContainerViewport(viewport: IPdfViewport, detectOwnership: boolean) {
+        const rotation = normalizeQuarterRotation(viewport.rotation);
+        container.setAttribute('data-main-rotation', String(rotation));
+
+        if (detectOwnership) {
+            ownsScaleCssVars = !hasInheritedTotalScale(container);
+        }
+
+        if (ownsScaleCssVars) {
+            const {scaleFactor, userUnit, totalScaleFactor} = resolveTotalScale(viewport);
+            container.style.setProperty('--scale-factor', String(scaleFactor));
+            container.style.setProperty('--user-unit', String(userUnit));
+            container.style.setProperty('--total-scale-factor', String(totalScaleFactor));
+        }
+
+        syncMinFontSizeVar(viewport);
+    }
+
+    function syncMinFontSizeVar(viewport: IPdfViewport) {
+        if (!Number.isFinite(minFontHeight) || minFontHeight <= 0) {
+            container.style.removeProperty('--min-font-size');
+            return;
+        }
+        const browserMinFontSize = detectBrowserMinFontSize(container);
+        if (browserMinFontSize <= 1) {
+            container.style.removeProperty('--min-font-size');
+            return;
+        }
+        const {totalScaleFactor} = resolveTotalScale(viewport);
+        const smallestRenderedPx = minFontHeight * totalScaleFactor;
+        if (smallestRenderedPx > 0 && smallestRenderedPx < browserMinFontSize) {
+            const factor = Math.ceil((browserMinFontSize / smallestRenderedPx) * 100) / 100;
+            container.style.setProperty('--min-font-size', String(Math.max(1, factor)));
+        } else {
+            container.style.removeProperty('--min-font-size');
+        }
+    }
+
+    function render(): Promise<void> {
+        if (cancelled) {
+            return Promise.reject(createCancellationError());
+        }
+
+        const doc = container.ownerDocument;
+        const bounds = resolvePageBounds(currentViewport);
+        const pageMatrix = buildUnrotatedPageMatrix(bounds, currentViewport.dontFlip);
+        const ctx = createMeasureContext(doc);
+        const fontAscentCache = new Map<string, number>();
+        const lastFontRef = {value: ''};
+        const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
+        const markedContentStack: HTMLSpanElement[] = [];
+
+        textDivs.length = 0;
+        textContentItemsStr.length = 0;
+        minFontHeight = Number.POSITIVE_INFINITY;
+        container.replaceChildren();
+        syncContainerViewport(currentViewport, true);
+
+        let langApplied = false;
+
+        function appendChunk(chunk: IPdfTextContent) {
+            if (cancelled) {
+                return;
+            }
+
+            if (chunk.styles) {
+                for (const [key, style] of Object.entries(chunk.styles)) {
+                    stylesByName[key] = style;
+                }
+            }
+
+            if (!langApplied && typeof chunk.lang === 'string' && chunk.lang.trim().length > 0) {
+                container.lang = chunk.lang;
+                langApplied = true;
+            }
+
+            const items = chunk.items;
+            if (!Array.isArray(items) || items.length === 0) {
+                return;
+            }
+
+            const topLevelFragment = doc.createDocumentFragment();
+
+            function currentParent(): Node {
+                return markedContentStack.length > 0 ? markedContentStack[markedContentStack.length - 1]! : topLevelFragment;
+            }
+
+            for (const rawItem of items) {
+                if (cancelled) {
+                    return;
+                }
+
+                if (isMarkedContentItem(rawItem)) {
+                    if (rawItem.type === 'beginMarkedContent' || rawItem.type === 'beginMarkedContentProps') {
+                        const mcSpan = doc.createElement('span');
+                        mcSpan.className = 'markedContent';
+                        if (typeof rawItem.id === 'string' && rawItem.id.length > 0) {
+                            mcSpan.id = rawItem.id;
+                        }
+                        currentParent().appendChild(mcSpan);
+                        markedContentStack.push(mcSpan);
+                    } else if (rawItem.type === 'endMarkedContent') {
+                        if (markedContentStack.length > 0) {
+                            markedContentStack.pop();
+                        }
+                    }
+                    continue;
+                }
+
+                if (!isTextItem(rawItem)) {
+                    continue;
+                }
+
+                const text = rawItem.str;
+                const span = doc.createElement('span');
+                textContentItemsStr.push(text);
+                textDivs.push(span);
+
+                if (text.length > 0) {
+                    span.textContent = text;
+                    span.setAttribute('role', 'presentation');
+                    if (typeof rawItem.dir === 'string' && rawItem.dir.length > 0) {
+                        span.dir = rawItem.dir;
+                    }
+
+                    const style = rawItem.fontName ? stylesByName[rawItem.fontName] : undefined;
+                    const fontFamily = style?.fontFamily || DEFAULT_FONT_FAMILY;
+                    const itemTransform = extractValidTransform(rawItem.transform);
+
+                    if (!itemTransform) {
+                        throw new Error('Invalid PDF text transform');
+                    }
+                    const tx = multiplyMatrices(pageMatrix, itemTransform);
+                    const [m0, m1, m2, m3, m4, m5] = tx;
+                    const fontHeight = Math.hypot(m2, m3) || Math.hypot(m0, m1);
+
+                    if (fontHeight > 0) {
+                        if (fontHeight < minFontHeight) {
+                            minFontHeight = fontHeight;
+                        }
+
+                        const isVertical = style?.vertical === true;
+                        const isFlippedPage = currentViewport.dontFlip !== true;
+                        const determinant = m0 * m3 - m1 * m2;
+                        const isMirrored = isFlippedPage ? determinant > 0 : determinant < 0;
+                        const scaleXSign = isMirrored ? -1 : 1;
+
+                        let angleRad = isMirrored ? Math.atan2(-m1, -m0) : Math.atan2(m1, m0);
+                        if (isVertical) {
+                            angleRad += Math.PI / 2;
+                        }
+
+                        const ascentRatio = resolveFontAscentRatio(fontAscentCache, style, ctx, lastFontRef);
+                        const fontAscent = fontHeight * ascentRatio;
+                        const left = m4 + fontAscent * Math.sin(angleRad);
+                        const top = m5 - fontAscent * Math.cos(angleRad);
+
+                        span.style.left = `${formatCssNumber((left / bounds.pageWidth) * 100, 2)}%`;
+                        span.style.top = `${formatCssNumber((top / bounds.pageHeight) * 100, 2)}%`;
+                        span.style.setProperty('--font-height', `${formatCssNumber(fontHeight, 2)}px`);
+
+                        if (style?.fontFamily) {
+                            span.style.fontFamily = style.fontFamily;
+                        }
+
+                        const angleDeg = (angleRad * 180) / Math.PI;
+                        if (Math.abs(angleDeg) > ANGLE_EPSILON_DEG) {
+                            span.style.setProperty('--rotate', `${formatCssNumber(angleDeg, 2)}deg`);
+                        }
+
+                        const targetAdvance = isVertical ? rawItem.height : rawItem.width;
+                        let scaleX: number | null = scaleXSign < 0 ? -1 : null;
+                        if (/\S/u.test(text)) {
+                            const measuredWidth = measureCanvasTextWidth(ctx, text, fontHeight, fontFamily, lastFontRef);
+                            if (measuredWidth !== null && isFiniteNumber(targetAdvance) && targetAdvance > 0) {
+                                const ratio = targetAdvance / measuredWidth;
+                                if (isFiniteNumber(ratio) && ratio > 0 && ratio <= MAX_ASPECT_SCALE_X) {
+                                    scaleX = ratio * scaleXSign;
+                                }
+                            }
+                        }
+
+                        if (scaleX !== null && Math.abs(scaleX - 1) > SCALE_EPSILON) {
+                            span.style.setProperty('--scale-x', formatCssNumber(scaleX, 4));
+                        }
+                    }
+
+                    currentParent().appendChild(span);
+                }
+
+                if (rawItem.hasEOL === true) {
+                    const br = doc.createElement('br');
+                    br.setAttribute('role', 'presentation');
+                    currentParent().appendChild(br);
+                }
+            }
+
+            if (!cancelled && topLevelFragment.childNodes.length > 0) {
+                container.appendChild(topLevelFragment);
+            }
+        }
+
+        if (!isReadableStream(textContentSource)) {
+            const staticTextContent = textContentSource;
+            return Promise.resolve().then(() => {
+                if (cancelled) {
+                    throw createCancellationError();
+                }
+                appendChunk(staticTextContent);
+                if (cancelled) {
+                    throw createCancellationError();
+                }
+                syncMinFontSizeVar(currentViewport);
+            });
+        }
+
+        const reader = textContentSource.getReader() as ReadableStreamDefaultReader<IPdfTextContentChunk>;
+        activeReader = reader;
+
+        return (async () => {
+            try {
+                for (;;) {
+                    if (cancelled) {
+                        throw createCancellationError();
+                    }
+                    const {value, done} = await reader.read();
+                    if (cancelled) {
+                        throw createCancellationError();
+                    }
+                    if (done) {
+                        break;
+                    }
+                    if (value) {
+                        appendChunk(value);
+                    }
+                }
+                if (cancelled) {
+                    throw createCancellationError();
+                }
+                syncMinFontSizeVar(currentViewport);
+            } finally {
+                if (activeReader === reader) {
+                    activeReader = null;
+                }
+                try {
+                    reader.releaseLock();
+                } catch {
+                    // Reader may already be cancelled/released.
+                }
+            }
+        })();
+    }
+
+    function update(updateOptions: IPdfTextLayerUpdateOptions): void {
+        if (cancelled) {
+            return;
+        }
+        updateOptions.onBefore?.();
+        currentViewport = updateOptions.viewport;
+        syncContainerViewport(currentViewport, false);
+    }
+
+    function cancel(): void {
+        if (cancelled) {
+            return;
+        }
+        cancelled = true;
+        const reader = activeReader;
+        activeReader = null;
+        if (reader) {
+            void reader.cancel(createCancellationError()).catch(() => {});
+        }
+    }
+
+    return {
+        render,
+        update,
+        cancel,
+        textDivs,
+        textContentItemsStr,
+    };
+}

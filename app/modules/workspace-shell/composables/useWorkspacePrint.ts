@@ -927,7 +927,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 });
                 if (driverResult.status === 'printable-pdf') {
                     // The lease is this run's from here, superseded or not: it is released once, after preparation and
-                    // PDF.js disposal settle. A browser store document is printed from its file by range; the frame
+                    // document disposal settle. A browser store document is printed from its file by range; the frame
                     // then holds its own page images, so the document can go once the handoff returns.
                     try {
                         assertPrintRunCurrent(printOwner);

@@ -1,17 +1,24 @@
 import * as fs from 'node:fs';
 import {parentPort, workerData, type Transferable} from 'node:worker_threads';
+import * as v from 'valibot';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
+import {PDF_PAGE_IMAGE_REQUEST_SCHEMA} from '@contracts/pdfPageImage';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {
+    PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
+    type IDesktopPageOpsReplyMap,
+    type TDesktopPageOpsRequest,
+} from '@contracts/desktopPdfPageOps';
+import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
+import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsDecodePageImageStaged,
     executeDesktopPageOpsRequest,
-    PdfPageOpsNativeError,
-    type IDesktopPageOpsAppendOutcome,
-    type IDesktopPageOpsHostOptions,
+    loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
@@ -21,6 +28,9 @@ import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
+const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
+const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
+const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
@@ -52,6 +62,12 @@ function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
 interface IPdfPageOpsWorkerData {
     kind?: 'page-ops';
     wasmModule: WebAssembly.Module;
+    wasmPath?: string;
+}
+
+function isValidPdfPageTileRequest(raw: unknown): boolean {
+    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, {abortEarly: true});
+    return parsed.success && !('resource' in parsed.output);
 }
 
 interface IQpdfWorkerData {
@@ -80,6 +96,22 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     passwordByteLength?: number;
     passwordEmpty?: boolean;
     textBoxAppearanceOutputPath?: string;
+    pageImageOutputPath?: string;
+}
+
+function encodeBoundedJsonChunks(value: unknown, maxChars: number, label: string): string[] {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== 'string' || serialized.length === 0) {
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply could not be serialized`);
+    }
+    if (serialized.length > maxChars) {
+        throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
+    }
+    const chunks: string[] = [];
+    for (let offset = 0; offset < serialized.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
+        chunks.push(serialized.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
+    }
+    return chunks;
 }
 
 interface IPageOpsWorkerMessage {
@@ -305,8 +337,21 @@ if (startupData.kind === 'page-ops-raster-capability') {
     });
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
+    let cachedTileModulePromise: Promise<WebAssembly.Module> | null = null;
+    const loadTileModule = () => {
+        if (cachedTileModulePromise === null) {
+            const pending = loadPdfTileWasmModule({pageOpsWasmPath: startupData.wasmPath});
+            cachedTileModulePromise = pending;
+            void pending.catch(() => {
+                if (cachedTileModulePromise === pending) {
+                    cachedTileModulePromise = null;
+                }
+            });
+        }
+        return cachedTileModulePromise;
+    };
 
-    port.on('message', ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
+    port.on('message', async ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
@@ -339,8 +384,41 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     effectiveRequest = {...effectiveRequest, passwordBytes};
                 }
             }
+            let effectiveHost: IPageOpsWorkerHostOptions = host;
+            if (effectiveRequest.kind === 'decodePageImage' && isValidPdfPageTileRequest(effectiveRequest.request)) {
+                const tileWasmModule = await loadTileModule();
+                effectiveHost = {...host, tileWasmModule};
+            }
+            if (
+                effectiveRequest.kind === 'decodePageImage' &&
+                typeof effectiveHost.pageImageOutputPath === 'string' &&
+                effectiveHost.pageImageOutputPath.length > 0
+            ) {
+                const staged = executeDesktopPageOpsDecodePageImageStaged(
+                    runner,
+                    effectiveRequest,
+                    effectiveHost,
+                    effectiveHost.pageImageOutputPath,
+                );
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {
+                        pixelsPath: staged.written ? effectiveHost.pageImageOutputPath : null,
+                        byteLength: staged.byteLength,
+                    },
+                    ...readMemory(),
+                });
+                return;
+            }
             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
-            const rawData = executeDesktopPageOpsRequest(runner, effectiveRequest, {...host, deferAppendReplay: true}, appendOutcome);
+            const rawData = executeDesktopPageOpsRequest(
+                runner,
+                effectiveRequest,
+                {...effectiveHost, deferAppendReplay: true},
+                appendOutcome,
+            );
             // The sealed tail is posted only after the request settled and closed every handle it opened.
             const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
             if (effectiveRequest.kind === 'textBoxAppearance') {
@@ -372,6 +450,43 @@ if (startupData.kind === 'page-ops-raster-capability') {
                         transfer,
                     );
                 }
+            } else if (effectiveRequest.kind === 'decodePageImage') {
+                const imageResult = rawData as IDesktopPageOpsReplyMap['decodePageImage'];
+                if (imageResult.pixels !== null && imageResult.pixels.buffer instanceof ArrayBuffer) {
+                    const transfer: Transferable[] = [imageResult.pixels.buffer];
+                    port.postMessage(
+                        {id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()},
+                        transfer,
+                    );
+                } else {
+                    port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()});
+                }
+            } else if (effectiveRequest.kind === 'readPageDisplayList') {
+                const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
+                const displayListJsonChunks = encodeBoundedJsonChunks(
+                    displayList.commands,
+                    DISPLAY_LIST_JSON_MAX_CHARS,
+                    'read-page-display-list',
+                );
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {displayListJsonChunks},
+                    ...appendExtent,
+                    ...readMemory(),
+                });
+            } else if (effectiveRequest.kind === 'readViewerData') {
+                const viewerData = rawData as IDesktopPageOpsReplyMap['readViewerData'];
+                const viewerDataJsonChunks = encodeBoundedJsonChunks(viewerData, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data');
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {viewerDataJsonChunks},
+                    ...appendExtent,
+                    ...readMemory(),
+                });
             } else {
                 port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
             }

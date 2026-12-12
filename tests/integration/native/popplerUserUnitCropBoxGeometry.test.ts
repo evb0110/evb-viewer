@@ -20,7 +20,7 @@ import {
 } from '@pdf-core/popplerPageGeometry';
 import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaster';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
 import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
@@ -640,7 +640,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             sessionId: 'ws14a-ocr-write',
             signal: new AbortController().signal,
         });
-        const extracted = await extractTextWithPdfjs(searchablePdfPath);
+        const extracted = await extractPdfDocumentText(searchablePdfPath);
         expect(extracted[0]!.text.replace(/\s+/gu, ' ').trim()).toBe('UserUnit Aligned');
     });
 

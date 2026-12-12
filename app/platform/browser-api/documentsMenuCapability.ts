@@ -1,14 +1,59 @@
-import type {IDocumentsMenuCapability, IOpenPdfDirectBatchProgress, IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
+import {clamp} from 'es-toolkit/math';
+import type {
+    ICreateCombinedPdfFromFilesOptions,
+    IDocumentsMenuCapability,
+    IOpenPdfDirectBatchProgress,
+    IPdfOptimizeProgress,
+    TOpenBatchProgressOperation,
+} from '@contracts/electronApiDocuments';
+import {parseRequestId} from '@contracts/shared';
 import type {DOCUMENT_MENU_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
 import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
 import {setBrowserMenuDocumentState, subscribeBrowserMenuEvent} from '@app/platform/browserMenuBar';
 
 const openDocumentDirectBatchProgressListeners = new Set<(progress: IOpenPdfDirectBatchProgress) => void>();
 
-export function emitBrowserOpenDocumentDirectBatchProgress(progress: IOpenPdfDirectBatchProgress) {
-    openDocumentDirectBatchProgressListeners.forEach((listener) => {
-        listener(progress);
-    });
+export interface IBrowserBatchOpenProgressOptions extends ICreateCombinedPdfFromFilesOptions {
+    requestId?: string;
+    operation?: TOpenBatchProgressOperation;
+}
+
+export function emitBatchOpenProgress(
+    options: IBrowserBatchOpenProgressOptions | undefined,
+    processed: number,
+    total: number,
+    startedAt: number,
+    percentCap = 100,
+) {
+    const requestId = options?.requestId ? parseRequestId(options.requestId) : null;
+    const safeTotal = Math.max(total, 0);
+    const safeProcessed = safeTotal > 0 ? clamp(processed, 0, safeTotal) : 0;
+    const elapsedMs = Math.max(0, Date.now() - startedAt);
+    const percent = safeTotal > 0 ? (safeProcessed / safeTotal) * percentCap : percentCap;
+    const estimatedRemainingMs =
+        safeProcessed > 0 && safeProcessed < safeTotal
+            ? Math.max(0, Math.round((elapsedMs / safeProcessed) * (safeTotal - safeProcessed)))
+            : null;
+    const progress = {
+        processed: safeProcessed,
+        total: safeTotal,
+        percent,
+        elapsedMs,
+        estimatedRemainingMs,
+    };
+
+    options?.onProgress?.(progress);
+
+    if (!requestId) {
+        return;
+    }
+
+    const event: IOpenPdfDirectBatchProgress = {
+        operation: options?.operation ?? 'document-open',
+        requestId,
+        ...progress,
+    };
+    openDocumentDirectBatchProgressListeners.forEach((listener) => listener(event));
 }
 
 export const onBrowserOpenDocumentDirectBatchProgress = (callback: (progress: IOpenPdfDirectBatchProgress) => void) => {

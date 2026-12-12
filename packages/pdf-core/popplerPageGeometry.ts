@@ -108,7 +108,7 @@ export function scalePdfDpiForPoppler(physicalDpi: number, userUnit?: number): n
 
 /**
  * Converts a source image DPI reported in default user-space units (`pdfimages`,
- * PDF.js operator-list CTM, or native dominant-image points) into physical DPI.
+ * image CTM or native dominant-image points) into physical DPI.
  */
 export function scalePdfSourceDpiForUserUnit(rawDpi: number, userUnit?: number): number {
     if (!Number.isFinite(rawDpi) || rawDpi <= 0) {
@@ -380,7 +380,7 @@ export interface IPdfRasterRequestBox {
 
 export interface IPdfRasterRequest {
     box: IPdfRasterRequestBox;
-    /** True when the box extends past an intersecting CropBox, so PDF.js must render a `remove-crop` derived view. */
+    /** True when the box extends past an intersecting CropBox, so the raster host uses a `remove-crop` derived view. */
     requiresRemoveCrop: boolean;
 }
 
@@ -397,9 +397,9 @@ export type TPdfRasterRequestPlan =
     | {kind: 'probe'; probeReason: TPdfRasterRequestProbeReason};
 
 /**
- * The page box a PDF.js raster host draws: MediaBox for a MediaBox render,
+ * The page box the PDF raster host draws: MediaBox for a MediaBox render,
  * otherwise `CropBox ∩ MediaBox`, falling back to MediaBox for a disjoint
- * CropBox as page-ops and PDF.js both do. Null when a MediaBox render has no
+ * CropBox as in page-ops. Null when a MediaBox render has no
  * MediaBox.
  */
 export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRequest | null {
@@ -426,7 +426,7 @@ export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRe
         return null;
     }
 
-    // PDF.js clips page drawing to CropBox ∩ MediaBox; a request extending past
+    // The default view clips to CropBox ∩ MediaBox. A request extending past
     // an intersecting CropBox renders through a job-scoped `remove-crop` view.
     let requiresRemoveCrop = false;
     if (isFinitePositivePdfBox(page.cropXPoints, page.cropYPoints, page.cropWidthPoints, page.cropHeightPoints)) {
@@ -453,7 +453,7 @@ export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRe
 }
 
 /**
- * Plans one page on the isolated PDF.js raster host at physical `physicalDpi`:
+ * Plans one page on the isolated PDF raster host at physical `physicalDpi`:
  * the request box and its rotated, UserUnit-scaled pixel size, or a bounded
  * geometry probe when the page's UserUnit or boxes cannot be proven.
  */

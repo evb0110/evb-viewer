@@ -20,6 +20,7 @@ vi.mock(import('node:path'), async (importOriginal) => {
 
 const rolePaths = {
     'page-ops': 'public/wasm/evb-pdf-page-ops.wasm',
+    'pdf-tile': 'public/wasm/evb-pdf-tile.wasm',
     qpdf: 'public/wasm/evb-qpdf.wasm',
     search: 'public/wasm/evb-pdf-search.wasm',
     djvu: 'public/wasm/evb-djvulibre.wasm',
@@ -68,7 +69,7 @@ it('stats and extracts all Desktop WASM entries by their Windows ASAR names', ()
     expect(extractFile.mock.calls).toEqual(expectedCalls);
 });
 
-it('looks up all eight roles by exact staged path and validates each copy', async () => {
+it('looks up all desktop roles by exact staged path and validates each copy', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-wasm-manifest-'));
     const stage = async (path: string, content: string) => {
         const filePath = join(root, path);

@@ -1,7 +1,7 @@
 import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IOcrPdfPageRequest, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {extractPdfjsAppendedPageTextBoxes, probePdfjsOcrPageBatches, type IPdfjsOcrProbeBatch} from '@electron/features/search/public';
+import {extractPdfAppendedPageTextBoxes, probePdfOcrPageBatches, type IPdfOcrProbeBatch} from '@electron/features/search/public';
 import {inspectPdfPageTextVisibility, readEvbOcrStripIncrement} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
 import {isAbortError} from '@electron/utils/abort';
@@ -14,9 +14,9 @@ const TEXT_PROBE_TIMEOUT_MS = 2 * 60 * 1000;
 const TEXT_PROBE_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const TEXT_PROBE_MAX_BATCH_PAGES = 256;
 
-function buildProbeBatches(pageNumbers: readonly number[]): {orderedPages: number[]; batches: IPdfjsOcrProbeBatch[]} {
+function buildProbeBatches(pageNumbers: readonly number[]): {orderedPages: number[]; batches: IPdfOcrProbeBatch[]} {
     const orderedPages = Array.from(new Set(pageNumbers)).sort((left, right) => left - right);
-    const batches: IPdfjsOcrProbeBatch[] = [];
+    const batches: IPdfOcrProbeBatch[] = [];
     for (const range of groupContiguousPages(orderedPages)) {
         const rangeLength = range.lastPage - range.firstPage + 1;
         for (const pageBatch of iterateOcrPageRanges(rangeLength, TEXT_PROBE_MAX_BATCH_PAGES)) {
@@ -37,7 +37,7 @@ async function extractPageTextForClassification(input: {
 }) {
     const warnings: string[] = [];
     const {orderedPages, batches} = buildProbeBatches(input.pageNumbers);
-    const probeResults = await probePdfjsOcrPageBatches({
+    const probeResults = await probePdfOcrPageBatches({
         pdfPath: input.sourcePdfPath,
         batches,
         timeoutMs: TEXT_PROBE_TIMEOUT_MS,
@@ -73,7 +73,7 @@ async function extractPaintedTextBoxesForHybridPages(input: {
         return new Map();
     }
     try {
-        return await extractPdfjsAppendedPageTextBoxes({
+        return await extractPdfAppendedPageTextBoxes({
             pdfPath: input.sourcePdfPath,
             increment: new Uint8Array(0),
             pageNumbers: input.pageNumbers,
@@ -92,7 +92,7 @@ async function extractPaintedTextBoxesForHybridPages(input: {
 /**
  * Probes painted text boxes for repeat hybrid pages (`evbOcrLayer && paintedText`)
  * by overlaying a tiny stripped incremental revision onto `sourcePdfPath` via
- * Search's zero-copy PDF.js range transport, so prior EVB and foreign hidden
+ * the text worker's range transport, so prior EVB and foreign hidden
  * text are omitted before boxes are extracted.
  */
 async function extractPaintedTextBoxesForRepeatHybridPages(input: {
@@ -115,7 +115,7 @@ async function extractPaintedTextBoxesForRepeatHybridPages(input: {
         return new Map();
     }
     try {
-        return await extractPdfjsAppendedPageTextBoxes({
+        return await extractPdfAppendedPageTextBoxes({
             pdfPath: input.sourcePdfPath,
             increment,
             pageNumbers: input.pageNumbers,
@@ -160,7 +160,7 @@ export async function selectOcrPagesForSupersession(input: {
     warnings.push(...textProbe.warnings);
 
     // Candidate hybrid pages need painted-text suppression boxes: fresh pages
-    // have no EVB layer and probe directly via PDF.js, while repeat hybrid
+    // have no EVB layer and probe the original PDF, while repeat hybrid
     // pages probe an EVB-stripped view so prior EVB text cannot hide
     // overlapping painted folios. Failed probes stay absent and fail closed.
     const freshHybridPageNumbers: number[] = [];

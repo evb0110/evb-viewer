@@ -17,7 +17,6 @@ import esbuild from 'esbuild';
 import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
 import {assertBrowserWasmMap, BROWSER_WASM_CONTENT_DIRECTORY} from './stage-browser-wasm.mjs';
 import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
-import {activePdfjsManifest, readActivePdfjsSnapshot} from './package-pdfjs.cjs';
 import {describeReleaseVersion} from './lib/release-version.mjs';
 import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
 import {REQUIRED_WEB_WASM_ASSETS} from './wasm-artifacts.mjs';
@@ -44,6 +43,8 @@ const EXCLUDED_WORKSPACE_ENTRIES = new Set([
     'evb-viewer-og.png',
     'evb-viewer-preview-cropped.png',
     'evb-viewer-seo.png',
+    'pdf',
+    'pdfjs',
     'privacy',
     'robots.txt',
     'sitemap.xml',
@@ -61,7 +62,6 @@ const CHROME_LOCALE_BY_APP_LOCALE = {
     'pt-BR': 'pt_BR',
     ru: 'ru',
 };
-const PDFJS_ASSET_MANIFEST = 'pdf/assets.json';
 // core-js's IE8 Object.create polyfill builds a hidden iframe or ActiveX
 // document from "<script>" and "javascript:" strings. Chrome Web Store review
 // reports that as obfuscated code, so no packaged script may carry it.
@@ -123,16 +123,13 @@ function isPackagedName(name) {
 }
 
 /**
- * Copies the workspace build into the extension. A web deployment keeps
- * earlier PDF.js snapshots for tabs opened before an upgrade; an extension is
- * replaced as a whole and loads only the current one (assets.json[0]).
+ * Copies the workspace build into the extension, keeping only the current
+ * browser WASM cohort and excluding web-only routes and legacy PDF.js trees.
  * @param {string} sourceRoot
  * @param {string} targetRoot
  * @param {ReadonlySet<string>} [wasmKeys]
  */
 export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()) {
-    const currentSnapshot = readActivePdfjsSnapshot(sourceRoot);
-    const snapshotRoot = `pdf/${currentSnapshot}`;
     cpSync(sourceRoot, targetRoot, {
         recursive: true,
         filter: (source) => {
@@ -141,19 +138,16 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()
                 relative === '' ||
                 (isPackagedName(path.basename(source)) &&
                     !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
+                    !relative.startsWith('pdf/') &&
+                    !relative.startsWith('pdfjs/') &&
                     (!relative.startsWith('wasm/') ||
                         relative === BROWSER_WASM_CONTENT_DIRECTORY ||
                         wasmKeys.has(relative) ||
                         (relative.startsWith(`${BROWSER_WASM_CONTENT_DIRECTORY}/`) &&
-                            [...wasmKeys].some((key) => key.startsWith(`${relative}/`)))) &&
-                    (!relative.startsWith('pdf/') ||
-                        relative === PDFJS_ASSET_MANIFEST ||
-                        relative === snapshotRoot ||
-                        relative.startsWith(`${snapshotRoot}/`)))
+                            [...wasmKeys].some((key) => key.startsWith(`${relative}/`)))))
             );
         },
     });
-    writeFileSync(path.join(targetRoot, PDFJS_ASSET_MANIFEST), activePdfjsManifest(currentSnapshot));
 }
 
 /**
@@ -379,6 +373,9 @@ async function main() {
     }
     const manifest = createManifest(version);
     writeFileSync(path.join(unpackedRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 4)}\n`);
+    if (!existsSync(path.join(unpackedRoot, 'licenses/THIRD-PARTY-NOTICES.txt'))) {
+        throw new Error('Missing third-party notices in the extension build');
+    }
     assertLoadableNames(unpackedRoot);
     assertStoreReadableScripts(unpackedRoot);
     assertPackagedWasmAbi(unpackedRoot, wasmMembers);

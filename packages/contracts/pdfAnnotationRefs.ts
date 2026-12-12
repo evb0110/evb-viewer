@@ -5,7 +5,7 @@ export interface IPdfAnnotationRef {
     generationNumber: number;
 }
 
-const PDF_JS_ANNOTATION_REF_PATTERN = /^(\d+)R(?:(\d+))?$/iu;
+const COMPACT_PDF_ANNOTATION_REF_PATTERN = /^(\d+)R(?:(\d+))?$/iu;
 const PDF_NATIVE_ANNOTATION_REF_PATTERN = /^(\d+)\s+(\d+)\s+R$/iu;
 
 function parsePdfAnnotationRefParts(objectNumberText: string, generationNumberText: string | undefined) {
@@ -26,12 +26,12 @@ function parsePdfAnnotationRefParts(objectNumberText: string, generationNumberTe
     };
 }
 
-/** Parse the compact PDF.js annotation reference form, such as `42R0`. */
-export function parsePdfJsAnnotationRef(annotationId: string | null | undefined) {
+/** Parse the compact viewer annotation reference form, such as `42R0`. */
+export function parseCompactPdfAnnotationRef(annotationId: string | null | undefined) {
     if (!annotationId) {
         return null;
     }
-    const match = annotationId.trim().match(PDF_JS_ANNOTATION_REF_PATTERN);
+    const match = annotationId.trim().match(COMPACT_PDF_ANNOTATION_REF_PATTERN);
     if (!match) {
         return null;
     }
@@ -52,19 +52,19 @@ export function parsePdfNativeAnnotationRef(annotationId: string | null | undefi
     return parsePdfAnnotationRefParts(match[1]!, match[2]);
 }
 
-/** Parse either the compact PDF.js or native PDF object reference form. */
+/** Parse either the compact viewer or native PDF object reference form. */
 export function parsePdfAnnotationRef(annotationId: string | null | undefined) {
-    return parsePdfJsAnnotationRef(annotationId) ?? parsePdfNativeAnnotationRef(annotationId);
+    return parseCompactPdfAnnotationRef(annotationId) ?? parsePdfNativeAnnotationRef(annotationId);
 }
 
-export function formatPdfJsAnnotationRef(ref: IPdfAnnotationRef) {
+export function formatCompactPdfAnnotationRef(ref: IPdfAnnotationRef) {
     return ref.generationNumber === 0 ? `${ref.objectNumber}R` : `${ref.objectNumber}R${ref.generationNumber}`;
 }
 
-export function normalizePdfJsAnnotationId(annotationId: string | null | undefined) {
+export function normalizePdfAnnotationId(annotationId: string | null | undefined) {
     const ref = parsePdfAnnotationRef(annotationId);
     if (ref) {
-        return formatPdfJsAnnotationRef(ref);
+        return formatCompactPdfAnnotationRef(ref);
     }
 
     const trimmed = annotationId?.trim();

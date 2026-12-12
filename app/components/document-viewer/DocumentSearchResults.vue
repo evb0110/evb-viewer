@@ -180,20 +180,17 @@ const emit = defineEmits<{goToResult: [index: number]}>();
 const submittedQuery = computed(() => searchQuery);
 const minQueryLength = computed(() => minQueryLengthProp ?? 0);
 const isTruncated = computed(() => isTruncatedProp);
-const isIncompleteCoverage = computed(() => searchProgress?.coverage?.truncated === true);
 const incompleteCoverageText = computed(() => {
     const coverage = searchProgress?.coverage;
+    const warning = coverage?.incompleteText ? t('searchResults.incompleteText') : '';
     if (!coverage?.truncated) {
-        return '';
+        return warning;
     }
-    return `${t('searchResults.incompleteCoverage', {
-        processed: coverage.pagesScanned,
-        total: coverage.pageCount,
-    })} ${t('searchResults.incompleteCoverageHint', {
-        nextPage: coverage.pagesScanned + 1,
-        total: coverage.pageCount,
-    })}`;
+    const limit = t('searchResults.incompleteCoverage', {processed: coverage.pagesScanned, total: coverage.pageCount});
+    const hint = t('searchResults.incompleteCoverageHint', {nextPage: coverage.pagesScanned + 1, total: coverage.pageCount});
+    return [limit, hint, warning].filter(Boolean).join(' ');
 });
+const isIncompleteCoverage = computed(() => Boolean(incompleteCoverageText.value));
 const expandedPages = ref<Set<number>>(new Set());
 const knownGroupPages = ref<Set<number>>(new Set());
 const previousSearchQuery = ref('');

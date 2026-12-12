@@ -113,7 +113,15 @@ describe('DocumentSearchResults', () => {
             pagesWritten: 3,
             truncated: false,
         };
+        state.coverage.incompleteText = true;
+        await nextTick();
+        expect(host.textContent).toContain('searchResults.incompleteText');
+        expect(host.textContent).not.toContain('searchResults.incompleteCoverageHint');
         state.results = [];
+        await nextTick();
+        expect(host.textContent).toContain('searchResults.noResultsInCoverage');
+        expect(host.textContent).toContain('searchResults.incompleteText');
+        delete state.coverage.incompleteText;
         await nextTick();
         expect(host.textContent).toContain('searchResults.noResults:');
         expect(host.textContent).not.toContain('searchResults.incompleteCoverage');

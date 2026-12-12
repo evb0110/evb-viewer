@@ -567,7 +567,7 @@ fn horizontal_binary_words(source: &BinaryImage, radius_x: usize, any: bool) -> 
     // For AND, `radius_x * 2 < width` was checked by the caller.
     let eff_radius = radius_x.min(width - 1);
     let half_span = eff_radius + 1;
-    let padding_mask = if width % 32 == 0 {
+    let padding_mask = if width.is_multiple_of(32) {
         u32::MAX
     } else {
         u32::MAX << (32 - width % 32)

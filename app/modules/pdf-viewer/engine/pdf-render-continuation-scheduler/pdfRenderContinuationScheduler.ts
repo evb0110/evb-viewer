@@ -36,12 +36,12 @@ const PRIORITY_WEIGHT: Record<TPdfRenderContinuationPriority, number> = {
 const FRAME_HEADROOM_BUDGET_MS = 8;
 // Hidden Electron renderers suspend animation frames entirely, so a
 // frame-gated pump must not be the only path to progress: without a timer
-// fallback a background-only queue starves forever and the pdf.js render
+// fallback a background-only queue starves forever and the page render
 // tasks waiting on those continuations never settle.
 const BACKGROUND_FRAME_FALLBACK_DELAY_MS = 250;
 // Frames can also fire while never having headroom: when visible-page paints
 // consume the budget on every frame, the headroom gate defers background work
-// on each of them and pdf.js render tasks stall without any frame suspension.
+// on each of them and page render tasks stall without any frame suspension.
 // Cap consecutive deferrals so a queued continuation runs within a bounded
 // number of frames regardless of load.
 const FRAME_DEFERRAL_LIMIT = 4;
@@ -263,7 +263,7 @@ export function createPdfRenderContinuationScheduler(
 
     // Runs when the frame pump made no progress for a whole fallback period,
     // either because the armed frame never fired (hidden renderer) or because
-    // every frame deferred; forcing one immediate pump keeps pdf.js render
+    // every frame deferred; forcing one immediate pump keeps page render
     // tasks live in both cases.
     function runFrameFallbackPump(epoch: number) {
         if (epoch !== frameFallbackEpoch) {

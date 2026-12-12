@@ -286,6 +286,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX saved',
         docxSavedDescription: '{name}',
+        docxPartialDescription: '{name} omits text that could not be read from these pages ({pages}).',
         documentBusyTitle: 'Document is busy',
         closingAfterPageProcessing: 'Closing after page processing finishes.',
         closingWhenFinished: 'Closing once this finishes.',
@@ -1702,6 +1703,7 @@ export default {
         }),
         noResults: 'No results found',
         noResultsInCoverage: 'No matches in the pages searched',
+        incompleteText: 'Some text could not be read. Search results may be incomplete.',
         incompleteCoverage: 'Only {processed} of {total} pages were searched because the text index reached its size limit.',
         incompleteCoverageHint: 'To continue, extract pages {nextPage}–{total} into a new PDF and search it.',
         noResultsHint: 'Try a different term or run OCR if visible scanned text is not found.',
@@ -2137,10 +2139,6 @@ export default {
             notDjvu: 'This file is not a DjVu document. Check the file type or download the document again from its source.',
             invalidDjvu: 'This DjVu document is incomplete or damaged. Download or copy the complete document again.',
 
-            pdfjsAssetMismatch: 'The PDF viewer needs its development dependencies synchronized before this file can open.',
-            pdfjsAssetRepairAction: 'Copy repair command',
-            pdfjsAssetRepairCopied: 'Repair command copied',
-            pdfjsAssetRepairCopyFailed: 'Could not copy the repair command',
             openNotFound: '"{name}" could not be opened. The file may have been moved, deleted, or its storage was cleared.',
             passwordPromptTitle: 'Password required',
             passwordPromptDescription: 'Enter the password for "{name}" to open this PDF.',

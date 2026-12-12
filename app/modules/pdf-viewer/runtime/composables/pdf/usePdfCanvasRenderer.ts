@@ -1,3 +1,4 @@
+import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import type {IPdfPage} from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
@@ -8,9 +9,9 @@ import {DEFAULT_MAX_RASTER_DIMENSION, RGBA_BYTES_PER_PIXEL, resolveBoundedRaster
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {TPdfPageRenderContentIntent} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 import type {MaybeRefOrGetter} from 'vue';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
-import {toPdfjsHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfjsHiddenAnnotationIds';
-import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {AnnotationMode} from '@app/types/pdfDocument';
+import {toPdfHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
+import {formatCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
 import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
@@ -160,6 +161,7 @@ interface ICanvasPixelSize {
 }
 
 export const usePdfCanvasRenderer = (deps: {
+    paintPage?: TPdfPagePainter;
     outputScale: MaybeRefOrGetter<number>;
     viewRotation?: MaybeRefOrGetter<TPdfViewRotation>;
     defaultMaxCanvasPixels?: number | undefined;
@@ -325,13 +327,13 @@ export const usePdfCanvasRenderer = (deps: {
                 annotationInput,
                 annotationCanvasMap: null,
                 annotationMode: AnnotationMode.ENABLE,
-                hiddenAnnotationIds: toPdfjsHiddenAnnotationIds(excludedIds),
+                hiddenAnnotationIds: toPdfHiddenAnnotationIds(excludedIds),
             };
         }
         const input = await (typeof options?.annotationInput === 'function'
             ? options.annotationInput()
             : (options?.annotationInput ?? deps.prepareAnnotations?.(pdfPage, options?.pageRenderCoordination)));
-        const hiddenAnnotationIds = toPdfjsHiddenAnnotationIds(input?.excludedIds ?? toValue(options?.hiddenAnnotationIds));
+        const hiddenAnnotationIds = toPdfHiddenAnnotationIds(input?.excludedIds ?? toValue(options?.hiddenAnnotationIds));
         return {
             annotationInput: input
                 ? Object.freeze({
@@ -348,7 +350,7 @@ export const usePdfCanvasRenderer = (deps: {
                         original.kind === 'text-box' &&
                         original.pageIndex + 1 === pdfPage.pageNumber &&
                         input.semanticInputs.some(
-                            (entity) => entity.ref === formatPdfJsAnnotationRef(original) && !hiddenAnnotationIds?.has(entity.ref),
+                            (entity) => entity.ref === formatCompactPdfAnnotationRef(original) && !hiddenAnnotationIds?.has(entity.ref),
                         ),
                 )
                     ? null
@@ -542,7 +544,7 @@ export const usePdfCanvasRenderer = (deps: {
             viewport,
             annotationCanvasMap: annotationOptions.annotationCanvasMap,
             annotationInput: annotationOptions.annotationInput,
-            // Captured input, PDF.js submission copy, and structured-cloned worker bytes.
+            // Captured input, encoded request and worker transfer buffers.
             additionalResourceBytes:
                 3 *
                 (() => {
@@ -561,7 +563,7 @@ export const usePdfCanvasRenderer = (deps: {
             totalScaleFactor: scale * userUnit,
             surfaceReservation: surfaceReservation ?? undefined,
             startRender() {
-                const task = pdfPage.render(renderContext);
+                const task = deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ?? pdfPage.render(renderContext);
                 return {
                     cancel: () => task.cancel(),
                     get onContinue() {

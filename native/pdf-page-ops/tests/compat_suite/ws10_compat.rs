@@ -661,4 +661,63 @@ fn p3_01_catalog_needs_rendering_reads_by_range_across_xref_forms_and_empty_pass
     assert_eq!(encrypted["isEncrypted"], true);
     assert_eq!(encrypted["hasXfa"], true);
     assert_eq!(encrypted["needsRendering"], true);
+    assert_eq!(encrypted["hasAcroFormFields"], false);
+}
+
+#[test]
+fn p3_02_acro_form_fields_reads_by_range_across_xref_forms_and_empty_password_encryption() {
+    let path = temp_path("acro-form-fields", "pdf");
+    let encrypted_path = temp_path("acro-form-fields-empty-pw", "pdf");
+    let _cleanup = Cleanup(vec![path.clone(), encrypted_path.clone()]);
+
+    let fields_fact = |pdf: Vec<u8>| {
+        fs::write(&path, pdf).unwrap();
+        conformance_json(&path, 0)["hasAcroFormFields"].clone()
+    };
+
+    // Compressed object-stream indirect /Fields with nested /Kids inheriting /FT /Sig.
+    assert_eq!(
+        fields_fact(build_objstm_conformance_pdf(
+            &[
+                (5, b"[ 6 0 R ]"),
+                (6, b"<< /FT /Sig /Kids [ 7 0 R ] >>"),
+                (7, b"<< /Parent 6 0 R /Rect [ 0 0 0 0 ] >>"),
+            ],
+            "/AcroForm << /XFA (<xdp/>) /SigFlags 1 /Fields 5 0 R >>",
+        )),
+        false
+    );
+
+    // Compressed object-stream indirect /Fields with interactive text field.
+    let hybrid_pdf = build_objstm_conformance_pdf(
+        &[(5, b"[ 6 0 R ]"), (6, b"<< /FT /Tx /T (Name) >>")],
+        "/AcroForm << /XFA (<xdp/>) /Fields 5 0 R >>",
+    );
+    assert_eq!(fields_fact(hybrid_pdf.clone()), true);
+
+    // Empty-password encryption with object streams preserves hasAcroFormFields.
+    fs::write(&path, hybrid_pdf).unwrap();
+    let qpdf = external_tool::tool_path("QPDF_PATH", "qpdf", "qpdf");
+    let out = Command::new(&qpdf)
+        .args([
+            "--object-streams=generate",
+            "--encrypt",
+            "",
+            "owner-secret",
+            "256",
+            "--",
+        ])
+        .arg(&path)
+        .arg(&encrypted_path)
+        .output()
+        .unwrap();
+    assert!(
+        matches!(out.status.code(), Some(0 | 3)),
+        "qpdf failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let encrypted = conformance_json(&encrypted_path, 0);
+    assert_eq!(encrypted["isEncrypted"], true);
+    assert_eq!(encrypted["hasXfa"], true);
+    assert_eq!(encrypted["hasAcroFormFields"], true);
 }

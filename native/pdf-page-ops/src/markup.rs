@@ -143,7 +143,7 @@ pub(crate) fn build_text_markup_appearance_stream_with_color(
         || rect.width() <= 0.0
         || rect.height() <= 0.0
         || values.len() < 8
-        || values.len() % 8 != 0
+        || !values.len().is_multiple_of(8)
     {
         return None;
     }

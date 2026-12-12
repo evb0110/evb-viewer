@@ -4,7 +4,7 @@ import {
     type IPdfSearchHighlightMatchRange,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
 import {assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange} from '@pdf-core';
-import {restorePdfjsRtlItemTexts} from '@pdf-core/pdfjsTextItems';
+import {restorePdfRtlItemTexts} from '@pdf-core/pdfTextItems';
 import type {IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions} from '@contracts/search';
 
 export type TTextLayerRun =
@@ -57,12 +57,12 @@ export function getTextLayerTextMapping(textLayerDiv: HTMLElement): ITextLayerTe
 
 /**
  * The layer's runs as search text in logical order, with a separator between
- * runs. PDF.js reverses the glyphs of a right-to-left run drawn in logical
+ * runs. The extractor reverses the glyphs of a right-to-left run drawn in logical
  * order (EVB OCR text), so such runs are read back through the rules desktop's
  * search text uses. A run whose text changed maps as a whole to its span.
  */
 function assembleLogicalTextLayerText(index: ITextLayerIndexCacheEntry): IAssembledSearchablePageText {
-    const texts = restorePdfjsRtlItemTexts(
+    const texts = restorePdfRtlItemTexts(
         index.runs.map((run) =>
             run.kind === 'br'
                 ? {
@@ -112,7 +112,7 @@ function assembleLogicalTextLayerText(index: ITextLayerIndexCacheEntry): IAssemb
 
 /**
  * The same text without the separators assembly put between runs, for a word
- * PDF.js split into positioned glyph spans.
+ * split into positioned glyph spans.
  */
 export function withoutGeneratedSeparators(assembled: IAssembledSearchablePageText): IAssembledSearchablePageText {
     const keptBefore = new Int32Array(assembled.text.length + 1);
@@ -150,7 +150,7 @@ export function assembleTextLayerSearchText(
             if (separatedMatchCount > 0 && (expectedPageMatchCount === undefined || separatedMatchCount === expectedPageMatchCount)) {
                 return separated;
             }
-            // PDF.js may split a word into positioned glyph spans. Preserve
+            // The text layer may split a word into positioned glyph spans. Preserve
             // their adjacency when inferred separators lose indexed occurrences.
             const contiguous = withoutGeneratedSeparators(separated);
             if (separatedMatchCount === 0) {
@@ -335,7 +335,7 @@ export function createTextLayerRangeForSearchMatch(textLayerDiv: HTMLElement, se
 }
 
 /**
- * Find a result in the rendered layer when the native index and PDF.js used
+ * Find a result in the rendered layer when the search index and text layer used
  * different whitespace or line-break extraction. The page-local result index
  * keeps duplicate occurrences tied to the clicked sidebar row.
  */
@@ -476,7 +476,7 @@ export function buildRunMatchOverlaps(runs: TTextLayerRun[], matches: IHighlight
     return overlaps;
 }
 
-function getPdfjsHighlightSegmentClass(run: Extract<TTextLayerRun, {kind: 'span'}>, match: IHighlightMatchRange) {
+function getPdfHighlightSegmentClass(run: Extract<TTextLayerRun, {kind: 'span'}>, match: IHighlightMatchRange) {
     const startsInRun = match.start >= run.startOffset && match.start < run.endOffset;
     const endsInRun = match.end > run.startOffset && match.end <= run.endOffset;
 
@@ -492,7 +492,7 @@ function getPdfjsHighlightSegmentClass(run: Extract<TTextLayerRun, {kind: 'span'
     return ' middle';
 }
 
-export function highlightTextRunInPdfjsStyle(
+export function highlightTextRun(
     run: Extract<TTextLayerRun, {kind: 'span'}>,
     matches: IHighlightMatchRange[],
     highlightClass: string,
@@ -545,8 +545,8 @@ export function highlightTextRunInPdfjsStyle(
 
         const highlight = document.createElement('span');
         highlight.className = match.isCurrent
-            ? `${highlightClass} appended${getPdfjsHighlightSegmentClass(run, match)} ${highlightCurrentClass}`
-            : `${highlightClass} appended${getPdfjsHighlightSegmentClass(run, match)}`;
+            ? `${highlightClass} appended${getPdfHighlightSegmentClass(run, match)} ${highlightCurrentClass}`
+            : `${highlightClass} appended${getPdfHighlightSegmentClass(run, match)}`;
         highlight.textContent = text.slice(matchStartInSpan, matchEndInSpan);
         fragmentNode.appendChild(highlight);
         highlightElements.push(highlight);

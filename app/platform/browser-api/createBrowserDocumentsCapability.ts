@@ -23,6 +23,7 @@ import type {IImageExportCapability} from '@contracts/imageExportPlatformFeature
 import type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import type {TDocumentRef} from '@contracts/documentRef';
+import {createAbortError} from '@contracts/isAbortError';
 import type {IRecentFile} from '@contracts/shared';
 import {
     OPEN_IMAGE_ACCEPT,
@@ -221,6 +222,16 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     function withFileCapability<TResult>(call: (capability: TLoadedDocumentsFileCapability) => Promise<TResult>): Promise<TResult> {
         return loadedFileCapability ? call(loadedFileCapability) : loadFileCapability().then(call);
+    }
+
+    function withAbortableFileCapability<TResult>(
+        signal: AbortSignal | undefined,
+        call: (capability: TLoadedDocumentsFileCapability) => Promise<TResult>,
+    ): Promise<TResult> {
+        if (signal?.aborted) {
+            return Promise.reject(signal.reason instanceof Error ? signal.reason : createAbortError());
+        }
+        return withFileCapability(call);
     }
 
     function withPageOpsCapability<TResult>(call: (capability: IPageOpsCapability) => Promise<TResult>): Promise<TResult> {
@@ -443,6 +454,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             withFileCapability((capability) => capability.savePdfData(path, data, saveOptions, commitCallbacks)),
         getPdfNativePageSizes: (path, pageSizeOptions) =>
             withFileCapability((capability) => capability.getPdfNativePageSizes!(path, pageSizeOptions)),
+        getPdfPageDisplayList: (path, displayListOptions) =>
+            withAbortableFileCapability(displayListOptions?.signal, (capability) =>
+                capability.getPdfPageDisplayList(path, displayListOptions),
+            ),
+        getPdfPageImage: (path, pageImageOptions) =>
+            withAbortableFileCapability(pageImageOptions?.signal, (capability) => capability.getPdfPageImage(path, pageImageOptions)),
+        getPdfViewerData: (path, viewerDataOptions) =>
+            withAbortableFileCapability(viewerDataOptions?.signal, (capability) => capability.getPdfViewerData(path, viewerDataOptions)),
         releaseManagedTempFileHandle: (leaseId) => withFileCapability((capability) => capability.releaseManagedTempFileHandle!(leaseId)),
         cloneStagedPdfNativeMutationToWorkingCopy: (stagedOutput, originalPath) =>
             withFileCapability((capability) => capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath)),

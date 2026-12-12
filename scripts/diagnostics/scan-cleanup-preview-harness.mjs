@@ -54,8 +54,8 @@ const [
     {resolveReusablePagePlan},
     {createScanCleanupRenderers},
     {
-        CLI_PDFJS_RASTER_IDENTITY,
-        createCliPdfjsRenderers,
+        CLI_RUST_RASTER_IDENTITY,
+        createCliRustRenderers,
         resolveCliScanCleanupEngine,
         runCliNativeToolCommand,
         resolveCliNativeToolPath,
@@ -1008,7 +1008,7 @@ async function main() {
         detectionCacheDetectorPaths: {
             ...(explicitPdftoppmPath
                 ? {pdftoppmBinaryPath: resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})}
-                : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: pdfPageOpsBinary}),
+                : {rasterIdentity: CLI_RUST_RASTER_IDENTITY, pdfPageOpsBinaryPath: pdfPageOpsBinary}),
             scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
         },
     };
@@ -1031,7 +1031,9 @@ async function main() {
         await runFinalConversion(args);
     }
     const detection = await loadDetection(args, tools.detectionCacheDetectorPaths);
-    const sourcePdfjsRenderers = explicitPdftoppmPath ? null : createCliPdfjsRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps});
+    const sourceRustRenderers = explicitPdftoppmPath
+        ? null
+        : createCliRustRenderers(projectRoot, {pdfPageOpsBinary: tools.pageOps, layerPolicy: 'pdf-default'});
     try {
         // Anchors exist only where the CLI applies ink alignment; elsewhere it passes none.
         const placementAnchorSummary = usesScanCleanupInkAlignment(defaultOptions)
@@ -1139,8 +1141,8 @@ async function main() {
                     ? requestedPreviewRenderDpi
                     : Math.max(1, Math.floor(resolveScanCleanupDocumentCanvasDpi(processingDocumentCanvas))));
             const rawPath = join(pageDirectory, `source-${String(previewRenderDpi)}dpi.png`);
-            if (sourcePdfjsRenderers) {
-                await sourcePdfjsRenderers.renderPage(
+            if (sourceRustRenderers) {
+                await sourceRustRenderers.renderPage(
                     {pdftoppmBinary: null},
                     () => undefined,
                     pageNumber,
@@ -1536,7 +1538,7 @@ async function main() {
             process.exitCode = 1;
         }
     } finally {
-        await sourcePdfjsRenderers?.dispose();
+        await sourceRustRenderers?.dispose();
         await detection.resultStore.close();
     }
 }

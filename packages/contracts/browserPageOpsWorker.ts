@@ -15,6 +15,9 @@ import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
+import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
+import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
@@ -284,6 +287,21 @@ const workerRequestPayloadSchemas = {
         source: v.instance(Blob),
         pages: v.pipe(v.array(positiveIntegerSchema), v.minLength(1)),
     }),
+    /** One page's Rust PDF display list, read from `source` by range (`readPageDisplayList`). */
+    readPageDisplayList: v.strictObject({
+        source: v.instance(Blob),
+        pageNumber: positiveIntegerSchema,
+    }),
+    /** One page `/Image` XObject decoded to straight-alpha RGBA8 by range (`decodePageImageFile`). */
+    decodePageImage: v.strictObject({
+        source: v.instance(Blob),
+        request: PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    }),
+    /** One viewer metadata or text query, read from `source` by range (`readViewerData`). */
+    readViewerData: v.strictObject({
+        source: v.instance(Blob),
+        query: PDF_VIEWER_QUERY_SCHEMA,
+    }),
     /** Reads and incremental passes take their document as a Blob the engine reads by range. */
     readPageSizes: blobSourceSchema,
     appendAdmission: blobSourceSchema,
@@ -413,6 +431,11 @@ const workerRequestPayloadSchemas = {
     }),
 };
 
+export const TILE_RENDER_RELEASE_SCHEMA = v.strictObject({
+    type: v.literal('releaseTileRender'),
+    id: positiveIntegerSchema,
+});
+
 const workerRequestSchema = v.variant(
     'type',
     (Object.keys(workerRequestPayloadSchemas) as TBrowserPageOpsWorkerRequestType[]).map((type) =>
@@ -420,6 +443,7 @@ const workerRequestSchema = v.variant(
             id: workerRequestIdSchema,
             type: v.literal(type),
             requireEngineIdentity: v.optional(v.boolean()),
+            tileRenderId: v.optional(positiveIntegerSchema),
             payload: workerRequestPayloadSchemas[type],
         }),
     ),
@@ -466,6 +490,7 @@ const conformanceFactsSchema = v.object({
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
     needsRendering: v.nullable(v.boolean()),
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: pdfaMetadataReasonSchema,
@@ -507,6 +532,10 @@ const pageSizesTableSchema = v.pipe(
     v.check((value) => value.pages.length === value.pageCount),
     v.check((value) => value.pages.every((page, index) => page.pageNumber === index + 1)),
 );
+
+const readPageDisplayListResultSchema = v.strictObject({
+    commands: v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA),
+});
 
 export const BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA = v.object({
     status: v.literal('failed'),
@@ -585,6 +614,9 @@ const workerResultSchemas = {
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    readPageDisplayList: v.union([readPageDisplayListResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    decodePageImage: v.union([PDF_PAGE_IMAGE_RESULT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    readViewerData: v.union([PDF_VIEWER_DATA_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     parseAnnotations: annotationParseResultSchema,
@@ -668,6 +700,7 @@ type TBrowserPageOpsWorkerRequest = {
         type: K;
         payload: IBrowserPageOpsWorkerRequestMap[K];
         requireEngineIdentity?: boolean | undefined;
+        tileRenderId?: number | undefined;
     };
 }[TBrowserPageOpsWorkerRequestType];
 type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<
@@ -698,7 +731,14 @@ export function getBrowserPageOpsWorkerRequestId(value: unknown) {
 export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOpsWorkerRequest | null {
     try {
         const result = v.safeParse(workerRequestSchema, value, {abortEarly: true});
-        return result.success ? (result.output as TBrowserPageOpsWorkerRequest) : null;
+        if (!result.success) {
+            return null;
+        }
+        const request = result.output as TBrowserPageOpsWorkerRequest;
+        if (request.tileRenderId !== undefined && (request.type !== 'decodePageImage' || 'resource' in request.payload.request)) {
+            return null;
+        }
+        return request;
     } catch {
         // Native mutation normalizers reject cross-field semantics at this wire boundary.
         return null;

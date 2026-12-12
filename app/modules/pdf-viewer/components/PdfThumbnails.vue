@@ -82,7 +82,7 @@ import {
     getEditedTextMarkupThumbnailComments,
 } from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailTextMarkupVisuals';
 import {pdfDocumentAnnotationsKey} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {IPdfThumbnailsEmits, IPdfThumbnailsProps} from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
 import type {TPageMoveOperation, TPageSelection} from '@contracts/pageNumbers';
 
@@ -124,7 +124,7 @@ function recordAnnotationPage(id: string | null | undefined, pageNumber: number)
         return;
     }
     rememberedAnnotationPageById.set(id, pageNumber);
-    const normalized = normalizePdfJsAnnotationId(id);
+    const normalized = normalizePdfAnnotationId(id);
     if (normalized) {
         rememberedAnnotationPageById.set(normalized, pageNumber);
     }
@@ -142,14 +142,14 @@ const hiddenAnnotationSignatures = computed(() => {
         const page = entity.pageIndex + 1;
         entityPageById.set(entity.identity.id, page);
         recordAnnotationPage(entity.identity.id, page);
-        const normalizedId = normalizePdfJsAnnotationId(entity.identity.id);
+        const normalizedId = normalizePdfAnnotationId(entity.identity.id);
         if (normalizedId) {
             entityPageById.set(normalizedId, page);
         }
         if (entity.identity.pdfRef) {
             entityPageById.set(entity.identity.pdfRef, page);
             recordAnnotationPage(entity.identity.pdfRef, page);
-            const normalizedRef = normalizePdfJsAnnotationId(entity.identity.pdfRef);
+            const normalizedRef = normalizePdfAnnotationId(entity.identity.pdfRef);
             if (normalizedRef) {
                 entityPageById.set(normalizedRef, page);
             }
@@ -158,7 +158,7 @@ const hiddenAnnotationSignatures = computed(() => {
     const globalHidden = new Set<string>();
     const byPage = new Map<number, Set<string>>();
     for (const id of hiddenAnnotationIds ?? []) {
-        const normalized = normalizePdfJsAnnotationId(id);
+        const normalized = normalizePdfAnnotationId(id);
         const page =
             entityPageById.get(id) ??
             (normalized ? entityPageById.get(normalized) : undefined) ??

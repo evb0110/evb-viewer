@@ -8,7 +8,7 @@ import type {
     IPdfNativeTextBoxMutation,
 } from '@contracts/electronApiDocuments';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {parsePdfJsAnnotationRef} from '@contracts/pdfAnnotationRefs';
+import {parseCompactPdfAnnotationRef} from '@contracts/pdfAnnotationRefs';
 import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
 import {PDF_NATIVE_IDENTITY_BINDING_LIMITS} from '@contracts/nativePdfIdentityBindings';
 import type {IPdfNativeMutationContinuation, TPdfNativeMutationContinuationFamily} from '@contracts/nativePdfMutations';
@@ -57,7 +57,7 @@ function addNewNativeAnnotationIdentityCandidate(
     fallbackIdentity: string | null | undefined,
     existingAnnotationId: string | null | undefined,
 ) {
-    if (parsePdfJsAnnotationRef(existingAnnotationId)) {
+    if (parseCompactPdfAnnotationRef(existingAnnotationId)) {
         return;
     }
     const normalizedPrimaryIdentity = primaryIdentity?.trim();
@@ -79,7 +79,7 @@ export function collectExpectedNativeIdentityIds(mutations: IPdfNativeMutationSe
     for (const hint of mutations.markup?.hints ?? []) {
         const annotationId = hint.annotationId?.trim();
         const appAnnotationId = hint.appAnnotationId?.trim();
-        if (!appAnnotationId || (hint.source !== 'editor' && hint.source !== 'editor-live') || parsePdfJsAnnotationRef(annotationId)) {
+        if (!appAnnotationId || (hint.source !== 'editor' && hint.source !== 'editor-live') || parseCompactPdfAnnotationRef(annotationId)) {
             continue;
         }
         addExpectedNativeIdentityCandidate(ids, appAnnotationId);

@@ -8,6 +8,7 @@ pub(crate) struct PageMutationBytes {
 pub(crate) struct BoundedPdfWriter {
     pub(crate) bytes: Vec<u8>,
     max_bytes: usize,
+    reserve_mutation_headroom: bool,
     pub(crate) limit_exceeded: bool,
 }
 
@@ -16,18 +17,62 @@ impl BoundedPdfWriter {
         Self {
             bytes: Vec::new(),
             max_bytes,
+            reserve_mutation_headroom: true,
             limit_exceeded: false,
         }
+    }
+
+    /// Reserve the frame once. The payload keeps its own admission limit, while
+    /// the complete response must fit in a single WASM buffer.
+    pub(crate) fn with_prefix_and_capacity(
+        max_bytes: usize,
+        prefix_len: usize,
+        capacity_hint: usize,
+    ) -> Self {
+        let max_bytes = prefix_len
+            .saturating_add(max_bytes)
+            .min(PAGE_OP_WASM_MAX_BUFFER_BYTES);
+        let capacity = prefix_len.saturating_add(capacity_hint).min(max_bytes);
+        let mut bytes = Vec::new();
+        let limit_exceeded = prefix_len > capacity || bytes.try_reserve_exact(capacity).is_err();
+        if !limit_exceeded {
+            bytes.resize(prefix_len, 0);
+        }
+        Self {
+            bytes,
+            max_bytes,
+            reserve_mutation_headroom: false,
+            limit_exceeded,
+        }
+    }
+
+    fn reserve(&mut self, additional: usize) -> bool {
+        let Some(next) = self.bytes.len().checked_add(additional) else {
+            return false;
+        };
+        if next > self.max_bytes {
+            return false;
+        }
+        if self.reserve_mutation_headroom {
+            return additional
+                .checked_add(PAGE_OP_WASM_MUTATION_HEADER_BYTES)
+                .is_some_and(|reserve| self.bytes.try_reserve(reserve).is_ok());
+        }
+        if next <= self.bytes.capacity() {
+            return true;
+        }
+        // A small trailer beyond the estimated size must not double a large slice.
+        let growth = self.bytes.capacity().clamp(4096, 256 * 1024);
+        let target = next.saturating_add(growth).min(self.max_bytes);
+        self.bytes
+            .try_reserve_exact(target - self.bytes.len())
+            .is_ok()
     }
 }
 
 impl Write for BoundedPdfWriter {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        let next_len = self.bytes.len().checked_add(buffer.len());
-        let reserve_len = buffer.len().checked_add(PAGE_OP_WASM_MUTATION_HEADER_BYTES);
-        if !matches!((next_len, reserve_len), (Some(next), Some(reserve))
-            if next <= self.max_bytes && self.bytes.try_reserve(reserve).is_ok())
-        {
+        if self.limit_exceeded || !self.reserve(buffer.len()) {
             self.limit_exceeded = true;
             return Err(std::io::Error::other("Page-op WASM output limit exceeded"));
         }

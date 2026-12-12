@@ -853,13 +853,13 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         }
         // On a large path-backed (>512 MiB) open into an empty tab there is no active
         // validated document to preserve, so launch opening validation concurrently with
-        // publishLoadedPdfState so PDF.js initialization overlaps the single shared
+        // publishLoadedPdfState so document initialization overlaps the single shared
         // native opening geometry walk while commitPdfLoadedOpeningPageGeometry keeps
         // the first-presentation fence intact.
         const hasValidatedActiveDocument =
             (state.workingCopyPath.value !== null && state.workingCopyPath.value !== unvalidatedPublishedWorkingPath) ||
             (state.pdfSrc.value !== null && unvalidatedPublishedWorkingPath === null);
-        const overlapValidationWithPdfjs = nextState.pdfData === null && !hasValidatedActiveDocument;
+        const overlapValidationWithPageLoad = nextState.pdfData === null && !hasValidatedActiveDocument;
         const validationPromise = validatePdfRevision(
             validationRevision,
             () => getDocumentPdfCapability().validatePdfPath(path, {purpose: 'opening'}),
@@ -888,7 +888,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             return true;
         };
 
-        if (overlapValidationWithPdfjs) {
+        if (overlapValidationWithPageLoad) {
             const settledValidation = validationPromise.then(
                 (value) => ({ok: true as const, value}),
                 (error: unknown) => ({ok: false as const, error}),

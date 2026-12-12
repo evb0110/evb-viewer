@@ -1,5 +1,5 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {range, sumBy, clamp} from 'es-toolkit/math';
 import {isAbortError} from '@contracts/isAbortError';
 import {
@@ -1352,7 +1352,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             signal?.throwIfAborted();
             const sourceRef = local?.pinSource ? await local.pinSource() : workingCopyPath;
             signal?.throwIfAborted();
-            const pdfDocument = await loadBrowserPdfjsDocument(sourceRef);
+            const pdfDocument = await loadBrowserPdfDocument(sourceRef);
             try {
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);
                 if (destination && (destination.kind === 'file') !== (targetPages.length === 1)) {
@@ -1401,7 +1401,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             }
             const sourceRef = local?.pinSource ? await local.pinSource() : workingCopyPath;
             signal?.throwIfAborted();
-            const pdfDocument = await loadBrowserPdfjsDocument(sourceRef);
+            const pdfDocument = await loadBrowserPdfDocument(sourceRef);
             try {
                 signal?.throwIfAborted();
                 const targetPages = getTargetPages(pdfDocument, pageNumbers);

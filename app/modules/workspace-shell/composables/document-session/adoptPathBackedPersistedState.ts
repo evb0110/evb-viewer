@@ -1,85 +1,43 @@
 import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
 import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentRef} from '@contracts/documentRef';
-import {isNativeDocumentRef} from '@app/utils/documentRef';
 import {isPathPdfSource} from '@app/modules/pdf-viewer/public';
-interface IResolvedPathBaseline {
-    baseline: {
-        revision: TDocumentRevisionToken;
-        size: number;
-    };
-    revisionInfo: IDocumentRevisionInfo;
+
+export function hasPathBackedSource(state: IDocumentSessionState, path: TDocumentRef) {
+    return [state.pdfSrc.value, state.pdfReloadSrc.value].some((source) => isPathPdfSource(source) && source.path === path);
 }
 
-export function hasNativePathBackedSource(state: IDocumentSessionState, path: TDocumentRef) {
-    return [state.pdfSrc.value, state.pdfReloadSrc.value].some((source) => {
-        if (!isPathPdfSource(source)) {
-            return false;
-        }
-        return source.path === path && state.isElectron.value && isNativeDocumentRef(path);
-    });
-}
-
-export async function adoptStablePathBackedPersistedState(input: {
-    state: IDocumentSessionState;
-    path: TDocumentRef;
-    resolveStableBaseline: () => Promise<IResolvedPathBaseline>;
-    markCurrentHistoryEntryClean: () => Promise<void>;
-}) {
-    const {baseline, revisionInfo} = await input.resolveStableBaseline();
-    if (!input.state.isActiveWorkingCopy(input.path)) {
-        return false;
-    }
-
-    const source = {
-        kind: 'path' as const,
-        path: input.path,
-        size: baseline.size,
-        revision: baseline.revision,
-    };
-    input.state.documentRevisionInfo.value = revisionInfo;
-    input.state.pdfData.value = null;
-    const adoption = input.state.publishPdfSource(source, 'adopt');
-    await input.markCurrentHistoryEntryClean();
-    return adoption;
-}
-
-export async function resolveStableLazyHistoryBaseline(path: TDocumentRef) {
+async function readPersistedSource(path: TDocumentRef) {
     const documentFiles = getDocumentFilesCapability();
     for (let attempt = 0; attempt < 2; attempt += 1) {
         const before = await documentFiles.getDocumentRevision(path);
-        const file = await documentFiles.statFile(path);
-        const after = await documentFiles.getDocumentRevision(path);
-        if (before.token === after.token) {
+        const {size} = await documentFiles.statFile(path);
+        const revisionInfo = await documentFiles.getDocumentRevision(path);
+        if (before.token === revisionInfo.token) {
             return {
-                baseline: {
-                    revision: after.token,
-                    size: file.size,
-                },
-                revisionInfo: after,
+                source: {kind: 'path' as const, path, size, revision: revisionInfo.token},
+                revisionInfo,
             };
         }
     }
     throw new Error('Working-copy revision changed while adopting the saved path');
 }
 
-// The preserved-source path keeps the loaded document on screen, so `pdfSrc`
-// must not be reassigned: a new object identity restarts the viewer's open
-// flow. Its recorded length still has to follow the file, because a later
-// range-backed open reads the length from this source.
-export function alignLoadedPathSourceLength(
-    state: IDocumentSessionState,
-    path: TDocumentRef,
-    size: number,
-    revision?: TDocumentRevisionToken,
-) {
-    const source = state.pdfSrc.value;
-    if (!isPathPdfSource(source) || source.path !== path) {
-        return;
+export async function adoptStablePathBackedPersistedState(state: IDocumentSessionState, path: TDocumentRef, preserveLoadedSource: boolean) {
+    const {source, revisionInfo} = await readPersistedSource(path);
+    if (!state.isActiveWorkingCopy(path)) {
+        return false;
     }
-    source.size = size;
-    if (revision !== undefined) {
-        source.revision = revision;
+
+    // Each open path reader captures its revision. Mutating the descriptor cannot
+    // retarget it, even when the new bytes occupy exactly the same length.
+    const loaded = state.pdfSrc.value;
+    const unchanged = isPathPdfSource(loaded) && loaded.path === path && loaded.size === source.size && loaded.revision === source.revision;
+    state.documentRevisionInfo.value = revisionInfo;
+    state.pdfData.value = null;
+    if (preserveLoadedSource && (unchanged || loaded instanceof Blob)) {
+        state.pdfReloadSrc.value = source;
+        return {};
     }
+    return {adoption: state.publishPdfSource(source, 'adopt').finished};
 }

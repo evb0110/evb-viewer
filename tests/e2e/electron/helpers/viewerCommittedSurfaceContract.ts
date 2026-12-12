@@ -1087,7 +1087,7 @@ export async function installCommittedSurfaceSampler(page: Page, options: ICommi
                         message: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
                     });
                 } finally {
-                    // A transient DOM read can race a Vue/PDF.js page replacement.
+                    // A transient DOM read can race a Vue or viewer page replacement.
                     // Keep the causal sampler alive so later checkpoints remain
                     // observable, while returning the error as release-blocking
                     // evidence instead of misreporting an empty checkpoint tail.

@@ -686,11 +686,11 @@ fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
         }
         a.swap(col, pivot_row);
         b.swap(col, pivot_row);
-        let pivot = a[col][col];
+        let coefficients = a[col];
         for r in (col + 1)..3 {
-            let factor = a[r][col] / pivot;
-            for c in col..3 {
-                a[r][c] -= factor * a[col][c];
+            let factor = a[r][col] / coefficients[col];
+            for (value, &coefficient) in a[r][col..].iter_mut().zip(&coefficients[col..]) {
+                *value -= factor * coefficient;
             }
             b[r] -= factor * b[col];
         }

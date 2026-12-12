@@ -1,7 +1,7 @@
 // fallow-ignore-file unused-file -- bundled by browserScanCleanupLosslessAcceptance.test.ts.
 
 import {createBrowserScanCleanupScratch} from '@app/platform/browser-api/browserScanCleanupScratch';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {runBrowserScanCleanupConversion} from '@app/platform/browser-api/runBrowserScanCleanupConversion';
 import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
@@ -42,7 +42,7 @@ async function run(scenario: TScenario) {
                   fixture.segments.map(({bytes}) => bytes),
                   {type: 'application/pdf'},
               );
-    const sourcePdf = makeLosslessRequest ? await loadBrowserPdfjsDocument(source) : undefined;
+    let sourcePdf: Awaited<ReturnType<typeof loadBrowserPdfDocument>> | undefined;
     const blank = scanCleanupLosslessFixture({withText: false});
     const target = new Blob(
         blank.segments.map(({bytes}) => bytes),
@@ -119,6 +119,9 @@ async function run(scenario: TScenario) {
     try {
         let pdf: Blob;
         if (makeLosslessRequest) {
+            // Opening the document creates the same page-ops worker that later
+            // owns the output sink. Instrument it before the first range read.
+            sourcePdf = await loadBrowserPdfDocument(source);
             const scanSource: IBrowserScanCleanupSource = {
                 ref: '/source.pdf',
                 revision: 'fixture',
@@ -128,7 +131,7 @@ async function run(scenario: TScenario) {
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
                 annotatedPages: new Set(),
-                pdf: sourcePdf!,
+                pdf: sourcePdf,
             };
             const result = await runBrowserScanCleanupConversion({
                 request: {

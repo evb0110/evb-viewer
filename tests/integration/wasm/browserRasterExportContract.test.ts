@@ -3,12 +3,13 @@ import {pathToFileURL} from 'node:url';
 import {createCanvas, ImageData} from '@napi-rs/canvas';
 import {decode as decodePng} from 'fast-png';
 import {PDFDocument, rgb} from 'pdf-lib';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import UTIF, {type IUtifFrame} from 'utif';
-import {afterEach, expect, it, vi} from 'vitest';
+import {afterEach, expect, it, onTestFinished, vi} from 'vitest';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import {discardPdfPageOpsWasm} from '@app/platform/browser/pdfPageEngine';
 import * as djvuWorker from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import * as filePicker from '@app/platform/browser-api/browserFilePickerAdapter';
-import * as pdfLoader from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import * as pdfLoader from '@app/platform/browser-api/loadBrowserPdfDocument';
 import * as tiffStage from '@app/platform/browser-api/browserTiffExportWorkerClient';
 import {
     loadBrowserRasterIoWasmTool,
@@ -24,6 +25,17 @@ import {requirePageNumber} from '@contracts/pageNumbers';
 import {createDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
 import * as tiffEncoding from '@pdf-core/tiffEncoding';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
+import {installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
+
+// Run the browser worker's WASM adapter in this thread. The exporter still
+// opens the real document, probes its source DPI and paints the selected pages.
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async () => {
+    const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+    return {
+        runBrowserPageOpsWorkerRequest: (...[type, payload]: Parameters<typeof tryRunBrowserPageOpsWithWasm>) =>
+            tryRunBrowserPageOpsWithWasm(type, payload),
+    };
+});
 
 const PAGE_DPI = {x: 300, y: 300};
 const SOURCE = requireDocumentRef('browser://documents/raster-export-source.pdf');
@@ -71,13 +83,14 @@ async function stagePatternedPdf(pageCount: number) {
             color: rgb((page + 1) / 10, 0.2, 0.3),
         });
     }
-    const bytes = await pdf.save();
-    vi.spyOn(pdfLoader, 'loadBrowserPdfjsDocument').mockImplementation(async () => {
-        // The real PDF.js page and viewport drive the browser exporter's raster sizing.
-        return (await getDocument({data: bytes.slice()}).promise) as unknown as Awaited<
-            ReturnType<typeof pdfLoader.loadBrowserPdfjsDocument>
-        >;
+    const source = new SyncBlob(await pdf.save());
+    const browser = installBrowserWasmHostShim(() => '.', [browserWasmPath('evb-pdf-page-ops.wasm'), browserWasmPath('evb-pdf-tile.wasm')]);
+    onTestFinished(() => {
+        discardPdfPageOpsWasm();
+        browser.dispose();
     });
+    const open = pdfLoader.loadBrowserPdfDocument;
+    vi.spyOn(pdfLoader, 'loadBrowserPdfDocument').mockImplementation((_, options) => open(source, options));
 }
 
 function captureExports() {

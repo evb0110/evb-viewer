@@ -5,19 +5,18 @@ import {join, resolve} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {afterEach, describe, expect, it} from 'vitest';
 import {
-    extractPdfjsAppendedPageTextBoxes as extractPdfjsAppendedPageTextBoxesHosted,
-    probePdfjsOcrPageBatches,
+    extractPdfAppendedPageTextBoxes as extractPdfjsAppendedPageTextBoxesHosted,
+    probePdfOcrPageBatches,
     setPdfTextLaneFactoryForTests,
-    streamPdfjsPageTexts,
+    streamPdfWorkerPageTexts,
 } from '@electron/features/search/pdfPageTexts';
 import {
-    extractPdfjsAppendedPageTextBoxes,
-    extractPdfjsPageTexts,
-    probePdfjsOcrPageBatchInWorker,
-    type TExtractPdfjsPageTextPurpose,
-} from '@electron/features/search/pdfjsPageTexts';
+    extractPdfAppendedPageTextBoxes,
+    extractPdfPageTexts,
+    probePdfOcrPageBatchInWorker,
+    type TExtractPdfPageTextPurpose,
+} from '@electron/features/search/pdfTextExtraction';
 import {createPdfTextBatchWriter, writePdfTextAppendedBoxesBatch} from '@electron/features/search/pdfTextWorkerProtocol';
-import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
 
 function buildSyntheticPdf({
@@ -163,7 +162,7 @@ parentPort.postMessage({
         setPdfTextLaneFactoryForTests((start) => createNodeWorkerLaneAdapter(workerPath, start.workerData ?? {}));
 
         const warnings: string[] = [];
-        const results = await probePdfjsOcrPageBatches({
+        const results = await probePdfOcrPageBatches({
             pdfPath: '/fake/doc.pdf',
             batches: [
                 {firstPage: 1, lastPage: 2},
@@ -181,7 +180,7 @@ parentPort.postMessage({
         expect(warnings.some((warning) => warning.includes('pages 1-2') && warning.includes('timed out'))).toBe(true);
     });
 
-    it('runs probePdfjsOcrPageBatchInWorker with stopAtErrors: true so damaged /Fm Do fails closed while S1 and S2 succeed', async () => {
+    it('rejects malformed forms and reads stamp text and ActualText through the Rust OCR probe', async () => {
         const dir = await ensureTempDir();
 
         const damagedPath = join(dir, 'damaged-form.pdf');
@@ -194,16 +193,16 @@ parentPort.postMessage({
                 extraObjects: ['6 0 obj\n<< /Type /XObject /Subtype /Form >>\nendobj\n'],
             }),
         );
-        const damaged = await probePdfjsOcrPageBatchInWorker({
+        const damaged = await probePdfOcrPageBatchInWorker({
             pdfPath: damagedPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             firstPage: 1,
             lastPage: 1,
             maxOutputBytes: 64 * 1024 * 1024,
         });
-        expect(damaged.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'extraction-failed'})]]);
+        expect(damaged.entries).toEqual([[1, expect.objectContaining({status: 'unavailable', reason: 'unsupported-text'})]]);
         expect(damaged.warnings).toHaveLength(1);
 
+        // A page with text only in the stamp appearance is not blank.
         const apStream = 'BT /F1 12 Tf 10 15 Td (Author note) Tj ET';
         const stampPath = join(dir, 'stamp.pdf');
         await writeFile(
@@ -217,18 +216,34 @@ parentPort.postMessage({
                 ],
             }),
         );
-        const stamp = await probePdfjsOcrPageBatchInWorker({
+        const stamp = await probePdfOcrPageBatchInWorker({
             pdfPath: stampPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             firstPage: 1,
             lastPage: 1,
             maxOutputBytes: 64 * 1024 * 1024,
         });
         expect(stamp.entries).toEqual([[1, {status: 'available', text: 'Author note'}]]);
         expect(stamp.warnings).toEqual([]);
+
+        const cleanPath = join(dir, 'clean-actualtext.pdf');
+        await writeFile(
+            cleanPath,
+            buildSyntheticPdf({
+                pageExtra: '/MediaBox [0 0 600 800]',
+                content: 'BT /F1 12 Tf 72 700 Td /Span << /ActualText (Logical Heading) >> BDC (Raw) Tj EMC ET',
+            }),
+        );
+        const clean = await probePdfOcrPageBatchInWorker({
+            pdfPath: cleanPath,
+            firstPage: 1,
+            lastPage: 1,
+            maxOutputBytes: 64 * 1024 * 1024,
+        });
+        expect(clean.entries).toEqual([[1, {status: 'available', text: 'Logical Heading'}]]);
+        expect(clean.warnings).toEqual([]);
     });
 
-    it('extracts catalog vs visible-search projections, sparse page lists, and enforces single-page maxPageBytes via shared readPdfjsPageText', async () => {
+    it('extracts catalog vs visible-search projections, sparse page lists, and enforces single-page maxPageBytes via shared readPdfPageText', async () => {
         const dir = await ensureTempDir();
         const croppedPath = join(dir, 'cropped-actualtext.pdf');
         await writeFile(
@@ -243,21 +258,21 @@ parentPort.postMessage({
         );
 
         const catalogPages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        await extractPdfjsPageTexts(croppedPath, {}, (page) => catalogPages.push(page), undefined, {purpose: 'catalog'});
+        await extractPdfPageTexts(croppedPath, {}, (page) => catalogPages.push(page), undefined, {purpose: 'catalog'});
         expect(catalogPages).toHaveLength(1);
         expect(catalogPages[0]!.text).toContain('CROPPED_OUTSIDE');
         expect(catalogPages[0]!.text).toContain('LOGICAL_SPAN');
         expect(catalogPages[0]!.text).not.toContain('RAW_SPAN');
 
         const visiblePages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        await extractPdfjsPageTexts(croppedPath, {}, (page) => visiblePages.push(page), undefined, {purpose: 'visible-search'});
+        await extractPdfPageTexts(croppedPath, {}, (page) => visiblePages.push(page), undefined, {purpose: 'visible-search'});
         expect(visiblePages).toHaveLength(1);
         expect(visiblePages[0]!.text).not.toContain('CROPPED_OUTSIDE');
         expect(visiblePages[0]!.text).toContain('RAW_SPAN');
 
         // Single-page byte cap stops extraction and emits an overBudget marker instead of posting unbounded text.
         const cappedPages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        await extractPdfjsPageTexts(croppedPath, {}, (page) => cappedPages.push(page), undefined, {
+        await extractPdfPageTexts(croppedPath, {}, (page) => cappedPages.push(page), undefined, {
             purpose: 'visible-search',
             maxPageBytes: 4,
         });
@@ -265,7 +280,7 @@ parentPort.postMessage({
 
         // Sparse pageNumbers request reads only the named pages.
         const sparsePages: Array<{pageNumber: number; text: string}> = [];
-        await extractPdfjsPageTexts(croppedPath, {firstPage: 1, lastPage: 1}, (page) => sparsePages.push(page), undefined, {
+        await extractPdfPageTexts(croppedPath, {firstPage: 1, lastPage: 1}, (page) => sparsePages.push(page), undefined, {
             purpose: 'catalog',
             pageNumbers: [1, 99],
         });
@@ -277,7 +292,7 @@ parentPort.postMessage({
 
         // Batch 1 emits page 1 (~60 bytes <= 100 byte batch cap) and stops cleanly before page 2 (~41 bytes).
         const batch1Pages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        const batch1 = await extractPdfjsPageTexts(foreignRtlPath, {}, (page) => batch1Pages.push(page), undefined, {
+        const batch1 = await extractPdfPageTexts(foreignRtlPath, {}, (page) => batch1Pages.push(page), undefined, {
             purpose: 'catalog',
             maxPageBytes: 8 * 1024,
             maxBatchBytes: 100,
@@ -295,7 +310,7 @@ parentPort.postMessage({
 
         // Batch 2 resumes at page 2 cleanly with no overBudget flag.
         const batch2Pages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        const batch2 = await extractPdfjsPageTexts(
+        const batch2 = await extractPdfPageTexts(
             foreignRtlPath,
             {firstPage: batch1.nextPage!},
             (page) => batch2Pages.push(page),
@@ -314,20 +329,20 @@ parentPort.postMessage({
             },
         ]);
 
-        // Inject a hosted pdf-text lane executing extractPdfjsPageTexts into the main-owned batch file.
+        // Inject a hosted pdf-text lane executing extractPdfPageTexts into the main-owned batch file.
         setPdfTextLaneFactoryForTests((start, options) => {
             const emitter = new EventEmitter();
             const exitDeferred = Promise.withResolvers<number>();
             let exited = false;
             const wd = start.workerData as {
                 pdfPath: string;
-                pdfjsAssetRoot: string;
+                pageOpsWasmPath?: string;
                 outputPath: string;
                 maxResultBytes: number;
                 firstPage?: number;
                 lastPage?: number;
                 pageNumbers?: number[];
-                purpose: TExtractPdfjsPageTextPurpose;
+                purpose: TExtractPdfPageTextPurpose;
                 maxPageBytes?: number;
                 maxBatchBytes?: number;
             };
@@ -356,7 +371,7 @@ parentPort.postMessage({
                 void (async () => {
                     const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
                     try {
-                        const result = await extractPdfjsPageTexts(
+                        const result = await extractPdfPageTexts(
                             wd.pdfPath,
                             {
                                 ...(wd.firstPage === undefined ? {} : {firstPage: wd.firstPage}),
@@ -372,7 +387,7 @@ parentPort.postMessage({
                                 ...(wd.pageNumbers === undefined ? {} : {pageNumbers: wd.pageNumbers}),
                                 ...(wd.maxPageBytes === undefined ? {} : {maxPageBytes: wd.maxPageBytes}),
                                 ...(wd.maxBatchBytes === undefined ? {} : {maxBatchBytes: wd.maxBatchBytes}),
-                                pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                                ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
                             },
                         );
                         const witness = writer.closeAndWitness();
@@ -401,11 +416,11 @@ parentPort.postMessage({
             return lane;
         });
 
-        // End-to-end streamPdfjsPageTexts automatically resumes across batches with zero overBudget markers,
+        // End-to-end streamPdfWorkerPageTexts automatically resumes across batches with zero overBudget markers,
         // including when maxBatchBytes (50) is smaller than a single valid page (60 bytes <= maxPageBytes).
         for (const maxBatchBytes of [100, 50] as const) {
             const streamedPages: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-            for await (const page of streamPdfjsPageTexts(foreignRtlPath, {firstPage: 1, lastPage: 2}, undefined, {
+            for await (const page of streamPdfWorkerPageTexts(foreignRtlPath, {firstPage: 1, lastPage: 2}, undefined, {
                 purpose: 'catalog',
                 maxPageBytes: 8 * 1024,
                 maxBatchBytes,
@@ -425,11 +440,10 @@ parentPort.postMessage({
         }
     });
 
-    it('extractPdfjsAppendedPageTextBoxes resumes across byte-capped batches and skips only an oversized single page', async () => {
+    it('extractPdfAppendedPageTextBoxes resumes across byte-capped batches and skips only an oversized single page', async () => {
         const foreignRtlPath = resolve('tests/fixtures/browser/search/foreign-rtl.pdf');
-        const expected = await extractPdfjsAppendedPageTextBoxes({
+        const expected = await extractPdfAppendedPageTextBoxes({
             pdfPath: foreignRtlPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
             increment: new Uint8Array(0),
             pageNumbers: [1, 2],
         });
@@ -445,7 +459,7 @@ parentPort.postMessage({
             let exited = false;
             const wd = start.workerData as {
                 pdfPath: string;
-                pdfjsAssetRoot: string;
+                pageOpsWasmPath?: string;
                 outputPath: string;
                 maxResultBytes: number;
                 pageNumbers: number[];
@@ -479,9 +493,9 @@ parentPort.postMessage({
                             wd.outputPath,
                             wd.maxResultBytes,
                             async (onPage) => {
-                                await extractPdfjsAppendedPageTextBoxes({
+                                await extractPdfAppendedPageTextBoxes({
                                     pdfPath: wd.pdfPath,
-                                    pdfjsAssetRoot: wd.pdfjsAssetRoot,
+                                    ...(wd.pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath: wd.pageOpsWasmPath}),
                                     increment: new Uint8Array(0),
                                     pageNumbers: wd.pageNumbers,
                                     onPage,

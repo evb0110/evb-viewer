@@ -26,6 +26,15 @@ function createPage(words: unknown[]) {
 }
 
 describe('document text catalog page-scoped decoders', () => {
+    it('preserves a page decline and rejects contradictory text or geometry', () => {
+        const page = {pageNumber: 1, text: '', source: 'pdf-native', textUnavailable: true, contentDigest: 'digest'};
+        const payload = {documentRevision: DOCUMENT_REVISION, pageCount: 2, firstPage: 1, lastPage: 2, pages: [page], contentDigest: 'all'};
+        expect(decodeDocumentTextCatalogWindow(payload)).toEqual(payload);
+        for (const extra of [{text: 'text'}, {words: []}, {layout: {regions: []}}, {textUnavailable: 'true'}]) {
+            expect(decodeDocumentTextCatalogWindow({...payload, pages: [{...page, ...extra}]})).toBeNull();
+        }
+    });
+
     it('rejects duplicate or out-of-range availability page numbers', () => {
         expect(
             decodeDocumentOcrAvailability({

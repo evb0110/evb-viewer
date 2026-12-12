@@ -1,3 +1,5 @@
+import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 
 /** OPFS may invalidate a File even when its document revision is unchanged. */
@@ -11,8 +13,11 @@ export function isStaleFileBlobError(error: unknown) {
 }
 
 /** Share one range-readable revision between PDF consumers, even across File refreshes. */
-export async function openBrowserPdfRevision(path: string) {
-    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);
+export async function openBrowserPdfRevision(path: string, expectedToken?: TDocumentRevisionToken) {
+    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(
+        path,
+        expectedToken === undefined ? undefined : {token: expectedToken},
+    );
     let currentBlob = blob;
     const assertCurrent = () =>
         browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
@@ -40,20 +45,21 @@ export async function openBrowserPdfRevision(path: string) {
         assertCurrent,
         refreshBlob,
         getBlob: () => currentBlob,
-        read: async (begin: number, end: number) => {
-            await assertCurrent();
-            let bytes: Uint8Array;
+        // An OPFS handle can expire without the bytes changing. Share the refreshed
+        // handle across later text, crop and raster reads of this very revision.
+        async withBlob<T>(run: (blob: Blob) => Promise<T>, signal?: AbortSignal) {
+            signal?.throwIfAborted();
+            const initial = currentBlob;
             try {
-                bytes = new Uint8Array(await currentBlob.slice(begin, end).arrayBuffer());
+                return await awaitWithAbort(run(initial), signal);
             } catch (error) {
-                if (!isStaleFileBlobError(error)) {
+                if (signal?.aborted || !isStaleFileBlobError(error)) {
                     throw error;
                 }
-                const refreshed = await refreshBlob();
-                bytes = new Uint8Array(await refreshed.slice(begin, end).arrayBuffer());
+                const refreshed = initial === currentBlob ? await awaitWithAbort(refreshBlob(), signal) : currentBlob;
+                signal?.throwIfAborted();
+                return awaitWithAbort(run(refreshed), signal);
             }
-            await assertCurrent();
-            return bytes;
         },
     };
 }

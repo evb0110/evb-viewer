@@ -1,9 +1,10 @@
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import type {Page} from 'puppeteer-core';
 import type {TDocumentRef} from '@contracts/documentRef';
 import {expect, it} from 'vitest';
+import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
 import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -52,9 +53,34 @@ it('does not reopen a document whose restore ended the renderer, says so, and ke
     copyFileSync(join(process.cwd(), 'tests/fixtures/release/packaged-core-smoke.pdf'), goodPath);
     copyFileSync(goodPath, slowPath);
     const sessionName = `e2e-renderer-crash-${Date.now()}`;
+    const armed = join(directory, 'hold-restore-armed');
+    const held = join(directory, 'hold-restore-held');
+    const released = join(directory, 'hold-restore-released');
+    // Hold restored PDF engine rendering replies at the desktop page-ops worker boundary
+    // so the fixture becomes a slow open during recovery, independent of host speed.
+    const extraEnv = writePageOpsWorkerHook(
+        join(directory, 'hold-restore-render.cjs'),
+        `
+const emit = Worker.prototype.emit;
+Worker.prototype.emit = function(event, ...args) {
+    const [reply] = args;
+    if (
+        event !== 'message' ||
+        (reply?.kind !== 'readViewerData' && reply?.kind !== 'readPageDisplayList' && reply?.kind !== 'decodePageImage') ||
+        !fs.existsSync(${JSON.stringify(armed)})
+    ) {
+        return emit.call(this, event, ...args);
+    }
+    fs.writeFileSync(${JSON.stringify(held)}, String(reply.kind));
+    waitForPath(this, ${JSON.stringify(released)}, true, () => emit.call(this, event, ...args));
+    return true;
+};
+`,
+    );
     let session = await startElectronE2ESession(sessionName, {
         clean: true,
         initialOpenPaths: [goodPath],
+        extraEnv,
     });
     try {
         await waitForPdfLoaded(session.page, 60_000);
@@ -76,36 +102,16 @@ it('does not reopen a document whose restore ended the renderer, says so, and ke
             .poll(() => JSON.stringify(readWorkspaceRecoveryRecords(session.name)).includes(SLOW_FILE_NAME), {timeout: 60_000})
             .toBe(true);
         const client = await session.page.createCDPSession();
-        // Hold the restored PDF.js worker before it executes. Unlike the
-        // direct-open preload hold, this covers handleOpenFileWithResult too.
-        // The fixture becomes a slow open at the actual rendering boundary,
-        // independent of decompression speed or the host's performance tier.
-        await client.send('Target.setAutoAttach', {
-            autoAttach: true,
-            waitForDebuggerOnStart: true,
-            flatten: true,
-            filter: [{type: 'worker'}, {exclude: true}],
-        });
-        let restoredWorkerHeld: boolean | null = null;
-        client.on('Target.attachedToTarget', (target) => {
-            if (target.targetInfo.type === 'worker') {
-                restoredWorkerHeld = target.waitingForDebugger;
-            }
-        });
+        writeFileSync(armed, 'hold restored render');
         try {
             void client.send('Page.crash').catch(() => undefined);
-            await expect.poll(() => restoredWorkerHeld, {timeout: 60_000}).toBe(true);
+            await expect.poll(() => existsSync(held), {timeout: 60_000}).toBe(true);
             // Recovery really is opening this tab, without a painted page,
             // while its durable recovery record names the same document.
             await crashWhileSlowDocumentOpens(session.page, session.name);
         } finally {
-            await client
-                .send('Target.setAutoAttach', {
-                    autoAttach: false,
-                    waitForDebuggerOnStart: false,
-                    flatten: true,
-                })
-                .catch(() => undefined);
+            rmSync(armed, {force: true});
+            writeFileSync(released, 'release restored render');
             await client.detach().catch(() => undefined);
         }
 

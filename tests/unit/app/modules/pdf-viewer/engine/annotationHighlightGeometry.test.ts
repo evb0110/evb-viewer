@@ -426,6 +426,8 @@ describe('annotation highlight geometry', () => {
         expect(getTextContent).toHaveBeenCalledWith({
             includeMarkedContent: true,
             disableNormalization: true,
+            textBox: 'view',
+            omitUnmappedText: true,
         });
         expect(release).toHaveBeenCalledTimes(1);
 

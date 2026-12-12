@@ -84,14 +84,68 @@ const MISSING_TEXT_PAGE_SAMPLE_LIMIT = 80;
 // IndexedDB `VersionError` during rollout.
 const SEARCH_CACHE_DB_NAME = 'evb-browser-search-cache-v2';
 const SEARCH_CACHE_DB_VERSION = 2;
-// Version 14 stores unified EVBSIDX4 binary indexes built from the P2-03/P2-08
-// canonical visible-search projection (D14 canonical positioned text without
-// operator-list replacement and D15 exact CropBox EVB admission).
-const SEARCH_CACHE_RECORD_VERSION = 14;
+// Version 15 indexes only mapped text and records incomplete extraction.
+const SEARCH_CACHE_RECORD_VERSION = 15;
 const SEARCH_CACHE_STORE = 'document-text';
 const SEARCH_CACHE_META_STORE = 'document-meta';
 const SEARCH_CACHE_LAST_ACCESSED_INDEX = 'last-accessed-at';
 let searchCacheAccessSequence = 0;
+
+// Cold search and background indexing must write identical page records and
+// coverage, including when the index grows too large to keep in memory.
+function createSearchIndexInput() {
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    const coverage: ISearchIndexCoverage = {
+        pageCount: 0,
+        pagesScanned: 0,
+        pagesWritten: 0,
+        truncated: false,
+        missingTextPageSample: [],
+    };
+    return {
+        coverage,
+        append(page: IBrowserSearchDocumentPageRecord) {
+            coverage.pageCount = page.pageCount;
+            if (page.overBudget) {
+                coverage.truncated = true;
+            } else {
+                coverage.pagesScanned = page.pageNumber;
+                if (page.text.length > 0) {
+                    coverage.pagesWritten += 1;
+                } else if (coverage.missingTextPageSample.length < MISSING_TEXT_PAGE_SAMPLE_LIMIT) {
+                    coverage.missingTextPageSample.push(page.pageNumber);
+                }
+                if (page.textUnavailable || page.incompleteText) {
+                    coverage.incompleteText = true;
+                }
+            }
+            if (bytes > SEARCH_INDEX_CACHE_MAX_BYTES) {
+                return page.text.length * 2;
+            }
+            const encoded = encodePdfSearchPageRecord(page);
+            bytes += encoded.byteLength;
+            if (bytes > SEARCH_INDEX_CACHE_MAX_BYTES) {
+                chunks.length = 0;
+            } else {
+                chunks.push(encoded);
+            }
+            return encoded.byteLength;
+        },
+        get cacheable() {
+            return bytes <= SEARCH_INDEX_CACHE_MAX_BYTES && coverage.pageCount > 0;
+        },
+        takeBuffer() {
+            const pages = concatUint8Arrays(chunks, bytes);
+            chunks.length = 0;
+            return pages;
+        },
+    };
+}
+
+function searchCoverageNotice(coverage: ISearchIndexCoverage) {
+    return coverage.truncated || coverage.incompleteText ? {coverage} : {};
+}
 
 function isBrowserSearchCanceledError(error: unknown) {
     return error instanceof Error && getErrorMessage(error) === 'ERR_BROWSER_SEARCH_CANCELED';
@@ -966,12 +1020,12 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 truncated: false,
             };
         }
-        const incompleteCoverage = rawResponse.coverage.truncated ? rawResponse.coverage : undefined;
+        const notice = searchCoverageNotice(rawResponse.coverage);
         emitSearchProgress({
             requestId,
-            processed: incompleteCoverage?.pagesScanned ?? cached.pageCount,
-            total: incompleteCoverage?.pageCount ?? cached.pageCount,
-            ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
+            processed: notice.coverage?.pagesScanned ?? cached.pageCount,
+            total: notice.coverage?.pageCount ?? cached.pageCount,
+            ...notice,
             ...(matchOptions.useRegex || resultOffset === 'last'
                 ? {}
                 : {
@@ -983,7 +1037,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         return {
             results,
             truncated: rawResponse.truncated,
-            ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
+            ...notice,
         };
     }
 
@@ -1042,19 +1096,12 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 // then build the EVBSIDX4 index and persist to IDB asynchronously.
                 const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
                 const results: IPdfSearchResult[] = [];
-                const pageChunks: Uint8Array[] = [];
+                const input = createSearchIndexInput();
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
                 const boxlessPages = new Set<number>();
-                let bufferedBytes = 0;
-                let canCacheIndex = true;
                 let emittedResultCount = 0;
                 let truncated = false;
                 let matchedCount = 0;
-                let totalPages = 0;
-                let pagesScanned = 0;
-                let pagesWritten = 0;
-                const missingTextPageSample: number[] = [];
-                let incompleteCoverage: ISearchIndexCoverage | undefined;
                 let completedAllPages = true;
 
                 const applyPageMatchResult = (
@@ -1108,8 +1155,6 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 try {
                     const searchDocument = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : {signal});
                     try {
-                        totalPages = searchDocument.pageCount;
-
                         const attachColdPageWordBoxes = async (
                             page: IBrowserSearchDocumentPageRecord,
                             matchCount: number,
@@ -1219,6 +1264,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                 requestId,
                                 processed: lastPage.pageNumber,
                                 total: lastPage.pageCount,
+                                ...(lastPage.pageNumber === lastPage.pageCount ? searchCoverageNotice(input.coverage) : {}),
                                 ...(matchOptions.useRegex || resultOffset === 'last' || delta.length === 0
                                     ? {}
                                     : {
@@ -1265,32 +1311,15 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                 completedAllPages = false;
                                 break;
                             }
-                            if (extractedPage.overBudget === true) {
+                            const page = {...extractedPage, pageCount: searchDocument.pageCount};
+                            if (page.overBudget) {
                                 await flushPendingBatch();
                                 if (isCanceled(requestId, requestGeneration)) {
                                     completedAllPages = false;
                                     break;
                                 }
-                                incompleteCoverage = {
-                                    pageCount: searchDocument.pageCount,
-                                    pagesScanned,
-                                    pagesWritten,
-                                    truncated: true,
-                                    missingTextPageSample,
-                                };
-                                if (!truncated && canCacheIndex) {
-                                    const encodedOverBudget = encodePdfSearchPageRecord({
-                                        pageNumber: extractedPage.pageNumber,
-                                        overBudget: true,
-                                    });
-                                    if (bufferedBytes + encodedOverBudget.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
-                                        canCacheIndex = false;
-                                        pageChunks.length = 0;
-                                    } else {
-                                        pageChunks.push(encodedOverBudget);
-                                        bufferedBytes += encodedOverBudget.byteLength;
-                                    }
-                                }
+                                input.append(page);
+                                const incompleteCoverage = input.coverage;
                                 const delta = results.slice(emittedResultCount);
                                 emitSearchProgress({
                                     requestId,
@@ -1308,32 +1337,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                 emittedResultCount = results.length;
                                 break;
                             }
-                            pagesScanned = extractedPage.pageNumber;
-                            if (extractedPage.text.length > 0) {
-                                pagesWritten += 1;
-                            } else if (missingTextPageSample.length < MISSING_TEXT_PAGE_SAMPLE_LIMIT) {
-                                missingTextPageSample.push(extractedPage.pageNumber);
-                            }
-                            const page: IBrowserSearchDocumentPageRecord = {
-                                ...extractedPage,
-                                pageCount: searchDocument.pageCount,
-                            };
-                            let pageByteEstimate = page.text.length * 2;
-                            if (canCacheIndex) {
-                                const encoded = encodePdfSearchPageRecord({
-                                    pageNumber: page.pageNumber,
-                                    text: page.text,
-                                });
-                                pageByteEstimate = encoded.byteLength;
-                                if (bufferedBytes + encoded.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
-                                    canCacheIndex = false;
-                                    pageChunks.length = 0;
-                                } else {
-                                    pageChunks.push(encoded);
-                                    bufferedBytes += encoded.byteLength;
-                                }
-                            }
-
+                            const pageByteEstimate = input.append(page);
                             if (pendingBatch.length === 0) {
                                 batchStartedAtMs = performance.now();
                             }
@@ -1400,20 +1404,19 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                         truncated: false,
                     };
                 }
-                if (completedAllPages && canCacheIndex && totalPages > 0 && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
-                    const pagesBuffer = concatUint8Arrays(pageChunks, bufferedBytes);
-                    pageChunks.length = 0;
+                if (completedAllPages && input.cacheable && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
+                    const pagesBuffer = input.takeBuffer();
                     const builtEntry = await bestEffortCache(
                         buildMemoryIndex(
                             pdfPath,
                             documentRevision,
-                            totalPages,
+                            input.coverage.pageCount,
                             pagesBuffer,
                             pageGeometries,
                             boxlessPages,
                             cacheEpoch,
                             signal,
-                            incompleteCoverage !== undefined,
+                            input.coverage.truncated,
                         ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
@@ -1428,7 +1431,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 return {
                     results,
                     truncated,
-                    ...(incompleteCoverage === undefined ? {} : {coverage: incompleteCoverage}),
+                    ...searchCoverageNotice(input.coverage),
                 } satisfies IPdfSearchResponse;
             } finally {
                 finishSearchRequest(requestId, requestGeneration);
@@ -1456,16 +1459,9 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 }
 
                 const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
-                const pageChunks: Uint8Array[] = [];
+                const input = createSearchIndexInput();
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
                 const boxlessPages = new Set<number>();
-                let bufferedBytes = 0;
-                let canCacheIndex = true;
-                let totalPages = 0;
-                let pagesScanned = 0;
-                let pagesWritten = 0;
-                const missingTextPageSample: number[] = [];
-                let stoppedOverBudget = false;
 
                 try {
                     for await (const page of streamBrowserSearchDocumentPages(pdfPath, {
@@ -1475,67 +1471,20 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                         if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                             return false;
                         }
-                        totalPages = page.pageCount;
-                        if (page.overBudget === true) {
-                            stoppedOverBudget = true;
-                            const incompleteCoverage: ISearchIndexCoverage = {
-                                pageCount: page.pageCount,
-                                pagesScanned,
-                                pagesWritten,
-                                truncated: true,
-                                missingTextPageSample,
-                            };
-                            if (canCacheIndex) {
-                                const encodedOverBudget = encodePdfSearchPageRecord({
-                                    pageNumber: page.pageNumber,
-                                    overBudget: true,
-                                });
-                                if (bufferedBytes + encodedOverBudget.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
-                                    canCacheIndex = false;
-                                    pageChunks.length = 0;
-                                } else {
-                                    pageChunks.push(encodedOverBudget);
-                                    bufferedBytes += encodedOverBudget.byteLength;
-                                }
-                            }
-                            if (requestId) {
-                                emitSearchProgress({
-                                    requestId,
-                                    processed: incompleteCoverage.pagesScanned,
-                                    total: incompleteCoverage.pageCount,
-                                    coverage: incompleteCoverage,
-                                });
-                            }
-                            break;
-                        }
-                        pagesScanned = page.pageNumber;
-                        if (page.text.length > 0) {
-                            pagesWritten += 1;
-                        } else if (missingTextPageSample.length < MISSING_TEXT_PAGE_SAMPLE_LIMIT) {
-                            missingTextPageSample.push(page.pageNumber);
-                        }
-                        if (hasPageGeometry(page)) {
-                            rememberPageGeometry(pageGeometries, boxlessPages, page);
-                        }
-                        if (canCacheIndex) {
-                            const encoded = encodePdfSearchPageRecord({
-                                pageNumber: page.pageNumber,
-                                text: page.text,
-                            });
-                            if (bufferedBytes + encoded.byteLength > SEARCH_INDEX_CACHE_MAX_BYTES) {
-                                canCacheIndex = false;
-                                pageChunks.length = 0;
-                            } else {
-                                pageChunks.push(encoded);
-                                bufferedBytes += encoded.byteLength;
-                            }
-                        }
+                        input.append(page);
                         if (requestId) {
                             emitSearchProgress({
                                 requestId,
-                                processed: page.pageNumber,
+                                processed: input.coverage.pagesScanned,
                                 total: page.pageCount,
+                                ...(page.overBudget || page.pageNumber === page.pageCount ? searchCoverageNotice(input.coverage) : {}),
                             });
+                        }
+                        if (page.overBudget) {
+                            break;
+                        }
+                        if (hasPageGeometry(page)) {
+                            rememberPageGeometry(pageGeometries, boxlessPages, page);
                         }
                         await yieldToBrowser();
                     }
@@ -1549,20 +1498,19 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 if (isCanceled(requestId, requestGeneration)) {
                     return false;
                 }
-                if (canCacheIndex && totalPages > 0 && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
-                    const pagesBuffer = concatUint8Arrays(pageChunks, bufferedBytes);
-                    pageChunks.length = 0;
+                if (input.cacheable && isCacheEpochCurrent(pdfPath, cacheEpoch)) {
+                    const pagesBuffer = input.takeBuffer();
                     const builtEntry = await bestEffortCache(
                         buildMemoryIndex(
                             pdfPath,
                             documentRevision,
-                            totalPages,
+                            input.coverage.pageCount,
                             pagesBuffer,
                             pageGeometries,
                             boxlessPages,
                             cacheEpoch,
                             signal,
-                            stoppedOverBudget,
+                            input.coverage.truncated,
                         ),
                     );
                     if (builtEntry && isCacheEpochCurrent(pdfPath, cacheEpoch)) {

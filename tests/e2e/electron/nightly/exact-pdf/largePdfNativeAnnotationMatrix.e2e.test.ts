@@ -35,7 +35,7 @@ import {
 import type {Page} from 'puppeteer-core';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 
 const MATRIX_TIMEOUT_MS = 15 * 60_000;
 const NATIVE_SAVE_TIMEOUT_MS = 120_000;

@@ -106,8 +106,9 @@ Nuxt, with Rust WebAssembly engines and operating-system integrations.
   own JBIG2 codec and raster IO), page operations, image combination, and PDF
   search. Two small OS helpers provide cross-platform process supervision and
   the macOS print dialog.
-- **PDF.js renders, Rust writes.** The renderer never produces PDF bytes; one
-  writer owns serialization, incremental saves, and multi-gigabyte documents.
+- **Rust handles PDF display and editing.** The viewer paints bounded display
+  lists and raster tiles. One writer owns document serialization, incremental
+  saves, and multi-gigabyte documents.
 - **A local MCP server** with a capability registry and three assistant drivers
   for the Codex app-server, Claude Agent SDK, and Pi RPC. Configurable provider
   instances use the user's own logins and are limited to EVB's tools. Each

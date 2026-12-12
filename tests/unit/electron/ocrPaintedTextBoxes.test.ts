@@ -6,12 +6,12 @@ import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import type {IOcrStructuredPageLayer, IOcrStructuredWord, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {
-    extractPdfjsPageTextAndBoxes,
+    extractPdfPageTextAndBoxes,
     filterOcrLayerPaintedWords,
     parsePdftotextBboxPages,
-    probePdfjsPageTextAndBoxes,
+    probePdfPageTextAndBoxes,
 } from '@ocr-core/paintedTextBoxes';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
 
@@ -169,7 +169,7 @@ describe('hybrid OCR painted text box filtering', () => {
     });
 
     it('extracts text and normalized boxes from PDF.js pages on unrotated, rotated, and vertical-font viewports', async () => {
-        const unrotated = await extractPdfjsPageTextAndBoxes({
+        const unrotated = await extractPdfPageTextAndBoxes({
             getViewport: () => ({width: 200, height: 400, transform: [1, 0, 0, -1, 0, 400]}),
             getTextContent: async () => ({
                 items: [{str: '8', hasEOL: true, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10}],
@@ -179,7 +179,7 @@ describe('hybrid OCR painted text box filtering', () => {
         expect(unrotated.boxes).toEqual([[0.1, 0.105, 0.15, 0.13]]);
 
         // 90-degree clockwise viewport (page 200x400 rotated -> displayed 400x200): (x, y) -> (y, x).
-        const rotated = await extractPdfjsPageTextAndBoxes({
+        const rotated = await extractPdfPageTextAndBoxes({
             getViewport: () => ({width: 400, height: 200, transform: [0, 1, 1, 0, 0, 0]}),
             getTextContent: async () => ({
                 items: [{str: '8', hasEOL: false, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10}],
@@ -189,7 +189,7 @@ describe('hybrid OCR painted text box filtering', () => {
         expect(rotated.boxes).toEqual([[0.87, 0.1, 0.895, 0.15]]);
 
         // Missing viewport transform reports boxes as unavailable instead of an empty list.
-        const missingTransform = await probePdfjsPageTextAndBoxes(
+        const missingTransform = await probePdfPageTextAndBoxes(
             {
                 getViewport: () => ({width: 200, height: 400}),
                 getTextContent: async () => ({items: [{str: '8'}]}),
@@ -204,7 +204,7 @@ describe('hybrid OCR painted text box filtering', () => {
         try {
             const pdf = await loadingTask.promise;
             const page = await pdf.getPage(1);
-            const extracted = await extractPdfjsPageTextAndBoxes(page);
+            const extracted = await extractPdfPageTextAndBoxes(page);
             expect(extracted.text).toBe('日本語文');
             expect(extracted.boxes).toHaveLength(1);
             // Suppresses the vertical header whether located at Poppler's [200,72,220,152] or rendered ink [192,91,207,170].
@@ -278,7 +278,7 @@ describe('hybrid OCR with degenerate PDF.js text boxes', () => {
         ['zero height', 2, 0],
         ['positive area', 3, 1],
     ] as const)('requires projected word boxes before scheduling a folio with %s', async (_shape, pageNumber, expectedBoxCount) => {
-        const {text, boxes} = await extractPdfjsPageTextAndBoxes(await pdf.getPage(pageNumber));
+        const {text, boxes} = await extractPdfPageTextAndBoxes(await pdf.getPage(pageNumber));
         expect(text).toBe('Folio');
         expect(boxes).toHaveLength(expectedBoxCount);
 

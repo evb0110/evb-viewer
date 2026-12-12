@@ -1,0 +1,445 @@
+/*
+ * EVB Viewer PDF page layer styles.
+ * Owns base layout, rotation, hit-testing, accessibility, text selection,
+ * link/annotation overlays, structure tree containment, and form widget rules
+ * for EVB's independent DOM renderers without PDF.js runtime or image assets.
+ *
+ * Portions adapted from Mozilla PDF.js (Apache License 2.0):
+ * Copyright 2014 Mozilla Foundation
+ * https://www.apache.org/licenses/LICENSE-2.0
+ */
+
+[data-main-rotation='90'] {
+    transform: rotate(90deg) translateY(-100%);
+}
+
+[data-main-rotation='180'] {
+    transform: rotate(180deg) translate(-100%, -100%);
+}
+
+[data-main-rotation='270'] {
+    transform: rotate(270deg) translateX(-100%);
+}
+
+.pdfViewer {
+    --scale-factor: 1;
+    --hcm-highlight-filter: none;
+    --hcm-highlight-selected-filter: none;
+
+    @media screen and (forced-colors: active) {
+        --hcm-highlight-filter: invert(100%);
+    }
+
+    .canvasWrapper {
+        overflow: hidden;
+        width: 100%;
+        height: 100%;
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            margin: 0;
+            display: block;
+            width: 100%;
+            height: 100%;
+            contain: content;
+
+            .structTree {
+                contain: strict;
+            }
+        }
+    }
+}
+
+:is(.text-layer, .textLayer) {
+    color-scheme: only light;
+    position: absolute;
+    text-align: initial;
+    inset: 0;
+    overflow: clip;
+    opacity: 1;
+    line-height: 1;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    transform-origin: 0 0;
+    caret-color: CanvasText;
+    z-index: var(--app-z-pdf-canvas-layer);
+
+    --min-font-size: 1;
+    --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+    --min-font-size-inv: calc(1 / var(--min-font-size));
+
+    :is(span, br) {
+        color: transparent;
+        position: absolute;
+        white-space: pre;
+        cursor: text;
+        transform-origin: 0% 0%;
+        user-select: text;
+    }
+
+    > :not(.markedContent),
+    .markedContent span:not(.markedContent) {
+        z-index: var(--app-z-pdf-text-layer);
+
+        --font-height: 0;
+        font-size: calc(var(--text-scale-factor) * var(--font-height));
+
+        --scale-x: 1;
+        --rotate: 0deg;
+        transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+    }
+
+    .markedContent {
+        display: contents;
+    }
+
+    span[role='img'] {
+        user-select: none;
+        cursor: default;
+    }
+
+    ::selection {
+        background: var(--app-pdf-text-selection-bg);
+        color: transparent;
+    }
+
+    &.selection-rendering ::selection {
+        background: transparent;
+        color: transparent;
+    }
+
+    br::selection {
+        background: transparent;
+    }
+
+    .end-of-content {
+        display: block;
+        position: absolute;
+        inset: 100% 0 0;
+        z-index: var(--app-z-pdf-canvas-layer);
+        cursor: default;
+        user-select: none;
+    }
+
+    &.selecting .end-of-content {
+        top: 0;
+    }
+}
+
+:is(.annotation-layer, .annotationLayer) {
+    color-scheme: only light;
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    transform-origin: 0 0;
+
+    --annotation-unfocused-field-background: url("data:image/svg+xml;charset=UTF-8,<svg width='1px' height='1px' xmlns='http://www.w3.org/2000/svg'><rect width='100%' height='100%' style='fill:rgba(0, 54, 255, 0.13);'/></svg>");
+    --annotation-unfocused-field-filter: url("data:image/svg+xml;charset=UTF-8,<svg xmlns='http://www.w3.org/2000/svg'><filter id='evbFillableField' x='0%' y='0%' width='100%' height='100%' color-interpolation-filters='sRGB'><feFlood flood-color='rgb(0,54,255)' flood-opacity='0.13' result='f'/><feComposite in='f' in2='SourceGraphic' operator='over'/></filter></svg>#evbFillableField");
+    --annotation-field-radius: 2px;
+    --input-focus-border-color: Highlight;
+    --input-focus-outline: 1px solid Canvas;
+    --input-unfocused-border-color: transparent;
+    --input-disabled-border-color: transparent;
+    --input-hover-border-color: black;
+    --link-outline: none;
+
+    @media screen and (forced-colors: active) {
+        --input-focus-border-color: CanvasText;
+        --input-unfocused-border-color: ActiveText;
+        --input-disabled-border-color: GrayText;
+        --input-hover-border-color: Highlight;
+        --link-outline: 1.5px solid LinkText;
+
+        .textWidgetAnnotation :is(input, textarea):required,
+        .choiceWidgetAnnotation select:required,
+        .buttonWidgetAnnotation:is(.checkBox, .radioButton) input:required {
+            outline: 1.5px solid SelectedItem;
+        }
+
+        .linkAnnotation {
+            outline: var(--link-outline);
+
+            &:hover {
+                backdrop-filter: var(--hcm-highlight-filter);
+            }
+
+            > a:hover {
+                /* css-important-allow: Forced-colors mode relies on backdrop-filter instead of translucent hover fill. */
+                opacity: 0 !important;
+                background: none !important;
+                box-shadow: none;
+            }
+        }
+    }
+
+    &[data-main-rotation='90'] .norotate {
+        transform: rotate(270deg) translateX(-100%);
+    }
+
+    &[data-main-rotation='180'] .norotate {
+        transform: rotate(180deg) translate(-100%, -100%);
+    }
+
+    &[data-main-rotation='270'] .norotate {
+        transform: rotate(90deg) translateY(-100%);
+    }
+
+    &.disabled section {
+        pointer-events: none;
+    }
+
+    .annotationContent {
+        position: absolute;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    section {
+        position: absolute;
+        text-align: initial;
+        pointer-events: auto;
+        box-sizing: border-box;
+        transform-origin: 0 0;
+        user-select: none;
+
+        &:has(div.annotationContent) canvas.annotationContent {
+            display: none;
+        }
+
+        svg {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            top: 0;
+            left: 0;
+        }
+    }
+
+    .hasOwnCanvas:not(.sandboxModified) :is(input, textarea) {
+        display: none;
+    }
+
+    .hasOwnCanvas.sandboxModified canvas.annotationContent {
+        display: none;
+    }
+
+    :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton) > a {
+        position: absolute;
+        font-size: 100%;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+    }
+
+    :where(.linkAnnotation, .buttonWidgetAnnotation.pushButton):not(.hasBorder) > a:hover {
+        background-color: var(--app-pdf-link-hover-bg);
+    }
+
+    .linkAnnotation.hasBorder:hover {
+        background-color: var(--app-pdf-link-hover-bg);
+    }
+
+    .hasBorder {
+        background-size: 100% 100%;
+    }
+
+    .textAnnotation img {
+        position: absolute;
+        cursor: pointer;
+        width: 100%;
+        height: 100%;
+        top: 0;
+        left: 0;
+    }
+
+    .fileAttachmentAnnotation .popupTriggerArea {
+        height: 100%;
+        width: 100%;
+    }
+
+    .popupTriggerArea {
+        cursor: pointer;
+
+        &:hover {
+            backdrop-filter: var(--hcm-highlight-filter);
+        }
+    }
+
+    svg.quadrilateralsContainer {
+        contain: strict;
+        width: 0;
+        height: 0;
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: calc(var(--app-z-pdf-canvas-layer) - 1);
+    }
+
+    .textWidgetAnnotation :is(input, textarea),
+    .choiceWidgetAnnotation select,
+    .buttonWidgetAnnotation:is(.checkBox, .radioButton) input {
+        background-image: var(--annotation-unfocused-field-background);
+        border: 2px solid var(--input-unfocused-border-color);
+        box-sizing: border-box;
+        font: calc(9px * var(--total-scale-factor, 1)) sans-serif;
+        height: 100%;
+        margin: 0;
+        vertical-align: top;
+        width: 100%;
+    }
+
+    .textWidgetAnnotation :is(input, textarea):required,
+    .choiceWidgetAnnotation select:required,
+    .buttonWidgetAnnotation:is(.checkBox, .radioButton) input:required {
+        outline: 1.5px solid var(--ui-error);
+    }
+
+    .choiceWidgetAnnotation select option {
+        padding: 0;
+    }
+
+    .textWidgetAnnotation textarea {
+        resize: none;
+    }
+
+    .textWidgetAnnotation :is(input, textarea)[disabled],
+    .choiceWidgetAnnotation select[disabled],
+    .buttonWidgetAnnotation:is(.checkBox, .radioButton) input[disabled] {
+        background: none;
+        border: 2px solid var(--input-disabled-border-color);
+        cursor: not-allowed;
+    }
+
+    .textWidgetAnnotation :is(input, textarea):hover,
+    .choiceWidgetAnnotation select:hover,
+    .buttonWidgetAnnotation:is(.checkBox, .radioButton) input:hover {
+        border: 2px solid var(--input-hover-border-color);
+    }
+
+    .textWidgetAnnotation :is(input, textarea):hover,
+    .choiceWidgetAnnotation select:hover,
+    .buttonWidgetAnnotation.checkBox input:hover {
+        border-radius: var(--annotation-field-radius);
+    }
+
+    .textWidgetAnnotation :is(input, textarea):focus,
+    .choiceWidgetAnnotation select:focus {
+        background: none;
+        border: 2px solid var(--input-focus-border-color);
+        border-radius: var(--annotation-field-radius);
+        outline: var(--input-focus-outline);
+    }
+
+    .buttonWidgetAnnotation:is(.checkBox, .radioButton) {
+        input {
+            appearance: none;
+        }
+
+        :focus {
+            background-image: none;
+            background-color: transparent;
+        }
+
+        [data-canvas-name] {
+            filter: var(--annotation-unfocused-field-filter);
+        }
+
+        &:focus-within [data-canvas-name] {
+            filter: none;
+        }
+
+        [data-canvas-name='checked'] {
+            &:has(~ input:checked) {
+                display: block;
+            }
+
+            &:has(~ input:not(:checked)) {
+                display: none;
+            }
+        }
+
+        [data-canvas-name='unchecked'] {
+            &:has(~ input:checked) {
+                display: none;
+            }
+
+            &:has(~ input:not(:checked)) {
+                display: block;
+            }
+        }
+
+        &:has([data-canvas-name='checked']) input:checked,
+        &:has([data-canvas-name='unchecked']) input:not(:checked) {
+            background-image: none;
+        }
+    }
+
+    .buttonWidgetAnnotation.checkBox :focus {
+        border: 2px solid var(--input-focus-border-color);
+        border-radius: var(--annotation-field-radius);
+        outline: var(--input-focus-outline);
+    }
+
+    .buttonWidgetAnnotation.radioButton :focus {
+        border: 2px solid var(--input-focus-border-color);
+        outline: var(--input-focus-outline);
+    }
+
+    .textWidgetAnnotation input.comb {
+        --comb-width: 0px;
+        --comb-letter-spacing: calc(var(--comb-width) - 1ch);
+
+        font-family: monospace;
+        letter-spacing: var(--comb-letter-spacing);
+        overflow-x: hidden;
+        padding: 0;
+        text-indent: calc(var(--comb-offset, 0) * var(--comb-width) + var(--comb-letter-spacing) / 2);
+
+        &:focus {
+            background-image: repeating-linear-gradient(
+                to right,
+                transparent 0 calc(var(--comb-width) - 1px),
+                var(--input-focus-border-color) calc(var(--comb-width) - 1px) var(--comb-width)
+            );
+        }
+    }
+}
+
+:is(.text-layer, .textLayer).selecting ~ :is(.annotation-layer, .annotationLayer) section {
+    pointer-events: none;
+}
+
+/* Hide native PDF text-note boxes and icons inside the viewer so EVB's Vue
+   note marker layer (PdfNoteAnnotation) remains the single visible trigger. */
+.pdfViewer :is(.annotation-layer, .annotationLayer) {
+    .textAnnotation {
+        /* css-important-allow: Inline annotation border styles must stay hidden behind EVB note markers. */
+        border: 0 !important;
+        outline: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        pointer-events: none !important;
+
+        img {
+            /* css-important-allow: Native text-note icons must stay hidden behind EVB note markers. */
+            display: none !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+    }
+
+    .textAnnotation:is(:focus, :focus-visible, .focused, .hasBorder) {
+        /* css-important-allow: Native text-note focus and border states must stay transparent behind EVB note markers. */
+        border: 0 !important;
+        outline: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+    }
+}

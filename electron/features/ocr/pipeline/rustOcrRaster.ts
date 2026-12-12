@@ -46,7 +46,7 @@ const OCR_RUST_RASTER_MAX_RESPONSE_BYTES = 64 * 1024;
 const OCR_RUST_RASTER_SESSION_CLOSE_TIMEOUT_MS = 5_000;
 /**
  * Native PageOps errors that apply to the whole document rather than a single
- * page, so remaining batch targets skip Op 48 and fall back to hidden PDF.js.
+ * page, so remaining batch targets skip Op 48 and fall back to the isolated raster host.
  */
 const BATCH_DECLINE_NATIVE_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -181,12 +181,12 @@ async function createPrivateRustStageDir(scratchRoot: string): Promise<string> {
 
 /**
  * Attempts to render eligible OCR targets via range-backed Rust `pdf-page-ops`
- * Op 48 (`renderScanCleanupRasterFile`) before launching hidden PDF.js.
+ * Op 48 (`renderScanCleanupRasterFile`) before launching the isolated raster host.
  *
  * Accepts only `compatibility === 'exact'` outputs with verified P6 headers,
  * exact planned dimensions, annotations enabled (`includeAnnotations: true`),
  * matching box/rotation, and immutable source witness. Unsupported or
- * non-exact pages are returned in `fallbackTargets` for hidden PDF.js.
+ * non-exact pages are returned in `fallbackTargets` for the isolated raster host.
  */
 export async function renderOcrPagesWithRust(input: IRenderOcrPagesWithPdfRasterHostInput, timeoutMs: number): Promise<IRustOcrBatch> {
     input.signal.throwIfAborted();

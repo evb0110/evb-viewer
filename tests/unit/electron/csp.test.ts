@@ -73,9 +73,9 @@ describe('buildContentSecurityPolicy', () => {
         const bootstrapHash = createInlineScriptCspHash('window.__NUXT__={};');
         const directives = parseCsp(buildContentSecurityPolicy(false, {inlineScriptHashes: [bootstrapHash, 'not-a-csp-hash']}));
 
-        // 'wasm-unsafe-eval' is intentionally enabled in production: pdf.js's
-        // renderer WebWorker compiles bundled WASM (jbig2/openjpeg/qcms/quickjs)
-        // for JBIG2/JPEG2000 images, ICC profiles, and embedded JS actions.
+        // 'wasm-unsafe-eval' stays enabled in production because renderer
+        // workers compile the bundled Rust PDF and image WebAssembly modules on
+        // demand.
         expect(directives).toEqual({
             'base-uri': ["'self'"],
             'connect-src': ["'self'", 'blob:'],

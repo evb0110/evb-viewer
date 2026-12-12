@@ -1,14 +1,14 @@
 import type {IPdfAnnotation, IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import type {AnnotationLayer as TAnnotationLayer} from 'pdfjs-dist/types/src/display/annotation_layer';
 import type {MaybeRefOrGetter, Ref} from 'vue';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
-import {createPdfjsAnnotationLayer, renderPdfjsAnnotationLayer} from '@app/services/pdfjs/pdfViewerFacade';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import type {IPdfLinkService} from '@app/types/pdfLinkService';
+import {renderPdfAnnotationLayer, type IPdfAnnotationLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 import {runCoordinatedPdfPageOperation} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
 import {getShellCapability} from '@app/utils/getShellCapability';
 import {normalizeAllowedExternalUrl} from '@contracts/externalUrl';
+import {resolveLinkCaption, type IRenderablePdfAnnotation} from './pdf-annotation-layer/annotationTypes';
 
 interface IAnnotationLayerRenderOptions {
     shouldContinue?: () => boolean;
@@ -16,10 +16,6 @@ interface IAnnotationLayerRenderOptions {
 }
 
 const LINK_DRAG_THRESHOLD_PX = 5;
-const SVG_URL_FRAGMENT_PATTERN = /url\(\s*(['"]?)#([^)'"]+)\1\s*\)/gu;
-
-let nextAnnotationClipPathScopeId = 0;
-
 // Tracks anchors whose PDF annotation is hidden/OCG-gated or suppressed by EVB,
 // mirroring PDF.js's `enableLinkOwnership = contentElement.localName === "a" && !hidden && !oc`.
 const ineligibleStructTreeLinkAnchors = new WeakSet<HTMLAnchorElement>();
@@ -82,41 +78,6 @@ function applyTextSelectionRange(selection: Selection, anchor: ICaretPoint, focu
     selection.addRange(range);
 }
 
-function scopeAnnotationLayerClipPaths(annotationLayerDiv: HTMLElement) {
-    const clipPaths = annotationLayerDiv.querySelectorAll<SVGClipPathElement>('clipPath[id], clippath[id]');
-    if (clipPaths.length === 0) {
-        return;
-    }
-    const scopeId = ++nextAnnotationClipPathScopeId;
-    const idMap = new Map<string, string>();
-    let index = 0;
-    for (const clipPath of clipPaths) {
-        const oldId = clipPath.getAttribute('id');
-        if (!oldId) {
-            continue;
-        }
-        const nextId = `${oldId}_evb_${scopeId}_${++index}`;
-        idMap.set(oldId, nextId);
-        clipPath.setAttribute('id', nextId);
-    }
-    if (idMap.size === 0) {
-        return;
-    }
-    for (const section of annotationLayerDiv.querySelectorAll<HTMLElement>('section, [style*="clip-path"]')) {
-        const currentClipPath = section.style.clipPath;
-        if (!currentClipPath) {
-            continue;
-        }
-        const nextClipPath = currentClipPath.replace(SVG_URL_FRAGMENT_PATTERN, (match, quote: string, targetId: string) => {
-            const replacement = idMap.get(targetId);
-            return replacement ? `url(${quote}#${replacement}${quote})` : match;
-        });
-        if (nextClipPath !== currentClipPath) {
-            section.style.clipPath = nextClipPath;
-        }
-    }
-}
-
 export function isEligibleForStructTreeLinkOwnership(anchor: HTMLAnchorElement) {
     if (ineligibleStructTreeLinkAnchors.has(anchor)) {
         return false;
@@ -125,10 +86,8 @@ export function isEligibleForStructTreeLinkOwnership(anchor: HTMLAnchorElement) 
     return Boolean(section && !section.hidden && section.style.visibility !== 'hidden');
 }
 
-// pdf.js parses a page's annotations once per document but re-serializes them,
-// and re-extracts their text content, on every getAnnotations() call. The page
-// proxy is replaced whenever the document is reloaded, so it is the exact
-// lifetime of the parsed data.
+// A page belongs to one immutable document revision. Share its annotation
+// and link-caption read across repaints and linked views.
 const parsedPageAnnotations = new WeakMap<IPdfPage, ReturnType<IPdfPage['getAnnotations']>>();
 
 export function getParsedPageAnnotations(pdfPage: IPdfPage) {
@@ -137,8 +96,6 @@ export function getParsedPageAnnotations(pdfPage: IPdfPage) {
         return cached;
     }
 
-    // PDF.js text extraction reads and resets the appearance stream also used
-    // by raster operator-list creation. Keep both under the page's one owner.
     const pending = runCoordinatedPdfPageOperation({
         owner: 'annotation-data',
         pageNumber: pdfPage.pageNumber,
@@ -156,18 +113,6 @@ export function getParsedPageAnnotations(pdfPage: IPdfPage) {
 export function isLinkAnnotation(annotation: IPdfAnnotation) {
     return annotation.annotationType === 2 || (typeof annotation.subtype === 'string' && annotation.subtype.toLowerCase() === 'link');
 }
-
-type TPdfLinkAnnotation = IPdfAnnotation & {
-    readonly url?: unknown;
-    readonly dest?: unknown;
-    readonly action?: unknown;
-    readonly attachment?: unknown;
-    readonly setOCGState?: unknown;
-    readonly contentsObj?: {readonly str?: unknown} | undefined;
-    readonly overlaidText?: unknown;
-    readonly hidden?: unknown;
-    readonly oc?: unknown;
-};
 
 function isPdfDestination(value: unknown): value is string | unknown[] {
     return (typeof value === 'string' && value.trim().length > 0) || Array.isArray(value);
@@ -315,7 +260,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
     });
     anchor.addEventListener('pointercancel', clearPointerDown);
 
-    // Suppress dragged pointer clicks in capture phase before PDF.js's onclick
+    // Suppress dragged pointer clicks in capture phase before the link action
     // or the external URI click listener runs. Keyboard/AT clicks have no
     // recorded pointerdown position and always activate.
     anchor.addEventListener(
@@ -385,7 +330,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
 function normalizedIds(ids: ReadonlySet<string> | undefined) {
     const normalized = new Set<string>();
     ids?.forEach((id) => {
-        const value = normalizePdfJsAnnotationId(id);
+        const value = normalizePdfAnnotationId(id);
         if (value) {
             normalized.add(value);
         }
@@ -414,13 +359,14 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         annotationLayerDiv: HTMLElement,
         renderableAnnotations: readonly IPdfAnnotation[],
         hiddenIds: ReadonlySet<string>,
+        pageNumber: number,
     ) {
-        const linksById = new Map<string, TPdfLinkAnnotation>();
+        const linksById = new Map<string, IRenderablePdfAnnotation>();
         for (const candidate of renderableAnnotations) {
             if (!isLinkAnnotation(candidate) || typeof candidate.id !== 'string' || candidate.id.length === 0) {
                 continue;
             }
-            linksById.set(candidate.id, candidate as TPdfLinkAnnotation);
+            linksById.set(candidate.id, candidate);
         }
         if (linksById.size === 0) {
             return;
@@ -432,11 +378,22 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                 continue;
             }
             const isHiddenOrGated =
-                Boolean(annotation.hidden) || Boolean(annotation.oc) || hiddenIds.has(normalizePdfJsAnnotationId(annotation.id) ?? '');
+                Boolean(annotation.hidden) || Boolean(annotation.oc) || hiddenIds.has(normalizePdfAnnotationId(annotation.id) ?? '');
             if (isHiddenOrGated) {
                 ineligibleStructTreeLinkAnchors.add(anchor);
             }
             const url = typeof annotation.url === 'string' && annotation.url.length > 0 ? annotation.url : null;
+            // The Rust reader keeps these labels separate from navigable URLs.
+            const blockedLabel = annotation.blockedUrlLabel;
+            if (blockedLabel) {
+                anchor.setAttribute('role', 'link');
+                anchor.tabIndex = 0;
+                anchor.setAttribute('aria-label', t('annotations.externalLink', {url: blockedLabel}));
+                bindNativeLinkInteractions(anchor, () => {
+                    BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', {pageNumber, url: blockedLabel});
+                });
+                continue;
+            }
             const isSupportedInternal =
                 !url && !annotation.action && !annotation.attachment && !annotation.setOCGState && isPdfDestination(annotation.dest);
             if (!url && !isSupportedInternal) {
@@ -449,7 +406,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                 const label =
                     normalizeAccessibleText(annotation.contentsObj?.str) ??
                     normalizeAccessibleText(anchor.getAttribute('title')) ??
-                    normalizeAccessibleText(annotation.overlaidText) ??
+                    resolveLinkCaption(annotation) ??
                     (url ? t('annotations.externalLink', {url}) : t('annotations.internalLink'));
                 anchor.setAttribute('aria-label', label);
             }
@@ -463,7 +420,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         pageNumber: number,
         annotationCanvasMap?: Map<string, HTMLCanvasElement> | null,
         options?: IAnnotationLayerRenderOptions,
-    ): Promise<TAnnotationLayer | null> {
+    ): Promise<IPdfAnnotationLayer | null> {
         if (!shouldContinueLayerRender(options)) {
             return null;
         }
@@ -479,11 +436,11 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                 ? annotations
                 : annotations.filter(
                       (annotation) =>
-                          !hiddenIds.has(normalizePdfJsAnnotationId(annotation.id) ?? '') || annotationCanvasMap?.has(annotation.id ?? ''),
+                          !hiddenIds.has(normalizePdfAnnotationId(annotation.id) ?? '') || annotationCanvasMap?.has(annotation.id ?? ''),
                   );
         // The writer parse is the authority for which PDF annotations the Vue
         // surface owns. Until it finishes, keep foreign links usable but do
-        // not paint any other PDF.js annotation that may also be mounted by
+        // not paint any other annotation that may also be mounted by
         // the canonical surface on the next render pass.
         const projectionReady = toValue(deps.annotationProjectionReady ?? true);
         const renderableAnnotations = projectionReady ? visibleAnnotations : visibleAnnotations.filter(isLinkAnnotation);
@@ -533,41 +490,27 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             setHash: () => {},
             executeNamedAction: () => {},
             executeSetOCGState: () => {},
-        } satisfies IPdfjsLinkService;
+        } satisfies IPdfLinkService;
 
-        const annotationLayer = createPdfjsAnnotationLayer({
-            div: annotationLayerDiv as HTMLDivElement,
+        const annotationLayer = await renderPdfAnnotationLayer({
+            div: annotationLayerDiv,
             page: pdfPage,
             viewport,
             annotationCanvasMap: annotationCanvasMap ?? null,
             linkService: simpleLinkService,
-        });
-        if (!shouldContinueLayerRender(options)) {
-            return null;
-        }
-
-        await renderPdfjsAnnotationLayer(annotationLayer, {
             annotations: renderableAnnotations,
-            viewport,
-            div: annotationLayerDiv as HTMLDivElement,
-            page: pdfPage,
-            linkService: simpleLinkService,
             renderForms: false,
         });
         if (!shouldContinueLayerRender(options)) {
+            annotationLayer.destroy();
             return null;
         }
-
-        if (renderableAnnotations.length === 0) {
-            annotationLayerDiv.innerHTML = '';
-        }
         annotationLayerDiv.querySelectorAll<HTMLElement>('[data-annotation-id]').forEach((element) => {
-            if (hiddenIds.has(normalizePdfJsAnnotationId(element.dataset.annotationId) ?? '')) {
+            if (hiddenIds.has(normalizePdfAnnotationId(element.dataset.annotationId) ?? '')) {
                 element.style.pointerEvents = 'none';
             }
         });
-        scopeAnnotationLayerClipPaths(annotationLayerDiv);
-        enhanceNativeLinkAnchors(annotationLayerDiv, renderableAnnotations, hiddenIds);
+        enhanceNativeLinkAnchors(annotationLayerDiv, renderableAnnotations, hiddenIds, pageNumber);
         return annotationLayer;
     }
 

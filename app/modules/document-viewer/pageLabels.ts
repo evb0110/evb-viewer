@@ -9,7 +9,7 @@ import {
 import {pageLabelMatchesText} from '@pdf-core/pdfPageLabelFormatting';
 
 /**
- * PDF.js exposes page labels as a whole array. Keep that shape only for the
+ * The viewer requests page labels as a whole array. Keep that shape only for the
  * small renderer compatibility path. Desktop document state uses ranges for
  * every page count, including documents above this boundary.
  */

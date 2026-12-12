@@ -4,6 +4,8 @@ import {streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfR
 import type {TPdfRasterSinkToRendererMessage} from '@contracts/pdfRasterJob';
 import {computePnmByteLength, createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
 import {cast} from '@tests/helpers/cast';
+import {renderPdfPageTiles} from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
+import type {TPdfPageRenderOptions} from '@app/types/pdfDocument';
 
 describe('pdf-raster bounded tile packer worker controller', () => {
     it('packs row-major tiles into one reused bounded buffer matching full-buffer P6 and P5 bytes identically', async () => {
@@ -195,5 +197,46 @@ describe('browserPdfRaster shared streaming paint loop', () => {
         } finally {
             vi.unstubAllGlobals();
         }
+    });
+
+    it('streams the original worker RGBA buffers with backpressure and no canvas readback', async () => {
+        const lifetime = new AbortController();
+        const emitted: ArrayBuffer[] = [];
+        const page = cast<Parameters<typeof streamBrowserPdfRasterTiles>[0]>({
+            render: (options: TPdfPageRenderOptions) => {
+                expect(options.canvas).toBeNull();
+                return renderPdfPageTiles(
+                    3,
+                    options,
+                    async (request) => {
+                        const pixels = new Uint8Array(request.width * request.height * 4).fill(200);
+                        emitted.push(pixels.buffer);
+                        return {pixels};
+                    },
+                    lifetime.signal,
+                );
+            },
+        });
+        const viewport = cast<Parameters<typeof streamBrowserPdfRasterTiles>[1]>({
+            width: 100,
+            height: 80,
+            transform: [1, 0, 0, -1, 0, 80],
+        });
+        const consumed: ArrayBuffer[] = [];
+        const result = await streamBrowserPdfRasterTiles(page, viewport, lifetime.signal, {
+            annotationMode: 0,
+            maxPixels: 100_000,
+            maxDimensionPx: 1000,
+            tileSizePx: 64,
+            tooLarge: (w, h) => new Error(`too large ${w}x${h}`),
+            onRgbaTile: async (tile, rgba) => {
+                await Promise.resolve();
+                expect(emitted).toHaveLength(tile.tileIndex + 1);
+                expect(rgba.buffer).toBe(emitted[tile.tileIndex]);
+                consumed.push(rgba.buffer);
+            },
+        });
+        expect(result).toEqual({width: 100, height: 80, tileCount: 4});
+        expect(consumed).toHaveLength(4);
     });
 });

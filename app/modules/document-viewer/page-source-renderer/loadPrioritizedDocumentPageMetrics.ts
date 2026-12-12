@@ -14,9 +14,8 @@ const DOCUMENT_PAGE_METRICS_MAX_CACHED_CHUNKS = 32;
 /**
  * The document page source still has a few small-document array consumers.
  * Keep those consumers concrete below this limit, but never make a page-count
- * sized array for a large document. The same boundary also disables eager
- * background metric hydration, since PDF.js retains page requests at the
- * document level.
+ * sized array for a large document. Above this limit hydrate metrics only
+ * for pages the viewer needs.
  */
 const DOCUMENT_PAGE_METRICS_DENSE_COMPATIBILITY_LIMIT = 20_000;
 

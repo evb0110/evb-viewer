@@ -7,6 +7,7 @@ import type {
     TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
 import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {isMatchingPdfViewerDataResult, type TPdfViewerData} from '@contracts/pdfViewerData';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
 import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
@@ -270,6 +271,8 @@ export interface IRunBrowserPageOpsWorkerRequestOptions {
     // A dedicated request copies its input so the caller keeps it; a caller
     // that reads its input again after a failure transfers it instead.
     transferInput?: boolean;
+    /** signal is the unique lifetime of one multi-region render. */
+    multiRegion?: boolean;
 }
 
 function abortErrorFromSignal(signal: AbortSignal) {
@@ -279,6 +282,7 @@ function abortErrorFromSignal(signal: AbortSignal) {
 /** Internal request options: the job that measures this request locally. */
 interface IPageOpsJobOptions extends IRunBrowserPageOpsWorkerRequestOptions {
     job?: WasmJob;
+    tileRenderId?: number;
 }
 
 async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOpsWorkerRequestType>(
@@ -286,7 +290,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
     requestId: number,
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
-    options: Pick<IPageOpsJobOptions, 'signal' | 'timeoutMs' | 'onEngineIdentity' | 'job'> & {
+    options: Pick<IPageOpsJobOptions, 'signal' | 'timeoutMs' | 'onEngineIdentity' | 'job' | 'tileRenderId'> & {
         preserveInputOwnership?: boolean;
     } = {},
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
@@ -294,6 +298,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         id: requestId,
         type,
         payload,
+        ...(options.tileRenderId ? {tileRenderId: options.tileRenderId} : {}),
         ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
     } as IBrowserPageOpsWorkerRequest<K>;
 
@@ -333,6 +338,16 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
                     }
                     const decoded = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], value, {abortEarly: true});
                     if (!decoded.success) {
+                        return false;
+                    }
+                    if (
+                        type === 'readViewerData' &&
+                        !isBrowserPageOpsWasmFailure(decoded.output) &&
+                        !isMatchingPdfViewerDataResult(
+                            (payload as IBrowserPageOpsWorkerRequestMap['readViewerData']).query,
+                            decoded.output as TPdfViewerData,
+                        )
+                    ) {
                         return false;
                     }
                     finish();
@@ -385,6 +400,9 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'printAppearances' ||
         type === 'readPageSizes' ||
         type === 'readPageCropStatuses' ||
+        type === 'readPageDisplayList' ||
+        type === 'decodePageImage' ||
+        type === 'readViewerData' ||
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
@@ -413,7 +431,7 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
-    // Host-file writers read their files synchronously, which only a worker can.
+    // Host-file writers and range-backed display-list/image reads need a worker for synchronous range I/O.
     if (
         requireWorker ||
         type === 'pageStructure' ||
@@ -422,7 +440,10 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
         type === 'recompressImages' ||
         type === 'replacePageImages' ||
         type === 'splitPagesFile' ||
-        type === 'overlayTextFile'
+        type === 'overlayTextFile' ||
+        type === 'readPageDisplayList' ||
+        type === 'decodePageImage' ||
+        type === 'readViewerData'
     ) {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }
@@ -531,6 +552,29 @@ function closeScanCleanupSessionHolders(
     );
 }
 
+// Blob identity survives only on this side of structured clone. Reuse the
+// first request's id for the same source on the same worker during this render.
+const tileRenders = new WeakMap<AbortSignal, {source: Blob; worker: Worker; id: number; release: () => void}>();
+
+function bindTileRender(signal: AbortSignal, source: Blob, client: BrowserWorkerClient<IPendingBrowserWorkerRequest>, requestId: number) {
+    const current = tileRenders.get(signal);
+    const worker = client.getWorker();
+    if (current?.source === source && current.worker === worker) {
+        return current.id;
+    }
+    current?.release();
+    const release = () => {
+        signal.removeEventListener('abort', release);
+        tileRenders.delete(signal);
+        if (client.getCurrentWorker() === worker) {
+            client.postControlMessage({type: 'releaseTileRender', id: requestId});
+        }
+    };
+    tileRenders.set(signal, {source, worker, id: requestId, release});
+    signal.addEventListener('abort', release, {once: true});
+    return requestId;
+}
+
 function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType>(
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
@@ -550,13 +594,16 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
             ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster' | 'extractMrcDecoded']).sessionId
             : undefined);
     const openSessionKey = sessionId === undefined ? undefined : scanCleanupSessionKey(sessionId);
-    const preferWorker =
-        openSessionKey === undefined
-            ? undefined
-            : (worker: Worker) => {
-                  const holders = scanCleanupSessionHolders.get(openSessionKey);
-                  return holders !== undefined && holders.has(worker);
-              };
+    const tileSignal = type === 'decodePageImage' && options.multiRegion ? signal : undefined;
+    const preferredTileWorker = tileSignal && tileRenders.get(tileSignal)?.worker;
+    const preferWorker = preferredTileWorker
+        ? (worker: Worker) => worker === preferredTileWorker
+        : openSessionKey === undefined
+          ? undefined
+          : (worker: Worker) => {
+                const holders = scanCleanupSessionHolders.get(openSessionKey);
+                return holders !== undefined && holders.has(worker);
+            };
     return runAdmittedPageOperation(
         signal,
         async (client, requestId, yieldAdmitted) => {
@@ -576,6 +623,12 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
             }
             if (openSessionKey !== undefined) {
                 recordScanCleanupSessionHolder(openSessionKey, client, client.getWorker());
+            }
+            if (tileSignal) {
+                const {source, request} = payload as IBrowserPageOpsWorkerRequestMap['decodePageImage'];
+                if (!('resource' in request)) {
+                    options.tileRenderId = bindTileRender(tileSignal, source, client, requestId);
+                }
             }
             return runBrowserPageOpsWorkerRequestWithClient(client, requestId, type, payload, {
                 ...options,

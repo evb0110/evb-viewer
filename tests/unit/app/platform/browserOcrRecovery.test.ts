@@ -1,9 +1,11 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import {encodePnm} from '@ocr-core/ppmRaster';
 import {tesseractHocr} from '@tests/helpers/tesseractHocr';
 
@@ -13,7 +15,7 @@ const MOCKED_MODULES = [
     '@app/platform/browser-api/browserOcrModels',
     '@app/platform/browser-api/browserOcrRaster',
     '@app/platform/browser-api/browserPageOpsWorkerClient',
-    '@app/platform/browser-api/loadBrowserPdfjsDocument',
+    '@app/platform/browser-api/loadBrowserPdfDocument',
     '@app/platform/browserDocumentStore',
     '@app/platform/browser/browserStorePort',
     '@app/platform/browser/browserStagedArtifact',
@@ -37,17 +39,19 @@ interface IFakePage {
     pageNumber: number;
     getTextContent(): Promise<{items: never[]}>;
     getViewport(): {width: number; height: number; userUnit: number};
-    /** `sourceDpi` stands for the scan the page's operators draw. */
-    getOperatorList(): Promise<{fnArray: never[]; argsArray: never[]; sourceDpi?: number}>;
+    getSourceDpi(): Promise<number | undefined>;
     cleanup(): void;
 }
 
 /**
- * Mocks a browser OCR job's ports: PDF.js pages from `getPage`, a renderer
+ * Mocks a browser OCR job's ports: Rust document pages from `getPage`, a renderer
  * that records each page's DPI, an engine that reads one word, and a store
  * that records the appended page numbers.
  */
-function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePage>) {
+function mockBrowserOcrJobPorts(
+    getPage: (pageNumber: number) => Promise<IFakePage>,
+    visibilityPages: readonly IPdfOcrPageTextVisibility[] = [],
+) {
     const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
     const appended: number[][] = [];
     const ensureModel = vi.fn(async (_code: string) => undefined);
@@ -61,16 +65,11 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
         ensureBrowserOcrModel: ensureModel,
         readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
     }));
-    vi.doMock('@app/platform/browser-api/browserOcrRaster', () => {
-        const readPageSourceDpi = (operators: {sourceDpi?: number}, userUnit = 1) =>
-            (operators.sourceDpi ?? 200) / (userUnit > 0 ? userUnit : 1);
+    vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
         return {
-            BROWSER_OCR_ANNOTATION_MODE: 1,
+            ...actual,
             getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            // Every page that lists its operators holds a 200 DPI scan, unless it says otherwise.
-            readPageSourceDpi,
-            readBrowserOcrPageSourceDpi: async (page: IFakePage, userUnit?: number) =>
-                readPageSourceDpi(await page.getOperatorList(), userUnit),
             renderBrowserOcrRaster: vi.fn(async (page: IFakePage, dpi: number) => {
                 const image = new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]);
                 rendered.push({pageNumber: page.pageNumber, dpi, image});
@@ -79,10 +78,14 @@ function mockBrowserOcrJobPorts(getPage: (pageNumber: number) => Promise<IFakePa
         };
     });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []})),
+        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({
+            format: 'evb-pdf-ocr-text-visibility',
+            schemaVersion: 5,
+            pages: [...visibilityPages],
+        })),
     }));
-    vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-        loadBrowserPdfjsDocument: vi.fn(async () => ({getPage, loadingTask: {destroy: vi.fn(async () => undefined)}})),
+    vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+        loadBrowserPdfDocument: vi.fn(async () => ({getPage, loadingTask: {destroy: vi.fn(async () => undefined)}})),
     }));
     vi.doMock('@app/platform/browserDocumentStore', () => ({
         browserDocumentStore: {
@@ -109,7 +112,7 @@ function fakePage(pageNumber: number, overrides: Partial<IFakePage> = {}): IFake
         pageNumber,
         getTextContent: async () => ({items: []}),
         getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-        getOperatorList: async () => ({fnArray: [], argsArray: []}),
+        getSourceDpi: vi.fn(async () => 200),
         cleanup: vi.fn(),
         ...overrides,
     };
@@ -132,21 +135,26 @@ describe('browser OCR job recovery', () => {
         vi.unstubAllGlobals();
     });
 
-    it('recognizes a page whose operators PDF.js cannot list at the job resolution instead of failing the job', async () => {
-        const {rendered, appended} = mockBrowserOcrJobPorts(async (pageNumber) =>
-            fakePage(pageNumber, {
-                getOperatorList: async () => {
+    it('recognizes a page whose source DPI query fails at the job resolution instead of failing the job', async () => {
+        const sourceDpiSpies = new Map<number, ReturnType<typeof vi.fn<() => Promise<number | undefined>>>>();
+        for (const pageNumber of [1, 2, 3]) {
+            sourceDpiSpies.set(
+                pageNumber,
+                vi.fn(async () => {
                     if (pageNumber === 2) {
-                        throw new Error('Operator list exploded');
+                        throw new Error('Source DPI query exploded');
                     }
-                    return {fnArray: [], argsArray: []};
-                },
-            }),
+                    return 200;
+                }),
+            );
+        }
+        const {rendered, appended} = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, {getSourceDpi: sourceDpiSpies.get(pageNumber)!}),
         );
         const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
-            sourceRef: requireDocumentRef('browser://documents/recovery/operators.pdf'),
+            sourceRef: requireDocumentRef('browser://documents/recovery/source-dpi.pdf'),
             selection: jobPages(3),
             options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
             signal: new AbortController().signal,
@@ -155,6 +163,9 @@ describe('browser OCR job recovery', () => {
 
         expect(outcome.kind).toBe('written');
         expect(appended).toEqual([[1, 2, 3]]);
+        for (const pageNumber of [1, 2, 3]) {
+            expect(sourceDpiSpies.get(pageNumber)).toHaveBeenCalledExactlyOnceWith();
+        }
         // Page 2, whose scan is unknown, renders at the job's resolution, set by its siblings' 200 DPI scans.
         expect(rendered.map(({pageNumber, dpi}) => ({pageNumber, dpi}))).toEqual([
             {pageNumber: 1, dpi: 200},
@@ -289,6 +300,79 @@ describe('browser OCR job recovery', () => {
             expect(outcome.omittedCount).toBe(5);
         },
     );
+
+    const hiddenPage: IPdfOcrPageTextVisibility = {
+        pageNumber: 1,
+        evbOcrLayer: false,
+        paintedText: false,
+        hiddenText: true,
+        uncertain: null,
+        unsupported: null,
+        evbOcrLines: null,
+        imageCoverage: 1,
+        bitonalImageCoverage: 0,
+        rotation: 0,
+    };
+
+    it('recovers unencoded hidden text while preserving mixed and uncertain pages', async () => {
+        const {UnsupportedPdfPageTextError} = await import('@pdf-core/pdfPageText');
+        const {appended} = mockBrowserOcrJobPorts(
+            async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async () => {
+                        throw new UnsupportedPdfPageTextError(pageNumber);
+                    },
+                }),
+            [hiddenPage, {...hiddenPage, pageNumber: 2, paintedText: true}, {...hiddenPage, pageNumber: 3, uncertain: 'Form XObject'}],
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const result = await runBrowserOcrJob({
+            sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-only.pdf'),
+            selection: jobPages(3),
+            options: {},
+            signal: new AbortController().signal,
+            emit: () => undefined,
+        });
+        expect(result.kind).toBe('written');
+        expect(appended).toEqual([[1]]);
+        expect(result.errors).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
+        expect(result.diagnostics.map((item) => item.pageNumber)).toEqual([2, 3]);
+    });
+
+    it('propagates stale revision and abort during browser OCR probe even with foreign hidden text', async () => {
+        mockBrowserOcrJobPorts(
+            async (pageNumber) =>
+                fakePage(pageNumber, {
+                    getTextContent: async () => {
+                        throw createStaleRevisionError({message: 'Browser revision changed during OCR probe'});
+                    },
+                }),
+            [hiddenPage],
+        );
+        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-stale.pdf'),
+                selection: jobPages(1),
+                options: {},
+                signal: new AbortController().signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+
+        const controller = new AbortController();
+        controller.abort(new DOMException('OCR canceled', 'AbortError'));
+        await expect(
+            runBrowserOcrJob({
+                sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-abort.pdf'),
+                selection: jobPages(1),
+                options: {},
+                signal: controller.signal,
+                emit: () => undefined,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+    });
 });
 
 describe('browser OCR Rust raster fast path and fallback', () => {
@@ -339,7 +423,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         const engineImages: unknown[] = [];
         const preprocessImages: unknown[] = [];
         const appendedLayers: Uint8Array[] = [];
-        const pdfjsRenderSpy = vi.fn(async () => ({
+        const browserOcrRenderSpy = vi.fn(async () => ({
             image: encodePnm(100, 100, 3, new Uint8Array(100 * 100 * 3).fill(200)),
         }));
 
@@ -393,13 +477,14 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             isBrowserOcrStorageFullError: () => false,
             readCachedOcrModel: vi.fn(async () => new Uint8Array([1])),
         }));
-        vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-            BROWSER_OCR_ANNOTATION_MODE: 1,
-            BrowserOcrRasterTooLargeError: class BrowserOcrRasterTooLargeError extends Error {},
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            readBrowserOcrPageSourceDpi: async () => 144,
-            renderBrowserOcrRaster: pdfjsRenderSpy,
-        }));
+        vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+            const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+            return {
+                ...actual,
+                getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+                renderBrowserOcrRaster: browserOcrRenderSpy,
+            };
+        });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async (type: string, payload: unknown, callOptions: unknown) => {
                 workerCalls.push({type, payload, options: callOptions});
@@ -412,8 +497,8 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 throw new Error(`Unexpected worker request: ${type}`);
             }),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async (stored: unknown, loadOptions: unknown) => {
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async (stored: unknown, loadOptions: unknown) => {
                 loadPdfCalls.push({stored, options: loadOptions});
                 const openedPages: number[] = [];
                 pageOpensByDoc.push(openedPages);
@@ -425,7 +510,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                             pageNumber,
                             getTextContent: async () => ({items: []}),
                             getViewport: () => createScale1Viewport(options.widthPt ?? 72, options.heightPt ?? 72, 1),
-                            getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                            getSourceDpi: vi.fn(async () => 144),
                             cleanup: vi.fn(),
                         };
                     },
@@ -447,7 +532,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             ),
         }));
 
-        return {pinnedBlob, loadPdfCalls, pageOpensByDoc, workerCalls, engineImages, preprocessImages, appendedLayers, pdfjsRenderSpy};
+        return {pinnedBlob, loadPdfCalls, pageOpensByDoc, workerCalls, engineImages, preprocessImages, appendedLayers, browserOcrRenderSpy};
     }
 
     it('routes browser OCR rasters through op 48 on the same revision-pinned Blob without opening renderPdf when renderDpi is set', async () => {
@@ -474,7 +559,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         // Only `probePdf` opened; lazy `renderPdf` was never loaded and PDF.js rasterizer never ran.
         expect(harness.loadPdfCalls).toHaveLength(1);
         expect(harness.loadPdfCalls[0]!.stored).toMatchObject({token: 'drt1:browser:rust-ocr:1'});
-        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+        expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
 
         // Both visibility and renderScanCleanupRaster read the exact same revision-pinned Blob.
         const visibilityCall = harness.workerCalls.find((call) => call.type === 'ocrTextVisibility');
@@ -500,7 +585,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         });
     });
 
-    it('avoids PDF.js rasterization during recognition even when dpi-inspection opens renderPdf', async () => {
+    it('uses the Rust scan raster directly even when DPI inspection opens the render document', async () => {
         const harness = setupRustRasterJob({
             widthPt: 72,
             heightPt: 72,
@@ -535,10 +620,10 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         expect(harness.loadPdfCalls).toHaveLength(2);
         expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
         expect(harness.pageOpensByDoc[1]).toEqual([1]);
-        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+        expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
     });
 
-    it('falls back to PDF.js on annotated/unsupported, near compatibility, or 1-pixel viewport drift using the same pinned Blob', async () => {
+    it('uses the full page renderer on annotations, near compatibility or 1-pixel viewport drift with the same pinned Blob', async () => {
         const driftedPpm = encodePnm(150, 149, 3, new Uint8Array(150 * 149 * 3).fill(240));
         const nearPpm = encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(240));
         const scenarios = [
@@ -595,7 +680,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 emit: () => undefined,
             });
             expect(outcome.kind).toBe('written');
-            expect(harness.pdfjsRenderSpy).toHaveBeenCalledOnce();
+            expect(harness.browserOcrRenderSpy).toHaveBeenCalledOnce();
             // Fallback renderPdf opened on the exact same revision-pinned Blob.
             expect(harness.loadPdfCalls).toHaveLength(2);
             expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
@@ -624,7 +709,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             }),
         ).rejects.toMatchObject({name: 'AbortError'});
         expect(harness.loadPdfCalls).toHaveLength(1);
-        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+        expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
     });
 
     it('reuses the Rust P6 Uint8Array through preprocessing and preprocess-throw recovery without opening renderPdf', async () => {
@@ -667,7 +752,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         expect(harness.preprocessImages).toHaveLength(1);
         expect(harness.preprocessImages[0]).toBeInstanceOf(Uint8Array);
         expect(harness.loadPdfCalls).toHaveLength(1);
-        expect(harness.pdfjsRenderSpy).not.toHaveBeenCalled();
+        expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
         expect(outcome.diagnostics.some((d) => d.code === 'OCR_PREPROCESSING_FAILED')).toBe(true);
     });
 });
@@ -858,13 +943,17 @@ describe('browser document text catalog requests', () => {
     const ref = requireDocumentRef('browser://documents/catalog/book.pdf');
     const revision = requireDocumentRevisionToken('drt1:browser:doc:1');
 
-    it('reads cropped-only authored text via whole-page catalog mode and preserves pure EVB OCR text when PDF.js has no glyphs', async () => {
+    it('reads cropped-only authored text via whole-page catalog mode and preserves pure EVB OCR text when the page has no other glyphs', async () => {
         const textOptionsSeen: Array<Record<string, unknown> | undefined> = [];
         const opened: number[] = [];
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 assertDocumentRevisionCurrent: async () => undefined,
-                readableBlob: async () => new Blob([new Uint8Array(10)]),
+                readableRevision: async (path: string, expected: {token: string}) => {
+                    expect(path).toBe(ref);
+                    expect(expected.token).toBe(revision);
+                    return {blob: new Blob([new Uint8Array(10)]), token: revision, instance: 1, byteRevision: 1};
+                },
             },
         }));
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
@@ -893,8 +982,8 @@ describe('browser document text catalog requests', () => {
                 ],
             })),
         }));
-        vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-            loadBrowserPdfjsDocument: vi.fn(async () => ({
+        vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+            loadBrowserPdfDocument: vi.fn(async () => ({
                 numPages: 2,
                 getPage: async (pageNumber: number) => {
                     opened.push(pageNumber);
@@ -928,7 +1017,7 @@ describe('browser document text catalog requests', () => {
                 layout: {regions: [{columns: [['Pure EVB OCR survives']], direction: 'ltr'}]},
             }),
         ]);
-        // Page 2 bypassed PDF.js entirely via pure EVB visibility lines.
+        // Page 2 uses the recognition order recorded in the EVB layer.
         expect(opened).toEqual([1]);
         expect(textOptionsSeen).toEqual([
             {

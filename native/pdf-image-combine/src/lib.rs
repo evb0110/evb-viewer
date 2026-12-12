@@ -3771,7 +3771,7 @@ fn bilevel_image_page(
     dpi_x: u32,
     dpi_y: u32,
 ) -> Result<ImagePage> {
-    if image.width % 8 != 0 {
+    if !image.width.is_multiple_of(8) {
         let used_bits = image.width % 8;
         let padding_mask = (1u8 << (8 - used_bits)) - 1;
         let last_byte = image.row_stride - 1;

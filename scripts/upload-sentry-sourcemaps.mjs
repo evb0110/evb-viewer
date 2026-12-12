@@ -20,8 +20,8 @@ import {pathToFileURL} from 'node:url';
 import {getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv} from './check-web-deploy-assets.mjs';
 
 // Nuxt emits every client bundle, Vite workers included, into its build assets
-// directory. The rest of a public root is copied from public/: pinned WASM
-// loaders and PDF.js files whose bytes are verified, so sentry-cli must never
+// directory. The rest of a public root is copied from public/ and includes
+// pinned WASM assets whose bytes are verified, so sentry-cli must never
 // rewrite them.
 export const NUXT_BUILD_ASSETS_DIRECTORY = '_nuxt';
 

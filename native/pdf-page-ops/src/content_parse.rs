@@ -593,6 +593,46 @@ struct ScanOutcome {
     comment_boundary: Option<usize>,
 }
 
+/// A scan that invokes another program (e.g. a pattern or soft mask)
+/// must retain the whole resource dictionary. The caller also verifies
+/// that every Do target is an image and rules out Type 3 fonts.
+pub(crate) fn collect_direct_image_names(
+    bytes: &[u8],
+    names: &mut HashSet<Vec<u8>>,
+) -> Option<usize> {
+    let mut draws = 0;
+    let (content, inline) = parse_complete_content_with_inline_images(bytes).ok()?;
+    if !inline.is_empty() {
+        return None;
+    }
+    for op in content.ok()?.operations {
+        match op.operator.as_bytes() {
+            b"Do" => {
+                let [Object::Name(name)] = op.operands.as_slice() else {
+                    return None;
+                };
+                draws += 1;
+                names.insert(name.clone());
+                if names.len() > 256 {
+                    return None;
+                }
+            }
+            b"BX" | b"EX" | b"gs" | b"sh" | b"d0" | b"d1" | b"SCN" | b"scn" => return None,
+            b"CS" | b"cs"
+                if op
+                    .operands
+                    .iter()
+                    .any(|v| v.as_name().ok() == Some(b"Pattern")) =>
+            {
+                return None
+            }
+            token if is_known_pdf_operator(token) => {}
+            _ => return None,
+        }
+    }
+    Some(draws)
+}
+
 fn is_known_pdf_operator(token: &[u8]) -> bool {
     matches!(
         token,

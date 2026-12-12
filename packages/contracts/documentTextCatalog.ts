@@ -60,6 +60,8 @@ export interface IDocumentTextCatalogPage {
     readonly pageNumber: TPageNumber;
     readonly text: string;
     readonly source: TDocumentTextSource;
+    /** The reader declined this page. Its text is empty and the export is incomplete. */
+    readonly textUnavailable?: true;
     readonly words?: readonly IOcrWord[];
     readonly generation?: string;
     readonly render?: {
@@ -242,6 +244,11 @@ function decodeDocumentTextCatalogPage(
         pageNumber === null ||
         pageNumbers?.has(pageNumber) === true ||
         typeof candidate.text !== 'string' ||
+        (candidate.textUnavailable !== undefined &&
+            (candidate.textUnavailable !== true ||
+                candidate.text !== '' ||
+                candidate.words !== undefined ||
+                candidate.layout !== undefined)) ||
         candidate.text.length > MAX_DOCUMENT_TEXT_CATALOG_PAGE_TEXT_LENGTH ||
         !isOneOf(DOCUMENT_TEXT_SOURCES, candidate.source) ||
         typeof candidate.contentDigest !== 'string' ||
@@ -282,6 +289,7 @@ function decodeDocumentTextCatalogPage(
     return {
         pageNumber,
         text: candidate.text,
+        ...(candidate.textUnavailable === true ? {textUnavailable: true} : {}),
         source: candidate.source,
         contentDigest: candidate.contentDigest,
         ...(candidate.words === undefined ? {} : {words: candidate.words}),

@@ -153,7 +153,7 @@ vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
     },
 }));
 
-const {probePdfjsOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfjsPageTexts, streamPdfPageTexts} =
+const {probePdfOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfWorkerPageTexts, streamPdfPageTexts} =
     await import('@electron/features/search/pdfPageTexts');
 const {getAppTempDir} = await import('@electron/utils/appTempDir');
 
@@ -575,7 +575,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             }
             state.workerBatchLimitAfterPage = 4;
 
-            const stream = streamPdfjsPageTexts(pdfPath, {firstPage: 1, lastPage: 8}, undefined, {
+            const stream = streamPdfWorkerPageTexts(pdfPath, {firstPage: 1, lastPage: 8}, undefined, {
                 purpose: 'visible-search',
                 maxBatchBytes: 32,
                 maxBufferedBytes: 32,
@@ -703,7 +703,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         // 1) Extraction consumes authorized path with 96/8 MiB limits.
         state.pageTexts.set(1, 'hosted extract ok');
         const extracted: Array<{pageNumber: number; text: string}> = [];
-        for await (const page of streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {purpose: 'catalog'})) {
+        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {purpose: 'catalog'})) {
             extracted.push(page);
         }
         expect(extracted).toEqual([{pageNumber: 1, text: 'hosted extract ok'}]);
@@ -734,7 +734,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             };
             await expect(
                 (async () => {
-                    for await (const _page of streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {
+                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {
                         purpose: 'catalog',
                     })) {
                         // Drain.
@@ -762,7 +762,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             });
         };
         const warnings: string[] = [];
-        const probeOk = await probePdfjsOcrPageBatches({
+        const probeOk = await probePdfOcrPageBatches({
             pdfPath: '/fake/doc.pdf',
             batches: [{firstPage: 1, lastPage: 1}],
             timeoutMs: 5_000,
@@ -793,7 +793,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 });
             };
             await expect(
-                probePdfjsOcrPageBatches({
+                probePdfOcrPageBatches({
                     pdfPath: '/fake/doc.pdf',
                     batches: [{firstPage: 1, lastPage: 1}],
                     timeoutMs: 5_000,
@@ -818,7 +818,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             lane.emitExit(137);
         };
         await expect(
-            probePdfjsOcrPageBatches({
+            probePdfOcrPageBatches({
                 pdfPath: '/fake/doc.pdf',
                 batches: [{firstPage: 1, lastPage: 1}],
                 timeoutMs: 5_000,
@@ -856,7 +856,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             lane.emitExit(137);
         };
 
-        const stream = streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+        const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 64,
             maxTotalTextBytes: 128,
@@ -889,7 +889,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             });
         };
         const verified: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        for await (const page of streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 64,
             maxTotalTextBytes: 128,
@@ -924,7 +924,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         };
         await expect(
             (async () => {
-                for await (const _page of streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+                for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
                     purpose: 'visible-search',
                     maxPageBytes: 64,
                     maxTotalTextBytes: 15,
@@ -976,7 +976,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             lane.emitExit(137);
         };
 
-        const pausedStream = streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
+        const pausedStream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 128,
             maxBatchBytes: 32,
@@ -1106,7 +1106,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             await expect(
                 (async () => {
-                    for await (const _page of streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
                         purpose: 'catalog',
                     })) {
                         // Drain.
@@ -1202,7 +1202,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 }
             };
 
-            const stream = streamPdfjsPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
+            const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
                 purpose: 'visible-search',
                 maxPageBytes: 128,
                 maxBatchBytes: 32,

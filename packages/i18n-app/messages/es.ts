@@ -840,6 +840,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX guardado',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'En {name} se omitió el texto que no se pudo leer en estas páginas ({pages}).',
         documentBusyTitle: 'El documento está ocupado',
         closingAfterPageProcessing: 'El cierre continuará cuando termine el procesamiento de las páginas.',
         closingWhenFinished: 'Se cerrará cuando termine esta tarea.',
@@ -1718,6 +1719,7 @@ export default {
         }),
         noResults: 'No se encontraron resultados',
         noResultsInCoverage: 'No hay coincidencias en las páginas examinadas',
+        incompleteText: 'No se pudo leer parte del texto. Los resultados de la búsqueda pueden estar incompletos.',
         incompleteCoverage: 'Solo se buscaron {processed} de {total} páginas porque el índice de texto alcanzó su límite de tamaño.',
         incompleteCoverageHint: 'Para continuar, extraiga las páginas {nextPage}–{total} a un nuevo PDF y busque en él.',
         noResultsHint: 'Pruebe con otro término o ejecute OCR si no se encuentra el texto visible en páginas escaneadas.',
@@ -2161,10 +2163,6 @@ export default {
                 'Este archivo no es un documento DjVu. Compruebe el tipo de archivo o vuelva a descargar el documento desde su origen.',
             invalidDjvu: 'Este documento DjVu está incompleto o dañado. Vuelva a descargar o copiar el documento completo.',
 
-            pdfjsAssetMismatch: 'El visor PDF necesita sincronizar sus dependencias de desarrollo antes de abrir este archivo.',
-            pdfjsAssetRepairAction: 'Copiar comando de reparación',
-            pdfjsAssetRepairCopied: 'Comando de reparación copiado',
-            pdfjsAssetRepairCopyFailed: 'No se pudo copiar el comando de reparación',
             openNotFound: 'No se pudo abrir «{name}». El archivo puede haber sido movido, eliminado o su almacenamiento fue borrado.',
             passwordPromptTitle: 'Se requiere una contraseña',
             passwordPromptDescription: 'Introduce la contraseña de «{name}» para abrir este PDF.',

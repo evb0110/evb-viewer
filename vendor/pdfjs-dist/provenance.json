@@ -63,15 +63,14 @@
     "dependencyKey": "file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz",
     "pnpm": "10.34.5",
     "lockfilePdfjsIntegrity": "sha512-o5DRNDNsUErmHwrugjEwhS2/7cQ00dwonrpAKrKUq4GLAeeHF46+o2Lez4yhLlJ26lh+Vn1/etsrcbeGAJqxyg==",
-    "publicVersionStamp": "public/pdf/.pdfjs-version",
     "previewDependency": "npm:pdfjs-dist@5.4.296",
     "noNpmPublication": true,
-    "shippingBoundary": "The complete package stays in vendor/ and only copied runtime assets ship."
+    "shippingBoundary": "Development-only reference package. EVB embeds licensed standard fonts in its Rust page engine."
   },
   "verifier": {
     "path": "scripts/verify-pdfjs-provenance.mjs",
     "version": "1",
-    "sourceSha256": "6a56704e4493038361e8791eabc9010a2d312f39b06a4c89ea7ac792e47f7463"
+    "sourceSha256": "1fb046d332b9dedf27dd5023525e6bcd787c884d3d6a1ceae05590df08378998"
   },
   "verification": {
     "requiredForkMarkers": 23,

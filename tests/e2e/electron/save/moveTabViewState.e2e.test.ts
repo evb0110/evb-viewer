@@ -28,7 +28,7 @@ afterEach(() => {
     outputDirectory = null;
 });
 
-function createSlowTransferFixture(filePath: string, fontMapBytes = 64 * 1024 * 1024) {
+function createTransferFixture(filePath: string) {
     const name = 'Slow transfer';
     const count = 20;
     const objects = new Map<number, Buffer>();
@@ -38,12 +38,11 @@ function createSlowTransferFixture(filePath: string, fontMapBytes = 64 * 1024 * 
     let next = 4;
     let fonts = '/F 3 0 R';
     {
-        const decoded = Buffer.alloc(fontMapBytes, 0x20);
-        decoded.write(
+        // Keep the sixteen font maps intact. Padding each with 32 MiB of spaces
+        // exceeds the page decode budget before the transfer can even start.
+        const stream = deflateSync(
             '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfrange\n<0000> <FFFF> <0000>\nendbfrange\nendcmap\nend\nend\n',
-            'latin1',
         );
-        const stream = deflateSync(decoded);
         const descendant = next++;
         objects.set(
             descendant,
@@ -109,15 +108,6 @@ function createSlowTransferFixture(filePath: string, fontMapBytes = 64 * 1024 * 
     writeFileSync(filePath, Buffer.concat(parts));
 }
 
-// The page under the middle of the viewport, taken from layout rather than from
-// the viewer's own page bookkeeping, which can disagree with what is on screen.
-
-// The restored sidebar slides in after the page is placed; the view is final
-// once that slide has ended and the viewer has laid out for its last width.
-
-// Holds the ordinary first geometry answer in the destination, so a move into
-// it stays pending until the test releases it.
-
 describe('Move Tab to New Window view state', () => {
     it.each(['annotation', 'save'] as const)('keeps accepted work when a person attempts %s during a move', async (action) => {
         const {page: source} = sessions.getSession();
@@ -125,7 +115,7 @@ describe('Move Tab to New Window view state', () => {
         mkdirSync(appTempDirectory, {recursive: true});
         outputDirectory = realpathSync(mkdtempSync(join(appTempDirectory, `transfer-${action}-`)));
         const fixture = join(outputDirectory, `pending-${action}.pdf`);
-        createSlowTransferFixture(fixture, 32 * 1024 * 1024);
+        createTransferFixture(fixture);
         await openPdfInApp(source, fixture, 120_000);
         await createFreeTextAnnotationWithPointer(
             source,

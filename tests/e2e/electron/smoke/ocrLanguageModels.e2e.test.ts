@@ -8,7 +8,7 @@ import {createFixturePath} from '@tests/e2e/electron/helpers/fixtures';
 import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
 import {openPdfInApp, saveViaVisibleToolbar, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 
 const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-ocr-language-models-${Date.now()}`});
 const TEXT_LAYER =
@@ -148,7 +148,7 @@ async function recognizeScan(scanPath: string, ppi: number, languageCode: string
     );
     const renderedText = await page.$eval(TEXT_LAYER, (layer) => layer.textContent ?? '');
     await saveViaVisibleToolbar(page, 90_000);
-    const savedText = (await extractTextWithPdfjs(sourcePath)).map((result) => result.text).join('\n');
+    const savedText = (await extractPdfDocumentText(sourcePath)).map((result) => result.text).join('\n');
     console.log(`ocr-${languageCode}-rendered-text`, JSON.stringify(renderedText));
     console.log(`ocr-${languageCode}-saved-text`, JSON.stringify(savedText));
     return {

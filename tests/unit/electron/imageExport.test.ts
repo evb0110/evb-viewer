@@ -25,7 +25,7 @@ import {
 } from '@tests/unit/electron/helpers/crashedExportRestart';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
-vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({loadBrowserPdfjsDocument: vi.fn()}));
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({loadBrowserPdfDocument: vi.fn()}));
 
 interface IManagedScratchDir {
     path: string;
@@ -341,7 +341,7 @@ const realPdfLib = await vi.importActual<typeof TPdfLib>('pdf-lib');
 const realQpdfWasm = await vi.importActual<typeof import('@electron/native-tools/qpdfWasmWorkerClient')>(
     '@electron/native-tools/qpdfWasmWorkerClient',
 );
-const realPageOpsWasm = await vi.importActual<typeof import('@node-runtime/pdfPageOpsWasmRunner')>('@node-runtime/pdfPageOpsWasmRunner');
+const realPageOpsHost = await vi.importActual<typeof import('@node-runtime/pdfPageOpsHost')>('@node-runtime/pdfPageOpsHost');
 const realPageOpsWorkerClient = await vi.importActual<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>(
     '@electron/native-tools/pdfPageOpsWorkerClient',
 );
@@ -1423,7 +1423,7 @@ describe('image export', () => {
             };
         });
         mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: {signal?: AbortSignal}) => {
-            const wasmPath = realPageOpsWasm.resolvePdfPageOpsWasmPath();
+            const wasmPath = realPageOpsHost.resolvePdfPageOpsWasmPath();
             if (!wasmPath) {
                 throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
             }

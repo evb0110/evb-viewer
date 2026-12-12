@@ -197,7 +197,7 @@ impl BinaryImage {
     }
 
     pub(crate) fn clear_padding(&mut self) {
-        if self.width == 0 || self.width % 32 == 0 {
+        if self.width == 0 || self.width.is_multiple_of(32) {
             return;
         }
         let mask = u32::MAX << (32 - self.width % 32);

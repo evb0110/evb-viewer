@@ -6,13 +6,13 @@ import type {IDocumentSourceActivation} from '@app/modules/workspace-shell/docum
 
 export type TWorkspaceViewerAdapterId = 'pdf' | 'djvu';
 export type TWorkspaceViewerDocumentType = 'pdf' | 'image' | 'djvu';
-export type TWorkspaceDocumentDriverId = 'pdfjs' | 'djvu';
-export type TWorkspaceViewerRendererKind = 'pdfjs' | 'page-source';
+export type TWorkspaceDocumentDriverId = 'pdf' | 'djvu';
+export type TWorkspaceViewerRendererKind = 'pdf' | 'page-source';
 
 export interface IWorkspaceViewerDriverProfile {
     id: TWorkspaceDocumentDriverId;
     isDjvu: boolean;
-    isPdfjs: boolean;
+    isPdf: boolean;
     rendererKind: TWorkspaceViewerRendererKind;
     sourceKind: 'pdf' | 'djvu';
 }

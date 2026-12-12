@@ -10,7 +10,7 @@ import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundl
 import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
 import {probeDesktopPageOpsRasterCapabilities, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
-import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsWasmRunner';
+import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsHost';
 import {createBuiltWorkerPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
 
 const root = join(import.meta.dirname, '..', '..', '..');

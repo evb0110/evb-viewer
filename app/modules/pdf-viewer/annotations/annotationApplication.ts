@@ -13,11 +13,11 @@ import {
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {AnnotationStore, type IAnnotationSaveFrontier} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {annotationCommentSource, buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import {getAllShapePoints} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
 
 function normalizedPdfRef(value: string | null | undefined) {
-    return normalizePdfJsAnnotationId(value);
+    return normalizePdfAnnotationId(value);
 }
 
 const shapeCommentSubtypes: Record<TDrawableShapeType, string> = {
@@ -162,7 +162,7 @@ export class AnnotationApplication {
             if (!entity.deleted) {
                 return;
             }
-            const annotationId = normalizePdfJsAnnotationId(entity.identity.pdfRef);
+            const annotationId = normalizePdfAnnotationId(entity.identity.pdfRef);
             if (annotationId) {
                 ids.add(annotationId);
             }

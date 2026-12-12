@@ -1,5 +1,6 @@
 import {rotateAnnotationRect} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
 import {normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {getTextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
@@ -94,10 +95,7 @@ export async function resolvePdfAnnotationSelectionGeometry(
             if (!isCurrent()) {
                 return {status: 'stale'};
             }
-            const textContent = await lease.page.getTextContent({
-                includeMarkedContent: true,
-                disableNormalization: true,
-            });
+            const textContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
             if (!isCurrent()) {
                 return {status: 'stale'};
             }

@@ -1,4 +1,4 @@
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 /** A native deletion proof permits precisely those missing reply refs. */
@@ -21,9 +21,9 @@ export function admitsAnnotationReadback(
     if (!scope) {
         return true;
     }
-    const recognized = new Map(entities.map((entity) => [normalizePdfJsAnnotationId(entity.identity.pdfRef), entity.kind]));
+    const recognized = new Map(entities.map((entity) => [normalizePdfAnnotationId(entity.identity.pdfRef), entity.kind]));
     return expectedUpserts.every((expected) => {
-        const ref = normalizePdfJsAnnotationId(expected.identity.pdfRef);
+        const ref = normalizePdfAnnotationId(expected.identity.pdfRef);
         return ref && recognized.get(ref) === expected.kind;
     });
 }

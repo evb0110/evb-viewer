@@ -119,9 +119,9 @@ leaves the device. Its differences:
   single-threaded engine.
 - Early-print reading (ſ, æ, œ) works as in the desktop app; its three extra
   models (about 24 MB) download the first time a page needs them.
-- Both runtimes render pages for OCR with PDF.js. The desktop app uses an
-  isolated Electron renderer and stages page rasters on disk. The browser
-  renders pages within the web workspace.
+- Both apps render pages for OCR with the same Rust WebAssembly engine.
+  The desktop app uses an isolated Electron renderer and stages page
+  rasters on disk. The browser renders pages within the web workspace.
 - The browser needs WebAssembly SIMD (Chrome 91, Firefox 89, Safari 16.4 or
   later) and storage for the models; a private window may not allow it.
 

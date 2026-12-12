@@ -107,7 +107,7 @@ import {
     shouldShowPdfViewportPageSkeleton,
 } from '@app/modules/pdf-viewer/runtime/navigation/shouldShowPdfViewportPageSkeleton';
 
-import '@app/assets/css/vendor/pdfjs-viewer-sanitized.css';
+import '@app/assets/css/pdf-layers.scss';
 
 const props = defineProps<IPdfViewerProps>();
 const injectedChassisAuthority = injectDocumentViewerRuntime();

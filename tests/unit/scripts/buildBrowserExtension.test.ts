@@ -1,4 +1,5 @@
-import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path, {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -36,64 +37,90 @@ afterEach(async () => {
 });
 
 describe('build-browser-extension', () => {
-    it('packages only the current browser WASM and PDF.js assets', async () => {
+    it('packages only the current browser WASM cohort and omits legacy PDF.js assets', async () => {
         const sourceRoot = await createTemporaryRoot();
         const targetRoot = path.join(await createTemporaryRoot(), 'unpacked');
-        const currentKey = `wasm/by-content/${currentId}/evb-qpdf.wasm`;
+        const currentQpdfKey = `wasm/by-content/${currentId}/evb-qpdf.wasm`;
+        const currentTileKey = `wasm/by-content/${currentId}/evb-pdf-tile.wasm`;
+        const currentPageOpsKey = `wasm/by-content/${currentId}/evb-pdf-page-ops.wasm`;
         const retainedKey = `wasm/by-content/${retainedId}/evb-qpdf.wasm`;
         await writeTree(sourceRoot, {
-            [currentKey]: 'current qpdf',
+            [currentQpdfKey]: 'current qpdf',
+            [currentTileKey]: 'current pdf tile',
+            [currentPageOpsKey]: 'current pdf page ops',
             [retainedKey]: 'older qpdf',
             'wasm/evb-qpdf.wasm': 'canonical qpdf',
             'index.html': '<!doctype html>',
             'robots.txt': 'excluded',
+            'licenses/THIRD-PARTY-NOTICES.txt': 'PDFium and Adobe notices',
             'pdf/assets.json': `${JSON.stringify([currentId, retainedId])}\n`,
             'pdf/pdf.worker.min.mjs': 'export const root = true;',
             'pdf/wasm/openjpeg.wasm': 'WASM',
             [`pdf/${currentId}/wasm/openjpeg.wasm`]: 'WASM',
             [`pdf/${retainedId}/wasm/openjpeg.wasm`]: 'WASM',
-            [`pdf/${currentId}/pdf.worker.min.mjs`]: 'export const current = true;',
-            [`pdf/${retainedId}/pdf.worker.min.mjs`]: 'export const retained = true;',
+            'pdfjs/web/viewer.mjs': 'export const viewer = true;',
         });
 
-        copyWorkspaceOutput(sourceRoot, targetRoot, new Set([currentKey]));
+        copyWorkspaceOutput(sourceRoot, targetRoot, new Set([currentQpdfKey, currentTileKey, currentPageOpsKey]));
         expect(await readdir(path.join(targetRoot, 'wasm'))).toEqual(['by-content']);
         expect(await readdir(path.join(targetRoot, 'wasm/by-content'))).toEqual([currentId]);
-        expect(await readFile(path.join(targetRoot, currentKey), 'utf8')).toBe('current qpdf');
+        expect((await readdir(path.join(targetRoot, 'wasm/by-content', currentId))).sort()).toEqual([
+            'evb-pdf-page-ops.wasm',
+            'evb-pdf-tile.wasm',
+            'evb-qpdf.wasm',
+        ]);
+        expect(await readFile(path.join(targetRoot, currentTileKey), 'utf8')).toBe('current pdf tile');
+        expect(await readFile(path.join(targetRoot, currentPageOpsKey), 'utf8')).toBe('current pdf page ops');
 
-        expect((await readdir(path.join(targetRoot, 'pdf'))).sort()).toEqual([currentId, 'assets.json']);
-        expect(JSON.parse(await readFile(path.join(targetRoot, 'pdf/assets.json'), 'utf8'))).toEqual([currentId]);
-        expect(await readdir(targetRoot)).not.toContain('robots.txt');
-        expect(await readFile(path.join(targetRoot, 'pdf', currentId, 'wasm/openjpeg.wasm'), 'utf8')).toBe('WASM');
-        expect(await readFile(path.join(sourceRoot, 'pdf/wasm/openjpeg.wasm'), 'utf8')).toBe('WASM');
+        expect(await readFile(path.join(targetRoot, 'licenses/THIRD-PARTY-NOTICES.txt'), 'utf8')).toBe('PDFium and Adobe notices');
+        const packagedRootEntries = await readdir(targetRoot);
+        expect(packagedRootEntries).not.toContain('pdf');
+        expect(packagedRootEntries).not.toContain('pdfjs');
+        expect(packagedRootEntries).not.toContain('robots.txt');
     });
 
-    it('rejects missing or ABI-incompatible WASM in the unpacked extension', async () => {
+    it('accepts valid staged Rust PDF WASM and rejects missing, digest-mismatched, or ABI-incompatible binaries', async () => {
         const root = await createTemporaryRoot();
-        const relativePath = `wasm/by-content/${currentId}/evb-raster-io.wasm`;
-        const members = [{key: relativePath, sourcePath: 'public/wasm/evb-raster-io.wasm', sha256: currentId}];
-        expect(() => assertPackagedWasmAbi(root, members)).toThrow(`Chrome extension asset ${relativePath}: expected a readable file`);
+        for (const [name, expectedAbiError] of [
+            ['evb-pdf-tile.wasm', 'export "memory" kind expected memory, got absent'],
+            ['evb-pdf-page-ops.wasm', 'import "evb_host.evb_host_source_read" kind expected func, got absent'],
+        ] as const) {
+            const sourcePath = `public/wasm/${name}`;
+            const bytes = await readFile(path.resolve(process.cwd(), sourcePath));
+            const sha256 = createHash('sha256').update(bytes).digest('hex');
+            const relativePath = `wasm/by-content/${currentId}/${name}`;
 
-        await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
-        // Valid empty WASM module, such as one copied from a stale workspace build.
-        await writeFile(path.join(root, relativePath), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
-        expect(() => assertPackagedWasmAbi(root, members)).toThrow(
-            `Chrome extension asset ${relativePath}: export "memory" kind expected memory, got absent`,
-        );
+            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).toThrow(
+                `Chrome extension asset ${relativePath}: expected a readable file`,
+            );
+
+            await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
+            await copyFile(path.resolve(process.cwd(), sourcePath), path.join(root, relativePath));
+            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).not.toThrow();
+            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256: '0'.repeat(64)}])).toThrow(
+                `Chrome extension asset ${relativePath} differs from the browser WASM map`,
+            );
+
+            // Valid empty WASM module, such as one copied from a stale workspace build.
+            await writeFile(path.join(root, relativePath), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
+            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).toThrow(
+                `Chrome extension asset ${relativePath}: ${expectedAbiError}`,
+            );
+        }
     });
 
     it('rejects packaged scripts that carry the core-js IE iframe polyfill', async () => {
         const root = await createTemporaryRoot();
         await writeTree(root, {
             'assets/app.js': 'export const readable = Object.create(null);',
-            'pdf/pdf.worker.min.mjs': 'self.onmessage = () => {};',
+            'assets/rangePdf.worker.mjs': 'self.onmessage = () => {};',
             'notes.txt': 'ActiveXObject in a non-script file is not executed',
         });
         expect(() => assertStoreReadableScripts(root)).not.toThrow();
 
         await writeTree(root, {
-            'assets/vendor-pdfjs.js': 'var IE_PROTO = sharedKey("IE_PROTO"); var doc = new ActiveXObject("htmlfile");',
+            'assets/vendor-legacy.js': 'var IE_PROTO = sharedKey("IE_PROTO"); var doc = new ActiveXObject("htmlfile");',
         });
-        expect(() => assertStoreReadableScripts(root)).toThrow('assets/vendor-pdfjs.js (ActiveXObject, IE_PROTO)');
+        expect(() => assertStoreReadableScripts(root)).toThrow('assets/vendor-legacy.js (ActiveXObject, IE_PROTO)');
     });
 });

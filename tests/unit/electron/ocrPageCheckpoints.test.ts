@@ -13,6 +13,7 @@ import {
     describeOcrRecipePlan,
     iterateOcrPageCheckpoints,
     persistOcrPageCheckpoint,
+    resolveOcrRasterRecipeIdentity,
     restoreOcrPageCheckpoint,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import {
@@ -288,6 +289,80 @@ describe('createOcrCheckpointFingerprint', () => {
             setScanCleanupEngineThreadsWasmPathOverrideForTests(undefined);
             clearScanCleanupEngineIdentityCacheForTests();
         }
+    });
+
+    it('binds Rust page-ops + tile WASM digests and isolated renderer bundle files and invalidates on tile-only, bundle, or policy changes', async () => {
+        const dir = await makeCheckpointDir();
+        const bundleDir = join(dir, 'pdf-raster');
+        const wasmDir = join(dir, 'wasm');
+        await mkdir(bundleDir, {recursive: true});
+        await mkdir(wasmDir, {recursive: true});
+        await writeFile(join(bundleDir, 'entry.js'), 'entry-v1');
+        await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v1');
+        await writeFile(join(bundleDir, 'sink.worker.js'), 'sink-worker-v1');
+        await writeFile(join(bundleDir, 'preload.cjs'), 'preload-v1');
+        const pageOpsPath = join(wasmDir, 'evb-pdf-page-ops.wasm');
+        const tilePath = join(wasmDir, 'evb-pdf-tile.wasm');
+        const tilePathV2 = join(wasmDir, 'evb-pdf-tile-v2.wasm');
+        await writeFile(pageOpsPath, Buffer.from('ocr-page-ops-v1'));
+        await writeFile(tilePath, Buffer.from('ocr-tile-v1'));
+        await writeFile(tilePathV2, Buffer.from('ocr-tile-v2'));
+
+        const baseRaster = resolveOcrRasterRecipeIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(baseRaster.backend).toBe('rust-scan-with-rust-host-fallback');
+        expect(baseRaster.pageOpsWasmSha256).toBe(createHash('sha256').update('ocr-page-ops-v1').digest('hex'));
+        expect(baseRaster.tileWasmSha256).toBe(createHash('sha256').update('ocr-tile-v1').digest('hex'));
+        expect(baseRaster.rasterHostBundleDigest).toMatch(/^[a-f0-9]{64}$/u);
+        const baseFingerprint = createOcrCheckpointFingerprint({...job, raster: baseRaster});
+
+        // Tile-only change invalidates the OCR checkpoint fingerprint.
+        const tileOnlyRaster = resolveOcrRasterRecipeIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            tileWasmPath: tilePathV2,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(tileOnlyRaster.pageOpsWasmSha256).toBe(baseRaster.pageOpsWasmSha256);
+        expect(tileOnlyRaster.rasterHostBundleDigest).toBe(baseRaster.rasterHostBundleDigest);
+        expect(tileOnlyRaster.tileWasmSha256).toBe(createHash('sha256').update('ocr-tile-v2').digest('hex'));
+        expect(createOcrCheckpointFingerprint({...job, raster: tileOnlyRaster})).not.toBe(baseFingerprint);
+
+        // Renderer bundle change (rangePdf.worker.js or optional index.html) invalidates the fingerprint.
+        await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v2');
+        const workerChangedRaster = resolveOcrRasterRecipeIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(workerChangedRaster.rasterHostBundleDigest).not.toBe(baseRaster.rasterHostBundleDigest);
+        expect(createOcrCheckpointFingerprint({...job, raster: workerChangedRaster})).not.toBe(baseFingerprint);
+
+        await writeFile(join(bundleDir, 'index.html'), '<!doctype html><script type="module" src="/entry.js"></script>');
+        const withIndexHtmlRaster = resolveOcrRasterRecipeIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(withIndexHtmlRaster.rasterHostBundleDigest).not.toBe(workerChangedRaster.rasterHostBundleDigest);
+        expect(createOcrCheckpointFingerprint({...job, raster: withIndexHtmlRaster})).not.toBe(
+            createOcrCheckpointFingerprint({...job, raster: workerChangedRaster}),
+        );
+
+        // Policy change invalidates the fingerprint.
+        const policyChangedFingerprint = createOcrCheckpointFingerprint({
+            ...job,
+            raster: {...baseRaster, policyVersion: baseRaster.policyVersion + 1},
+        });
+        expect(policyChangedFingerprint).not.toBe(baseFingerprint);
+
+        // Legacy PDF.js rasterBackend checkpoints are rejected on restore.
+        const legacyDir = await makeCheckpointDir();
+        await persistOcrPageCheckpoint(legacyDir, makeRecognizedPage(), {rasterBackend: 'rust-scan-with-rust-host-fallback'});
+        const jsonPath = join(legacyDir, 'page-1.json');
+        const legacyRecord = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
+        legacyRecord.rasterBackend = 'rust-scan-with-pdfjs-fallback';
+        await writeFile(jsonPath, JSON.stringify(legacyRecord), 'utf8');
+        expect(await restoreOcrPageCheckpoint(legacyDir, 1, 'rust-scan-with-rust-host-fallback')).toBeNull();
     });
 });
 

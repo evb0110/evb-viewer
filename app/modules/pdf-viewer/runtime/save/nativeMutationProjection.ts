@@ -8,7 +8,7 @@ import {assertAnnotationBackendSemanticConformance} from '@app/modules/pdf-viewe
 import {getPdfAnnotationIdFromStableKey} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
 import type {ISerializationPlan, TSerializationBackend} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import {annotationCommentSource, selectSerializationBackend} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {
     INativeAppendSaveRoute,
     TNativePdfMutationSaveMode,
@@ -195,7 +195,7 @@ function summarizeFrontierChanges(plan: ISerializationPlan): IPdfFrontierAnnotat
 }
 
 function addReplayableAnnotationId(ids: Set<string>, id: string | null | undefined) {
-    const normalized = normalizePdfJsAnnotationId(id);
+    const normalized = normalizePdfAnnotationId(id);
     if (!normalized) {
         return;
     }
@@ -209,7 +209,7 @@ function addReplayableAnnotationId(ids: Set<string>, id: string | null | undefin
 }
 
 function addEmbeddedAnnotationIdFromStableKey(ids: Set<string>, stableKey: string) {
-    const normalized = normalizePdfJsAnnotationId(getPdfAnnotationIdFromStableKey(stableKey));
+    const normalized = normalizePdfAnnotationId(getPdfAnnotationIdFromStableKey(stableKey));
     if (normalized) {
         ids.add(normalized);
     }
@@ -467,7 +467,7 @@ function buildNativePlacedImageGeometryUpdates(plan: ISerializationPlan): IPdfNa
                           stableKey: entity.identity.id,
                           author: entity.author,
                           ...(entity.identity.pdfRef
-                              ? {annotationId: normalizePdfJsAnnotationId(entity.identity.pdfRef)}
+                              ? {annotationId: normalizePdfAnnotationId(entity.identity.pdfRef)}
                               : {sourceImage: {...entity.image}}),
                           x: entity.rect.left,
                           y: entity.rect.top,
@@ -489,7 +489,7 @@ function buildNativePlacedImages(plan: ISerializationPlan): IPdfNativePlacedImag
                 pageIndex: requirePageIndex(entity.pageIndex),
                 stableKey: entity.identity.id,
                 author: entity.author,
-                ...(entity.identity.pdfRef ? {annotationId: normalizePdfJsAnnotationId(entity.identity.pdfRef)} : {}),
+                ...(entity.identity.pdfRef ? {annotationId: normalizePdfAnnotationId(entity.identity.pdfRef)} : {}),
                 x: entity.rect.left,
                 y: entity.rect.top,
                 width: entity.rect.width,
@@ -533,13 +533,13 @@ function buildNativeTextBoxIdentityIndex(
     const normalizedIdentities = new Set<string>();
     for (const textBox of textBoxes) {
         rawIdentities.add(textBox.stableKey);
-        const normalizedStableKey = normalizePdfJsAnnotationId(textBox.stableKey);
+        const normalizedStableKey = normalizePdfAnnotationId(textBox.stableKey);
         if (normalizedStableKey !== null) {
             normalizedIdentities.add(normalizedStableKey);
         }
         if (typeof textBox.annotationId === 'string') {
             rawIdentities.add(textBox.annotationId);
-            const normalizedAnnotationId = normalizePdfJsAnnotationId(textBox.annotationId);
+            const normalizedAnnotationId = normalizePdfAnnotationId(textBox.annotationId);
             if (normalizedAnnotationId !== null) {
                 normalizedIdentities.add(normalizedAnnotationId);
             }
@@ -566,7 +566,7 @@ function isCommentCoveredByNativeTextBoxIndex(
         if (index.rawIdentities.has(commentIdentity)) {
             return true;
         }
-        const normalized = normalizePdfJsAnnotationId(commentIdentity);
+        const normalized = normalizePdfAnnotationId(commentIdentity);
         return normalized !== null && index.normalizedIdentities.has(normalized);
     });
 }
@@ -822,7 +822,7 @@ export function committedAffectedPageIndices(
                 shapes.deletedStableKeys.length > 0 ||
                 shapes.shapes.some((shape) => Boolean(shape.annotationId)))) ||
         projection.textBoxes?.some((box) => Boolean(box.annotationId)) === true ||
-        mutations.markup?.hints.some((hint) => hint.source !== 'editor' || Boolean(normalizePdfJsAnnotationId(hint.annotationId))) === true;
+        mutations.markup?.hints.some((hint) => hint.source !== 'editor' || Boolean(normalizePdfAnnotationId(hint.annotationId))) === true;
     if (needsEffects && !deleteEffects) {
         return undefined;
     }

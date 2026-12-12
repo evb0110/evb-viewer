@@ -27,8 +27,8 @@ import {
     readBrowserOcrVisibility,
     resolveBrowserPagePaintedBoxes,
 } from '@app/platform/browser-api/browserOcrVisibility';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
+import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
@@ -63,7 +63,7 @@ import {createOcrPreprocessingGeometryDiagnostic, getOcrScanCleanupMode} from '@
 import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {canReadEarlyPrintForSelection} from '@ocr-core/multilingualFusion';
 import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
-import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
+import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 import {
     OcrFatalJobError,
     OcrJobMessages,
@@ -72,7 +72,7 @@ import {
     type IOcrRenderPageOptions,
 } from '@ocr-core/recognizeOcrPages';
 import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
-import {readPdfjsPageText, type TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
+import {readPdfPageText, type TPdfPageTextResult} from '@pdf-core/pdfPageText';
 
 export interface IBrowserOcrJobInput {
     sourceRef: TDocumentRef;
@@ -231,13 +231,11 @@ async function runBounded<TItem, TResult>(
 }
 
 /**
- * The resolution of a page's dominant image. A page whose operators PDF.js
- * cannot list renders at the job's resolution, as desktop does when its
- * source-DPI inspection fails, instead of failing the job.
+ * Use the job resolution if the page's image inventory is incomplete.
  */
-async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal, userUnit?: number) {
+async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: AbortSignal) {
     try {
-        return await awaitWithAbort(readBrowserOcrPageSourceDpi(page, userUnit), signal);
+        return await awaitWithAbort(readBrowserOcrPageSourceDpi(page), signal);
     } catch (error) {
         throwIfAborted(signal);
         BrowserLogger.warn('ocr', 'Source DPI inspection failed for a page; using the job resolution', {
@@ -250,15 +248,15 @@ async function probePageSourceDpi(page: IPdfPage, pageNumber: number, signal: Ab
 
 /**
  * Reads whole-page text (`textBox: 'media'` + opt-in `/ActualText`) through
- * the shared PDF.js OCR-probe owner so browser and extension OCR follow the
+ * the shared OCR text probe so browser and extension OCR follow the
  * desktop whole-page baseline. Cropped-only authored text now keeps its page
  * out of browser/extension OCR across all supersession policies (including
  * `replace-all`), matching desktop. Failure is returned as a discriminated
  * `unavailable` status and never treated as an empty page.
  */
-function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfjsPageTextResult> {
+function probePageTextForOcr(page: IPdfPage, signal: AbortSignal): Promise<TPdfPageTextResult> {
     return awaitWithAbort(
-        readPdfjsPageText(page, {
+        readPdfPageText(page, {
             purpose: 'ocr-probe',
             signal,
         }),
@@ -276,7 +274,7 @@ function releaseBrowserOcrImage(image: TBrowserOcrImage) {
 /**
  * One browser OCR job: existing-text selection, then the models of the pages
  * that need recognition, then for each page a range-backed Rust scan raster
- * (with PDF.js fallback) read by WebAssembly Tesseract with the desktop's
+ * (with general Rust page rendering as a fallback) read by WebAssembly Tesseract with the desktop's
  * arguments, and one Rust pass that appends the searchable layer to the
  * document as an incremental revision. A job whose pages all keep their text
  * downloads no model. The document is pinned to one revision; the result is
@@ -404,10 +402,8 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         await runBounded(codes, prepConcurrency, downloadSignal, (code, _index, laneSignal) => ensureSingleModelBounded(code, laneSignal));
     };
 
-    // Scope `stopAtErrors: true` strictly to existing-text probing so damaged
-    // Form/content streams fail closed during selection without truncating
-    // tolerant operator-list DPI inspection or page rasterization.
-    const probePdf = await loadBrowserPdfjsDocument(pinnedSource, {stopAtErrors: true, signal});
+    // Text queries reject incomplete pages. Inventory and painting have their own admission rules.
+    const probePdf = await loadBrowserPdfDocument(pinnedSource, {signal});
     let stagedLease: string | null = null;
     let outcome: TBrowserOcrJobOutcome;
     const renderDpi = input.options.renderDpi;
@@ -435,7 +431,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
         try {
             probedPages = await runBounded(pages, prepConcurrency, signal, async (request, _index, probeSignal) => {
                 throwIfAborted(probeSignal);
-                // A page PDF.js cannot open reads as unknown text, never as an empty page.
+                // A page the reader cannot open reads as unknown text, never as an empty page.
                 let page: IPdfPage | null = null;
                 try {
                     page = await getPdfPageWithAbort(probePdf, request.pageNumber, probeSignal);
@@ -444,12 +440,12 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                 }
                 try {
                     throwIfAborted(probeSignal);
-                    const textProbe: TPdfjsPageTextResult = page
+                    const textProbe: TPdfPageTextResult = page
                         ? await probePageTextForOcr(page, probeSignal)
                         : {
                               status: 'unavailable',
                               reason: 'extraction-failed',
-                              message: 'Page could not be opened by PDF.js',
+                              message: 'Could not open the page for text extraction',
                           };
                     throwIfAborted(probeSignal);
                     const pageVisibility = visibility.visibility.get(request.pageNumber);
@@ -457,7 +453,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     if (pageVisibility?.paintedText === true && pageVisibility.unsupported === null) {
                         const fallbackBoxes =
                             page !== null && !isRepeatHybridVisibility(pageVisibility)
-                                ? (await awaitWithAbort(probePdfjsPageTextAndBoxes(page, ''), probeSignal)).boxes
+                                ? (await awaitWithAbort(probePdfPageTextAndBoxes(page, ''), probeSignal)).boxes
                                 : undefined;
                         paintedBoxes = await resolveBrowserPagePaintedBoxes(
                             pageVisibility,
@@ -503,7 +499,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
     let renderPdf: Promise<IPdfDocument> | undefined;
     const getRenderPdf = (loadSignal: AbortSignal) => {
         throwIfAborted(loadSignal);
-        renderPdf ??= loadBrowserPdfjsDocument(pinnedSource, {signal});
+        renderPdf ??= loadBrowserPdfDocument(pinnedSource, {signal});
         return awaitWithAbort(renderPdf, loadSignal);
     };
     try {
@@ -530,7 +526,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     if (!pageViewports.has(request.pageNumber)) {
                         pageViewports.set(request.pageNumber, viewport);
                     }
-                    const sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal, viewport.userUnit);
+                    const sourceDpi = await probePageSourceDpi(page, request.pageNumber, probeSignal);
                     return {pageNumber: request.pageNumber, sourceDpi};
                 } finally {
                     page?.cleanup();
@@ -629,7 +625,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             Math.max(1, preprocessLanes),
         );
         // Canonical recovery must repeat the first paint at each resolution.
-        const engines = new Map<string, 'rust' | 'pdfjs'>();
+        const engines = new Map<string, 'scan' | 'tile'>();
         const renderRawPageRaster = async (
             pageNumber: number,
             dpi: number,
@@ -639,7 +635,7 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
             const key = `${pageNumber}:${dpi}`;
             const engine = engines.get(key);
             const viewport = pageViewports.get(pageNumber);
-            if (engine !== 'pdfjs' && viewport?.clone) {
+            if (engine !== 'tile' && viewport?.clone) {
                 const raster = await tryRenderBrowserOcrRustRaster(
                     pinnedSource,
                     pageNumber,
@@ -648,14 +644,14 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                     pageSignal,
                 );
                 if (raster) {
-                    engines.set(key, 'rust');
+                    engines.set(key, 'scan');
                     return raster;
                 }
-                if (engine === 'rust') {
+                if (engine === 'scan') {
                     throw new Error('Canonical Rust OCR raster could not be reproduced');
                 }
             }
-            engines.set(key, 'pdfjs');
+            engines.set(key, 'tile');
             throwIfAborted(pageSignal);
             const pdf = await getRenderPdf(pageSignal);
             const page = await getPdfPageWithAbort(pdf, pageNumber, pageSignal);

@@ -178,6 +178,7 @@ function createNativeStructuralFacts(
         tagged?: boolean;
         acroForm?: boolean;
         xfa?: boolean;
+        fields?: boolean | null;
         needsRendering?: boolean | null;
         pdfaLevel?: string | null;
         pdfaMetadataReason?: 'present' | 'absent' | 'no-claim' | 'too-large' | 'malformed';
@@ -194,6 +195,7 @@ function createNativeStructuralFacts(
             isTagged: options.tagged ?? false,
             hasAcroForm: options.acroForm ?? false,
             hasXfa: options.xfa ?? false,
+            hasAcroFormFields: options.fields === undefined ? false : options.fields,
             needsRendering: options.needsRendering === undefined ? false : options.needsRendering,
             ...(includePdfaLevel ? {pdfaLevel, pdfaMetadataReason} : {}),
         }),
@@ -244,6 +246,7 @@ describe('analyzePdfConformanceFileDirect', () => {
                 tagged: true,
                 acroForm: true,
                 xfa: true,
+                fields: true,
                 needsRendering: true,
                 pdfaLevel: null,
             }),
@@ -258,6 +261,7 @@ describe('analyzePdfConformanceFileDirect', () => {
             pdfaLevel: null,
             hasAcroForm: true,
             hasXfa: true,
+            hasAcroFormFields: true,
             needsRendering: true,
             canIncrementalSave: false,
             saveRestrictions: [
@@ -483,6 +487,7 @@ describe('conformance admission through the main handler', () => {
             pdfaLevel: null,
             hasAcroForm: false,
             hasXfa: false,
+            hasAcroFormFields: false,
             needsRendering: false,
             canIncrementalSave: true,
             saveRestrictions: [],
@@ -493,6 +498,7 @@ describe('conformance admission through the main handler', () => {
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            hasAcroFormFields: false,
             needsRendering: false,
             pdfaLevel: null,
             pdfaMetadataReason: 'absent',

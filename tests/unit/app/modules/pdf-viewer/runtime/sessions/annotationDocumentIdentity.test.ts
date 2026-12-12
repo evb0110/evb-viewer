@@ -309,7 +309,7 @@ describe('annotation document identity', () => {
         harness.originalPath.value = '/documents/renamed.pdf';
         await nextTick();
 
-        // The canonical store follows the bytes PDF.js currently holds.
+        // The canonical store follows the bytes the viewer PDF document currently holds.
         expect(harness.storeDocumentKey()).toBe('path:/managed/working.pdf');
         expect(harness.canonicalAnnotationIds()).toHaveLength(1);
 

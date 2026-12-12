@@ -256,7 +256,7 @@ function scheduleInitialFocusRepair() {
         initialFocusRepairFrame = null;
         const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         // A single post-mount repair covers focus dropped to the document
-        // body during PDF.js DOM churn. Any explicit Tab/click target wins.
+        // body while the viewer replaces the annotation layer. Any explicit Tab/click target wins.
         if (!activeElement || activeElement === document.body) {
             void focusTextInput();
         }

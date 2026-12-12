@@ -2,7 +2,7 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
 import {createAbortError} from '@electron/utils/abort';
 import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 
@@ -12,8 +12,8 @@ const mocks = vi.hoisted(() => ({
     runDesktopQpdfWasm: vi.fn(),
 }));
 
-vi.mock('@node-runtime/pdfPageOpsWasmRunner', async (importOriginal) => {
-    const original = await importOriginal<typeof import('@node-runtime/pdfPageOpsWasmRunner')>();
+vi.mock('@node-runtime/pdfPageOpsHost', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@node-runtime/pdfPageOpsHost')>();
     return {
         ...original,
         resolvePdfPageOpsWasmPath: mocks.resolvePdfPageOpsWasmPath,

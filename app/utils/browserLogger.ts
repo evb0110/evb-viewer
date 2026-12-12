@@ -1,6 +1,5 @@
 import {getErrorMessage} from '@app/utils/error';
 import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {getOptionalFunction} from '@app/services/pdfjs/runtime';
 import type {IRendererLogEntry} from '@contracts/electronApiCommon';
 import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {decodeFailureReceipt} from '@contracts/diagnostics/failureReceipt';
@@ -146,9 +145,9 @@ function forwardToMain(entry: IRendererLogEntry) {
     try {
         const electronAPI: unknown = Reflect.get(window, 'electronAPI');
         const settings: unknown = typeof electronAPI === 'object' && electronAPI !== null ? Reflect.get(electronAPI, 'settings') : null;
-        const rendererLog = getOptionalFunction<[IRendererLogEntry]>(settings, 'rendererLog');
-        if (rendererLog) {
-            rendererLog.call(settings, entry);
+        const rendererLog: unknown = typeof settings === 'object' && settings !== null ? Reflect.get(settings, 'rendererLog') : null;
+        if (typeof rendererLog === 'function') {
+            Reflect.apply(rendererLog, settings, [entry]);
             return;
         }
         browserLogSink?.(entry);

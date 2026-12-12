@@ -596,8 +596,8 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     onScopeDispose(document.views.attachView(viewContext));
     provideDocumentContext(document);
     provideDocumentViewContext(viewContext);
-    // The viewer this workspace mounts shows the document's one PDF.js
-    // document and edits its one annotation store.
+    // The viewer this workspace mounts shares the document session
+    // and its annotation store.
     provide(pdfDocumentSessionSlotKey, document.pdfDocumentSessionSlot);
     provide(pdfDocumentAnnotationsKey, document.pdfDocumentAnnotations);
     return viewContext;

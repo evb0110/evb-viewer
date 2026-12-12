@@ -20,7 +20,7 @@ const bundles = {
     'browserScanCleanup.worker.ts': 'app/platform/browser-api/browserScanCleanup.worker.ts',
     'opfsStore.worker.ts': 'app/platform/browser/opfsStore.worker.ts',
 };
-const wasm = ['evb-pdf-page-ops', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'] as const;
+const wasm = ['evb-pdf-page-ops', 'evb-pdf-tile', 'evb-scan-cleanup', 'evb-raster-io', 'evb-qpdf'] as const;
 let browser: Browser;
 let server: Server;
 let temporaryDirectory: string;
@@ -61,10 +61,7 @@ beforeAll(async () => {
             );
             return;
         }
-        const pdfjsAsset = /^\/pdf\/[a-f0-9]{64}\/(\.pdfjs-version|pdf\.worker\.min\.mjs|standard_fonts\/[\w.-]+)$/u.test(pathname)
-            ? {path: join('public', pathname), contentType: pathname.endsWith('.mjs') ? 'text/javascript' : 'application/octet-stream'}
-            : undefined;
-        const file = files.get(pathname) ?? pdfjsAsset;
+        const file = files.get(pathname);
         if (!file) {
             response.writeHead(404).end();
             return;

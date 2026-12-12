@@ -135,6 +135,10 @@ function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmC
         };
     }
     const outputLength = tool.outputLen();
+    // Stateful commands such as open and close acknowledge success with no payload.
+    if (outputLength === 0 && maxOutputBytes === 0) {
+        return {status: 'succeeded', output: new Uint8Array(0)};
+    }
     if (outputLength === 0 || outputLength > maxOutputBytes) {
         return failure(outputLength > maxOutputBytes ? 'too-large' : 'invalid-request', `${label} returned an invalid output envelope`);
     }

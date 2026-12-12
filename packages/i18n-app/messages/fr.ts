@@ -843,6 +843,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX enregistré',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'Le texte illisible des pages suivantes a été omis dans {name} ({pages}).',
         documentBusyTitle: 'Le document est occupé',
         closingAfterPageProcessing: 'La fermeture reprendra une fois le traitement des pages terminé.',
         closingWhenFinished: 'La fermeture reprendra une fois cette tâche terminée.',
@@ -1733,6 +1734,7 @@ export default {
         }),
         noResults: 'Aucun résultat trouvé',
         noResultsInCoverage: 'Aucun résultat dans les pages examinées',
+        incompleteText: 'Certains passages sont illisibles. Les résultats de recherche peuvent être incomplets.',
         incompleteCoverage: 'Seules {processed} pages sur {total} ont été examinées, car l’index de texte a atteint sa taille limite.',
         incompleteCoverageHint:
             'Pour continuer, extrayez les pages {nextPage}–{total} dans un nouveau PDF et effectuez la recherche dans celui-ci.',
@@ -2188,10 +2190,6 @@ export default {
             notDjvu: 'Ce fichier n’est pas un document DjVu. Vérifiez son type ou téléchargez à nouveau le document depuis sa source.',
             invalidDjvu: 'Ce document DjVu est incomplet ou endommagé. Téléchargez ou copiez à nouveau le document complet.',
 
-            pdfjsAssetMismatch: 'Le lecteur PDF doit synchroniser ses dépendances de développement avant d’ouvrir ce fichier.',
-            pdfjsAssetRepairAction: 'Copier la commande de réparation',
-            pdfjsAssetRepairCopied: 'Commande de réparation copiée',
-            pdfjsAssetRepairCopyFailed: 'Impossible de copier la commande de réparation',
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé, supprimé ou son stockage a été effacé.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',

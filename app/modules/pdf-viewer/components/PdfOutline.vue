@@ -136,7 +136,6 @@ import type {
 } from '@app/modules/document-viewer/public';
 import {toggleDocumentBookmarkExpansion} from '@app/modules/document-viewer/public';
 import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import {isPdfDocumentOperational} from '@app/services/pdfjs/isPdfDocumentOperational';
 import {
     buildOutlineFromBookmarkEntries,
     createBookmarkPageIndex,
@@ -715,7 +714,7 @@ function clearLoadedOutline() {
 }
 
 function isStaleOutlineRun(runId: number, expectedPdfDocument: IPdfDocument) {
-    return runId !== outlineRunId || pdfDocument !== expectedPdfDocument || !isPdfDocumentOperational(expectedPdfDocument);
+    return runId !== outlineRunId || pdfDocument !== expectedPdfDocument || expectedPdfDocument.destroyed === true;
 }
 
 // The native catalog reader owns the outline: it keeps a source name as the
@@ -808,7 +807,7 @@ async function loadOutline() {
         return;
     }
 
-    if (!targetPdfDocument || !targetDocumentRef || !isPdfDocumentOperational(targetPdfDocument)) {
+    if (!targetPdfDocument || !targetDocumentRef || targetPdfDocument.destroyed === true) {
         clearLoadedOutline();
         return;
     }

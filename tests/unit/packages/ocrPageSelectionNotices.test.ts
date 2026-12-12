@@ -154,4 +154,36 @@ describe('OCR page selection notices', () => {
             message: hybridWarning,
         });
     });
+
+    it('uses writer visibility to distinguish a foreign hidden layer from unsafe or inconclusive pages without a probe', () => {
+        const visibilityByPage = new Map<number, IPdfOcrPageTextVisibility>([
+            [2, visibility(2)],
+            [3, visibility(3, {evbOcrLayer: true})],
+            [4, visibility(4, {evbOcrLayer: true, hiddenText: true})],
+            [5, visibility(5, {paintedText: true, hiddenText: true})],
+            [6, visibility(6, {hiddenText: true, uncertain: 'hidden text inside a Form XObject is not removed by OCR replacement'})],
+            [7, visibility(7, {hiddenText: true, unsupported: 'hidden text shares a content stream with an inline image'})],
+            [8, visibility(8, {hiddenText: true})],
+        ]);
+
+        const missingOnly = selectWithoutProbe([1, 2, 3, 4, 5, 6, 7, 8], 'missing-only', visibilityByPage).selection;
+        expect(missingOnly.pages.map((page) => page.pageNumber)).toEqual([8]);
+        expect(missingOnly.diagnostics.map((diagnostic) => diagnostic.pageNumber)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+        expect(missingOnly.diagnostics.find((diagnostic) => diagnostic.pageNumber === 7)?.message).toBe(
+            'Skipped page 7: its existing text cannot be replaced safely (hidden text shares a content stream with an inline image)',
+        );
+        expect(missingOnly.warnings).toEqual([
+            'Skipped pages 1-6: existing-text probe was unavailable under missing-only policy',
+            'Skipped page 7: its existing text cannot be replaced safely (hidden text shares a content stream with an inline image)',
+            'Scheduled page 8: existing-text probe was unavailable under missing-only policy',
+        ]);
+
+        const replaceEvb = selectWithoutProbe([1, 2, 3, 4, 5, 6, 7, 8], 'replace-evb', visibilityByPage).selection;
+        expect(replaceEvb.pages.map((page) => page.pageNumber)).toEqual([3, 4, 8]);
+        expect(replaceEvb.diagnostics.map((diagnostic) => diagnostic.pageNumber)).toEqual([1, 2, 5, 6, 7]);
+
+        const replaceAll = selectWithoutProbe([1, 2, 3, 4, 5, 6, 7, 8], 'replace-all', visibilityByPage).selection;
+        expect(replaceAll.pages.map((page) => page.pageNumber)).toEqual([1, 2, 3, 4, 8]);
+        expect(replaceAll.diagnostics.map((diagnostic) => diagnostic.pageNumber)).toEqual([5, 6, 7]);
+    });
 });

@@ -112,6 +112,7 @@ const firstPartyAbis = {
         }),
     }),
     'wasm/evb-pdf-search.wasm': createStandardWasmToolAbi('evb_pdf_search', 'run'),
+    'wasm/evb-pdf-tile.wasm': createStandardWasmToolAbi('evb_pdf_tile', 'run'),
     'wasm/evb-raster-io.wasm': createStandardWasmToolAbi('evb_raster_io', 'run'),
     'wasm/evb-scan-cleanup.wasm': createStandardWasmToolAbi('evb_scan_cleanup', 'run', {
         imports: functionImports('env', {
@@ -195,6 +196,17 @@ const artifactBuilds = [
         manifestPath: 'native/pdf-search/Cargo.toml',
         packageName: 'evb-pdf-search',
         publicRelativePath: 'public/wasm/evb-pdf-search.wasm',
+        rustTarget: WASM_TARGET,
+        rustflags: WASM_TARGET_RUSTFLAGS,
+    },
+    {
+        builtFileName: 'evb_pdf_tile.wasm',
+        crateName: 'pdf-tile',
+        id: 'pdf-tile',
+        label: 'PDF tile renderer WASM',
+        manifestPath: 'native/pdf-tile/Cargo.toml',
+        packageName: 'evb-pdf-tile',
+        publicRelativePath: 'public/wasm/evb-pdf-tile.wasm',
         rustTarget: WASM_TARGET,
         rustflags: WASM_TARGET_RUSTFLAGS,
     },

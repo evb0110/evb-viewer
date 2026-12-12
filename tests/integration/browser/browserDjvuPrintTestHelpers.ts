@@ -94,7 +94,7 @@ interface IPrintedSheet {
 }
 interface IPrintTrace {
     held: boolean;
-    settled: boolean;
+    pending: number;
     snapshot: IStoreSnapshot | null;
     reads: number[];
     fullReads: number;
@@ -114,6 +114,31 @@ export interface IDjvuPrintProbe {
 }
 
 export async function installDjvuPrintProbe(page: Page) {
+    // The worker reads the structured-cloned File synchronously. Stop it at
+    // the first physical read after a sheet has been encoded. A canceled job
+    // must terminate that worker even when it cannot process more messages.
+    await page.context().route(/\/browserPageOps\.worker[.-]/u, async (route) => {
+        const response = await route.fetch();
+        const instrument = `
+            (() => {
+                let gate;
+                self.addEventListener('message', event => {
+                    gate = event.data.__printGate;
+                    delete event.data.__printGate;
+                }, true);
+                const read = FileReaderSync.prototype.readAsArrayBuffer;
+                FileReaderSync.prototype.readAsArrayBuffer = function (blob) {
+                    if (gate) {
+                        const held = Atomics.compareExchange(gate, 0, 1, 2) === 1;
+                        self.postMessage({ __printRange: blob.size, held });
+                        if (held) Atomics.wait(gate, 0, 2);
+                    }
+                    return read.call(this, blob);
+                };
+            })();
+        `;
+        await route.fulfill({response, body: instrument + (await response.text())});
+    });
     await page.addInitScript(() => {
         const key = '__djvuPrintProbe';
         if (window !== window.top) {
@@ -158,7 +183,7 @@ export async function installDjvuPrintProbe(page: Page) {
         window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
         const trace: IPrintTrace = {
             held: false,
-            settled: false,
+            pending: 0,
             snapshot: null,
             reads: [],
             fullReads: 0,
@@ -169,7 +194,8 @@ export async function installDjvuPrintProbe(page: Page) {
             createdUrls: [],
         };
         let hold = false;
-        let resume: (() => void) | undefined;
+        let gate: Int32Array;
+        let workers = new WeakSet<Worker>();
         let armed = false;
         let snapshot: File | undefined;
         const nativeGetDirectory = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
@@ -235,25 +261,8 @@ export async function installDjvuPrintProbe(page: Page) {
             recordFullRead(this);
             return nativeStream.call(this);
         };
-        Blob.prototype.arrayBuffer = async function () {
+        Blob.prototype.arrayBuffer = function () {
             recordFullRead(this);
-            const source = backing.get(this);
-            if (!source || source === this.size) {
-                return nativeArrayBuffer.call(this);
-            }
-            trace.reads.push(this.size);
-            if (hold && trace.createdUrls.length > 0) {
-                hold = false;
-                trace.held = true;
-                await new Promise<void>((resolve) => {
-                    resume = resolve;
-                });
-                try {
-                    return await nativeArrayBuffer.call(this);
-                } finally {
-                    trace.settled = true;
-                }
-            }
             return nativeArrayBuffer.call(this);
         };
 
@@ -261,12 +270,50 @@ export async function installDjvuPrintProbe(page: Page) {
         window.Worker = class extends NativeWorker {
             public constructor(url: string | URL, options?: WorkerOptions) {
                 super(url, options);
-                if (armed && String(url).includes('pdf.worker')) {
-                    trace.workerStarted += 1;
+                if (String(url).includes('browserPageOps.worker')) {
+                    const pending = new Set<number>();
+                    const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
+                    this.postMessage = ((message: {id: number; payload?: {source?: Blob}}, transfer?: Transferable[]) => {
+                        const file = message.payload?.source;
+                        if (!file || !backing.has(file)) {
+                            post(message, transfer);
+                            return;
+                        }
+                        if (!workers.has(this)) {
+                            workers.add(this);
+                            trace.workerStarted += 1;
+                        }
+                        pending.add(message.id);
+                        trace.pending += 1;
+                        if (hold && trace.createdUrls.length > 0) {
+                            hold = false;
+                            Atomics.store(gate, 0, 1);
+                        }
+                        post({...message, __printGate: gate}, transfer);
+                    }) as Worker['postMessage'];
+                    this.addEventListener('message', (event) => {
+                        if (typeof event.data.__printRange === 'number') {
+                            event.stopImmediatePropagation();
+                            const size = event.data.__printRange;
+                            trace.reads.push(size);
+                            if (size === trace.snapshot?.size) {
+                                trace.fullReads += 1;
+                            }
+                            if (event.data.held) {
+                                trace.held = true;
+                            }
+                        } else if (pending.delete(event.data.id)) {
+                            trace.pending -= 1;
+                        }
+                    });
                     const terminate = this.terminate.bind(this);
                     this.terminate = () => {
-                        trace.workerTerminated += 1;
                         terminate();
+                        if (workers.has(this)) {
+                            trace.workerTerminated += 1;
+                            trace.pending -= pending.size;
+                            pending.clear();
+                        }
                     };
                 }
                 if (!String(url).includes('opfsStore.worker')) {
@@ -322,20 +369,22 @@ export async function installDjvuPrintProbe(page: Page) {
                     reads: [],
                     printCalls: [],
                     held: false,
-                    settled: false,
+                    pending: 0,
                     fullReads: 0,
                     workerStarted: 0,
                     workerTerminated: 0,
                     urlBytes: 0,
                     createdUrls: [],
                 });
+                workers = new WeakSet<Worker>();
+                gate = new Int32Array(new SharedArrayBuffer(4));
                 hold = true;
                 armed = true;
                 snapshot = undefined;
             },
             resume() {
-                resume?.();
-                resume = undefined;
+                Atomics.store(gate, 0, 0);
+                Atomics.notify(gate, 0);
             },
             trace,
             async directories() {

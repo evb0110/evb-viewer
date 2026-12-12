@@ -19,6 +19,7 @@ import {
     computeScanCleanupRenderPlanSignature,
     openScanCleanupConversionCheckpoint,
     reclaimScanCleanupCheckpointOwner,
+    resolveScanCleanupCheckpointNativeToolIdentity,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
 import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -42,6 +43,7 @@ import {
     retainScanCleanupRasterWithReceipt,
     scanCleanupRasterRetention,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import {resolveScanCleanupHostRasterProducerIdentity} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
 import {readFileIdentity} from '@electron/utils/fileIdentity';
 import {createScanCleanupDetectionTestContext} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
@@ -2883,13 +2885,12 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const fixture = await createStreamingFixture({pageCount: 1, rasterWidth: 300, rasterHeight: 300});
         const {deps: retentionDeps} = await createScanCleanupDetectionTestContext(roots);
         const producerIdentity: IScanCleanupRasterProducerIdentity = {
-            recipeVersion: 2,
+            recipeVersion: 3,
             policyVersion: 2,
             rasterProtocolVersion: 1,
-            pdfjsVersion: '5.5.207',
-            pdfjsAssetDigest: 'a'.repeat(64),
             rasterHostBundleDigest: 'b'.repeat(64),
             pageOpsWasmSha256: 'c'.repeat(64),
+            tileWasmSha256: 'e'.repeat(64),
             paintPolicy: {
                 intent: 'display',
                 annotations: 'disable',
@@ -3076,5 +3077,72 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         } finally {
             await retention.dispose();
         }
+    });
+
+    it('binds Rust page-ops + tile WASM digests and the isolated renderer bundle into durable scan-cleanup identity and invalidates on tile-only or bundle changes', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'evb-scan-cleanup-raster-id-'));
+        roots.push(dir);
+        const bundleDir = join(dir, 'pdf-raster');
+        const wasmDir = join(dir, 'wasm');
+        await mkdir(bundleDir, {recursive: true});
+        await mkdir(wasmDir, {recursive: true});
+        await writeFile(join(bundleDir, 'entry.js'), 'entry-v1');
+        await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v1');
+        await writeFile(join(bundleDir, 'sink.worker.js'), 'sink-worker-v1');
+        await writeFile(join(bundleDir, 'preload.cjs'), 'preload-v1');
+        const pageOpsPath = join(wasmDir, 'evb-pdf-page-ops.wasm');
+        const tilePathA = join(wasmDir, 'evb-pdf-tile.wasm');
+        const tilePathB = join(wasmDir, 'evb-pdf-tile-v2.wasm');
+        await writeFile(pageOpsPath, Buffer.from('page-ops-wasm-v1'));
+        await writeFile(tilePathA, Buffer.from('tile-wasm-v1'));
+        await writeFile(tilePathB, Buffer.from('tile-wasm-v2'));
+
+        const base = await resolveScanCleanupHostRasterProducerIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(base.recipeVersion).toBe(3);
+        expect(base.pageOpsWasmSha256).toBe(createHash('sha256').update('page-ops-wasm-v1').digest('hex'));
+        expect(base.tileWasmSha256).toBe(createHash('sha256').update('tile-wasm-v1').digest('hex'));
+        expect(base.rasterHostBundleDigest).toMatch(/^[a-f0-9]{64}$/u);
+
+        // Tile-only change invalidates recipe digest and checkpoint tool identity.
+        const tileChanged = await resolveScanCleanupHostRasterProducerIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            tileWasmPath: tilePathB,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(tileChanged.pageOpsWasmSha256).toBe(base.pageOpsWasmSha256);
+        expect(tileChanged.rasterHostBundleDigest).toBe(base.rasterHostBundleDigest);
+        expect(tileChanged.tileWasmSha256).toBe(createHash('sha256').update('tile-wasm-v2').digest('hex'));
+        expect(computeScanCleanupRasterRecipeDigest(tileChanged)).not.toBe(computeScanCleanupRasterRecipeDigest(base));
+
+        const fixture = await createStreamingFixture({pageCount: 1, rasterWidth: 100, rasterHeight: 100});
+        const hostPaths: IScanCleanupWorkerPaths = {
+            ...fixture.workerPaths,
+            rasterBackend: 'host',
+            pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
+        };
+        const hashNativeBinary = async () => '1'.repeat(64);
+        const toolIdBase = await resolveScanCleanupCheckpointNativeToolIdentity(hostPaths, hashNativeBinary, base);
+        const toolIdTileChanged = await resolveScanCleanupCheckpointNativeToolIdentity(hostPaths, hashNativeBinary, tileChanged);
+        expect(toolIdBase?.tileWasm).toBe(`wasm-sha256:${base.tileWasmSha256}`);
+        expect(toolIdTileChanged?.tileWasm).toBe(`wasm-sha256:${tileChanged.tileWasmSha256}`);
+        expect(toolIdTileChanged?.rasterRecipe).not.toBe(toolIdBase?.rasterRecipe);
+
+        // Changing rangePdf.worker.js or adding optional index.html invalidates bundle digest.
+        await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v2');
+        const workerChanged = await resolveScanCleanupHostRasterProducerIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(workerChanged.rasterHostBundleDigest).not.toBe(base.rasterHostBundleDigest);
+
+        await writeFile(join(bundleDir, 'index.html'), '<!doctype html><script type="module" src="/entry.js"></script>');
+        const withIndexHtml = await resolveScanCleanupHostRasterProducerIdentity({
+            pageOpsWasmPath: pageOpsPath,
+            rasterAssetsDir: bundleDir,
+        });
+        expect(withIndexHtml.rasterHostBundleDigest).not.toBe(workerChanged.rasterHostBundleDigest);
     });
 });

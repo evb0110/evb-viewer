@@ -108,21 +108,23 @@ async function createTempProject() {
         }
     }
     for (const root of roots.slice(1)) {
-        await mkdir(path.join(tempRoot, root, 'electron'), {recursive: true});
         for (const relativePath of REQUIRED_WEB_OUTPUT_CONTRACTS) {
-            await writeFile(path.join(tempRoot, root, relativePath), '<!doctype html>', 'utf8');
+            const target = path.join(tempRoot, root, relativePath);
+            await mkdir(path.dirname(target), {recursive: true});
+            await writeFile(target, '<!doctype html>', 'utf8');
         }
-        await writeFile(path.join(tempRoot, root, 'electron/index.html'), '<!doctype html>', 'utf8');
     }
 
     return tempRoot;
 }
 
 describe('web deploy assets check', () => {
-    it('rejects PDF.js package artifacts but allows copied PDF runtime assets', async () => {
+    it('rejects shipped PDF.js packages and runtime payloads while allowing non-PDF runtime vendors', async () => {
         const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-web-output-scan-'));
         try {
-            await mkdir(path.join(tempRoot, 'public/pdf/cmaps'), {recursive: true});
+            await mkdir(path.join(tempRoot, 'pdf/cmaps'), {recursive: true});
+            await mkdir(path.join(tempRoot, 'pdf/wasm'), {recursive: true});
+            await mkdir(path.join(tempRoot, 'pdfjs/web'), {recursive: true});
             await mkdir(path.join(tempRoot, 'vendor/pdfjs-dist/package'), {recursive: true});
             await mkdir(path.join(tempRoot, 'vendor/pdfjs-dist-codex-preview/build'), {recursive: true});
             await mkdir(path.join(tempRoot, 'vendor/djvujs'), {recursive: true});
@@ -130,18 +132,24 @@ describe('web deploy assets check', () => {
             await writeFile(path.join(tempRoot, 'vendor/pdfjs-dist/package/pdf.mjs'), 'package');
             await writeFile(path.join(tempRoot, 'vendor/pdfjs-dist-codex-preview/build/pdf.mjs'), 'preview package');
             await writeFile(path.join(tempRoot, 'vendor/djvujs/djvu.js'), 'runtime vendor');
-            await writeFile(path.join(tempRoot, 'public/pdf/cmaps/78-H.bcmap'), 'cmap');
-            await writeFile(path.join(tempRoot, 'public/pdf/pdf.worker.min.mjs'), 'worker');
-            await writeFile(path.join(tempRoot, 'public/pdf/pdf.sandbox.mjs'), 'alternate');
-            await writeFile(path.join(tempRoot, 'public/pdf/pdf.d.mts'), 'declaration');
-            await writeFile(path.join(tempRoot, 'public/pdf/pdf.mjs.map'), 'map');
-            await writeFile(path.join(tempRoot, 'public/pdf/pdf_viewer.mjs.map'), 'map');
+            await writeFile(path.join(tempRoot, 'pdf/cmaps/78-H.bcmap'), 'cmap');
+            await writeFile(path.join(tempRoot, 'pdf/wasm/openjpeg.wasm'), 'wasm');
+            await writeFile(path.join(tempRoot, 'pdf/pdf.worker.min.mjs'), 'worker');
+            await writeFile(path.join(tempRoot, 'pdf/pdf.sandbox.mjs'), 'alternate');
+            await writeFile(path.join(tempRoot, 'pdf/pdf.d.mts'), 'declaration');
+            await writeFile(path.join(tempRoot, 'pdf/pdf.mjs.map'), 'map');
+            await writeFile(path.join(tempRoot, 'pdf/pdf_viewer.mjs.map'), 'map');
+            await writeFile(path.join(tempRoot, 'pdfjs/web/viewer.mjs'), 'viewer');
             await expect(collectWebDeployOutputViolations(tempRoot)).resolves.toEqual([
+                'pdf/cmaps/78-H.bcmap',
+                'pdf/pdf.d.mts',
+                'pdf/pdf.mjs.map',
+                'pdf/pdf.sandbox.mjs',
+                'pdf/pdf.worker.min.mjs',
+                'pdf/pdf_viewer.mjs.map',
+                'pdf/wasm/openjpeg.wasm',
                 'pdfjs-dist.tgz',
-                'public/pdf/pdf.d.mts',
-                'public/pdf/pdf.mjs.map',
-                'public/pdf/pdf.sandbox.mjs',
-                'public/pdf/pdf_viewer.mjs.map',
+                'pdfjs/web/viewer.mjs',
                 'vendor/pdfjs-dist-codex-preview/build/pdf.mjs',
                 'vendor/pdfjs-dist/package/pdf.mjs',
             ]);
@@ -150,6 +158,38 @@ describe('web deploy assets check', () => {
                 force: true,
                 recursive: true,
             });
+        }
+    });
+
+    it('passes without PDF.js assets and enforces required Rust PDF WASM assets across desktop and hosted outputs', async () => {
+        const tempRoot = await createTempProject();
+        try {
+            await expect(
+                validateWebDeployAssets({projectRoot: tempRoot, outputRoots: ['nuxt-output/public', '.vercel/output/static']}),
+            ).resolves.toBeDefined();
+
+            for (const [outputRoot, relativePath] of [
+                ['nuxt-output/public', 'wasm/evb-pdf-tile.wasm'],
+                ['.vercel/output/static', browserWasmPath('evb-pdf-tile.wasm').slice(1)],
+                ['nuxt-output/public', 'wasm/evb-pdf-page-ops.wasm'],
+                ['.vercel/output/static', browserWasmPath('evb-pdf-page-ops.wasm').slice(1)],
+            ] as const) {
+                const target = path.join(tempRoot, outputRoot, relativePath);
+                await rm(target);
+                await expect(validateWebDeployAssets({projectRoot: tempRoot, outputRoots: [outputRoot]})).rejects.toThrow(
+                    `Missing web build output ${outputRoot} asset: ${relativePath}`,
+                );
+                await copyFile(path.join(wasmFixtureRoot, relativePath), target);
+            }
+            const notices = 'licenses/THIRD-PARTY-NOTICES.txt';
+            for (const outputRoot of ['nuxt-output/public', '.vercel/output/static']) {
+                await rm(path.join(tempRoot, outputRoot, notices));
+                await expect(validateWebDeployAssets({projectRoot: tempRoot, outputRoots: [outputRoot]})).rejects.toThrow(
+                    `Missing web build output ${outputRoot} asset: ${notices}`,
+                );
+            }
+        } finally {
+            await rm(tempRoot, {recursive: true, force: true});
         }
     });
 

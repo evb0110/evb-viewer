@@ -1,13 +1,14 @@
-import type {RenderParameters} from 'pdfjs-dist/types/src/display/api';
+import type {TPdfRasterLayerPolicy} from '@contracts/pdfRasterJob';
 
 /**
- * A document PDF.js opened. Its two lifecycle operations are separate:
+ * A PDF document session. Its two lifecycle operations are separate:
  * `cleanup` reclaims caches of a document that stays open and may be used
  * again, and destroying `loadingTask` disposes the document and its worker.
  * The loading task is the only disposal handle, so a caller cannot dispose a
  * document by cleaning its caches.
  */
 export interface IPdfDocument {
+    readonly destroyed?: boolean;
     readonly numPages: number;
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;
@@ -26,14 +27,53 @@ export interface IPdfRef {
     readonly gen: number;
 }
 
-export type TPdfPageRenderOptions = Omit<RenderParameters, 'viewport'> & {
+export const AnnotationMode = {
+    DISABLE: 0,
+    ENABLE: 1,
+    ENABLE_FORMS: 2,
+    ENABLE_STORAGE: 3,
+} as const;
+
+export type TPdfAppearanceEdit =
+    | Readonly<{action: 'retain' | 'delete'; id: string}>
+    | Readonly<{action: 'replace' | 'append'; id: string; appearanceIndex: number; appearanceDocument?: number}>;
+
+/** Immutable writer output. Replacements keep their original annotation slots. */
+export interface IPdfNativeAnnotationAppearance {
+    readonly digest: string;
+    readonly pdf: Uint8Array | readonly Uint8Array[] | null;
+    readonly annotations: readonly TPdfAppearanceEdit[];
+}
+
+export interface IPdfPageRenderOptions {
+    canvas: HTMLCanvasElement | null;
+    canvasContext?: CanvasRenderingContext2D | undefined;
+    /** A single bounded raster tile for an encoder, with no canvas readback. */
+    rasterTarget?: {
+        width: number;
+        height: number;
+        write: (rgba: Uint8ClampedArray<ArrayBuffer>) => Promise<void> | void;
+    };
     viewport: IPdfViewport;
-};
+    transform?: number[] | undefined;
+    intent?: 'display' | 'print' | undefined;
+    annotationMode?: number | undefined;
+    annotationCanvasMap?: Map<string, HTMLCanvasElement> | undefined;
+    nativeAnnotationAppearance?: IPdfNativeAnnotationAppearance | null | undefined;
+    hiddenAnnotationIds?: ReadonlySet<string> | undefined;
+    background?: string | undefined;
+    useRequestAnimationFrame?: boolean | undefined;
+    layerPolicy?: TPdfRasterLayerPolicy | undefined;
+    box?: 'view' | 'media' | undefined;
+}
+
+export type TPdfPageRenderOptions = IPdfPageRenderOptions;
 
 export type TPdfTextBox = 'view' | 'media';
 
 export interface IPdfTextContentOptions {
     includeMarkedContent?: boolean | undefined;
+    omitUnmappedText?: boolean | undefined;
     disableNormalization?: boolean | undefined;
     textBox?: TPdfTextBox | undefined;
     applyActualText?: boolean | undefined;
@@ -45,13 +85,13 @@ export interface IPdfPage {
     readonly rotate: number;
     readonly userUnit?: number;
     readonly view: readonly number[];
-    readonly objs: Iterable<unknown>;
     getViewport(options: {scale: number; rotation?: number}): IPdfViewport;
     getTextContent(options?: IPdfTextContentOptions): Promise<IPdfTextContent>;
     streamTextContent(options?: IPdfTextContentOptions): ReadableStream<IPdfTextContentChunk>;
     getStructTree?(): Promise<unknown | null>;
     getAnnotations(options?: {intent?: string}): Promise<readonly IPdfAnnotation[]>;
-    getOperatorList(options?: {annotationMode?: number}): Promise<IPdfOperatorList>;
+    getSourceDpi(): Promise<number | undefined>;
+    getStampImage(ref: IPdfRef, signal: AbortSignal): Promise<{width: number; height: number; pixels: Uint8Array} | null>;
     render(options: TPdfPageRenderOptions): IPdfRenderTask;
     cleanup(): void;
 }
@@ -88,8 +128,7 @@ export interface IPdfRenderTask {
     readonly separateAnnots?: unknown;
     readonly promise: Promise<unknown>;
     cancel(extraDelay?: number): void;
-    // eslint-disable-next-line typescript/no-unsafe-function-type
-    onContinue?: Function | undefined;
+    onContinue?: ((resume: () => void) => void) | undefined;
 }
 
 export interface IPdfTextContent {
@@ -97,6 +136,7 @@ export interface IPdfTextContent {
     readonly styles: Record<string, IPdfTextStyle>;
     readonly lang: string | null;
     readonly hasUnsupportedActualText?: boolean | undefined;
+    readonly hasUnmappedText?: boolean | undefined;
 }
 
 export interface IPdfTextContentChunk extends IPdfTextContent {

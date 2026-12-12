@@ -21,7 +21,7 @@ export function computeSummaryStableKey(params: IComputeSummaryStableKeyParams):
         return `nm:${annotationName}`;
     }
     // The canonical identity has one external binding. Keep summary keys in
-    // the same two-arm shape even while PDF.js still exposes its legacy ids.
+    // the same two-arm shape for legacy annotation ids.
     const annotationId = params.annotationId?.trim();
     const uid = params.uid?.trim();
     const externalId = annotationId?.length ? annotationId : uid?.length ? uid : `${params.source}:${params.id}`;

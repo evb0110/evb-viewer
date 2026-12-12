@@ -43,7 +43,13 @@ import type {
     IPdfNativePageGeometry as TPlatformPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions as TPlatformPdfNativePageSizesExactOptions,
     IPdfOpeningGeometry as TPlatformPdfOpeningGeometry,
+    IPdfPageDisplayListOptions as TPlatformPdfPageDisplayListOptions,
+    IPdfPageDisplayListResult as TPlatformPdfPageDisplayListResult,
+    IPdfPageImageOptions as TPlatformPdfPageImageOptions,
+    IPdfViewerDataOptions as TPlatformPdfViewerDataOptions,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import type {TPdfPageImageResult} from '@contracts/pdfPageImage';
+import type {TPdfViewerData} from '@contracts/pdfViewerData';
 import type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
 import type {IPdfPathValidationOptions as TPlatformPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 import type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
@@ -79,7 +85,15 @@ export type {
     IPdfNativePageGeometryPage,
     IPdfNativePageSizesExactOptions,
     IPdfOpeningGeometry,
+    IPdfPageDisplayListOptions,
+    IPdfPageDisplayListOptionsWire,
+    IPdfPageDisplayListResult,
+    IPdfPageImageOptions,
+    IPdfPageImageOptionsWire,
+    IPdfViewerDataOptions,
+    IPdfViewerDataOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+export type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
 export type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
 export type {IPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 export type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
@@ -291,6 +305,13 @@ export type IPdfNativePageSizesCapability = (
     path: TDocumentRef,
     options: TPlatformPdfNativePageSizesExactOptions,
 ) => Promise<TPlatformPdfNativePageGeometry>;
+
+export type IPdfPageDisplayListCapability = (
+    path: TDocumentRef,
+    options: TPlatformPdfPageDisplayListOptions,
+) => Promise<TPlatformPdfPageDisplayListResult>;
+
+export type IPdfPageImageCapability = (path: TDocumentRef, options: TPlatformPdfPageImageOptions) => Promise<TPdfPageImageResult>;
 
 export interface IPdfNoteTextUpdate {
     objectNumber: number;
@@ -620,6 +641,9 @@ export interface IDocumentsFileCapability {
     parsePdfAnnotations: PdfAnnotationParse.TPdfAnnotationParse;
     getPdfOpeningGeometry?: (path: TDocumentRef) => Promise<TPlatformPdfOpeningGeometry | null>;
     getPdfNativePageSizes?: IPdfNativePageSizesCapability;
+    getPdfPageDisplayList: IPdfPageDisplayListCapability;
+    getPdfPageImage: IPdfPageImageCapability;
+    getPdfViewerData: (path: TDocumentRef, options: TPlatformPdfViewerDataOptions) => Promise<TPdfViewerData>;
     getDocumentRevision: (path: TDocumentRef) => Promise<IDocumentRevisionInfo>;
     analyzePdfConformance: (path: TDocumentRef, options?: IPdfConformanceAnalysisOptions) => Promise<IPdfConformanceProfile>;
     printPdfData: (
@@ -854,6 +878,9 @@ export interface IDocumentsReadCapability extends Pick<
     | 'releaseManagedTempFileHandle'
     | 'getPdfOpeningGeometry'
     | 'getPdfNativePageSizes'
+    | 'getPdfPageDisplayList'
+    | 'getPdfPageImage'
+    | 'getPdfViewerData'
     | 'getDocumentRevision'
     | 'onDocumentRevisionChanged'
 > {}

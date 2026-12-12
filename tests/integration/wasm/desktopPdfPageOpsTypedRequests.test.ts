@@ -19,13 +19,8 @@ import {
     RESPONSE_WRITTEN,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {
-    createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsRequest,
-    type IDesktopPageOpsAppendExtents,
-    type IDesktopPageOpsAppendOutcome,
-    type IPdfPageOpsWasmRunner,
-} from '@node-runtime/pdfPageOpsWasmRunner';
+import type {IDesktopPageOpsAppendExtents, IDesktopPageOpsAppendOutcome} from '@node-runtime/pdfPageOpsHost';
+import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
 import {
     AppendExtentSink,
     AppendExtentUnsupportedError,
@@ -223,6 +218,7 @@ describe('typed PageOps host requests', () => {
                 isTagged: false,
                 hasAcroForm: false,
                 hasXfa: false,
+                hasAcroFormFields: false,
                 needsRendering: false,
                 pdfaMetadataReason: 'absent',
             }),

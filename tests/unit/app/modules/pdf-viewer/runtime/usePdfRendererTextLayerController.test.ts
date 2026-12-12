@@ -4,6 +4,9 @@ import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {MaybeRefOrGetter} from 'vue';
 
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
 import type {IPdfSearchMatch} from '@app/types/pdfUi';
 import {describe, expect, it, vi} from 'vitest';
 import {cast} from '@tests/helpers/cast';
@@ -22,54 +25,9 @@ const pdfjsStructure = vi.hoisted(() => ({
     renderStructElement: false,
 }));
 
-// PDF.js layers need a real worker and font metrics; these stand-ins mount
-// each text item as a span and hold the optional structure tree until the
-// test releases it.
-vi.mock('@app/services/pdfjs/pdfViewerFacade', () => ({
-    createPdfjsTextLayer: (options: {
-        textContentSource: {items: Array<{str: string; dir?: string; transform?: readonly number[]}>} | ReadableStream;
-        container: HTMLElement;
-    }) => {
-        const textDivs: HTMLElement[] = [];
-        const textContentItemsStr: string[] = [];
-        return {
-            textDivs,
-            textContentItemsStr,
-            async render() {
-                const appendItems = (items: Array<{str: string; dir?: string; transform?: readonly number[]}>) => {
-                    for (const item of items) {
-                        textContentItemsStr.push(item.str);
-                        const span = document.createElement('span');
-                        span.textContent = item.str;
-                        if (item.dir) {
-                            span.dir = item.dir;
-                        }
-                        if (item.transform) {
-                            const [a = 1, b = 0, c = 0, d = 1] = item.transform;
-                            span.style.setProperty('--scale-x', a * d - b * c < 0 ? '-1' : '1');
-                        }
-                        textDivs.push(span);
-                        options.container.append(span);
-                    }
-                };
-                if (options.textContentSource instanceof ReadableStream) {
-                    const reader = options.textContentSource.getReader();
-                    for (;;) {
-                        const {value, done} = await reader.read();
-                        if (done) {
-                            break;
-                        }
-                        appendItems(value.items);
-                    }
-                } else {
-                    appendItems(options.textContentSource.items);
-                }
-            },
-            update() {},
-            cancel() {},
-        };
-    },
-    createPdfjsStructTreeLayer: async (options: {page: {pageNumber: number}}) => {
+// Hold structure tree delivery until released while rendering the actual text layer.
+vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', () => ({
+    createPdfStructTreeLayer: (options: {page: {pageNumber: number}}) => {
         let resolve!: () => void;
         const promise = new Promise<void>((done) => {
             resolve = done;
@@ -96,9 +54,16 @@ vi.mock('@app/services/pdfjs/pdfViewerFacade', () => ({
 
 const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({errorId: 'text-layer-receipt'});
 
+vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
+    useOcrTextContent: () => ({
+        peekPageOcrData: () => true,
+        getOcrTextContent: () => createPage('OCR fallback').getTextContent(),
+    }),
+}));
+
 function createPage(text: string, withStructure = false, pageNumber = 1) {
     const getTextContent = vi.fn(async () => ({
-        items: [{str: text}],
+        items: [{str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false}],
         styles: {},
     }));
     return cast<IPdfPage>({
@@ -111,6 +76,7 @@ function createPage(text: string, withStructure = false, pageNumber = 1) {
 function createHarness(
     options: {
         scrollActivity?: IPdfViewportScrollActivity;
+        withOcr?: boolean;
         currentSearchMatch?: MaybeRefOrGetter<IPdfSearchMatch | null>;
         viewportContainer?: MaybeRefOrGetter<HTMLElement | null>;
         leasePage?: (pageNumber: number) => Promise<IPdfDocumentPageLease>;
@@ -131,8 +97,8 @@ function createHarness(
     const textLayerRenderer = usePdfTextLayerRenderer({
         searchPageMatches: new Map(),
         currentSearchMatch: options.currentSearchMatch ?? null,
-        workingCopyPath: null,
-        documentRevisionToken: null,
+        workingCopyPath: options.withOcr ? requireDocumentRef('/scan.pdf') : null,
+        documentRevisionToken: options.withOcr ? requireDocumentRevisionToken('scan-revision') : null,
         ...(options.viewportContainer !== undefined ? {viewportContainer: options.viewportContainer} : {}),
         ...(options.leasePage ? {leasePage: options.leasePage} : {}),
         ...(options.scrollActivity ? {scrollActivity: options.scrollActivity} : {}),
@@ -201,6 +167,43 @@ function createHarness(
 }
 
 describe('usePdfRendererTextLayerController', () => {
+    it.each([false, true])('keeps a readable page interactive when the reader declines text (OCR %s)', async (withOcr) => {
+        const harness = createHarness({withOcr});
+        const page = createPage('Native text');
+        try {
+            expect(await harness.render(page, 1)).toBe(true);
+            expect(harness.textLayerDiv.textContent).toBe('Native text');
+            const unmeasured = createPage('Unmeasured');
+            vi.mocked(unmeasured.getTextContent).mockRejectedValue(new UnsupportedPdfPageTextError(1));
+            expect(await harness.render(unmeasured, 1)).toBe(true);
+            expect(harness.textLayerDiv.textContent).toBe(withOcr ? 'OCR fallback' : '');
+        } finally {
+            harness.dispose();
+        }
+    });
+
+    it('keeps a drag on unchanged lines after saving but replaces changed lines', async () => {
+        const harness = createHarness();
+        const staged = document.createElement('div');
+        const {textLayerRenderer, textLayerDiv} = harness;
+        try {
+            const saved = createPage('Unchanged line');
+            await harness.render(createPage('Unchanged line'), 1);
+            harness.selectText();
+            const selected = document.getSelection()?.anchorNode;
+            await harness.render(saved, 1, undefined, staged);
+            expect(textLayerRenderer.retainSelectedTextLayer(textLayerDiv, staged)).toBe(true);
+            expect(document.getSelection()?.anchorNode).toBe(selected);
+            expect(document.getSelection()?.toString()).toBe('Unchanged line');
+            expect(textLayerRenderer.canReuseTextLayer(saved, textLayerDiv)).toBe(true);
+            await harness.render(createPage('Different line'), 1, undefined, staged);
+            expect(textLayerRenderer.retainSelectedTextLayer(textLayerDiv, staged)).toBe(false);
+        } finally {
+            textLayerRenderer.cleanupTextLayerDom(staged);
+            harness.dispose();
+        }
+    });
+
     it('publishes the canvas and reports a text failure, then renders the layer when asked again', async () => {
         const harness = createHarness();
         const page = createPage('Readable after Retry');
@@ -387,7 +390,8 @@ describe('usePdfRendererTextLayerController', () => {
             expect(spans).toHaveLength(1);
             expect(spans[0]!.textContent).toBe('ܕܣ̈ܐ');
             expect(spans[0]!.dir).toBe('rtl');
-            expect(spans[0]!.style.getPropertyValue('--scale-x')).toBe('1');
+            // The viewer stylesheet defaults --scale-x to 1 when no stretch is required.
+            expect(spans[0]!.style.getPropertyValue('--scale-x') || '1').toBe('1');
         } finally {
             harness.dispose();
         }

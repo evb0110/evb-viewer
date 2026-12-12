@@ -9,6 +9,7 @@ declare const assets: {
     'evb-pdf-image-combine-host.wasm': IBrowserWasmAssetEntry;
     'evb-pdf-page-ops.wasm': IBrowserWasmAssetEntry;
     'evb-pdf-search.wasm': IBrowserWasmAssetEntry;
+    'evb-pdf-tile.wasm': IBrowserWasmAssetEntry;
     'evb-qpdf.mjs': IBrowserWasmAssetEntry;
     'evb-qpdf.wasm': IBrowserWasmAssetEntry;
     'evb-raster-io.wasm': IBrowserWasmAssetEntry;

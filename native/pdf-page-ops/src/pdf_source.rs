@@ -9,6 +9,15 @@ use super::*;
 use lopdf::xref::{Xref, XrefType};
 use std::{io, rc::Rc};
 
+mod range_cache;
+mod viewer;
+
+pub(crate) use range_cache::RangeCacheSource;
+pub(crate) use viewer::{
+    has_annotations, load_viewer_image_source, load_viewer_page_source, read_viewer_data,
+    read_viewer_slice_with_prefix, viewer_page_needs_appearance,
+};
+
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
 /// The most values one object's arrays and dictionaries hold, which bounds
@@ -30,6 +39,12 @@ const TAIL_BYTES: usize = 64 * 1024;
 pub(crate) trait ByteSource {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()>;
+
+    /// Returns already-cached contiguous bytes starting at `offset` (up to
+    /// `max_len`) without performing any host read, or `None` if uncached.
+    fn cached_prefix(&self, _offset: u64, _max_len: usize) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for &T {
@@ -39,6 +54,10 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
 
     fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
         (**self).copy_range(offset, len, output)
+    }
+
+    fn cached_prefix(&self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+        (**self).cached_prefix(offset, max_len)
     }
 }
 
@@ -917,6 +936,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
                 strict: false,
                 conformance: false,
                 track_reals: false,
+                object_headers: ObjectHeaders::Standard,
             };
             let mut target = TargetedLoader::new(&reader, &index);
             target.load_page_tree_all(true)?;
@@ -1009,6 +1029,7 @@ impl<S: ByteSource> ScanCleanupSourceSession<S> {
             strict: false,
             conformance: false,
             track_reals: false,
+            object_headers: ObjectHeaders::Standard,
         };
         let mut loader = Loader::new(&reader, index);
         loader.object_streams = std::mem::take(&mut self.object_streams);
@@ -1865,7 +1886,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                     };
                     self.load_dict_keys_shallow(
                         &state_dict,
-                        &[b"CA", b"ca", b"BM", b"TR", b"TR2", b"OP", b"op", b"AIS"],
+                        &[
+                            b"Type", b"LW", b"LC", b"LJ", b"ML", b"D", b"RI", b"FL", b"CA", b"ca",
+                            b"BM", b"TR", b"TR2", b"BG", b"BG2", b"UCR", b"UCR2", b"HT", b"OP",
+                            b"op", b"OPM", b"AIS", b"SA", b"TK", b"SM",
+                        ],
                     )?;
                     if let Ok(smask) = state_dict.get(b"SMask").cloned() {
                         if let Some(Object::Dictionary(smask_dict)) =
@@ -2839,6 +2864,26 @@ fn is_parse_error(error: &(dyn Error + 'static)) -> bool {
         .is_some_and(|n| matches!(n.code, NativeErrorCode::InvalidRequest))
 }
 
+fn map_parse_at_error(offset: u64, error: ParseFailure) -> Box<dyn Error> {
+    match error {
+        Crowded => too_many_elements(format!("at offset {offset}")),
+        TooManyObjects => object_ceiling_error(),
+        DuplicateKey(key) => corrupt(format!(
+            "PDF object at offset {offset} has duplicate dictionary key /{key}"
+        )),
+        MalformedObject => malformed_object(format!("PDF object at offset {offset} is malformed")),
+        _ => corrupt(format!("PDF object at offset {offset} is malformed")),
+    }
+}
+
+/// Only the viewer metadata and slice readers accept noncanonical headers.
+/// Opening, inspecting, validating or rewriting a PDF keeps standard syntax.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectHeaders {
+    Standard,
+    Viewer,
+}
+
 struct Reader<'a, S: ?Sized> {
     bytes: &'a S,
     len: u64,
@@ -2848,6 +2893,7 @@ struct Reader<'a, S: ?Sized> {
     strict: bool,
     conformance: bool,
     track_reals: bool,
+    object_headers: ObjectHeaders,
 }
 
 impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
@@ -2870,6 +2916,19 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             strict: false,
             conformance: false,
             track_reals: true,
+            object_headers: ObjectHeaders::Standard,
+        })
+    }
+
+    fn xref_offset_entry(&self, offset: u64, generation: u64) -> Option<XrefEntry> {
+        // Byte zero is the PDF header. For viewing this shadows older
+        // revisions like a free entry, whose generation is unused.
+        if self.object_headers == ObjectHeaders::Viewer && offset == 0 {
+            return Some(XrefEntry::Free);
+        }
+        Some(XrefEntry::Offset {
+            offset,
+            generation: u16::try_from(generation).ok()?,
         })
     }
 
@@ -2895,6 +2954,26 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             .filter(|start| *start < self.len)
             .ok_or_else(|| corrupt(format!("PDF offset {offset} is outside the file")))?;
         let mut window = FIRST_WINDOW_BYTES;
+        let available = usize::try_from(self.len - start)
+            .unwrap_or(usize::MAX)
+            .min(FIRST_WINDOW_BYTES);
+        if let Some(cached) = self.bytes.cached_prefix(start, available) {
+            let truncated = (cached.len() as u64) < self.len - start;
+            match parse(&mut Cursor {
+                bytes: &cached,
+                strict: self.strict,
+                track_reals: self.track_reals,
+                ..Cursor::default()
+            }) {
+                Ok(value) => return Ok(value),
+                Err(Incomplete) if truncated => {
+                    if cached.len() >= FIRST_WINDOW_BYTES {
+                        window = window.saturating_mul(8).min(MAX_OBJECT_BYTES);
+                    }
+                }
+                Err(other) => return Err(map_parse_at_error(offset, other)),
+            }
+        }
         loop {
             let bytes = Self::read(self.bytes, self.len, start, window)?;
             let truncated = (bytes.len() as u64) < self.len - start;
@@ -2916,23 +2995,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     ),
                     ))
                 }
-                Err(Crowded) => return Err(too_many_elements(format!("at offset {offset}"))),
-                Err(TooManyObjects) => return Err(object_ceiling_error()),
-                Err(DuplicateKey(key)) => {
-                    return Err(corrupt(format!(
-                        "PDF object at offset {offset} has duplicate dictionary key /{key}"
-                    )))
-                }
-                Err(MalformedObject) => {
-                    return Err(malformed_object(format!(
-                        "PDF object at offset {offset} is malformed"
-                    )))
-                }
-                Err(_) => {
-                    return Err(corrupt(format!(
-                        "PDF object at offset {offset} is malformed"
-                    )))
-                }
+                Err(other) => return Err(map_parse_at_error(offset, other)),
             }
         }
     }
@@ -2971,8 +3034,23 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         self.index_at(self.terminal_start()?)
     }
 
+    // A few files point at the 'r' of a classic xref in both startxref and
+    // /Prev. Only after a parse failure, check that one exact line boundary.
+    fn viewer_table_one_byte_before(&self, offset: u64) -> Result<bool> {
+        if self.object_headers != ObjectHeaders::Viewer
+            || offset < 2
+            || offset >= self.len - self.base
+        {
+            return Ok(false);
+        }
+        let marker = Self::read(self.bytes, self.len, self.base + offset - 2, 6)?;
+        Ok(
+            matches!(marker.as_slice(), [b'\n' | b'\r', b'x', b'r', b'e', b'f', end] if is_pdf_whitespace(*end)),
+        )
+    }
+
     /// The cross-reference chain from the section at `start`, merged.
-    fn index_at(&self, start: u64) -> Result<XrefIndex> {
+    fn index_at(&self, mut start: u64) -> Result<XrefIndex> {
         let mut next = start;
         let mut entries = HashMap::new();
         // The newest revision that names a document-level entry decides it.
@@ -2987,7 +3065,21 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             if !visited.insert(next) || visited.len() > MAX_XREF_SECTIONS {
                 return Err(corrupt("PDF cross-reference chain loops or is too long"));
             }
-            let (section, section_trailer, kind) = self.xref_section(next)?;
+            let (section, section_trailer, kind) = match self.xref_section(next) {
+                Err(error)
+                    if error
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|e| e.code == NativeErrorCode::CorruptXref)
+                        && self.viewer_table_one_byte_before(next)? =>
+                {
+                    next -= 1;
+                    if xref_type.is_none() {
+                        start = next;
+                    }
+                    continue;
+                }
+                result => result?,
+            };
             offsets.push(next);
             xref_type.get_or_insert(kind);
             // A hybrid file's table lists its compressed objects as free;
@@ -3116,10 +3208,9 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     let entry_offset = cursor.unsigned()?;
                     let generation = cursor.unsigned()?;
                     let entry = match cursor.token()? {
-                        b"n" => XrefEntry::Offset {
-                            offset: entry_offset,
-                            generation: u16::try_from(generation).map_err(|_| Invalid)?,
-                        },
+                        b"n" => self
+                            .xref_offset_entry(entry_offset, generation)
+                            .ok_or(Invalid)?,
                         b"f" => XrefEntry::Free,
                         _ => return Err(Invalid),
                     };
@@ -3213,11 +3304,9 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 }
                 let entry = match fields[0] {
                     0 => XrefEntry::Free,
-                    1 => XrefEntry::Offset {
-                        offset: fields[1],
-                        generation: u16::try_from(fields[2])
-                            .map_err(|_| corrupt("Invalid xref generation"))?,
-                    },
+                    1 => self
+                        .xref_offset_entry(fields[1], fields[2])
+                        .ok_or_else(|| corrupt("Invalid xref generation"))?,
                     2 => XrefEntry::InStream {
                         container: u32::try_from(fields[1])
                             .map_err(|_| corrupt("Invalid object stream number"))?,
@@ -3246,17 +3335,49 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         offset: u64,
         expected: Option<ObjectId>,
     ) -> Result<(ObjectId, Object, Option<u64>, RealSpellings)> {
-        let (id, object, data, reals) = self.parse_at(offset, |cursor| {
-            let number = u32::try_from(cursor.unsigned()?).map_err(|_| Invalid)?;
-            let generation = u16::try_from(cursor.unsigned()?).map_err(|_| Invalid)?;
-            if !cursor.keyword(b"obj")? {
-                return Err(Invalid);
+        let viewer = self.object_headers == ObjectHeaders::Viewer;
+        // One lost byte can leave a mix of exact and one-byte-late xref
+        // entries. Include two bytes in the same read to recognize a digit
+        // immediately after EOL. Never accept a suffix of a different object
+        // number. The full number and generation must match below.
+        let check_line =
+            viewer && expected.is_some() && (2..self.len - self.base).contains(&offset);
+        let start = if check_line { offset - 2 } else { offset };
+        let (id, object, data, reals) = self.parse_at(start, |cursor| {
+            if check_line {
+                cursor.pos = match cursor.bytes {
+                    [b'\n' | b'\r', b'0'..=b'9', ..] => 1,
+                    _ => 2,
+                };
             }
+            let number = u32::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let generation = u16::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let header = cursor.token()?;
             let body_ok = expected.is_none_or(|e| e == (number, generation));
-            let object = cursor.object(0).map_err(|err| match err {
-                Invalid if self.conformance && body_ok => MalformedObject,
-                other => other,
-            })?;
+            let object = if header == b"obj" {
+                if viewer && cursor.keyword(b"endobj")? {
+                    Object::Null
+                } else {
+                    cursor.object(0).map_err(|err| match err {
+                        Invalid if self.conformance && body_ok => MalformedObject,
+                        other => other,
+                    })?
+                }
+            } else if viewer {
+                // Some indirect lengths omit the space in `obj38 endobj`.
+                // Accept only a complete signed decimal integer as the body.
+                let digits = header.strip_prefix(b"obj").ok_or(Invalid)?;
+                let value = std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .ok_or(Invalid)?;
+                if !cursor.keyword(b"endobj")? {
+                    return Err(Invalid);
+                }
+                Object::Integer(value)
+            } else {
+                return Err(Invalid);
+            };
             let data = match object {
                 Object::Dictionary(_) if cursor.keyword(b"stream")? => {
                     Some(cursor.stream_data_start()? as u64)
@@ -3276,7 +3397,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 id.0, id.1
             )));
         }
-        Ok((id, object, data.map(|data| offset + data), reals))
+        Ok((id, object, data.map(|data| start + data), reals))
     }
 
     /// The data range of a stream starting at `data` (counted from the
@@ -4205,11 +4326,20 @@ impl<'a> Cursor<'a> {
     }
 
     fn unsigned(&mut self) -> ParseResult<u64> {
+        self.unsigned_header(false)
+    }
+
+    fn unsigned_header(&mut self, allow_plus: bool) -> ParseResult<u64> {
         let token = self.token()?;
-        if token.is_empty() || !token.iter().all(u8::is_ascii_digit) {
+        let digits = if allow_plus {
+            token.strip_prefix(b"+").unwrap_or(token)
+        } else {
+            token
+        };
+        if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
             return Err(Invalid);
         }
-        std::str::from_utf8(token)
+        std::str::from_utf8(digits)
             .ok()
             .and_then(|text| text.parse().ok())
             .ok_or(Invalid)

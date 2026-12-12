@@ -490,7 +490,7 @@ export type TScanCleanupDetectSourceDpi = (
 ) => Promise<IScanCleanupPageRasterSource>;
 
 export const SCAN_CLEANUP_HOST_RASTER_SENTINEL = 'host-raster:scan-cleanup' as const;
-export const SCAN_CLEANUP_RASTER_RECIPE_VERSION = 2 as const;
+export const SCAN_CLEANUP_RASTER_RECIPE_VERSION = 3 as const;
 export const SCAN_CLEANUP_RASTER_POLICY_VERSION = 2 as const;
 
 export interface IScanCleanupSourceWitness {
@@ -532,10 +532,9 @@ export interface IScanCleanupRasterProducerIdentity {
     readonly recipeVersion: number;
     readonly policyVersion: number;
     readonly rasterProtocolVersion: number;
-    readonly pdfjsVersion: string | null;
-    readonly pdfjsAssetDigest: string | null;
     readonly rasterHostBundleDigest: string | null;
     readonly pageOpsWasmSha256: string | null;
+    readonly tileWasmSha256: string | null;
     readonly paintPolicy: IScanCleanupRasterPaintPolicy;
 }
 
@@ -846,11 +845,11 @@ export interface IRunScanCleanupPipelineDependencies {
     renderPagePpm: TScanCleanupRenderPage;
     /** Structured host raster entry point (Op 47 exact kernel -> pdfRasterHost). */
     renderScanPage?: TScanCleanupRenderPageStructured;
-    /** Bounded PDF.js page geometry probe for incomplete metadata pages. */
+    /** Bounded page geometry probe for incomplete metadata pages. */
     probeScanPageGeometry?: TScanCleanupProbePageGeometry;
     /** Optional per-plane expected raster backend route resolver for checkpoint resume checks. */
     resolveExpectedRasterBackend?: TScanCleanupResolveExpectedRasterBackend;
-    /** Resolves real content digests for the active raster producer (PDF.js assets, protocol, policy, page-ops Wasm). */
+    /** Resolves real content digests for the active raster producer (protocol, policy and rendering modules). */
     resolveRasterProducerIdentity?: () => Promise<IScanCleanupRasterProducerIdentity | null> | IScanCleanupRasterProducerIdentity | null;
     runSidecar: TScanCleanupRunSidecar;
     runCommand: TScanCleanupRunCommand;

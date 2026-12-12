@@ -1,11 +1,10 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import {openBrowserPdfRevision, type TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
+import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
@@ -18,7 +17,7 @@ import {
 } from '@contracts/documentTextCatalog';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {isPureEvbOcrVisibility, readPdfjsPageText, type IPdfjsPageTextEvbLayer, type IPdfjsPageTextSource} from '@pdf-core/pdfjsPageText';
+import {isPureEvbOcrVisibility, readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
 import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
 import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
 import {range} from 'es-toolkit/math';
@@ -26,7 +25,7 @@ import {range} from 'es-toolkit/math';
 // The PDF text layer is the document's only text; OCR writes into it. These
 // pages follow desktop's catalog (electron/features/ocr/main/documentText.ts):
 // an EVB OCR layer reads in recognition order with its layout, any other page
-// reads whole-page MediaBox + ActualText via the shared `readPdfjsPageText`
+// reads whole-page MediaBox + ActualText via the shared `readPdfPageText`
 // owner.
 
 async function digest(parts: readonly string[]) {
@@ -37,17 +36,17 @@ async function digest(parts: readonly string[]) {
 
 interface IBrowserCatalogVisibilityEntry {
     visibility: IPdfOcrPageTextVisibility;
-    evbLayer?: IPdfjsPageTextEvbLayer;
+    evbLayer?: IPdfPageTextEvbLayer;
 }
 
-const UNUSED_EVB_PAGE_SOURCE: IPdfjsPageTextSource = {
+const UNUSED_EVB_PAGE_SOURCE: IPdfPageTextSource = {
     getTextContent: async () => {
-        throw new Error('Pure EVB OCR catalog page should not invoke PDF.js text extraction');
+        throw new Error('Pure EVB OCR catalog page should not invoke page text extraction');
     },
 };
 
 async function readWindowVisibility(
-    ref: TDocumentRef,
+    revision: TBrowserPdfRevision,
     pageNumbers: number[],
     signal?: AbortSignal,
 ): Promise<Map<number, IBrowserCatalogVisibilityEntry>> {
@@ -55,20 +54,26 @@ async function readWindowVisibility(
     if (pageNumbers.length === 0) {
         return entries;
     }
-    const report = await runBrowserPageOpsWorkerRequest(
-        'ocrTextVisibility',
-        {
-            source: await browserDocumentStore.readableBlob(ref),
-            pages: pageNumbers,
-            withEvbOcrText: true,
-        },
-        signal === undefined ? {} : {signal},
-    ).catch(() => null);
+    const report = await revision
+        .withBlob(
+            (source) =>
+                runBrowserPageOpsWorkerRequest(
+                    'ocrTextVisibility',
+                    {
+                        source,
+                        pages: pageNumbers,
+                        withEvbOcrText: true,
+                    },
+                    signal === undefined ? {} : {signal},
+                ),
+            signal,
+        )
+        .catch(() => null);
     if (report === null || isBrowserPageOpsWasmFailure(report)) {
         return entries;
     }
     for (const page of report.pages) {
-        const evbLayer: IPdfjsPageTextEvbLayer | undefined =
+        const evbLayer: IPdfPageTextEvbLayer | undefined =
             isPureEvbOcrVisibility(page) && page.evbOcrLines !== null
                 ? {
                       text: normalizeExtractedPageText(page.evbOcrLines.map((line) => line.text).join('\n')),
@@ -83,58 +88,29 @@ async function readWindowVisibility(
     return entries;
 }
 
-/**
- * The EVB layer lines of the pages that have one, read by range: the logical
- * text desktop reads from an EVB OCR layer, for the text catalog and search
- * alike.
- */
-export async function readEvbLayerLines(ref: TDocumentRef, pageNumbers: number[], signal?: AbortSignal) {
-    const layers = new Map<
-        number,
-        {
-            text: string;
-            layout: IDocumentTextPageLayout;
-        }
-    >();
-    const entries = await readWindowVisibility(ref, pageNumbers, signal);
-    for (const [pageNumber, entry] of entries) {
-        if (entry.evbLayer?.layout !== undefined) {
-            layers.set(pageNumber, {
-                text: entry.evbLayer.text,
-                layout: entry.evbLayer.layout,
-            });
-        }
-    }
-    return layers;
-}
-
 // One EVB layer read inspects this many pages, as desktop's visibility load does.
 export const EVB_LAYER_WINDOW_PAGES = 2048;
 
 /**
  * Search's reader of EVB layer text: a window of pages at a time, read only
  * for a window that asks, and only the current window kept. A layer that
- * cannot be read leaves search on the PDF.js text.
+ * cannot be read leaves search on the page text.
  */
-export function createEvbLayerTextReader(path: string, pageCount: number) {
-    const ref = parseDocumentRef(path);
+export function createEvbLayerTextReader(revision: TBrowserPdfRevision, pageCount: number) {
     let current:
         | {
               firstPage: number;
-              layers: ReturnType<typeof readEvbLayerLines>;
+              layers: ReturnType<typeof readWindowVisibility>;
               signal: AbortSignal | undefined;
           }
         | undefined;
     const readText = async (pageNumber: number, signal?: AbortSignal): Promise<string | undefined> => {
-        if (ref === null) {
-            return undefined;
-        }
         const firstPage = pageNumber - ((pageNumber - 1) % EVB_LAYER_WINDOW_PAGES);
         if (current?.firstPage !== firstPage) {
             const lastPage = Math.min(firstPage + EVB_LAYER_WINDOW_PAGES - 1, pageCount);
             current = {
                 firstPage,
-                layers: readEvbLayerLines(ref, range(firstPage, lastPage + 1), signal).catch(() => new Map()),
+                layers: readWindowVisibility(revision, range(firstPage, lastPage + 1), signal),
                 signal,
             };
         }
@@ -149,7 +125,7 @@ export function createEvbLayerTextReader(path: string, pageCount: number) {
             signal?.throwIfAborted();
             return readText(pageNumber, signal);
         }
-        return layers.get(pageNumber)?.text;
+        return layers.get(pageNumber)?.evbLayer?.text;
     };
     return readText;
 }
@@ -157,22 +133,10 @@ export function createEvbLayerTextReader(path: string, pageCount: number) {
 // Pages read before their text counts toward the bound: at most this many
 // pages' text is held beyond the pages already kept.
 const CATALOG_READ_WINDOW_PAGES = MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES;
-export const BACKGROUND_CATALOG_PDF_MAX_PAGES_PER_TASK = 32;
-
-async function cleanupCatalogPdfDocument(pdfDocument: IPdfDocument) {
-    if (typeof pdfDocument.cleanup !== 'function') {
-        return;
-    }
-    try {
-        await pdfDocument.cleanup();
-    } catch {
-        // Dedicated background document cache cleanup is a best-effort memory hint.
-    }
-}
 
 /**
  * The catalog pages of `range`, read a window of pages at a time: each page's
- * PDF.js text or EVB layer text is bounded by `maxTextLength * 4` bytes and
+ * page text or EVB layer text is bounded by `maxTextLength * 4` bytes and
  * counted toward `maxTextLength` as soon as the page completes, so a document
  * over the bound fails immediately without buffering a full window in memory.
  */
@@ -186,74 +150,22 @@ async function readTextPages(
     maxTextLength: number,
     signal?: AbortSignal,
 ) {
-    await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
     signal?.throwIfAborted();
+    const revision = await awaitWithAbort(openBrowserPdfRevision(ref, documentRevision), signal);
     const readSignal = signal ?? new AbortController().signal;
     const maxPageOutputBytes = maxTextLength * 4;
     const createBudgetExceededError = () => new RangeError(`Document text exceeds ${maxTextLength} characters; export it in page windows`);
 
-    const openCatalogPdf = async (): Promise<{pdf: IPdfDocument; rangeFailureSignal: AbortSignal}> => {
-        await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
-        readSignal.throwIfAborted();
-        const rangeFailure = new AbortController();
-        const opened = await loadBrowserPdfjsDocument(ref, {
-            ...(signal === undefined ? {} : {signal}),
-            onRangeReadFailure: (error) => {
-                if (!rangeFailure.signal.aborted) {
-                    rangeFailure.abort(error);
-                }
-            },
-        });
-        try {
-            await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
-        } catch (error) {
-            await opened.loadingTask.destroy().catch(() => {});
-            throw error;
-        }
-        if (rangeFailure.signal.aborted) {
-            await opened.loadingTask.destroy().catch(() => {});
-            throw rangeFailure.signal.reason;
-        }
-        return {
-            pdf: opened,
-            rangeFailureSignal: rangeFailure.signal,
-        };
-    };
-
-    let pdfHandle: {pdf: IPdfDocument; rangeFailureSignal: AbortSignal} | null = await openCatalogPdf();
-    const totalNumPages = pdfHandle.pdf.numPages;
-    let requestedPagesInTask = 0;
-
-    const destroyCatalogPdf = async (awaitDestroy: boolean) => {
-        const current = pdfHandle;
-        pdfHandle = null;
-        requestedPagesInTask = 0;
-        if (current === null) {
-            return;
-        }
-        // PDF.js answers a destroy once its worker has stopped every task, so
-        // a canceled or range-failed read rejects now and lets the destroy finish on its own.
-        const destroyed = current.pdf.loadingTask.destroy().catch(() => {});
-        if (awaitDestroy && !current.rangeFailureSignal.aborted) {
-            await destroyed;
-        }
-    };
-
-    const ensureCatalogPdf = async (): Promise<{pdf: IPdfDocument; rangeFailureSignal: AbortSignal}> => {
-        if (pdfHandle !== null && pdfHandle.rangeFailureSignal.aborted) {
-            throw pdfHandle.rangeFailureSignal.reason;
-        }
-        if (pdfHandle !== null && requestedPagesInTask < BACKGROUND_CATALOG_PDF_MAX_PAGES_PER_TASK) {
-            return pdfHandle;
-        }
-        await destroyCatalogPdf(!readSignal.aborted);
-        readSignal.throwIfAborted();
-        pdfHandle = await openCatalogPdf();
-        requestedPagesInTask = 0;
-        return pdfHandle;
-    };
-
+    const rangeFailure = new AbortController();
+    const pageSignal = AbortSignal.any([readSignal, rangeFailure.signal]);
+    const activePdf = await loadBrowserPdfDocument(revision, {
+        signal: readSignal,
+        onRangeReadFailure: (error) => rangeFailure.abort(error),
+    });
+    const totalNumPages = activePdf.numPages;
     try {
+        pageSignal.throwIfAborted();
+        await revision.assertCurrent();
         const lastPage = Math.min(range.lastPage ?? totalNumPages, totalNumPages);
         let textLength = 0;
         const pages: IDocumentTextCatalogPage[] = [];
@@ -282,7 +194,7 @@ async function readTextPages(
             const windowLast = Math.min(windowFirst + CATALOG_READ_WINDOW_PAGES - 1, lastPage);
             readSignal.throwIfAborted();
             const visibilityByPage = await readWindowVisibility(
-                ref,
+                revision,
                 Array.from({length: windowLast - windowFirst + 1}, (_, index) => windowFirst + index),
                 signal,
             );
@@ -292,7 +204,7 @@ async function readTextPages(
                 const entry = visibilityByPage.get(pageNumber);
                 visibilityByPage.delete(pageNumber);
                 if (entry?.evbLayer !== undefined) {
-                    const evbResult = await readPdfjsPageText(UNUSED_EVB_PAGE_SOURCE, {
+                    const evbResult = await readPdfPageText(UNUSED_EVB_PAGE_SOURCE, {
                         purpose: 'catalog',
                         visibility: entry.visibility,
                         evbLayer: entry.evbLayer,
@@ -309,23 +221,13 @@ async function readTextPages(
                     readSignal.throwIfAborted();
                     continue;
                 }
-                const {pdf: activePdf, rangeFailureSignal} = await ensureCatalogPdf();
-                if (rangeFailureSignal.aborted) {
-                    throw rangeFailureSignal.reason;
-                }
-                requestedPagesInTask += 1;
-                const pageSignal = AbortSignal.any([readSignal, rangeFailureSignal]);
+                pageSignal.throwIfAborted();
                 const page = await getPdfPageWithAbort(activePdf, pageNumber, pageSignal);
-                // A canceled or range-failed read stops waiting for the page's text
-                // and never awaits it again: once the loading task below is destroyed,
-                // PDF.js neither closes nor fails a text stream it has stopped.
-                // Cleaning the page up meanwhile is safe, since the text stream
-                // holds none of the page state cleanup frees.
                 let pageText: string;
                 let pageLayout: IDocumentTextPageLayout | undefined;
                 try {
                     const result = await awaitWithAbort(
-                        readPdfjsPageText(page as unknown as IPdfjsPageTextSource, {
+                        readPdfPageText(page as unknown as IPdfPageTextSource, {
                             purpose: 'catalog',
                             ...(entry === undefined ? {} : {visibility: entry.visibility}),
                             maxOutputBytes: maxPageOutputBytes,
@@ -333,34 +235,43 @@ async function readTextPages(
                         }),
                         pageSignal,
                     );
-                    if (rangeFailureSignal.aborted) {
-                        throw rangeFailureSignal.reason;
-                    }
+                    pageSignal.throwIfAborted();
                     if (result.status === 'unavailable') {
                         if (result.reason === 'output-budget-exceeded') {
                             throw createBudgetExceededError();
                         }
-                        throw new Error(result.message);
+                        if (result.reason === 'extraction-failed') {
+                            throw new Error(result.message);
+                        }
+                        pages.push({
+                            pageNumber: requirePageNumber(pageNumber),
+                            text: '',
+                            textUnavailable: true,
+                            source: 'pdf-native',
+                            contentDigest: await digest([String(pageNumber), '']),
+                        });
+                        continue;
                     }
                     pageText = result.text;
                     pageLayout = result.layout;
                 } finally {
                     page.cleanup();
-                    if (!pageSignal.aborted) {
-                        await cleanupCatalogPdfDocument(activePdf);
-                    }
                 }
                 await recordCatalogPage(pageNumber, pageText, pageLayout);
                 readSignal.throwIfAborted();
             }
         }
-        await browserDocumentStore.assertDocumentRevisionCurrent(ref, documentRevision);
+        pageSignal.throwIfAborted();
+        await revision.assertCurrent();
         return {
             pageCount: totalNumPages,
             pages,
         };
     } finally {
-        await destroyCatalogPdf(!signal?.aborted);
+        const destroyed = activePdf.loadingTask.destroy().catch(() => {});
+        if (!pageSignal.aborted) {
+            await destroyed;
+        }
     }
 }
 

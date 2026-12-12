@@ -60,8 +60,8 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
         pages: payload.pages.map(layerPage),
     }),
 }));
-vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-    loadBrowserPdfjsDocument: async () => ({
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+    loadBrowserPdfDocument: async () => ({
         numPages: 1,
         getPage: async () => ({
             getTextContent: async () => ({items: engine.lines.map((line) => ({str: line.text, hasEOL: true}))}),
@@ -73,7 +73,7 @@ vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
         assertDocumentRevisionCurrent: async () => undefined,
-        readableBlob: async () => new Blob(),
+        readableRevision: async (_ref: string, {token}: {token: string}) => ({blob: new Blob(), token, instance: 1, byteRevision: 1}),
     },
 }));
 vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({

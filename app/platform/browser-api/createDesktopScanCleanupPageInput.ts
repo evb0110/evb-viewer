@@ -1,5 +1,5 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import pdfjsLib, {AnnotationMode, createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
+import {AnnotationMode, type IPdfPage} from '@app/types/pdfDocument';
+import {openRangePdfDocument} from '@app/platform/browser-api/openRangePdfDocument';
 import {createBrowserPdfBoxRaster, renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {
     BrowserScanCleanupEngineError,
@@ -22,7 +22,6 @@ import {
 } from '@app/platform/browser-api/createScanCleanupRendererPreview';
 import {runWithRendererHeavyWork, type IRendererHeavyWorkHold} from '@app/platform/browser-api/rendererHeavyWork';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {resolvePdfDefaultOptionalContentConfig} from '@app/platform/pdf-raster/layerPolicy';
 import {
     PDF_RASTER_DEFAULT_MAX_AGGREGATE_READ_BYTES,
     PDF_RASTER_DEFAULT_MAX_SINGLE_RANGE_SPAN_BYTES,
@@ -57,19 +56,6 @@ export {registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupBorrowedPdfPag
 
 // Keep at most the selected page's working inputs (~24 MiB = two 4 MP P6 rasters).
 const DESKTOP_SELECTED_PAGE_RASTER_CACHE_BYTES = 2 * SCAN_CLEANUP_PREVIEW_MAX_PPM_BYTES;
-const TRANSIENT_MEDIA_VIEW_CHUNK_BYTES = Math.min(256 * 1024, PDF_RASTER_MAX_RANGE_READ_BYTES);
-
-interface IPdfDataRangeTransportInstance {
-    requestDataRange: (begin: number, end: number) => void;
-    onDataRange: (begin: number, chunk: Uint8Array, isLast?: boolean) => void;
-    abort?: () => void;
-}
-
-type TPdfDataRangeTransportCtor = new (
-    length: number,
-    initialData: Uint8Array | null,
-    progressiveDone?: boolean,
-) => IPdfDataRangeTransportInstance;
 
 function createAbortError(message: string) {
     return new DOMException(message, 'AbortError');
@@ -193,7 +179,6 @@ function addUniqueByteInterval(intervals: IRangeInterval[], start: number, end: 
 }
 
 async function paintBorrowedPdfPage(input: {
-    pdfDocument: IPdfDocument;
     page: IPdfPage;
     pageSize: IPdfPageSize;
     dpi: number;
@@ -202,9 +187,6 @@ async function paintBorrowedPdfPage(input: {
     region?: {x: number; y: number; width: number; height: number} | undefined;
     assertCurrent: () => void;
 }): Promise<IPageRaster> {
-    input.signal.throwIfAborted();
-    input.assertCurrent();
-    const resolvedOcg = await resolvePdfDefaultOptionalContentConfig(input.pdfDocument, 'display').catch(() => undefined);
     input.signal.throwIfAborted();
     input.assertCurrent();
     const renderBox = input.pageSize.renderBox === 'mediabox' ? 'mediabox' : 'cropbox';
@@ -222,13 +204,14 @@ async function paintBorrowedPdfPage(input: {
     );
     if (box.width !== composed.expectedWidthPx || box.height !== composed.expectedHeightPx) {
         throw new Error(
-            `Scan cleanup PDF.js fallback dimensions ${String(box.width)}x${String(box.height)} did not match host plan ${String(composed.expectedWidthPx)}x${String(composed.expectedHeightPx)}`,
+            `Scan cleanup tile dimensions ${String(box.width)}x${String(box.height)} did not match host plan ${String(composed.expectedWidthPx)}x${String(composed.expectedHeightPx)}`,
         );
     }
     const painted = await renderBrowserPdfRaster(input.page, viewport, input.signal, {
         intent: 'display',
         annotationMode: AnnotationMode.DISABLE,
-        ...(resolvedOcg === undefined ? {} : {optionalContentConfigPromise: Promise.resolve(resolvedOcg)}),
+        layerPolicy: 'pdf-default',
+        box: renderBox === 'mediabox' ? 'media' : 'view',
         maxPixels: Math.min(input.maxPixels, SCAN_CLEANUP_PREVIEW_MAX_PIXELS),
         maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
         region: box,
@@ -255,7 +238,7 @@ async function paintBorrowedPdfPage(input: {
 }
 
 /**
- * Loads a transient range-only PDF.js document over a generation-bound
+ * Loads a transient range-only document over a generation-bound
  * `remove-crop` derived view, paints the single requested page/ROI, and always
  * destroys the transient loading task before returning.
  */
@@ -271,13 +254,7 @@ async function renderOffCropMediaViewPage(input: {
     rangeLimits?: IDesktopMediaViewRangeLimits | undefined;
 }): Promise<IPageRaster> {
     input.signal.throwIfAborted();
-    await preparePdfjsBrowserRuntime();
-    input.signal.throwIfAborted();
-    const pdfjsWithTransport = pdfjsLib as typeof pdfjsLib & {PDFDataRangeTransport?: TPdfDataRangeTransportCtor};
-    const Transport = pdfjsWithTransport.PDFDataRangeTransport;
-    if (!Transport) {
-        throw new Error('PDF.js range transport API is unavailable');
-    }
+    input.assertCurrent();
     const maxRangeReadBytes = Math.min(
         input.rangeLimits?.maxRangeReadBytes ?? PDF_RASTER_MAX_RANGE_READ_BYTES,
         PDF_RASTER_MAX_RANGE_READ_BYTES,
@@ -287,7 +264,6 @@ async function renderOffCropMediaViewPage(input: {
     const maxSingleRangeSpanBytes = input.rangeLimits?.maxSingleRangeSpanBytes ?? PDF_RASTER_DEFAULT_MAX_SINGLE_RANGE_SPAN_BYTES;
 
     const {byteLength} = input.mediaView;
-    const initialLength = Math.min(TRANSIENT_MEDIA_VIEW_CHUNK_BYTES, maxRangeReadBytes, byteLength);
     let aggregateReadBytes = 0;
     let uniqueReadBytes = 0;
     const uniqueIntervals: IRangeInterval[] = [];
@@ -309,150 +285,31 @@ async function renderOffCropMediaViewPage(input: {
         uniqueReadBytes += addUniqueByteInterval(uniqueIntervals, offset, offset + length);
     };
 
-    checkAndCommitRangeBudget(0, initialLength);
-    const initialData = await input.readRange(0, initialLength, input.signal);
-    input.signal.throwIfAborted();
-
-    const transport = new Transport(byteLength, initialData, false);
-    const renderAbort = new AbortController();
-    let rangeQueue = Promise.resolve();
-    let failedError: Error | null = null;
-    let rejectFailure: ((error: Error) => void) | null = null;
-    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
-    const failurePromise = new Promise<never>((_resolve, reject) => {
-        rejectFailure = reject;
+    const pdfDocument = await openRangePdfDocument({
+        length: byteLength,
+        signal: input.signal,
+        maxRangeBytes: Math.min(maxRangeReadBytes, maxSingleRangeSpanBytes),
+        async readRange(offset, length, signal) {
+            signal.throwIfAborted();
+            input.assertCurrent();
+            checkAndCommitRangeBudget(offset, length);
+            const bytes = await input.readRange(offset, length, signal);
+            signal.throwIfAborted();
+            input.assertCurrent();
+            return bytes;
+        },
     });
-    failurePromise.catch(() => undefined);
-
-    const failTransport = (error: unknown) => {
-        if (failedError !== null) {
-            return;
-        }
-        const err = error instanceof Error ? error : new Error(String(error));
-        failedError = err;
-        if (!renderAbort.signal.aborted) {
-            renderAbort.abort(err);
-        }
-        transport.abort?.();
-        rejectFailure?.(err);
-        if (loadingTask !== null) {
-            void loadingTask.destroy().catch(() => undefined);
-        }
-    };
-
-    transport.requestDataRange = (begin: number, end: number) => {
-        const previous = rangeQueue;
-        let releaseSlot!: () => void;
-        rangeQueue = new Promise<void>((resolve) => {
-            releaseSlot = resolve;
-        });
-        void (async () => {
-            try {
-                await previous;
-                if (renderAbort.signal.aborted || failedError !== null) {
-                    return;
-                }
-                if (
-                    !Number.isSafeInteger(begin) ||
-                    !Number.isSafeInteger(end) ||
-                    begin < 0 ||
-                    end <= begin ||
-                    end > byteLength ||
-                    end - begin > maxSingleRangeSpanBytes
-                ) {
-                    throw new RangeError(
-                        `Derived media-view range ${String(begin)}..${String(end)} is out of bounds or exceeds span cap ${String(maxSingleRangeSpanBytes)}`,
-                    );
-                }
-                let cursor = begin;
-                while (cursor < end) {
-                    if (renderAbort.signal.aborted || failedError !== null) {
-                        return;
-                    }
-                    const chunkStart = cursor;
-                    const chunkLen = Math.min(maxRangeReadBytes, end - chunkStart);
-                    checkAndCommitRangeBudget(chunkStart, chunkLen);
-                    const chunk = await input.readRange(chunkStart, chunkLen, renderAbort.signal);
-                    if (renderAbort.signal.aborted || failedError !== null) {
-                        return;
-                    }
-                    if (chunk.byteLength === 0) {
-                        throw new Error(`Derived media-view range read returned empty bytes at offset ${String(chunkStart)}`);
-                    }
-                    cursor = chunkStart + chunk.byteLength;
-                    transport.onDataRange(begin, chunk, cursor >= end);
-                }
-            } catch (error) {
-                failTransport(error);
-            } finally {
-                releaseSlot();
-            }
-        })();
-    };
-
-    loadingTask = pdfjsLib.getDocument({
-        range: transport,
-        rangeChunkSize: Math.min(TRANSIENT_MEDIA_VIEW_CHUNK_BYTES, maxRangeReadBytes),
-        disableAutoFetch: true,
-        disableStream: true,
-        ...createPdfjsDocumentOptions(),
-    });
-    let rejectAbort: ((error: Error) => void) | null = null;
-    const abortPromise = new Promise<never>((_resolve, reject) => {
-        rejectAbort = reject;
-    });
-    abortPromise.catch(() => undefined);
-    const onAbort = () => {
-        const abortError =
-            input.signal.reason instanceof Error ? input.signal.reason : createAbortError('Derived media-view render was aborted');
-        if (!renderAbort.signal.aborted) {
-            renderAbort.abort(abortError);
-        }
-        transport.abort?.();
-        rejectAbort?.(abortError);
-        void loadingTask?.destroy().catch(() => undefined);
-    };
-    if (input.signal.aborted) {
-        onAbort();
-    } else {
-        input.signal.addEventListener('abort', onAbort, {once: true});
-    }
     try {
-        const pdfDocument = (await Promise.race([loadingTask.promise, failurePromise, abortPromise])) as IPdfDocument;
-        if (failedError !== null) {
-            throw failedError;
-        }
         input.signal.throwIfAborted();
-        const page = await Promise.race([pdfDocument.getPage(input.pageSize.pageNumber), failurePromise, abortPromise]);
-        if (failedError !== null) {
-            throw failedError;
-        }
+        input.assertCurrent();
+        const page = await pdfDocument.getPage(input.pageSize.pageNumber);
         try {
-            return await Promise.race([
-                paintBorrowedPdfPage({
-                    pdfDocument,
-                    page,
-                    pageSize: input.pageSize,
-                    dpi: input.dpi,
-                    maxPixels: input.maxPixels,
-                    signal: renderAbort.signal,
-                    region: input.region,
-                    assertCurrent: input.assertCurrent,
-                }),
-                failurePromise,
-                abortPromise,
-            ]);
+            return await paintBorrowedPdfPage({...input, page});
         } finally {
             page.cleanup();
         }
     } finally {
-        input.signal.removeEventListener('abort', onAbort);
-        if (!renderAbort.signal.aborted) {
-            renderAbort.abort(createAbortError('Derived media-view render finished'));
-        }
-        transport.abort?.();
-        await loadingTask.destroy().catch(() => undefined);
-        await rangeQueue.catch(() => undefined);
+        await pdfDocument.loadingTask.destroy();
     }
 }
 
@@ -670,7 +527,7 @@ export function createDesktopScanCleanupRendererPreview(
                         });
                     }
 
-                    // 2. Op 47 declined: paint via PDF.js in the visible renderer.
+                    // 2. Op 47 declined: paint the page with the general Rust renderer.
                     // Off-crop MediaBox uses a transient range-backed remove-crop derived view.
                     if (exactResult.mediaView !== undefined) {
                         const mediaView = exactResult.mediaView;
@@ -720,7 +577,6 @@ export function createDesktopScanCleanupRendererPreview(
                     );
                     try {
                         const rendered = await paintBorrowedPdfPage({
-                            pdfDocument: borrowed.pdfDocument,
                             page: borrowed.page,
                             pageSize: targetPageSize,
                             dpi,

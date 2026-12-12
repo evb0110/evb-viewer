@@ -224,8 +224,8 @@ function buildRun(
 }
 
 /**
- * Builds one metric line box per registered text item. PDF.js exposes the
- * text divs and strings separately from the content items, so the text-item
+ * Builds one metric line box per registered text item. The text layer exposes
+ * spans and strings separately from the content items, so the text-item
  * counter intentionally advances through empty strings and marked-content
  * entries exactly as TextLayer does.
  */

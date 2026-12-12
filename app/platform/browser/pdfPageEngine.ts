@@ -137,6 +137,10 @@ export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
     };
 }
 
+// Release oversized slice builders before opening the rendering instance.
+// Small tools stay warm for subsequent page metadata and text queries.
+export const PAGE_OPS_SLICE_RETAIN_BYTES = 16 * 1024 * 1024;
+
 const pageOpsWasm = createNativeWasmToolLoader({
     path: PDF_PAGE_OPS_WASM_PATH,
     prefix: 'evb_pdf_page_ops',

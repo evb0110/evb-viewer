@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createCanvas} from '@napi-rs/canvas';
 import esbuild from 'esbuild';
-import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
@@ -345,7 +345,7 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
         format: 'esm',
         outfile: bundledHarnessPath,
         tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
+        define: desktopWasmDefines(REPO_ROOT),
         external: ['electron'],
         plugins: [
             {

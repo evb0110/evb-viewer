@@ -1,6 +1,6 @@
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFName, PDFString, PDFHexString} from 'pdf-lib';
+import {PDFDocument, PDFArray, PDFName, PDFString, PDFHexString, rgb} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import {LOCALE_MESSAGES} from '@i18n-app';
 import {
@@ -12,6 +12,50 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('paints both sides of a print transfer boundary on a poster at its original size', async () => {
+        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 800}});
+        const problems = collectConsoleProblems(page);
+        try {
+            await page.addInitScript(() => {
+                window.print = () => {
+                    const sheet = document.querySelector<HTMLImageElement>('.browser-print-page img')!;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 1;
+                    canvas.height = sheet.naturalHeight;
+                    const context = canvas.getContext('2d')!;
+                    context.drawImage(sheet, 0, 0, 1, canvas.height);
+                    const column = context.getImageData(0, 0, 1, canvas.height).data;
+                    const sample = (y: number) => Array.from(column.slice(4 * y, 4 * y + 4));
+                    Reflect.set(window.top!, '__poster', {
+                        size: [sheet.naturalWidth, sheet.naturalHeight],
+                        colors: [0, 4091, 4092, 4500, 4599].map(sample),
+                    });
+                };
+            });
+            // 4,100 x 4,600 pixels at 300 DPI. The red band crosses the
+            // 16 MP transfer boundary and the blue band is in the final strip.
+            const pdf = await PDFDocument.create();
+            const poster = pdf.addPage([984, 1104]);
+            poster.drawRectangle({x: 0, y: 0, width: 984, height: 1104, color: rgb(1, 0, 0)});
+            poster.drawRectangle({x: 0, y: 0, width: 984, height: 48, color: rgb(0, 0, 1)});
+            await openPdfFromChooser(page, {name: 'poster.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save())});
+            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await page.getByRole('button', {name: 'Menu', exact: true}).click();
+            await page.getByRole('menuitem', {name: /^Print Current Page/u}).click();
+            const red = [255, 0, 0, 255];
+            const blue = [0, 0, 255, 255];
+            await expect
+                .poll(() => page.evaluate(() => Reflect.get(window, '__poster')), {timeout: 20_000})
+                .toEqual({
+                    size: [4100, 4600],
+                    colors: [red, red, red, blue, blue],
+                });
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     // T3/C2, issue #1037: foreign FreeText is printable when its viewer supplies
     // the appearance. Explicit /AP remains authoritative (ADR 0003).
     it('prints existing FreeText without AP and preserves explicit appearances', async () => {

@@ -68,6 +68,28 @@ describe('loadOcrText', () => {
         await expect(loadOcrText(requireDocumentRef('/tmp/work.pdf'), TEST_DOCUMENT_REVISION)).resolves.toBeNull();
     });
 
+    it('reports unreadable pages before and after the first readable window once each', async () => {
+        const unreadable = (pageNumber: number) => ({pageNumber, text: '', textUnavailable: true});
+        resolveDocumentTextCatalogWindowMock
+            .mockResolvedValueOnce({pages: [unreadable(2)]})
+            .mockResolvedValueOnce({pages: [unreadable(65), {pageNumber: 70, text: 'Readable'}]})
+            .mockResolvedValueOnce({pages: [{pageNumber: 129, text: ''}, unreadable(130)]});
+        const missing: number[] = [];
+        const pages = await prepareDocumentTextCatalogTextPages(
+            requireDocumentRef('/tmp/work.pdf'),
+            TEST_DOCUMENT_REVISION,
+            130,
+            undefined,
+            (number) => missing.push(number),
+        );
+        const text = [];
+        for await (const page of pages!) {
+            text.push(page.text);
+        }
+        expect(text).toEqual(['Readable']);
+        expect(missing).toEqual([2, 65, 130]);
+    });
+
     it('cancels an in-flight catalog window with the request id sent to the renderer capability', async () => {
         const controller = new AbortController();
         let resolveWindow:

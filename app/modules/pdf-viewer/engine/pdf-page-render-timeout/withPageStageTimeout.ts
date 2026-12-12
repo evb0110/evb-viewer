@@ -63,9 +63,8 @@ function logPageStageDeadlineCallbackFailure(
  * `refresh` restarts that window, so a slow page that keeps drawing is not a
  * stall; a stage that never reports progress still fails once.
  *
- * A minimized or occluded window gets no animation frames, and pdf.js draws
- * every slice of a page in one, so a hidden document cannot progress. A
- * deadline never fires while hidden and starts a full window when the
+ * A minimized or occluded window can suspend animation frames and delay
+ * render continuations. The deadline pauses while hidden and restarts when the
  * document is shown again.
  */
 export function armPageStageDeadline(options: IArmPageStageDeadlineOptions) {

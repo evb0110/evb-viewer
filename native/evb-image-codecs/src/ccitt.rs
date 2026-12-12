@@ -31,7 +31,7 @@ fn validate_destination_layout(width: u32, row_stride: usize, bitmap: &[u8]) -> 
     if row_stride == 0 || row_stride < min_stride {
         return Err("Invalid CCITT destination row stride".into());
     }
-    if bitmap.len() % row_stride != 0 {
+    if !bitmap.len().is_multiple_of(row_stride) {
         return Err("Invalid CCITT destination bitmap length".into());
     }
     Ok(())
@@ -199,7 +199,7 @@ fn reference_changes(
         }
     }
     let mut b1_index = *ref_idx;
-    if b1_index < reference.len() && (b1_index % 2 == 0) != to_black {
+    if b1_index < reference.len() && b1_index.is_multiple_of(2) != to_black {
         b1_index += 1;
     }
     if b1_index < reference.len() {
@@ -279,7 +279,8 @@ fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
 
 /// Sets the bits of the black runs that `changes` describe. Changes
 /// alternate between turning the row black and white, starting white.
-fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
+/// The destination must have room for `width` bits and be zero-initialized.
+pub fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
     let width_usize = width as usize;
     for run in changes.chunks(2) {
         let start = (run[0] as usize).min(width_usize);
