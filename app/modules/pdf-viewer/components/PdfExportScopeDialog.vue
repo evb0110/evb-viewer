@@ -52,8 +52,8 @@
 
 <script setup lang="ts">
 import { whenever } from '@vueuse/core';
-import { parsePageRangeInput, type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public';
-import { createPageSelectionFromRange } from '@app/utils/pdfPageSelection';
+import { type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public';
+import { parsePrintPageRangeSelectionInput } from '@app/utils/pdfPrintShared';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
@@ -93,7 +93,7 @@ const dialogActionLabel = computed(() =>
     mode === 'docx' ? t('toolbar.exportDocx') : mode === 'images' ? t('export.exportImagesAction') : t('export.exportTiffAction'),
 );
 
-const rangeSelection = computed(() => createPageSelectionFromRange(parsePageRangeInput(rangeInput.value, totalPages), totalPages));
+const rangeSelection = computed(() => parsePrintPageRangeSelectionInput(rangeInput.value, totalPages));
 
 const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } =
     usePdfPageScopeSelection({

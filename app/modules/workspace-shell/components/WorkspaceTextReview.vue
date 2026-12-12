@@ -13,7 +13,7 @@
                 :disabled="currentPage <= 1"
                 @click="navigation.handleGoToPage(currentPage - 1)"
             />
-            <strong class="grow text-sm">{{ t('common.pdfPage', { page: currentPage }) }}</strong>
+            <strong class="grow text-sm">{{ pageCaption }}</strong>
             <UButton
                 size="xs"
                 color="neutral"
@@ -125,6 +125,7 @@
 <script setup lang="ts">
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { getVisiblePageLabel } from '@app/modules/document-viewer/public';
 import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 import { loadDocumentTextCatalogWindow } from '@app/utils/ocr/loadOcrText';
@@ -151,10 +152,15 @@ function reportFailure(title: string, cause: unknown) {
         title,
     });
 }
-const { file, textReview, isMutationLocked, editState } = useDocumentContext();
+const { file, metadata, textReview, isMutationLocked, editState } = useDocumentContext();
 const { view, navigation, djvuProjection } = useDocumentViewContext();
 const { currentPage, totalPages } = view;
 const page = shallowRef<IDocumentTextCatalogPage | null>(null);
+const pageCaption = computed(() => {
+    const label = getVisiblePageLabel(currentPage.value, metadata.pageLabelState.pageLabels.value);
+    const physical = t('common.pdfPage', { page: currentPage.value });
+    return label && label !== String(currentPage.value) ? [label, physical].join(' · ') : physical;
+});
 const selected = ref(0);
 const loading = ref(false);
 const failed = ref(false);
@@ -225,15 +231,16 @@ useReviewHighlight(
 );
 
 const copyItems = computed(() => [
+    { label: t('textReview.copyParagraph'), onSelect: () => copy('paragraph') },
     { label: t('textReview.lines'), onSelect: () => copy('lines') },
     { label: t('textReview.paragraphs'), onSelect: () => copy('paragraphs') },
     { label: t('textReview.formatted'), onSelect: () => copy('formatted') },
 ]);
-async function copy(mode: 'lines' | 'paragraphs' | 'formatted') {
+async function copy(mode: 'paragraph' | 'lines' | 'paragraphs' | 'formatted') {
     if (!page.value || !draft.value) {
         return;
     }
-    const paragraphs = draft.value.paragraphs;
+    const paragraphs = mode === 'paragraph' && active.value ? [active.value] : draft.value.paragraphs;
     const text = mode === 'lines' ? reviewLines(page.value, paragraphs) : paragraphs.map((p) => joinTextLines(p.text)).join('\n\n');
     try {
         if (mode === 'formatted') {
@@ -263,7 +270,7 @@ async function apply() {
         if (!(await textReview.applyCorrection(path, revision, correction.value))) {
             throw new Error('Text layer changed');
         }
-        textReview.committed(source);
+        textReview.committed(source, page.value);
         toast.add({ title: t('textReview.applied'), color: 'success' });
     } catch (error) {
         BrowserLogger.warn('ocr', 'Failed to apply text corrections', error);

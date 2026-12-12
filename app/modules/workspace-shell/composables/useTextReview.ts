@@ -50,9 +50,23 @@ export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
     }
     return {
         draft: (page: IDocumentTextCatalogPage) => drafts.get(page.contentDigest) ?? createDraft(page),
-        committed(page: IDocumentTextCatalogPage) {
+        committed(page: IDocumentTextCatalogPage, updated: IDocumentTextCatalogPage | null) {
             // Undoing the PDF mutation must show the original text again.
+            const previous = drafts.get(page.contentDigest);
             drafts.delete(page.contentDigest);
+            if (updated?.pageNumber !== page.pageNumber || !previous?.paragraphs.some((p) => p.direction !== 'auto')) {
+                return;
+            }
+            // Direction is an export preference. Carry it across a word correction
+            // only when the reloaded paragraph still matches the edited text.
+            const next = createDraft(updated);
+            for (const paragraph of next.paragraphs) {
+                const edited = previous.paragraphs[paragraph.id];
+                if (edited?.text === paragraph.source) {
+                    paragraph.direction = edited.direction;
+                }
+            }
+            drafts.set(updated.contentDigest, next);
         },
         snapshot() {
             const pages = new Map(Array.from(drafts, ([key, draft]) => [key, draft.paragraphs.map((p) => ({ ...p }))]));
