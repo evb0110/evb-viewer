@@ -445,7 +445,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 )?,
             ),
             ReadCatalog => {
-                let source = &SourcePdf::open(self.source(0), len)?.document;
+                let source = &SourcePdf::open_for_catalog(self.source(0), len)?.document;
                 let catalog = if tail.is_empty() {
                     read_pdf_document_catalog(source)
                 } else {

@@ -7,7 +7,7 @@
 //! host files (`HostSource`), and byte-buffer requests all use the same code.
 use super::*;
 use lopdf::xref::{Xref, XrefType};
-use std::{io, rc::Rc};
+use std::{collections::BTreeSet, io, rc::Rc};
 
 mod range_cache;
 mod viewer;
@@ -193,6 +193,64 @@ enum OpenMode {
 thread_local! {
     static SOURCE_PDF_OPEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_PDF_LOADED_OBJECT_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every PDF under the crate's and the repository's `tests/fixtures`.
+#[cfg(test)]
+pub(crate) fn repository_fixture_pdfs() -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries = std::fs::read_dir(dir)
+            .expect("read fixture dir")
+            .map(|entry| entry.expect("fixture entry").path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "pdf") {
+                out.push(path);
+            }
+        }
+    }
+    // The crate's own fixtures and the repository's.
+    let mut pdfs = Vec::new();
+    for dir in std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("tests/fixtures"))
+        .filter(|dir| dir.is_dir())
+    {
+        walk(&dir, &mut pdfs);
+    }
+    assert!(pdfs.len() > 100, "expected both fixture corpora");
+    pdfs
+}
+
+/// The catalog read of the outline, labels and destinations matches the read
+/// of the whole document.
+#[cfg(test)]
+mod targeted_catalog_parity {
+    use super::*;
+
+    #[test]
+    fn targeted_open_reads_the_catalog_like_the_whole_document_on_every_fixture() {
+        let mut compared = 0;
+        for path in repository_fixture_pdfs() {
+            let bytes = std::fs::read(&path).expect("read fixture");
+            let len = bytes.len() as u64;
+            let Ok(whole) = SourcePdf::open(bytes.as_slice(), len) else {
+                continue;
+            };
+            let targeted = SourcePdf::open_for_catalog(bytes.as_slice(), len)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert_eq!(
+                crate::catalog::read_pdf_document_catalog(&targeted.document),
+                crate::catalog::read_pdf_document_catalog(&whole.document),
+                "{path:?}"
+            );
+            compared += 1;
+        }
+        assert!(compared >= 40, "compared only {compared} catalogs");
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +524,133 @@ impl<S: ByteSource> SourcePdf<S> {
             })?;
         base.located_pages = located_pages;
         Ok((pdf, base))
+    }
+
+    /// Opens a plaintext document through `load`, which picks the objects a
+    /// read needs from the page tree outward. An encrypted document opens
+    /// whole, as `open` does.
+    fn open_targeted(
+        bytes: S,
+        len: u64,
+        load: impl FnOnce(&mut TargetedLoader<'_, '_, RangeCacheSource<&S>>) -> Result<()>,
+    ) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let parts = {
+            let cached = RangeCacheSource::new(&bytes);
+            // Keeps real spellings, as `open` does: geometry reads an
+            // out-of-range `f32` from its spelling.
+            let reader = Reader::new(&cached, len)?;
+            let index = reader.index()?;
+            if index
+                .trailer
+                .get(b"Encrypt")
+                .is_ok_and(|value| !matches!(value, Object::Null))
+            {
+                let start = index.start;
+                drop(index);
+                drop(reader);
+                drop(cached);
+                return Self::open_decrypted(bytes, len, start);
+            }
+            let mut target = TargetedLoader::new(&reader, &index);
+            load(&mut target)?;
+            target.into_parts()
+        };
+        Ok(Self::from_targeted_parts(parts, bytes, len))
+    }
+
+    /// The catalog read: the page tree with its geometry (outline targets
+    /// resolve to page positions) and the outline, label and destination
+    /// subgraphs, never page content, resources or annotations.
+    pub(crate) fn open_for_catalog(bytes: S, len: u64) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            let mut names = None;
+            if let Ok(catalog) = target.document.catalog() {
+                for key in [b"Outlines".as_slice(), b"PageLabels", b"Dests"] {
+                    if let Ok(value) = catalog.get(key) {
+                        collect_object_references(value, &mut seeds);
+                    }
+                }
+                names = catalog.get(b"Names").ok().cloned();
+            }
+            if let Some(names) = names {
+                if let Ok(Object::Dictionary(names)) = target.ensure_resolved_object(names) {
+                    if let Ok(dests) = names.get(b"Dests") {
+                        collect_object_references(dests, &mut seeds);
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)
+        })
+    }
+
+    /// The annotation parse: the page tree with its geometry, the form
+    /// dictionary, and each selected page's annotation subgraph (zero-based
+    /// `page_indexes`, or every page), never page content or resources.
+    pub(crate) fn open_for_annotations(
+        bytes: S,
+        len: u64,
+        page_indexes: Option<&BTreeSet<u32>>,
+    ) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_trailer_id();
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
+                collect_object_references(form, &mut seeds);
+            }
+            let pages = target.document.get_pages();
+            let page_ids = pages.iter().filter(|(&number, _)| {
+                page_indexes.is_none_or(|indexes: &BTreeSet<u32>| indexes.contains(&(number - 1)))
+            });
+            for (_, &page_id) in page_ids {
+                if let Ok(annots) = target.document.get_dictionary(page_id)?.get(b"Annots") {
+                    collect_object_references(annots, &mut seeds);
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)
+        })
+    }
+
+    /// The annotation name index: the page tree and the keys of each
+    /// annotation that name it (`/Subtype`, `/NM`, `/Popup`, `/Parent`).
+    pub(crate) fn open_for_annotation_name_index(bytes: S, len: u64) -> Result<Self> {
+        Self::open_targeted(bytes, len, |target| {
+            target.load_page_tree_all(false)?;
+            check_indexed_page_count(&target.document)?;
+            const KEYS: &[&[u8]] = &[b"Subtype", b"NM", b"Popup", b"Parent"];
+            let annots = target
+                .document
+                .get_pages()
+                .into_values()
+                .filter_map(|page_id| {
+                    let page = target.document.get_dictionary(page_id).ok()?;
+                    page.get(b"Annots").ok().cloned()
+                })
+                .collect::<Vec<_>>();
+            let mut seen = HashSet::new();
+            for annots in annots {
+                let Ok(Object::Array(items)) = target.ensure_resolved_object(annots) else {
+                    continue;
+                };
+                for item in items {
+                    match item {
+                        Object::Reference(id) if seen.insert(id) => {
+                            let id = target.resolve_object_id(id)?;
+                            target.load_direct_keys(id, KEYS)?;
+                        }
+                        Object::Dictionary(annot) => target.load_dict_keys_shallow(&annot, KEYS)?,
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn from_targeted_parts(parts: TargetedParts, bytes: S, len: u64) -> Self {
