@@ -16,6 +16,8 @@ import {
     type IPdfPageLayoutMetrics,
     getLayoutPageScale,
     getLayoutPageTop,
+    getLayoutRowHeight,
+    getLayoutRowTop,
     resolveBoundedRasterDimensions,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
@@ -58,7 +60,6 @@ export interface IPdfViewportDemand {
     readonly nearbyPages: readonly number[];
     readonly residentPages: readonly number[];
     readonly mountedPages: readonly number[];
-    readonly maxBufferSurfacePixels: number;
     readonly currentPage: number;
     readonly destinationPage: number | null;
     readonly operational: boolean;
@@ -86,7 +87,6 @@ export interface ICreatePdfViewportSessionOptions {
     reconcileCommittedVisual?: (() => void) | undefined;
     chassisAuthority: IDocumentViewerRuntime | null;
     performancePolicy: IPdfRenderPerformancePolicy;
-    maxBufferCanvasPixels: number;
     settledMaxCanvasPixels: number;
     settledMaxCanvasDimension?: number | undefined;
     rasterDisplayProfile?: ComputedRef<TPdfRasterDisplayProfile | null> | undefined;
@@ -151,6 +151,16 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     let lastObservedScrollLeft: number | null = null;
     let lastObservedScrollTop: number | null = null;
     let preferredScrollDirection: -1 | 0 | 1 = 0;
+    function updateScrollDirection(deltaY: number) {
+        const direction = deltaY > 0.5 ? 1 : deltaY < -0.5 ? -1 : 0;
+        if (!direction || direction === preferredScrollDirection) {
+            return;
+        }
+        preferredScrollDirection = direction;
+        if (demandRevision > 0) {
+            publishDemand();
+        }
+    }
     const scrollClipRevision = shallowRef(0);
     // Every write of this view records the offset it left at once. Layout can
     // clamp that offset before the browser delivers the write's scroll event,
@@ -168,15 +178,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                     scrollClipRevision.value += 1;
                 }
                 if (write.reason === 'user-pan-drag') {
-                    const previousDirection = preferredScrollDirection;
-                    if (container.scrollTop > previousTop + 0.5) {
-                        preferredScrollDirection = 1;
-                    } else if (container.scrollTop < previousTop - 0.5) {
-                        preferredScrollDirection = -1;
-                    }
-                    if (preferredScrollDirection !== previousDirection && demandRevision > 0) {
-                        publishDemand();
-                    }
+                    updateScrollDirection(container.scrollTop - previousTop);
                 }
             }
             return applied;
@@ -610,7 +612,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         nearbyPages: [],
         residentPages: [],
         mountedPages: [],
-        maxBufferSurfacePixels: 0,
         currentPage: 1,
         destinationPage: null,
         operational: false,
@@ -640,12 +641,28 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             previous.currentPage === next.currentPage &&
             previous.destinationPage === next.destinationPage &&
             previous.mandatoryRaster === next.mandatoryRaster &&
-            previous.maxBufferSurfacePixels === next.maxBufferSurfacePixels &&
             areNumberArraysEqual(previous.requiredPages, next.requiredPages) &&
             areNumberArraysEqual(previous.nearbyPages, next.nearbyPages) &&
             areNumberArraysEqual(previous.residentPages, next.residentPages) &&
             areNumberArraysEqual(previous.mountedPages, next.mountedPages)
         );
+    }
+    // A toolbar jump aligns the requested row near the top. A flick can
+    // expose the preceding row sooner than the next one at that position.
+    function isPreviousRowCloser(range: IPageRange) {
+        const layout = viewModel.pageLayout.value;
+        const container = options.viewerContainer.value;
+        if (!layout || !container || !options.continuousScroll.value) {
+            return false;
+        }
+        const first = layout.base.pageRowIndices[range.start - 1];
+        const last = layout.base.pageRowIndices[range.end - 1];
+        if (first === undefined || last === undefined) {
+            return false;
+        }
+        const top = getActivePhysicalScrollOrigin() + container.scrollTop;
+        const bottom = top + container.clientHeight;
+        return top - getLayoutRowTop(layout, first) < getLayoutRowTop(layout, last) + getLayoutRowHeight(layout, last) - bottom;
     }
     function resolveDemand(): Omit<IPdfViewportDemand, 'revision'> {
         const range = getProtectedVisibleRange();
@@ -661,7 +678,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 nearbyPages: [],
                 residentPages: [],
                 mountedPages: [],
-                maxBufferSurfacePixels: 0,
                 currentPage: currentPage.value,
                 destinationPage: singlePageScroll.renderTargetPage.value,
                 operational: false,
@@ -673,8 +689,11 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             mountedPages,
             visibleRange: range,
             bufferRadius: options.bufferPages.value,
-            maxBufferPixels: options.maxBufferCanvasPixels,
+            // Spend at most one settled canvas worth of pixels on neighboring
+            // pages. The workspace scheduler only grants these when they fit.
+            maxBufferPixels: options.settledMaxCanvasPixels,
             preferredDirection: preferredScrollDirection,
+            preferPreviousOnTie: preferredScrollDirection === 0 && isPreviousRowCloser(range),
             estimatePagePixels: estimatePageRasterPixels,
         });
         const mounted = new Set(mountedPages);
@@ -697,7 +716,6 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                 ]),
             ],
             mountedPages,
-            maxBufferSurfacePixels: plan.maxPixelsPerBufferCanvas,
             currentPage: currentPage.value,
             destinationPage: singlePageScroll.renderTargetPage.value,
             operational: true,
@@ -1034,11 +1052,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return;
         }
         if (previousTop !== null) {
-            if (container.scrollTop > previousTop + 0.5) {
-                preferredScrollDirection = 1;
-            } else if (container.scrollTop < previousTop - 0.5) {
-                preferredScrollDirection = -1;
-            }
+            updateScrollDirection(container.scrollTop - previousTop);
         }
         endZoomGesture();
         cancelSupersededRaster();
@@ -1216,9 +1230,14 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
     // Wheel packets and mousedown reach here after the chassis reported
     // them to the write port, which counts the interaction.
-    function markUserViewportInteraction() {
+    function markUserViewportInteraction(scrollDeltaY = 0) {
         cancelSupersededRaster();
         singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, { observeWritePort: false });
+        // Start reading in the new direction on the first wheel packet. The
+        // compositor may travel several pages before a new range is painted.
+        if (options.continuousScroll.value) {
+            updateScrollDirection(scrollDeltaY);
+        }
     }
     function handleLinkDestination(dest: Extract<TDocumentNavigationTarget, { kind: 'named-dest' }>['destination']) {
         const request = createPageNavigationRequest(currentPage.value, 'bookmark');

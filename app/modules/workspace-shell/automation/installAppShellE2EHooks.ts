@@ -20,7 +20,7 @@ type TAppShellE2EWindow = Window & {
 export function installAppShellE2EHooks(bindings: IAppShellE2EHookBindings) {
     const target = window as TAppShellE2EWindow;
     target.__getWorkspaceSurfaceBudgetForE2E = () => workspaceSurfaceBudgetController.getSnapshot();
-    target.__getPdfRasterProfileForE2E = () => ({ maxBufferCanvasPixels: getPerformanceProfile().maxBufferCanvasPixels });
+    target.__getPdfRasterProfileForE2E = () => ({ maxBufferCanvasPixels: getPerformanceProfile().settledMaxCanvasPixels });
     target.__setWorkspaceSurfacePressureForE2E = (level) => workspaceSurfaceBudgetController.setPressureLevel(level);
     target.__setTabMemoryPolicyForE2E = bindings.setTabMemoryPolicy;
 

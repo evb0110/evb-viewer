@@ -6,6 +6,8 @@ export interface IDocumentRasterResidencyPlanOptions {
     maximumResidentPages?: number;
     minimumBufferPages?: number;
     preferredDirection?: -1 | 0 | 1;
+    /** With no motion yet, break equal page distances by the closer viewport edge. */
+    preferPreviousOnTie?: boolean;
     estimatePagePixels: (pageNumber: number) => number;
 }
 
@@ -42,6 +44,7 @@ export function resolveDocumentRasterResidencyPlan(options: IDocumentRasterResid
     const firstVisiblePage = visiblePages.at(0) ?? null;
     const lastVisiblePage = visiblePages.at(-1) ?? null;
     const preferredDirection = options.preferredDirection ?? 0;
+    const previousFirst = preferredDirection < 0 || (preferredDirection === 0 && options.preferPreviousOnTie);
     const bufferRadius = Math.max(0, Math.trunc(options.bufferRadius));
     const candidates = mountedPages
         .filter((pageNumber) => {
@@ -64,7 +67,7 @@ export function resolveDocumentRasterResidencyPlan(options: IDocumentRasterResid
             return (
                 directionRank(left) - directionRank(right) ||
                 getDistanceFromVisiblePages(left, visiblePages) - getDistanceFromVisiblePages(right, visiblePages) ||
-                (preferredDirection < 0 ? left - right : right - left)
+                (previousFirst ? left - right : right - left)
             );
         });
     const maxBufferPixels = Number.isFinite(options.maxBufferPixels)

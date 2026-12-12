@@ -113,7 +113,6 @@ export interface ICreatePdfRenderingSessionOptions {
     currentSearchMatchNavigationId: ComputedRef<number>;
     workingCopyPath: ComputedRef<TDocumentRef | null>;
     documentRevisionToken: ComputedRef<TDocumentRevisionToken | null>;
-    maxBufferCanvasPixels: number;
     emitInitialVisualReady: (payload: { pageNumber: TPageNumber }) => void;
     emitLoadError: (error: unknown) => void;
 }
@@ -664,9 +663,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                         render: prepared.render,
                         quality: resolvePdfCommittedRasterQuality(
                             prepared.render,
-                            prepared.job.renderOptions.contentIntent === 'canvas-only-buffer' || isBudgetDowngradedReplacement
-                                ? 'buffer-preview'
-                                : 'settled',
+                            isBudgetDowngradedReplacement ? 'budget-limited' : 'settled',
                         ),
                         container: prepared.container,
                         documentToken: getRenderDocumentToken(),
@@ -772,7 +769,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   : distance <= 1
                     ? 'viewport-nearby'
                     : 'prefetch';
-            const maxCanvasPixels = renderOptions.bufferMaxCanvasPixels ?? renderOptions.maxCanvasPixels;
             const wantedJob = pageResources.get(pageNumber).job;
             const reuseInFlightBufferFirstPaint =
                 wantedJob !== null &&
@@ -801,7 +797,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     ? {
                           ...renderOptions,
                           contentIntent: 'canvas-only-buffer' as const,
-                          ...(maxCanvasPixels !== undefined ? { maxCanvasPixels } : {}),
                       }
                     : !renderOptions.annotationCommit &&
                         wantedJob?.renderOptions.annotationCommit?.isCurrent() &&
@@ -946,23 +941,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         activeRasterScheduler = scheduler;
         syncHeadroomSubscription(scheduler);
         const demand = viewport.demand.value;
-        const effectiveBufferMaxCanvasPixels =
-            demand.maxBufferSurfacePixels > 0
-                ? Math.min(options.maxBufferCanvasPixels, demand.maxBufferSurfacePixels)
-                : options.maxBufferCanvasPixels;
-        const requestedBufferMaxCanvasPixels =
-            renderOptions.bufferMaxCanvasPixels === undefined
-                ? effectiveBufferMaxCanvasPixels
-                : Math.min(renderOptions.bufferMaxCanvasPixels, effectiveBufferMaxCanvasPixels);
         // The requested pages are built first, so each page has one wanted job.
-        const requestedJobs = buildViewportRasterJobs(
-            range,
-            {
-                ...renderOptions,
-                bufferMaxCanvasPixels: requestedBufferMaxCanvasPixels,
-            },
-            scheduler,
-        );
+        const requestedJobs = buildViewportRasterJobs(range, renderOptions, scheduler);
         const requestedPages = new Set(requestedJobs.map((job) => job.demand.pageNumber));
         const residentPages = demand.residentPages.filter((pageNumber) => !requestedPages.has(toPageNumber(pageNumber)));
         const residentJobs =
@@ -970,7 +950,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 ? buildViewportRasterJobs(
                       demand.visibleRange,
                       {
-                          bufferMaxCanvasPixels: effectiveBufferMaxCanvasPixels,
                           openSurfaceGeneration: documentSession.openSurfaceGeneration,
                           openSurfaceRevision: documentSession.openSurfaceRevision,
                           rasterDemandPages: residentPages,
@@ -1675,7 +1654,6 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   bindPdfOpenSurfaceRenderContext(
                       {
                           bufferOverride: 0,
-                          bufferMaxCanvasPixels: options.maxBufferCanvasPixels,
                           rasterDemandPages: liveMissing,
                           renderWindowOverride: liveMissingRange,
                       },
@@ -1748,14 +1726,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   end: Math.max(...repairPages),
               }
             : demand.visibleRange;
-        const effectiveBufferMaxCanvasPixels =
-            demand.maxBufferSurfacePixels > 0
-                ? Math.min(options.maxBufferCanvasPixels, demand.maxBufferSurfacePixels)
-                : options.maxBufferCanvasPixels;
         void runVisiblePageRender(
             rasterRange,
             {
-                bufferMaxCanvasPixels: effectiveBufferMaxCanvasPixels,
                 rasterDemandPages: rasterPages,
                 ...(repairPages.length
                     ? {
@@ -1783,7 +1756,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (
                 isPdfPageBusy(resource) ||
                 resource.shown?.quality.wasClamped !== true ||
-                resource.shown.quality.intent !== 'buffer-preview'
+                resource.shown.quality.intent !== 'budget-limited'
             ) {
                 return false;
             }

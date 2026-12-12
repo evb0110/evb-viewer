@@ -17,6 +17,87 @@ import {
 import { readReadingView, openReadingBook } from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('paints smooth small glyph edges on a high-DPI display', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 935, height: 1050 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const sheet = pdf.addPage([365, 610]);
+            for (let line = 0; line < 12; line += 1) {
+                sheet.drawText('A quick brown fox jumps over the lazy dog. 0123456789', { x: 25, y: 550 - line * 14, size: 10 });
+            }
+            await openPdfFromChooser(page, { name: 'small-type.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            await settleActiveOpen(page);
+            const canvas = page.locator(
+                '.page_container--rendered[data-page="1"][data-page-raster="current"] .page_canvas__render-layer canvas',
+            );
+            const edges = await canvas.evaluate((node: HTMLCanvasElement) => {
+                const { data } = node.getContext('2d')!.getImageData(0, 0, node.width, node.height);
+                const shades = new Uint32Array(256);
+                let count = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                    const value = data[i]!;
+                    if (value > 0 && value < 255) {
+                        shades[value]! += 1;
+                        count += 1;
+                    }
+                }
+                const topThree = shades
+                    .sort()
+                    .slice(-3)
+                    .reduce((sum, n) => sum + n, 0);
+                return { count, concentration: topThree / count };
+            });
+            // Four-sample path antialiasing reduces almost every curved edge to three intermediate grays.
+            expect(edges.count).toBeGreaterThan(1000);
+            expect(edges.concentration).toBeLessThan(0.5);
+        } finally {
+            await page.context().close();
+        }
+    });
+
+    it('shows a prefetched scan at reading resolution on the first frame that scrolls it into view', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1900, height: 900 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            const scan = pdf.context.register(
+                pdf.context.flateStream(new Uint8Array(800 * 600).fill(80), {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 800,
+                    Height: 600,
+                    ColorSpace: 'DeviceGray',
+                    BitsPerComponent: 8,
+                }),
+            );
+            for (let i = 0; i < 4; i += 1) {
+                const sheet = pdf.addPage([800, 600]);
+                sheet.node.set(PDFName.of('Resources'), pdf.context.obj({ XObject: { Scan: scan } }));
+                sheet.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.stream('q 800 0 0 600 0 0 cm /Scan Do Q')));
+            }
+            await openPdfFromChooser(page, {
+                name: 'scanned-spreads.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
+            await settleActiveOpen(page);
+            const canvas = (n: number) => page.locator(`.page_container--rendered[data-page="${n}"] .page_canvas__render-layer canvas`);
+            const readingSize = await canvas(1).evaluate((node: HTMLCanvasElement) => [node.width, node.height]);
+            const next = await canvas(2).elementHandle();
+            expect(
+                await next.evaluate((node: HTMLCanvasElement) => {
+                    const ink = node.getContext('2d')!.getImageData(node.width / 2, node.height / 2, 1, 1);
+                    return { size: [node.width, node.height], gray: ink.data[0] };
+                }),
+            ).toEqual({ size: readingSize, gray: 80 });
+            await page.mouse.move(900, 600);
+            await page.mouse.wheel(0, 1000);
+            await page.locator('.page_container[data-page="2"][data-page-layer-readiness="ready"]').waitFor();
+            expect(await next.evaluate((node) => node.isConnected && node.getBoundingClientRect().top < window.innerHeight)).toBe(true);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('fits a high-DPI page without overlapping loading bars after a viewer stylesheet fails to load', async () => {
         const page = await lifecycle.browser.newPage({ viewport: { width: 1150, height: 1002 }, deviceScaleFactor: 2 });
         try {

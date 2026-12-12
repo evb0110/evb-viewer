@@ -3,12 +3,16 @@ import { DETACHED_ZOOM_ACCESS, getZoomMode, type TFitMode, type TPdfViewRotation
 import { parseDocumentRef } from '@contracts/documentRef';
 import type { IPdfPageMatches } from '@app/types/pdfUi';
 import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
-import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { getPerformanceProfile, PDF_BUFFER_PAGES_WORKSTATION } from '@app/utils/performanceProfile';
 
 const emptyAnnotationMatches = new Map<number, IPdfPageMatches>();
 
 export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
     const performanceProfile = getPerformanceProfile();
+    const continuousScroll = computed(() => props.continuousScroll ?? true);
+    // A flick can expose four scans before the next decode completes. On
+    // capable desktops use the wider window, still subject to pixel admission.
+    const wideReadAhead = performanceProfile.tier === 'high' && !performanceProfile.mobile && !performanceProfile.softwareGpu;
     // The view's zoom owner: the viewer lays out with its state and writes
     // it directly, so a write is read back at once.
     const readZoom = () => props.zoom ?? DETACHED_ZOOM_ACCESS;
@@ -22,7 +26,9 @@ export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
         src: computed(() => props.src),
         sourcePdfData: computed(() => props.sourcePdfData ?? null),
         rasterDisplayProfile: computed(() => props.rasterDisplayProfile ?? null),
-        bufferPages: computed(() => performanceProfile.pdfBufferPages),
+        bufferPages: computed(() =>
+            continuousScroll.value && wideReadAhead ? PDF_BUFFER_PAGES_WORKSTATION : performanceProfile.pdfBufferPages,
+        ),
         isAnySaving: computed(() => props.isAnySaving ?? false),
         zoom,
         readZoom,
@@ -42,7 +48,7 @@ export const usePdfViewerPropModel = (props: Readonly<IPdfViewerProps>) => {
         currentSearchMatchNavigationId: computed(() => props.currentSearchMatchNavigationId ?? 0),
         workingCopyPath: computed(() => parseDocumentRef(props.workingCopyPath)),
         documentRevisionToken: computed(() => props.documentRevisionToken ?? null),
-        continuousScroll: computed(() => props.continuousScroll ?? true),
+        continuousScroll,
         isActive: computed(() => props.isActive ?? true),
         authorName: computed(() => props.authorName),
     };

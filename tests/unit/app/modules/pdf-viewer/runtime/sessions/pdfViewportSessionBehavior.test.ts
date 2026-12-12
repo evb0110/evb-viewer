@@ -259,7 +259,6 @@ function createViewportFixture(
         isPageFreshlyRenderedForNavigation?: (pageNumber: number) => boolean;
         pageCount?: number;
         pageMetrics?: Array<{ width: number; height: number }>;
-        maxBufferCanvasPixels?: number;
         settledMaxCanvasPixels?: number;
         settledMaxCanvasDimension?: number;
         /** Holds every page-metric read until it settles, from before the view mounts. */
@@ -309,7 +308,6 @@ function createViewportFixture(
                     document: documentSession,
                     chassisAuthority: input.chassisAuthority ?? null,
                     performancePolicy,
-                    maxBufferCanvasPixels: input.maxBufferCanvasPixels ?? 100,
                     settledMaxCanvasPixels: input.settledMaxCanvasPixels ?? 1_000_000,
                     ...(input.settledMaxCanvasDimension === undefined
                         ? {}
@@ -381,7 +379,6 @@ function createViewportFixture(
                         currentSearchMatchNavigationId: computed(() => 0),
                         workingCopyPath: computed(() => null),
                         documentRevisionToken: computed(() => input.documentRevisionToken?.value ?? null),
-                        maxBufferCanvasPixels: 100,
                         emitInitialVisualReady: vi.fn(),
                         emitLoadError: vi.fn(),
                     });
@@ -833,7 +830,6 @@ describe('PdfViewportSession behavior', () => {
             destinationPage: null,
             operational: true,
             mandatoryRaster: null,
-            maxBufferSurfacePixels: 0,
         });
         const documentRevisionToken = ref<TDocumentRevisionToken | null>(requireDocumentRevisionToken('before-save'));
         const fixture = createViewportFixture({
@@ -1137,7 +1133,6 @@ describe('PdfViewportSession behavior', () => {
                 destinationPage: null,
                 operational: true,
                 mandatoryRaster: null,
-                maxBufferSurfacePixels: 0,
             }),
             pageCount: 2,
             bufferPages: 0,
@@ -2812,6 +2807,31 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
+    it('moves the spare raster slot on wheel reversal before the visible page changes', async () => {
+        const fixture = createViewportFixture({ bufferPages: 2, pageCount: 9, zoomMode: 'custom', settledMaxCanvasPixels: 1_700_000 });
+        try {
+            const { viewport, container } = fixture;
+            setCurrentPage(viewport, 5);
+            viewport.visibleRange.value = { start: 5, end: 5 };
+            container.scrollTop = 4 * 920;
+            for (const page of [3, 4, 5, 6, 7]) {
+                appendRasterTarget(container, page);
+                viewport.markPageMounted(requirePageNumber(page));
+            }
+            // At the top of page 5, the reader reaches page 3 sooner than page 7.
+            await expect.poll(() => viewport.demand.value.nearbyPages).toEqual([4, 6, 3]);
+
+            viewport.markUserViewportInteraction(600);
+            expect(viewport.demand.value.nearbyPages).toEqual([6, 7, 4]);
+            viewport.markUserViewportInteraction(-600);
+            expect(viewport.demand.value.nearbyPages).toEqual([4, 3, 6]);
+            expect(viewport.demand.value.requiredPages).toEqual([5]);
+            expect(container.scrollTop).toBe(4 * 920);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('applies unified area and edge caps when planning viewport buffer residency for wide pages', async () => {
         const wideMetrics = Array.from({ length: 4 }, () => ({ width: 8_000, height: 800 }));
         const edgeClampedFixture = createViewportFixture({
@@ -2822,7 +2842,6 @@ describe('PdfViewportSession layout placement receipt', () => {
             zoom: ref(1),
             settledMaxCanvasPixels: 8_388_608,
             settledMaxCanvasDimension: 4_096,
-            maxBufferCanvasPixels: 6_000_000,
         });
         const fullEdgeFixture = createViewportFixture({
             pageCount: 4,
@@ -2832,7 +2851,6 @@ describe('PdfViewportSession layout placement receipt', () => {
             zoom: ref(1),
             settledMaxCanvasPixels: 8_388_608,
             settledMaxCanvasDimension: 16_384,
-            maxBufferCanvasPixels: 6_000_000,
         });
         try {
             for (const page of [1, 2, 3, 4]) {
@@ -2840,10 +2858,10 @@ describe('PdfViewportSession layout placement receipt', () => {
                 fullEdgeFixture.viewport.markPageMounted(requirePageNumber(page));
             }
 
-            // With edge cap 4,096, each wide page estimates 4,096 x 410 = 1,679,360 px so all 3 buffer pages fit in 6M px.
+            // With edge cap 4,096, each wide page estimates 4,096 x 410 = 1,679,360 px so all three neighbors fit.
             await expect.poll(() => edgeClampedFixture.viewport.demand.value.nearbyPages, { timeout: 2_000 }).toEqual([2, 3, 4]);
-            // With full 16,384 edge cap, each wide page estimates 6,400,000 px so only the 2 guaranteed neighbors fit.
-            await expect.poll(() => fullEdgeFixture.viewport.demand.value.nearbyPages, { timeout: 2_000 }).toEqual([2, 3]);
+            // With full 16,384 edge cap, each wide page estimates 6,400,000 px so only one neighbor fits at reading resolution.
+            await expect.poll(() => fullEdgeFixture.viewport.demand.value.nearbyPages, { timeout: 2_000 }).toEqual([2]);
         } finally {
             await edgeClampedFixture.dispose();
             await fullEdgeFixture.dispose();

@@ -148,7 +148,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         document: documentSession,
         chassisAuthority,
         performancePolicy,
-        maxBufferCanvasPixels: performanceProfile.maxBufferCanvasPixels,
         settledMaxCanvasPixels: performanceProfile.settledMaxCanvasPixels,
         settledMaxCanvasDimension: performanceProfile.settledMaxCanvasDimension,
         rasterDisplayProfile,
@@ -207,7 +206,6 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         currentSearchMatchNavigationId,
         workingCopyPath,
         documentRevisionToken,
-        maxBufferCanvasPixels: performanceProfile.maxBufferCanvasPixels,
         emitInitialVisualReady: (payload) => emit('initial-visual-ready', payload),
         emitLoadError: (error) => emit('load-error', error),
     });
