@@ -360,8 +360,9 @@ fn resolve_single_glyph_component(name: &str) -> Option<String> {
 }
 
 /// Glyph names the memo below keeps: the Adobe Glyph List has about 4,500,
-/// so this bounds the memo near 400 KiB against fonts that invent names.
+/// and retained names use at most 512 KiB of string storage.
 const AGL_MEMO_MAX_NAMES: usize = 8_192;
+const AGL_MEMO_MAX_NAME_BYTES: usize = 64;
 
 /// Looks a glyph name up in `lopdf`'s Adobe Glyph List table. Each lookup
 /// builds an encoding, so each name's answer is kept for the thread's life:
@@ -377,7 +378,7 @@ fn lookup_lopdf_agl_glyph(name: &str) -> Option<char> {
     let found = lookup_lopdf_agl_glyph_uncached(name);
     MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
-        if memo.len() < AGL_MEMO_MAX_NAMES {
+        if name.len() <= AGL_MEMO_MAX_NAME_BYTES && memo.len() < AGL_MEMO_MAX_NAMES {
             memo.insert(name.into(), found);
         }
     });

@@ -577,7 +577,7 @@ impl<S: ByteSource> SourcePdf<S> {
                 names = catalog.get(b"Names").ok().cloned();
             }
             if let Some(names) = names {
-                if let Ok(Object::Dictionary(names)) = target.ensure_resolved_object(names) {
+                if let Object::Dictionary(names) = target.ensure_resolved_object(names)? {
                     if let Ok(dests) = names.get(b"Dests") {
                         collect_object_references(dests, &mut seeds);
                     }
@@ -603,14 +603,23 @@ impl<S: ByteSource> SourcePdf<S> {
             if let Ok(form) = target.document.catalog().and_then(|c| c.get(b"AcroForm")) {
                 collect_object_references(form, &mut seeds);
             }
-            let pages = target.document.get_pages();
-            let page_ids = pages.iter().filter(|(&number, _)| {
-                page_indexes.is_none_or(|indexes: &BTreeSet<u32>| indexes.contains(&(number - 1)))
-            });
-            for (_, &page_id) in page_ids {
+            // Match the parse's page routing, including scoped page lookups.
+            let mut collect_annots = |page_id| -> Result<()> {
                 if let Ok(annots) = target.document.get_dictionary(page_id)?.get(b"Annots") {
                     collect_object_references(annots, &mut seeds);
                 }
+                Ok(())
+            };
+            if let Some(indexes) = page_indexes {
+                for page_id in LocatedPages::resolve(&target.document, indexes)?
+                    .ids
+                    .into_values()
+                {
+                    collect_annots(page_id)?;
+                }
+            } else {
+                PageTreeResolver::new(&target.document)?
+                    .for_each_page_id_with_count(&target.document, collect_annots)?;
             }
             target.load_subgraph_stopping_at_pages(seeds)
         })
@@ -621,11 +630,16 @@ impl<S: ByteSource> SourcePdf<S> {
     pub(crate) fn open_for_annotation_name_index(bytes: S, len: u64) -> Result<Self> {
         Self::open_targeted(bytes, len, |target| {
             target.load_page_tree_all(false)?;
-            check_indexed_page_count(&target.document)?;
+            let pages =
+                collect_document_pages_bounded(&target.document, Some(MAX_PATH_INPUT_PDF_PAGES))?;
+            if pages.is_empty() {
+                return Err(no_pages_error(has_indexed_pages_entry(
+                    &target.document,
+                    target.index,
+                )));
+            }
             const KEYS: &[&[u8]] = &[b"Subtype", b"NM", b"Popup", b"Parent"];
-            let annots = target
-                .document
-                .get_pages()
+            let annots = pages
                 .into_values()
                 .filter_map(|page_id| {
                     let page = target.document.get_dictionary(page_id).ok()?;
@@ -634,7 +648,7 @@ impl<S: ByteSource> SourcePdf<S> {
                 .collect::<Vec<_>>();
             let mut seen = HashSet::new();
             for annots in annots {
-                let Ok(Object::Array(items)) = target.ensure_resolved_object(annots) else {
+                let Object::Array(items) = target.ensure_resolved_object(annots)? else {
                     continue;
                 };
                 for item in items {
@@ -1733,7 +1747,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         let keys: &[&[u8]] = if with_geometry {
             PAGE_GEOMETRY_KEYS
         } else {
-            &[b"Pages", b"Kids", b"Count"]
+            &[b"Pages", b"Kids", b"Count", b"Type"]
         };
         let mut pending = Vec::new();
         if let Ok(root) = self.document.trailer.get(b"Root") {
@@ -4157,9 +4171,6 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
                 (stream.dict, extent)
             }
         };
-        if let Some(data) = self.object_streams.borrow_mut().get(extent) {
-            return Ok(data);
-        }
         let first = match dict.get(b"First") {
             Ok(Object::Reference(id)) => self.length(*id)?,
             Ok(first) => first.as_i64().ok(),
@@ -4167,6 +4178,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         }
         .and_then(|first| usize::try_from(first).ok())
         .ok_or_else(|| corrupt(format!("PDF object stream {container} has no valid /First")))?;
+        // Validate an indirect /First under this reader's header rules even
+        // when a more permissive viewer request decoded the same bytes.
+        if let Some(data) = self.object_streams.borrow_mut().get(extent) {
+            return Ok(data);
+        }
         let mut content = self.reader.stream_content(&dict, extent.0, extent.1)?;
         if first > content.len() {
             return Err(corrupt(format!(

@@ -1,7 +1,6 @@
 use super::*;
 
-/// The inner read with its index built through `source`, so the budget
-/// counts the index too.
+/// Match production: apply the budget only to the annotation read.
 fn read_annotations_inner<S: ByteSource + ?Sized>(
     source: &BoundedByteSource<'_, S>,
     len: u64,
@@ -11,7 +10,8 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     start_index: Option<usize>,
     link_text_range_budget: u64,
 ) -> Result<Value> {
-    let mut indexes = ViewerIndexes::new(source, len)?;
+    let mut indexes = ViewerIndexes::new(source.inner, len)?;
+    indexes.ensure(source.inner, len, ObjectHeaders::Viewer)?;
     super::read_annotations_inner(
         source,
         len,
@@ -89,7 +89,7 @@ fn read_annotations<S: crate::ByteSource>(
 ) -> crate::Result<serde_json::Value> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_annotations(
-        session.source.inner(),
+        &session.source,
         len,
         &mut session.indexes,
         page_number,

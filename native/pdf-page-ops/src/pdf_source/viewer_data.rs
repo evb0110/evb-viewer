@@ -66,7 +66,7 @@ impl<S: ByteSource> ViewerSourceSession<S> {
                 include_link_text,
                 start_index,
             } => annotations::read_annotations(
-                self.source.inner(),
+                &self.source,
                 len,
                 &mut self.indexes,
                 page_number,
@@ -200,7 +200,8 @@ impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {
             // as its n-th child when that child is a page, as PageTreeResolver
             // resolves page numbers through it, so the page's position among
             // its siblings is its offset without loading them.
-            if leaf && self.load_page_tree_count(&dict)? == kids.len() as u64 {
+            if leaf && dict.has(b"Count") && self.load_page_tree_count(&dict)? == kids.len() as u64
+            {
                 if let Some(position) = kids
                     .iter()
                     .position(|kid| kid.as_reference().is_ok_and(|kid| kid == id))

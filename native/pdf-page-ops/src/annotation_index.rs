@@ -739,6 +739,34 @@ mod targeted_open_parity {
     }
 
     #[test]
+    fn targeted_index_follows_indirect_page_types_and_annotation_arrays() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let first = doc.add_object(dictionary! {"Type" => "Page", "Parent" => pages});
+        let kind = doc.add_object(Object::Name(b"Page".to_vec()));
+        let name = Object::string_literal("second");
+        let annot = doc.add_object(dictionary! {"Subtype" => "Text", "NM" => name});
+        let annots = doc.add_object(Object::Array(vec![annot.into()]));
+        let second =
+            doc.add_object(dictionary! {"Type" => kind, "Parent" => pages, "Annots" => annots});
+        doc.set_object(pages, dictionary! {"Type" => "Pages", "Count" => 2, "Kids" => vec![first.into(), second.into()]});
+        let root = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages});
+        doc.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let expected = index(&doc);
+        assert!(String::from_utf8_lossy(&expected).contains("second"));
+        let targeted =
+            SourcePdf::open_for_annotation_name_index(bytes.as_slice(), bytes.len() as u64)
+                .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&index(&targeted.document)),
+            String::from_utf8_lossy(&expected)
+        );
+    }
+
+    #[test]
     fn targeted_open_indexes_like_the_whole_document_on_every_fixture() {
         let mut compared = 0;
         for path in crate::pdf_source::repository_fixture_pdfs() {

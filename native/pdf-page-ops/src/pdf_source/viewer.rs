@@ -343,7 +343,10 @@ fn read_page<B: ByteSource + ?Sized>(
 
         let resolved_page_id = target.resolve_object_id(verified_page_id)?;
         // Read just the array, never the referenced annotation dictionaries.
-        if !matches!(purpose, PageRead::Text { annotations: false }) {
+        if !matches!(
+            purpose,
+            PageRead::SourceDpi | PageRead::Text { annotations: false }
+        ) {
             if let Ok(Object::Reference(id)) = target
                 .document
                 .get_dictionary(resolved_page_id)?

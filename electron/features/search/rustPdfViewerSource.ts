@@ -611,7 +611,10 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                         return computeRustPdfPageViewport(view, effectiveRotation, userUnit, scale);
                     },
                     // The page query already says whether a structure tree exists.
-                    getStructTree: async () => (hasStructure ? textPage.getStructTree() : null),
+                    async getStructTree() {
+                        throwIfAborted(options.signal);
+                        return hasStructure ? textPage.getStructTree() : null;
+                    },
                 };
             },
             async getTextPage(pageNumber: number): Promise<TRustPdfViewerTextPage> {

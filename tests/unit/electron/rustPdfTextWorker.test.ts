@@ -328,6 +328,20 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
         expectBoxesClose(rustBoxes.get(2), refBoxes.get(2));
     });
 
+    it('honors cancellation even when an untagged page can skip the structure query', async () => {
+        const controller = new AbortController();
+        const pdfPath = resolve('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
+        const doc = await openRustPdfViewerDocument({ pdfPath, signal: controller.signal });
+        try {
+            const page = await doc.getPage(1);
+            expect(await page.getStructTree()).toBeNull();
+            controller.abort();
+            await expect(page.getStructTree()).rejects.toMatchObject({ name: 'AbortError' });
+        } finally {
+            await doc.destroy();
+        }
+    });
+
     it('reads the same text and structure through a text page as through a full page', async () => {
         for (const relativePath of ['tests/fixtures/pdf-text/tagged-prose-table.pdf', 'tests/fixtures/pdf-text/s2-crop-boundary.pdf']) {
             const doc = await openRustPdfViewerDocument({ pdfPath: resolve(relativePath) });
