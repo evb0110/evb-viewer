@@ -6,16 +6,65 @@ import {pathToFileURL} from 'node:url';
 
 const CHECKSUM_FILENAME = 'SHA256SUMS';
 const CHECKSUM_LINE_PATTERN = /^([a-f0-9]{64}) {2}(.+)$/u;
+export const CHECKSUM_HASH_CONCURRENCY = 6;
 
 /** @typedef {{name: string, sha256: string}} IChecksumEntry */
 
-/** @param {string} artifactDirectory @returns {Promise<{assetNames: string[], checksumPath: string, contents: string}>} */
+/**
+ * Hashes a list of artifact basenames in parallel with bounded concurrency,
+ * returning hashes in the exact input order.
+ *
+ * @param {string} artifactDirectory
+ * @param {string[]} assetNames
+ * @param {number} [concurrency]
+ * @returns {Promise<Map<string, string>>}
+ */
+async function hashAssetsInParallel(artifactDirectory, assetNames, concurrency = CHECKSUM_HASH_CONCURRENCY) {
+    /** @type {string[]} */
+    const results = new Array(assetNames.length);
+    let nextIndex = 0;
+    let failed = false;
+    const width = Math.max(1, Math.min(concurrency, assetNames.length));
+    const worker = async () => {
+        while (!failed && nextIndex < assetNames.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            const name = assetNames[index];
+            if (name === undefined) {
+                continue;
+            }
+            results[index] = await hashFile(join(artifactDirectory, name));
+        }
+    };
+    const outcomes = await Promise.allSettled(
+        Array.from({length: width}, () =>
+            worker().catch((error) => {
+                failed = true;
+                throw error;
+            }),
+        ),
+    );
+    const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (firstFailure) {
+        throw firstFailure.reason;
+    }
+    /** @type {Map<string, string>} */
+    const hashes = new Map();
+    for (let index = 0; index < assetNames.length; index += 1) {
+        const name = assetNames[index];
+        const sha256 = results[index];
+        if (name !== undefined && sha256 !== undefined) {
+            hashes.set(name, sha256);
+        }
+    }
+    return hashes;
+}
+
+/** @param {string} artifactDirectory @returns {Promise<{assetNames: string[], checksumPath: string, contents: string, hashes: Map<string, string>}>} */
 export async function generateReleaseChecksums(artifactDirectory) {
     const assetNames = await releaseAssetNames(artifactDirectory);
-    const lines = [];
-    for (const name of assetNames) {
-        lines.push(`${await hashFile(join(artifactDirectory, name))}  ${name}`);
-    }
+    const hashes = await hashAssetsInParallel(artifactDirectory, assetNames);
+    const lines = assetNames.map((name) => `${hashes.get(name)}  ${name}`);
     const contents = `${lines.join('\n')}\n`;
     const checksumPath = join(artifactDirectory, CHECKSUM_FILENAME);
     const temporaryPath = join(artifactDirectory, `.${CHECKSUM_FILENAME}.${randomUUID()}.tmp`);
@@ -32,11 +81,12 @@ export async function generateReleaseChecksums(artifactDirectory) {
         assetNames,
         checksumPath,
         contents,
+        hashes,
     };
 }
 
-/** @param {string} artifactDirectory @returns {Promise<{assetNames: string[]}>} */
-export async function verifyReleaseChecksums(artifactDirectory) {
+/** @param {string} artifactDirectory @param {{knownHashes?: ReadonlyMap<string, string> | undefined}} [options] @returns {Promise<{assetNames: string[]}>} */
+export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = {}) {
     const assetNames = await releaseAssetNames(artifactDirectory);
     const checksumPath = join(artifactDirectory, CHECKSUM_FILENAME);
     const checksumStat = await lstat(checksumPath);
@@ -54,13 +104,28 @@ export async function verifyReleaseChecksums(artifactDirectory) {
                 `unexpected: ${formatNames(unexpected)}`,
         );
     }
+    const assetsToHash = listedAssets.filter((asset) => !knownHashes?.has(asset.name)).map((asset) => asset.name);
+    const computedHashes = assetsToHash.length > 0 ? await hashAssetsInParallel(artifactDirectory, assetsToHash) : new Map();
     for (const asset of listedAssets) {
-        const actualSha256 = await hashFile(join(artifactDirectory, asset.name));
+        const actualSha256 = knownHashes?.get(asset.name) ?? computedHashes.get(asset.name);
         if (actualSha256 !== asset.sha256) {
             throw new Error(`Checksum mismatch for release asset: ${asset.name}`);
         }
     }
     return {assetNames};
+}
+
+/**
+ * Generates SHA256SUMS and verifies the written manifest on disk without
+ * redundantly re-hashing every artifact file a second time.
+ *
+ * @param {string} artifactDirectory
+ * @returns {Promise<{assetNames: string[], checksumPath: string, contents: string, hashes: Map<string, string>}>}
+ */
+export async function generateAndVerifyReleaseChecksums(artifactDirectory) {
+    const generated = await generateReleaseChecksums(artifactDirectory);
+    await verifyReleaseChecksums(artifactDirectory, {knownHashes: generated.hashes});
+    return generated;
 }
 
 /** @param {string} contents @returns {IChecksumEntry[]} */
@@ -172,10 +237,17 @@ async function hashFile(filePath) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [command, artifactDirectory, ...extraArguments] = process.argv.slice(2);
-    if (!artifactDirectory || extraArguments.length > 0 || (command !== 'generate' && command !== 'verify')) {
-        throw new Error('Usage: release-checksums.mjs <generate|verify> <artifact-directory>');
+    const verifyAfterGenerate = command === 'generate' && extraArguments.length === 1 && extraArguments[0] === '--verify';
+    if (
+        !artifactDirectory ||
+        (!verifyAfterGenerate && extraArguments.length > 0) ||
+        (command !== 'generate' && command !== 'generate-and-verify' && command !== 'verify')
+    ) {
+        throw new Error('Usage: release-checksums.mjs <generate|generate-and-verify|verify> <artifact-directory> [--verify]');
     }
-    if (command === 'generate') {
+    if (command === 'generate-and-verify' || verifyAfterGenerate) {
+        await generateAndVerifyReleaseChecksums(artifactDirectory);
+    } else if (command === 'generate') {
         await generateReleaseChecksums(artifactDirectory);
     } else {
         await verifyReleaseChecksums(artifactDirectory);

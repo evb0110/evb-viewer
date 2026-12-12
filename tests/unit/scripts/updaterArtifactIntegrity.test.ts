@@ -7,6 +7,7 @@ import {join, resolve} from 'node:path';
 
 const policy = await import(pathToFileURL(resolve('scripts/release/policy.mjs')).href);
 const integrity = await import(pathToFileURL(resolve('scripts/release/assert-updater-artifact-integrity.mjs')).href);
+const macNotarize = await import(pathToFileURL(resolve('scripts/release/notarize-macos-dmgs.mjs')).href);
 
 describe('updater artifact transition policy', () => {
     it('hashes updater artifacts incrementally across chunk boundaries', async () => {
@@ -106,5 +107,57 @@ describe('updater artifact transition policy', () => {
         expect(() => assertMetadata(createMetadata('EVB-Viewer-0.1.388.zip', 'stale'))).toThrow(
             'top-level artifact metadata is inconsistent',
         );
+    });
+
+    it('deduplicates SHA-512 hashing of macOS DMG and ZIP across generic and macOS updater checks', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'evb-updater-dedupe-'));
+        const zipBytes = Buffer.from('signed-mac-zip-payload');
+        const dmgBytes = Buffer.from('signed-mac-dmg-payload');
+        const zipSha = createHash('sha512').update(zipBytes).digest('base64');
+        const dmgSha = createHash('sha512').update(dmgBytes).digest('base64');
+        const macMetadata = [
+            'version: 0.1.576',
+            'files:',
+            '  - url: EVB-Viewer-0.1.576-arm64.zip',
+            `    sha512: ${zipSha}`,
+            `    size: ${zipBytes.byteLength}`,
+            '  - url: EVB-Viewer-0.1.576-arm64.dmg',
+            `    sha512: ${dmgSha}`,
+            `    size: ${dmgBytes.byteLength}`,
+            'path: EVB-Viewer-0.1.576-arm64.zip',
+            `sha512: ${zipSha}`,
+        ].join('\n');
+        try {
+            await writeFile(join(directory, 'EVB-Viewer-0.1.576-arm64.zip'), zipBytes);
+            await writeFile(join(directory, 'EVB-Viewer-0.1.576-arm64.dmg'), dmgBytes);
+            const hashedFiles: string[] = [];
+            const readArtifactInfo = integrity.createCachedArtifactInfoReader(directory, (artifactName: string) => {
+                hashedFiles.push(artifactName);
+                const artifactPath = join(directory, artifactName);
+                const bytes = artifactName.endsWith('.zip') ? zipBytes : dmgBytes;
+                return {
+                    sha512: integrity.calculateArtifactSha512(artifactPath),
+                    size: bytes.byteLength,
+                };
+            });
+            const artifactNames = ['latest-mac.yml', 'EVB-Viewer-0.1.576-arm64.zip', 'EVB-Viewer-0.1.576-arm64.dmg'];
+
+            integrity.assertUpdaterArtifactIntegrity({
+                artifactNames,
+                artifactsDir: directory,
+                readArtifactInfo,
+                readMetadataText: () => macMetadata,
+            });
+            macNotarize.assertMacUpdaterMetadataHashes({
+                artifactNames,
+                artifactsDir: directory,
+                readArtifactInfo,
+                readMetadataText: () => macMetadata,
+            });
+
+            expect(hashedFiles).toEqual(['EVB-Viewer-0.1.576-arm64.zip', 'EVB-Viewer-0.1.576-arm64.dmg']);
+        } finally {
+            await rm(directory, {force: true, recursive: true});
+        }
     });
 });

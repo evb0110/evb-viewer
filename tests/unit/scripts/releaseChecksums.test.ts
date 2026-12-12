@@ -2,7 +2,12 @@ import {createHash} from 'node:crypto';
 import {mkdir, readFile, symlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
-import {generateReleaseChecksums, parseChecksumManifest, verifyReleaseChecksums} from '@scripts/release/release-checksums.mjs';
+import {
+    generateAndVerifyReleaseChecksums,
+    generateReleaseChecksums,
+    parseChecksumManifest,
+    verifyReleaseChecksums,
+} from '@scripts/release/release-checksums.mjs';
 import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
 
 const sha256 = (contents: string) => createHash('sha256').update(contents).digest('hex');
@@ -60,5 +65,29 @@ describe('release checksum manifest', () => {
         await writeFile(join(linkedDirectory, 'asset.zip'), 'asset');
         await symlink(join(linkedDirectory, 'asset.zip'), join(linkedDirectory, 'linked.zip '));
         await expect(generateReleaseChecksums(linkedDirectory)).rejects.toThrow('Release artifact must be a regular file: "linked.zip "');
+    });
+
+    it('generates and verifies checksums in one fast-path pass across multiple assets', async () => {
+        const directory = await createTestTemporaryDirectory('evb-release-checksums-fast-');
+        const files = ['d.dmg', 'a.deb', 'c.exe', 'b.zip', 'e.yml', 'f.blockmap', 'g.json'];
+        for (const name of files) {
+            await writeFile(join(directory, name), `payload-${name}`);
+        }
+
+        const result = await generateAndVerifyReleaseChecksums(directory);
+        const sortedNames = [...files].sort();
+        expect(result.assetNames).toEqual(sortedNames);
+        expect(result.hashes.size).toBe(files.length);
+        for (const name of sortedNames) {
+            expect(result.hashes.get(name)).toBe(sha256(`payload-${name}`));
+        }
+        expect(await readFile(join(directory, 'SHA256SUMS'), 'utf8')).toBe(
+            `${sortedNames.map((name) => `${sha256(`payload-${name}`)}  ${name}`).join('\n')}\n`,
+        );
+
+        // Passing a wrong knownHash still rejects a mismatch.
+        await expect(verifyReleaseChecksums(directory, {knownHashes: new Map([['a.deb', '0'.repeat(64)]])})).rejects.toThrow(
+            'Checksum mismatch for release asset: a.deb',
+        );
     });
 });
