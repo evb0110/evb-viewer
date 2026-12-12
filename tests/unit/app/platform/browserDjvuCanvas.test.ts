@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     MAX_BROWSER_DJVU_CANVAS_EDGE,
     MAX_BROWSER_DJVU_CANVAS_PIXELS,
@@ -49,8 +49,8 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
         expect(canAllocateDjvuCanvas(16_384, 16_384)).toBe(true);
         expect(canAllocateDjvuCanvas(33_000, 64)).toBe(true);
         const firefoxUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0';
-        expect(canAllocateDjvuCanvas(32_767, 1_000, {userAgent: firefoxUa})).toBe(true);
-        expect(canAllocateDjvuCanvas(32_768, 1_000, {userAgent: firefoxUa})).toBe(false);
+        expect(canAllocateDjvuCanvas(32_767, 1_000, { userAgent: firefoxUa })).toBe(true);
+        expect(canAllocateDjvuCanvas(32_768, 1_000, { userAgent: firefoxUa })).toBe(false);
         expect(canAllocateDjvuCanvas(20_000, 14_000)).toBe(false);
         expect(canAllocateDjvuCanvas(MAX_BROWSER_DJVU_CANVAS_EDGE + 1, 10)).toBe(false);
         expect(canAllocateDjvuCanvas(0, 100)).toBe(false);
@@ -60,14 +60,14 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
     });
 
     it('tiles >4,096 px images during scaled drawing instead of allocating a full-size source canvas', () => {
-        const allocatedSizes: Array<{width: number; height: number}> = [];
+        const allocatedSizes: Array<{ width: number; height: number }> = [];
         class TileSpyCanvas {
             private _width: number;
             private _height: number;
             public constructor(width: number, height: number) {
                 this._width = width;
                 this._height = height;
-                allocatedSizes.push({width, height});
+                allocatedSizes.push({ width, height });
             }
             public get width() {
                 return this._width;
@@ -75,7 +75,7 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
             public set width(value: number) {
                 this._width = value;
                 if (value > 0 && this._height > 0) {
-                    allocatedSizes.push({width: this._width, height: this._height});
+                    allocatedSizes.push({ width: this._width, height: this._height });
                 }
             }
             public get height() {
@@ -84,7 +84,7 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
             public set height(value: number) {
                 this._height = value;
                 if (this._width > 0 && value > 0) {
-                    allocatedSizes.push({width: this._width, height: this._height});
+                    allocatedSizes.push({ width: this._width, height: this._height });
                 }
             }
             public getContext() {
@@ -109,7 +109,7 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
 
         drawDjvuImageDataScaled(
             targetContext,
-            {width: 5_000, height: 1_000, data: new Uint8ClampedArray(0)} as unknown as ImageData,
+            { width: 5_000, height: 1_000, data: new Uint8ClampedArray(0) } as unknown as ImageData,
             2_500,
             500,
         );
@@ -119,16 +119,16 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
     });
 
     it('enforces iOS WebKit 8,192^2 canvas bounds and classifies canvas allocation/encoding errors', async () => {
-        const {DjvuCanvasAllocationError, encodeDjvuCanvas} = await import('@app/platform/browser-api/browserDjvuCanvas');
+        const { DjvuCanvasAllocationError, encodeDjvuCanvas } = await import('@app/platform/browser-api/browserDjvuCanvas');
         const iosUa =
             'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
         const ipadDesktopUa =
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
 
-        expect(canAllocateDjvuCanvas(9_000, 9_000, {userAgent: iosUa})).toBe(false);
-        expect(canAllocateDjvuCanvas(9_000, 9_000, {userAgent: ipadDesktopUa, maxTouchPoints: 5})).toBe(false);
-        expect(canAllocateDjvuCanvas(8_192, 8_192, {userAgent: iosUa})).toBe(true);
-        expect(canAllocateDjvuCanvas(9_000, 9_000, {userAgent: ipadDesktopUa, maxTouchPoints: 0})).toBe(true);
+        expect(canAllocateDjvuCanvas(9_000, 9_000, { userAgent: iosUa })).toBe(false);
+        expect(canAllocateDjvuCanvas(9_000, 9_000, { userAgent: ipadDesktopUa, maxTouchPoints: 5 })).toBe(false);
+        expect(canAllocateDjvuCanvas(8_192, 8_192, { userAgent: iosUa })).toBe(true);
+        expect(canAllocateDjvuCanvas(9_000, 9_000, { userAgent: ipadDesktopUa, maxTouchPoints: 0 })).toBe(true);
 
         class FailingEncodeCanvas {
             public width = 100;

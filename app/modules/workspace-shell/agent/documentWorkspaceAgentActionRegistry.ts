@@ -1,4 +1,4 @@
-import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
+import type { IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
 
 export type TAgentActionHandlerRunResult = object | Promise<object>;
 

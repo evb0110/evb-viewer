@@ -1,11 +1,11 @@
-import type {MaybeRefOrGetter, Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import type {IPdfPageMatches, IPdfSearchMatch} from '@app/types/pdfUi';
-import {createPdfSearchMatchScroller} from '@app/modules/pdf-viewer/engine/pdf-search-match-scroller/createPdfSearchMatchScroller';
-import type {IPdfRendererSearchNavigationOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import type {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
+import type { MaybeRefOrGetter, Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
+import { createPdfSearchMatchScroller } from '@app/modules/pdf-viewer/engine/pdf-search-match-scroller/createPdfSearchMatchScroller';
+import type { IPdfRendererSearchNavigationOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import type { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
 
 interface IUsePdfRendererSearchControllerOptions extends IPdfRendererSearchNavigationOptions {
     container: Ref<HTMLElement | null>;
@@ -38,16 +38,18 @@ export const usePdfRendererSearchController = (options: IUsePdfRendererSearchCon
         try {
             textLayerRenderer.applyAllSearchHighlights(containerRoot);
         } catch (error) {
-            BrowserLogger.error('pdf-renderer', 'Failed to apply search highlights', error, {code: 'RENDERER_PDF_SEARCH_OPERATION_FAILED'});
+            BrowserLogger.error('pdf-renderer', 'Failed to apply search highlights', error, {
+                code: 'RENDERER_PDF_SEARCH_OPERATION_FAILED',
+            });
         }
     }
 
     const searchMatchScroller = createPdfSearchMatchScroller({
         getCurrentSearchMatch: () => toValue(currentSearchMatch),
         getCurrentSearchPageMatches: (pageIndex) => toValue(searchPageMatches).get(pageIndex) ?? null,
-        ...(options.scrollToPage ? {scrollToPage: options.scrollToPage} : {}),
-        ...(options.revealSearchNavigationTarget ? {revealSearchNavigationTarget: options.revealSearchNavigationTarget} : {}),
-        ...(options.endSearchNavigation ? {endSearchNavigation: options.endSearchNavigation} : {}),
+        ...(options.scrollToPage ? { scrollToPage: options.scrollToPage } : {}),
+        ...(options.revealSearchNavigationTarget ? { revealSearchNavigationTarget: options.revealSearchNavigationTarget } : {}),
+        ...(options.endSearchNavigation ? { endSearchNavigation: options.endSearchNavigation } : {}),
     });
 
     let lastHandledSearchNavigationId = 0;

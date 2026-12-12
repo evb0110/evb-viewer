@@ -1,9 +1,9 @@
-import type {IPdfPageMatches, IPdfSearchMatch} from '@app/types/pdfUi';
-import {assembleSearchablePageText, mapAssembledSearchablePageTextRange} from '@pdf-core';
-import {SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT, type IAssembledSearchablePageText} from '@contracts/search';
-import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
-import {matchBrowserSearchPageWindowInWorker} from '@app/platform/browser-api/public';
-import {withoutGeneratedSeparators, type IHighlightMatchRange} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
+import { assembleSearchablePageText, mapAssembledSearchablePageTextRange } from '@pdf-core';
+import { SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT, type IAssembledSearchablePageText } from '@contracts/search';
+import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/public';
+import { withoutGeneratedSeparators, type IHighlightMatchRange } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
 export interface IVisualSearchMatch {
     start: number;
@@ -105,10 +105,10 @@ export function markVisualMatchesWithCurrent(
 export function buildVisualMatches(
     pageMatches: IPdfPageMatches,
     layerText: string,
-    assembledLayerText = assembleSearchablePageText([{text: layerText}]),
+    assembledLayerText = assembleSearchablePageText([{ text: layerText }]),
 ): IVisualSearchMatch[] {
     const verified =
-        pageMatches.pageText === assembledLayerText.text ? assembledLayerText : assembleSearchablePageText([{text: layerText}]);
+        pageMatches.pageText === assembledLayerText.text ? assembledLayerText : assembleSearchablePageText([{ text: layerText }]);
     if (pageMatches.pageText !== verified.text) {
         return [];
     }
@@ -119,7 +119,7 @@ export function buildVisualMatches(
 export async function reconcileVisualMatches(
     pageMatches: IPdfPageMatches,
     layerText: string,
-    assembledLayerText = assembleSearchablePageText([{text: layerText}]),
+    assembledLayerText = assembleSearchablePageText([{ text: layerText }]),
     signal = new AbortController().signal,
 ): Promise<IVisualSearchMatch[]> {
     if (pageMatches.matches.length === 0) {
@@ -133,7 +133,7 @@ export async function reconcileVisualMatches(
     const ordinals = pageMatches.matches.map((match, index) => match.pageMatchIndex ?? index);
     const firstOrdinal = Math.min(...ordinals);
     const maxMatches = Math.min(SEARCH_RESULT_LIMIT + 1, Math.max(...ordinals) - firstOrdinal + 2);
-    const budget = {remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS};
+    const budget = { remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS };
     const options = {
         matchCase: pageMatches.searchOptions?.matchCase ?? false,
         wholeWord: pageMatches.searchOptions?.wholeWord ?? false,
@@ -184,7 +184,7 @@ export async function reconcileVisualMatches(
         ordinals.filter((ordinal) => candidate.result.matches.some((match) => match.pageMatchIndex === ordinal)).length;
     // Coverage alone can label the third word as ordinal 1 after missing a
     // fragmented second word. Prefer agreement with the authoritative ranges.
-    const {assembled, result, compatible} = candidates.sort(
+    const { assembled, result, compatible } = candidates.sort(
         (a, b) => b.compatible.size - a.compatible.size || coverage(b) - coverage(a),
     )[0]!;
     const occurrences = new Map(result.matches.map((match) => [match.pageMatchIndex, match]));

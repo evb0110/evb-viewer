@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {spawn} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
     closeSync,
     existsSync,
@@ -227,7 +227,7 @@ function runNativeParent() {
 function runNativeDescendant() {
     const timeout = startTimeout();
     const heldPath = join(root, 'held-native-resource.bin');
-    writeFileSync(heldPath, `task-owned-${token}\n`, {flag: 'a'});
+    writeFileSync(heldPath, `task-owned-${token}\n`, { flag: 'a' });
     const heldResource = openSync(heldPath, 'a');
     const identity = readLinuxIdentity('native-descendant');
     writeJson('descendant-ready.json', {

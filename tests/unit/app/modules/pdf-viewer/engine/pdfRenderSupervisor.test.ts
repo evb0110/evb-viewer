@@ -1,7 +1,7 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
-import {armPageStageDeadline} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
+import { armPageStageDeadline } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
 
 interface ITestPdfRenderTraceWindow {
     __pdfRenderTrace: boolean;
@@ -22,7 +22,7 @@ describe('pdf render supervisor', () => {
     it('runs timeout work before notification and diagnoses callback failures', async () => {
         vi.useFakeTimers();
         const order: string[] = [];
-        const traceWindow: ITestPdfRenderTraceWindow = {__pdfRenderTrace: true};
+        const traceWindow: ITestPdfRenderTraceWindow = { __pdfRenderTrace: true };
         vi.stubGlobal('window', traceWindow);
         const deadline = armPageStageDeadline({
             key: 'shared-canvas-deadline',
@@ -54,14 +54,14 @@ describe('pdf render supervisor', () => {
         expect(order).toEqual(['timeout', 'notify']);
         expect(traceWindow.__getPdfRenderTrace?.()).toEqual(
             expect.arrayContaining([
-                expect.objectContaining({event: 'pdf-render-supervisor-watchdog'}),
+                expect.objectContaining({ event: 'pdf-render-supervisor-watchdog' }),
                 expect.objectContaining({
                     event: 'pdf-page-stage-deadline-callback-failed',
-                    payload: expect.objectContaining({callback: 'on-timeout'}),
+                    payload: expect.objectContaining({ callback: 'on-timeout' }),
                 }),
                 expect.objectContaining({
                     event: 'pdf-page-stage-deadline-callback-failed',
-                    payload: expect.objectContaining({callback: 'render-stall-recovery'}),
+                    payload: expect.objectContaining({ callback: 'render-stall-recovery' }),
                 }),
             ]),
         );

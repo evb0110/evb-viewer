@@ -1,7 +1,7 @@
-import {computed, effectScope, ref} from 'vue';
-import {afterEach, describe, expect, it} from 'vitest';
-import {useWorkspaceSidebarOpenGeneration} from '@app/modules/workspace-shell/composables/useWorkspaceSidebarOpenGeneration';
-import {useDocumentOpenVisualSettle} from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
+import { computed, effectScope, ref } from 'vue';
+import { afterEach, describe, expect, it } from 'vitest';
+import { useWorkspaceSidebarOpenGeneration } from '@app/modules/workspace-shell/composables/useWorkspaceSidebarOpenGeneration';
+import { useDocumentOpenVisualSettle } from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceSession,
@@ -173,7 +173,7 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
     });
 
     it('honors an explicit sidebar open during the current document generation', () => {
-        const harness = createHarness({sidebarPresentationEnabled: false});
+        const harness = createHarness({ sidebarPresentationEnabled: false });
 
         harness.isOpeningDocumentForToolbar.value = true;
         harness.initialDocumentVisualReady.value = false;
@@ -202,7 +202,7 @@ describe('useWorkspaceSidebarOpenGeneration', () => {
     });
 
     it('never presents a sidebar the user has closed', () => {
-        const harness = createHarness({sidebarPresentationEnabled: false});
+        const harness = createHarness({ sidebarPresentationEnabled: false });
 
         expect(harness.session.toolbarShowSidebarForDisplay.value).toBe(false);
 

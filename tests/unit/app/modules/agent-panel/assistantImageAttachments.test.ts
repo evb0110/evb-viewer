@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     ASSISTANT_MAX_IMAGE_ATTACHMENTS,
     ASSISTANT_MAX_IMAGE_BYTES,
@@ -27,12 +27,12 @@ function createFileLike(patch: TFileOverrides = {}) {
     const name = patch.name ?? 'image.png';
     const size = patch.size ?? 100;
     const type = patch.type ?? 'image/png';
-    return new File([new Uint8Array(size)], name, {type});
+    return new File([new Uint8Array(size)], name, { type });
 }
 
 function createFileList(files: readonly File[]): FileList {
     const fileList = [...files];
-    return Object.assign(fileList, {item: (index: number) => fileList[index] ?? null});
+    return Object.assign(fileList, { item: (index: number) => fileList[index] ?? null });
 }
 
 function createDataTransferItem(fixture: IClipboardItemFixture): DataTransferItem {
@@ -146,7 +146,7 @@ describe('assistantImageAttachments', () => {
                     name: 'large.png',
                     size: ASSISTANT_MAX_IMAGE_BYTES + 1,
                 }),
-                createFileLike({name: 'ok.png'}),
+                createFileLike({ name: 'ok.png' }),
             ],
             existingImages: [],
             fallbackName: (index) => `Image ${index + 1}`,
@@ -172,8 +172,8 @@ describe('assistantImageAttachments', () => {
     });
 
     it('stops adding images once the attachment limit is reached', async () => {
-        const existingImages = Array.from({length: ASSISTANT_MAX_IMAGE_ATTACHMENTS}, (_, index) =>
-            createImageAttachment({id: `existing-${index}`}),
+        const existingImages = Array.from({ length: ASSISTANT_MAX_IMAGE_ATTACHMENTS }, (_, index) =>
+            createImageAttachment({ id: `existing-${index}` }),
         );
 
         const result = await buildComposerImageAttachments({
@@ -199,7 +199,7 @@ describe('assistantImageAttachments', () => {
     });
 
     it('filters item fallbacks to image files', () => {
-        const itemFile = createFileLike({name: 'item.png'});
+        const itemFile = createFileLike({ name: 'item.png' });
         const transfer = createDataTransfer({
             files: [],
             items: [
@@ -211,7 +211,7 @@ describe('assistantImageAttachments', () => {
                 {
                     kind: 'file',
                     type: 'text/plain',
-                    getAsFile: () => createFileLike({type: 'text/plain'}),
+                    getAsFile: () => createFileLike({ type: 'text/plain' }),
                 },
                 {
                     kind: 'file',

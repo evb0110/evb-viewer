@@ -1,9 +1,9 @@
 import electron from 'electron';
-import {constants, existsSync} from 'fs';
-import {access, realpath, stat} from 'fs/promises';
-import {spawn} from 'child_process';
-import {homedir} from 'node:os';
-import {basename, delimiter, isAbsolute, join, relative, resolve} from 'node:path';
+import { constants, existsSync } from 'fs';
+import { access, realpath, stat } from 'fs/promises';
+import { spawn } from 'child_process';
+import { homedir } from 'node:os';
+import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import {
     ASSISTANT_DEFAULT_DRIVERS,
     ASSISTANT_DEFAULT_INSTANCE_IDS,
@@ -11,9 +11,9 @@ import {
     type IAssistantInstanceConfig,
     type TAssistantDriver,
 } from '@contracts/assistant';
-import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
-import {sanitizePiChildEnv} from '@electron/features/agent/piInstanceRuntime';
-import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
+import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
+import { sanitizePiChildEnv } from '@electron/features/agent/piInstanceRuntime';
+import { createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess } from '@electron/utils/nativeChildProcess';
 
 const VERSION_TIMEOUT_MS = 3_000;
 const VERSION_OUTPUT_LIMIT = 4096;
@@ -122,7 +122,7 @@ export function identifyAssistantExecutable(
             void finish(null);
         };
         const timer = setTimeout(abort, VERSION_TIMEOUT_MS);
-        signal.addEventListener('abort', abort, {once: true});
+        signal.addEventListener('abort', abort, { once: true });
         const collect = (chunk: Buffer) => {
             output = `${output}${chunk.toString()}`.slice(0, VERSION_OUTPUT_LIMIT);
         };

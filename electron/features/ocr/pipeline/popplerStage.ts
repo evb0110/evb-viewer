@@ -1,16 +1,16 @@
-import {app} from 'electron';
+import { app } from 'electron';
 import {
     PDF_RASTER_LIMIT_PRESETS,
     type IPdfRasterBox,
     type TPdfRasterFailureCode,
     type TPdfRasterQuarterRotation,
 } from '@contracts/pdfRasterJob';
-import {computePnmByteLength} from '@ocr-core/ppmRaster';
-import type {IOcrPageSizeInches} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
-import {formatOcrRasterTooLargeMessage, renderOcrPagesWithRust} from '@electron/features/ocr/pipeline/rustOcrRaster';
-import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import type {TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { computePnmByteLength } from '@ocr-core/ppmRaster';
+import type { IOcrPageSizeInches } from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import { formatOcrRasterTooLargeMessage, renderOcrPagesWithRust } from '@electron/features/ocr/pipeline/rustOcrRaster';
+import type { TWorkerLog } from '@electron/features/ocr/pipeline/types';
+import type { TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     estimatePdfRasterScratchBytes,
     openPdfRasterJob,
@@ -18,11 +18,11 @@ import {
     PdfRasterHostError,
     type IPdfRasterJob,
 } from '@electron/pdf/pdfRasterHost';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import type {IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import type {IJobBrokerRunContext, JobBroker} from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import type { IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import type { IJobBrokerRunContext, JobBroker } from '@electron/resources/jobBroker';
 import {
     isFinitePositivePdfBox,
     isPdfRasterWithinLimits,
@@ -117,11 +117,11 @@ export function resolveOcrPdfRasterHostPagePlan(
     pageSize: IOcrPageSizeInches | undefined,
     dpi: number,
 ):
-    | {kind: 'render'; hostPlan: IOcrPdfRasterHostPagePlan}
-    | {kind: 'probe'; probeReason: TOcrPdfRasterProbeReason}
-    | {kind: 'refuse'; refusalReason: TOcrPdfRasterRefusalReason; widthPx: number; heightPx: number; message: string} {
+    | { kind: 'render'; hostPlan: IOcrPdfRasterHostPagePlan }
+    | { kind: 'probe'; probeReason: TOcrPdfRasterProbeReason }
+    | { kind: 'refuse'; refusalReason: TOcrPdfRasterRefusalReason; widthPx: number; heightPx: number; message: string } {
     if (pageSize?.geometry === undefined) {
-        return {kind: 'probe', probeReason: 'missing-geometry'};
+        return { kind: 'probe', probeReason: 'missing-geometry' };
     }
     const request = planPdfRasterRequest(pageSize.geometry, dpi);
     if (request.kind === 'probe') {
@@ -137,9 +137,9 @@ export function resolveOcrPdfRasterHostPagePlan(
         };
     }
 
-    const {box, rotation, userUnit, widthPx, heightPx, requiresRemoveCrop} = request;
+    const { box, rotation, userUnit, widthPx, heightPx, requiresRemoveCrop } = request;
     const pnmBytes = computePnmByteLength(widthPx, heightPx, PPM_RGB_CHANNELS).totalBytes;
-    return {kind: 'render', hostPlan: {dpi, box, rotation, userUnit, widthPx, heightPx, pnmBytes, requiresRemoveCrop}};
+    return { kind: 'render', hostPlan: { dpi, box, rotation, userUnit, widthPx, heightPx, pnmBytes, requiresRemoveCrop } };
 }
 
 /**
@@ -148,15 +148,15 @@ export function resolveOcrPdfRasterHostPagePlan(
  */
 export function planOcrPageRaster(pageSize: IOcrPageSizeInches | undefined, dpi: number): IOcrPageRasterPlan {
     if (!pageSize) {
-        return {rasterBytes: OCR_UNMEASURED_RASTER_BYTES, hostProbeReason: 'missing-geometry'};
+        return { rasterBytes: OCR_UNMEASURED_RASTER_BYTES, hostProbeReason: 'missing-geometry' };
     }
     const decision = resolveOcrPdfRasterHostPagePlan(pageSize, dpi);
     if (decision.kind === 'render') {
-        return {rasterBytes: decision.hostPlan.pnmBytes, hostPlan: decision.hostPlan};
+        return { rasterBytes: decision.hostPlan.pnmBytes, hostPlan: decision.hostPlan };
     }
 
     // Preserve the physical size estimate for pages that need a bounded host probe.
-    const {widthPx, heightPx} =
+    const { widthPx, heightPx } =
         decision.kind === 'refuse'
             ? decision
             : pageSize.geometry
@@ -167,11 +167,11 @@ export function planOcrPageRaster(pageSize: IOcrPageSizeInches | undefined, dpi:
                 };
     const rasterBytes = widthPx * heightPx * PPM_RGB_CHANNELS + 64;
     if (decision.kind === 'probe' && (pageSize.geometry || isPdfRasterWithinLimits(widthPx, heightPx, PDF_RASTER_LIMIT_PRESETS.ocr))) {
-        return {rasterBytes, hostProbeReason: decision.probeReason};
+        return { rasterBytes, hostProbeReason: decision.probeReason };
     }
     return {
         rasterBytes,
-        hostRefusal: {reason: 'raster-too-large', widthPx, heightPx, message: formatOcrRasterTooLargeMessage(widthPx, heightPx)},
+        hostRefusal: { reason: 'raster-too-large', widthPx, heightPx, message: formatOcrRasterTooLargeMessage(widthPx, heightPx) },
     };
 }
 
@@ -301,7 +301,7 @@ async function withSerializedPdfRasterHost<T>(signal: AbortSignal, fn: () => Pro
                     return;
                 }
                 onAbort = () => reject(abortErrorFromSignal(signal));
-                signal.addEventListener('abort', onAbort, {once: true});
+                signal.addEventListener('abort', onAbort, { once: true });
             }),
         ]);
     } catch (waitError) {
@@ -363,7 +363,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
             return {
                 renderedPages: rustRenderedPages,
                 failedPages: rustFailedPages,
-                ...(hasRustOutputs ? {stagedDir: rustStagedDir, cleanupStagedOutputs: cleanupRustStagedOutputs} : {}),
+                ...(hasRustOutputs ? { stagedDir: rustStagedDir, cleanupStagedOutputs: cleanupRustStagedOutputs } : {}),
             };
         }
 
@@ -371,7 +371,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
         input.targets.forEach((target, index) => {
             targetOrder.set(target.pageNumber, index);
         });
-        const orderByTarget = <T extends {pageNumber: number}>(items: readonly T[]): T[] =>
+        const orderByTarget = <T extends { pageNumber: number }>(items: readonly T[]): T[] =>
             [...items].sort((left, right) => (targetOrder.get(left.pageNumber) ?? 0) - (targetOrder.get(right.pageNumber) ?? 0));
 
         const hostRenderedPages: IOcrHostRasterRenderedPage[] = [];
@@ -386,17 +386,17 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
             hostJob = await openJob({
                 sourcePath: usesDerivedView ? input.derivedView!.path : input.sourcePdfPath,
                 ...(usesDerivedView
-                    ? {derivedView: input.derivedView!}
+                    ? { derivedView: input.derivedView! }
                     : effectiveExpectedSourceWitness
-                      ? {expectedSourceWitness: effectiveExpectedSourceWitness}
+                      ? { expectedSourceWitness: effectiveExpectedSourceWitness }
                       : {}),
                 limitPreset: 'ocr',
                 scratchRoot: input.scratchRoot,
                 ownerId: input.brokerOwnerId,
                 priority: 'user',
-                ...(input.broker === undefined ? {} : {broker: input.broker}),
-                ...(input.brokerRun === undefined ? {} : {brokerRun: input.brokerRun}),
-                ...(input.maxScratchBytes === undefined ? {} : {maxScratchBytes: input.maxScratchBytes}),
+                ...(input.broker === undefined ? {} : { broker: input.broker }),
+                ...(input.brokerRun === undefined ? {} : { brokerRun: input.brokerRun }),
+                ...(input.maxScratchBytes === undefined ? {} : { maxScratchBytes: input.maxScratchBytes }),
                 signal: input.signal,
             });
             let retainedCallerPagesBytes = rustRetainedBytes;
@@ -455,7 +455,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                             });
                             continue;
                         }
-                        targetBox = {xPoints, yPoints, widthPoints, heightPoints};
+                        targetBox = { xPoints, yPoints, widthPoints, heightPoints };
                         targetRotation = probed.rotate;
                         targetUserUnit = probed.userUnit;
                         targetDpi = target.dpi;
@@ -548,14 +548,14 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                 return {
                     renderedPages: combinedRendered,
                     failedPages: combinedFailed,
-                    ...(rustStagedDir === undefined ? {} : {stagedDir: rustStagedDir}),
+                    ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
                     cleanupStagedOutputs: cleanupRustStagedOutputs,
                 };
             }
             return {
                 renderedPages: combinedRendered,
                 failedPages: combinedFailed,
-                ...(keepHostStagedOutputs ? {stagedDir: activeJob.stagedDir, cleanupStagedOutputs: activeJob.cleanupStagedOutputs} : {}),
+                ...(keepHostStagedOutputs ? { stagedDir: activeJob.stagedDir, cleanupStagedOutputs: activeJob.cleanupStagedOutputs } : {}),
             };
         } catch (hostError) {
             let closeError: unknown;
@@ -604,7 +604,7 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
                     failedPages: combinedFailed,
                     ...(hasRustOutputs
                         ? {
-                              ...(rustStagedDir === undefined ? {} : {stagedDir: rustStagedDir}),
+                              ...(rustStagedDir === undefined ? {} : { stagedDir: rustStagedDir }),
                               cleanupStagedOutputs: cleanupRustStagedOutputs,
                           }
                         : {}),

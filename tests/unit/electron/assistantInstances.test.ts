@@ -1,9 +1,9 @@
 import type * as AssistantInstancesModule from '@electron/features/agent/assistantInstances';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {chmod, mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {IAssistantInstanceConfig} from '@contracts/assistant';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmod, mkdtemp, mkdir, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IAssistantInstanceConfig } from '@contracts/assistant';
 
 const state = vi.hoisted(() => ({
     root: '',
@@ -16,7 +16,7 @@ vi.mock('@electron/features/agent/assistantShellEnvironment', async (importOrigi
     getAssistantShellEnvironment: async () => state.shellEnv ?? process.env,
 }));
 vi.mock('@electron/te', async () => {
-    const {default: en} = await import('@i18n-app/messages/en');
+    const { default: en } = await import('@i18n-app/messages/en');
     return {
         te: (key: string, params: Record<string, unknown> = {}) => {
             const text: unknown = key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], en);
@@ -26,7 +26,7 @@ vi.mock('@electron/te', async () => {
 });
 vi.mock('electron', () => ({
     default: {
-        app: {getPath: () => state.root},
+        app: { getPath: () => state.root },
         safeStorage: {
             isEncryptionAvailable: () => state.encryptionAvailable,
             getSelectedStorageBackend: () => 'keychain',
@@ -81,9 +81,9 @@ async function save(config: Partial<IAssistantInstanceConfig> = {}) {
 
 describe('assistant instance configuration', () => {
     it('launches both drivers with the shell environment underneath setup overrides', async () => {
-        state.shellEnv = {PATH: join(state.root, 'login-bin'), EVB_SHELL_FIXTURE: 'synthetic'};
+        state.shellEnv = { PATH: join(state.root, 'login-bin'), EVB_SHELL_FIXTURE: 'synthetic' };
         for (const driver of ['codex', 'claude'] as const) {
-            await save({id: driver, driver, environment: [{name: 'EVB_OVERRIDE', value: 'setup', secret: false}]});
+            await save({ id: driver, driver, environment: [{ name: 'EVB_OVERRIDE', value: 'setup', secret: false }] });
             const context = await instances.resolveAssistantLaunchContext(driver, resolvers);
             expect(context.env.PATH === state.shellEnv.PATH).toBe(true);
             expect(context.env.EVB_SHELL_FIXTURE === 'synthetic').toBe(true);
@@ -92,14 +92,14 @@ describe('assistant instance configuration', () => {
     });
 
     it.skipIf(process.platform === 'win32')('reads an exported login-shell PATH without retaining startup output', async () => {
-        const {readAssistantShellEnvironment} = await import('@electron/features/agent/assistantShellEnvironment');
+        const { readAssistantShellEnvironment } = await import('@electron/features/agent/assistantShellEnvironment');
         const shell = join(state.root, 'fixture-shell');
         await writeFile(
             shell,
             `#!/bin/sh\nprintf 'startup banner\\n'\nif read ignored; then exit 1; fi\nunset EVB_UNSET_FIXTURE\nexport PATH='${state.root}'\nexec /bin/sh -c "$2"\n`,
         );
         await chmod(shell, 0o700);
-        const result = await readAssistantShellEnvironment({SHELL: shell, PATH: '/usr/bin:/bin', EVB_UNSET_FIXTURE: 'synthetic'});
+        const result = await readAssistantShellEnvironment({ SHELL: shell, PATH: '/usr/bin:/bin', EVB_UNSET_FIXTURE: 'synthetic' });
         expect(result.PATH === state.root).toBe(true);
         expect(result.EVB_UNSET_FIXTURE === undefined).toBe(true);
     });
@@ -146,11 +146,11 @@ describe('assistant instance configuration', () => {
             binaryPath: '/configured/codex',
             homePath: home,
             launchArgs: ['-c', 'model_provider=proxy'],
-            env: {CODEX_HOME: home},
+            env: { CODEX_HOME: home },
         });
     });
     it('refuses Codex launch arguments that enable features outside EVB isolation', async () => {
-        await save({launchArgs: '--enable shell_tool'});
+        await save({ launchArgs: '--enable shell_tool' });
         await expect(instances.resolveAssistantLaunchContext('codex', resolvers)).rejects.toThrow('is not supported in EVB');
     });
     it('creates a shadow home linking shared configuration but keeping credentials and scratch private', async () => {
@@ -166,7 +166,7 @@ describe('assistant instance configuration', () => {
         });
         expect(await instances.resolveAssistantLaunchContext('codex', resolvers)).toMatchObject({
             homePath: shadow,
-            env: {CODEX_HOME: shadow},
+            env: { CODEX_HOME: shadow },
         });
         expect((await readdir(shadow)).sort()).toEqual(['config.toml', 'sessions']);
         expect(await readlink(join(shadow, 'config.toml'))).toBe(join(home, 'config.toml'));
@@ -279,7 +279,7 @@ describe('assistant instance configuration', () => {
         ]);
         expect(result.ok).toBe(false);
         expect(result.error).toContain('Secure credential storage is unavailable');
-        await expect(readFile(join(state.root, 'assistant', 'providers.json'), 'utf8')).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readFile(join(state.root, 'assistant', 'providers.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     });
 });
 
@@ -290,7 +290,7 @@ describe('T3-style provider registry lifecycle', () => {
         const wrapper = join(bin, 'codex-proxy');
         await writeFile(wrapper, '#!/bin/sh\nprintf "codex-cli 0.169.0\\n"\n');
         await chmod(wrapper, 0o700);
-        state.shellEnv = {PATH: bin, HOME: state.root};
+        state.shellEnv = { PATH: bin, HOME: state.root };
 
         const configs = await instances.getAssistantInstanceConfigs();
         expect(configs).toEqual([
@@ -326,7 +326,7 @@ describe('T3-style provider registry lifecycle', () => {
                 accentColor: '#2563eb',
                 enabled: true,
                 binaryPath: '/bin/codex-proxy',
-                customModels: [{slug: 'gpt-custom', name: 'GPT Custom'}],
+                customModels: [{ slug: 'gpt-custom', name: 'GPT Custom' }],
                 hiddenModels: ['gpt-5.5'],
             },
         ]);
@@ -338,7 +338,7 @@ describe('T3-style provider registry lifecycle', () => {
         ]);
         expect(saved.instances[1]).toMatchObject({
             accentColor: '#2563eb',
-            customModels: [{slug: 'gpt-custom', name: 'GPT Custom'}],
+            customModels: [{ slug: 'gpt-custom', name: 'GPT Custom' }],
             hiddenModels: ['gpt-5.5'],
         });
 
@@ -368,7 +368,7 @@ describe('T3-style provider registry lifecycle', () => {
             accentColor: '#059669',
             enabled: true,
             binaryPath: '/bin/codex',
-            customModels: [{slug: 'custom-1'}],
+            customModels: [{ slug: 'custom-1' }],
             hiddenModels: ['old-1'],
         });
         const afterPresentation = (await instances.getAssistantInstanceFingerprints()).get('codex');
@@ -405,7 +405,7 @@ describe('T3-style provider registry lifecycle', () => {
             expect(await instances.resolveAssistantLaunchContext(config.id, resolvers)).toMatchObject({
                 binaryPath: '/installed/codex',
                 homePath: config.homePath,
-                env: {CODEX_HOME: config.homePath},
+                env: { CODEX_HOME: config.homePath },
             });
         }
     });
@@ -422,7 +422,7 @@ describe('T3-style provider registry lifecycle', () => {
                         launchArgs: '-c fixture=true',
                         launchArgsSecret: true,
                     },
-                    {id: 'working', driver: 'claude', displayName: 'Working', enabled: true, binaryPath: '/configured/claude'},
+                    { id: 'working', driver: 'claude', displayName: 'Working', enabled: true, binaryPath: '/configured/claude' },
                 ])
             ).ok,
         ).toBe(true);
@@ -439,7 +439,7 @@ describe('T3-style provider registry lifecycle', () => {
 
     it('preserves credentials across legacy ID normalization, handles non-ASCII names, and deduplicates legacy env rows', async () => {
         const storeDir = join(state.root, 'assistant');
-        await mkdir(storeDir, {recursive: true});
+        await mkdir(storeDir, { recursive: true });
         const encryptedLaunch = Buffer.from(`encrypted:${Buffer.from('--token legacy-secret').toString('base64')}`).toString('base64');
         await writeFile(
             join(storeDir, 'providers.json'),
@@ -454,8 +454,8 @@ describe('T3-style provider registry lifecycle', () => {
                         launchArgsSecret: true,
                         launchArgsEncrypted: encryptedLaunch,
                         environment: [
-                            {name: 'DUP_KEY', secret: false, value: 'old'},
-                            {name: 'DUP_KEY', secret: false, value: 'latest'},
+                            { name: 'DUP_KEY', secret: false, value: 'old' },
+                            { name: 'DUP_KEY', secret: false, value: 'latest' },
                         ],
                     },
                 ],
@@ -464,7 +464,7 @@ describe('T3-style provider registry lifecycle', () => {
         const derived = await instances.getAssistantInstanceConfigs();
         const legacy = derived.find((item) => item.driver === 'claude' && item.id !== 'claude')!;
         expect(legacy.id).toBe('claude_legacy');
-        expect(legacy.environment).toEqual([{name: 'DUP_KEY', secret: false, value: 'latest'}]);
+        expect(legacy.environment).toEqual([{ name: 'DUP_KEY', secret: false, value: 'latest' }]);
         // Saving the normalized instance preserves its encrypted launch args without dropping ciphertext.
         const saved = await instances.saveAssistantInstanceConfigs([legacy]);
         expect(saved.ok, saved.error).toBe(true);
@@ -480,8 +480,8 @@ describe('T3-style provider registry lifecycle', () => {
                 displayName: 'Codex',
                 enabled: true,
                 environment: [
-                    {name: 'TOKEN', value: '1', secret: false},
-                    {name: 'TOKEN', value: '2', secret: false},
+                    { name: 'TOKEN', value: '1', secret: false },
+                    { name: 'TOKEN', value: '2', secret: false },
                 ],
             },
         ]);
@@ -529,7 +529,7 @@ describe('T3-style provider registry lifecycle', () => {
             binaryPath: '/resolved/pi',
             homePath: piHome,
             launchArgs: ['--verbose'],
-            env: {PI_CODING_AGENT_DIR: piHome},
+            env: { PI_CODING_AGENT_DIR: piHome },
         });
 
         for (const forbidden of [

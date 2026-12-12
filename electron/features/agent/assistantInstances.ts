@@ -1,7 +1,7 @@
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import {chmod, lstat, mkdir, readdir, readFile, symlink, unlink, writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {isAbsolute, join, resolve} from 'node:path';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
+import { chmod, lstat, mkdir, readdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import electron from 'electron';
 import * as v from 'valibot';
 import {
@@ -18,14 +18,14 @@ import {
     type IAssistantInstancesResult,
     type TAssistantDriver,
 } from '@contracts/assistant';
-import {isRecord} from '@contracts/runtimeGuards';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {ASSISTANT_MODEL_CONFIG_DIR} from '@electron/features/agent/codexAssistantConfig';
-import {defaultAssistantInstances} from '@electron/features/agent/assistantLocalSetups';
-import {getAssistantShellEnvironment} from '@electron/features/agent/assistantShellEnvironment';
+import { isRecord } from '@contracts/runtimeGuards';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { ASSISTANT_MODEL_CONFIG_DIR } from '@electron/features/agent/codexAssistantConfig';
+import { defaultAssistantInstances } from '@electron/features/agent/assistantLocalSetups';
+import { getAssistantShellEnvironment } from '@electron/features/agent/assistantShellEnvironment';
 const logger = createLogger('assistant-instances');
 const STORE_VERSION = 1;
 // Entries a Codex shadow home keeps to itself: its own login, the lock that
@@ -298,7 +298,7 @@ async function writeStore(store: IStoredInstances) {
 }
 
 function redact(stored: IStoredInstance, customized: boolean): IAssistantInstanceConfig {
-    const {environment, launchArgsEncrypted, launchArgs, ...rest} = stored;
+    const { environment, launchArgsEncrypted, launchArgs, ...rest } = stored;
     return {
         ...rest,
         customized,
@@ -351,11 +351,11 @@ function normalizeHydratedInstance(instance: IStoredInstance, id: string): IStor
     if (id === instance.id && environment?.length === instance.environment?.length) {
         return instance;
     }
-    const {environment: _prevEnv, ...rest} = instance;
+    const { environment: _prevEnv, ...rest } = instance;
     return {
         ...rest,
         id,
-        ...(environment?.length ? {environment} : {}),
+        ...(environment?.length ? { environment } : {}),
     };
 }
 
@@ -427,7 +427,7 @@ async function getDerivedStoredInstances(): Promise<IDerivedStoredInstance[]> {
 
 /** The configured instances for the renderer: secrets are never included. */
 export async function getAssistantInstanceConfigs(): Promise<IAssistantInstanceConfig[]> {
-    return (await getDerivedStoredInstances()).map(({stored, customized}) => redact(stored, customized));
+    return (await getDerivedStoredInstances()).map(({ stored, customized }) => redact(stored, customized));
 }
 
 function normalizeCustomModels(models: readonly IAssistantCustomModel[] | undefined) {
@@ -445,7 +445,7 @@ function normalizeCustomModels(models: readonly IAssistantCustomModel[] | undefi
         const name = model.name?.trim();
         normalized.push({
             slug,
-            ...(name && name !== slug ? {name} : {}),
+            ...(name && name !== slug ? { name } : {}),
         });
     }
     return normalized.length ? normalized : undefined;
@@ -481,12 +481,12 @@ function storeInstance(next: IAssistantInstanceConfig, previous: IStoredInstance
     const normalizedHiddenModels = normalizeHiddenModels(hiddenModels);
     const stored: IStoredInstance = {
         ...rest,
-        ...(normalizedAccent ? {accentColor: normalizedAccent} : {}),
-        ...(trimmedBinary ? {binaryPath: trimmedBinary} : {}),
-        ...(trimmedHome ? {homePath: trimmedHome} : {}),
-        ...(trimmedShadow ? {shadowHomePath: trimmedShadow} : {}),
-        ...(normalizedCustomModels ? {customModels: normalizedCustomModels} : {}),
-        ...(normalizedHiddenModels ? {hiddenModels: normalizedHiddenModels} : {}),
+        ...(normalizedAccent ? { accentColor: normalizedAccent } : {}),
+        ...(trimmedBinary ? { binaryPath: trimmedBinary } : {}),
+        ...(trimmedHome ? { homePath: trimmedHome } : {}),
+        ...(trimmedShadow ? { shadowHomePath: trimmedShadow } : {}),
+        ...(normalizedCustomModels ? { customModels: normalizedCustomModels } : {}),
+        ...(normalizedHiddenModels ? { hiddenModels: normalizedHiddenModels } : {}),
     };
     if (launchArgs !== undefined) {
         if (next.launchArgsSecret) {
@@ -531,7 +531,7 @@ function storeInstance(next: IAssistantInstanceConfig, previous: IStoredInstance
             return {
                 name: entry.name,
                 secret: true,
-                ...(kept?.value ? {encrypted: encrypt(kept.value)} : {}),
+                ...(kept?.value ? { encrypted: encrypt(kept.value) } : {}),
             };
         });
     }
@@ -562,7 +562,7 @@ async function saveAssistantInstanceConfigsNow(input: unknown): Promise<IAssista
         const next = v.parse(ASSISTANT_INSTANCES_SCHEMA, input);
         for (const instance of next) {
             if (instance.driver !== 'codex' && instance.shadowHomePath?.trim()) {
-                throw new Error(te('dialogs.agentAssistant.shadowCodexOnly', {label: instance.displayName}));
+                throw new Error(te('dialogs.agentAssistant.shadowCodexOnly', { label: instance.displayName }));
             }
             if (instance.environment?.length && process.platform === 'win32') {
                 const seen = new Set<string>();
@@ -576,7 +576,7 @@ async function saveAssistantInstanceConfigsNow(input: unknown): Promise<IAssista
             }
         }
         const existingStore = await loadStore();
-        const previous = new Map(deriveStoredInstances(existingStore?.instances ?? []).map(({stored}) => [stored.id, stored]));
+        const previous = new Map(deriveStoredInstances(existingStore?.instances ?? []).map(({ stored }) => [stored.id, stored]));
         const store: IStoredInstances = {
             version: STORE_VERSION,
             instances: next.map((instance) => storeInstance(instance, previous.get(instance.id))),
@@ -588,7 +588,7 @@ async function saveAssistantInstanceConfigsNow(input: unknown): Promise<IAssista
         }
         return {
             ok: true,
-            instances: deriveStoredInstances(store.instances).map(({stored, customized}) => redact(stored, customized)),
+            instances: deriveStoredInstances(store.instances).map(({ stored, customized }) => redact(stored, customized)),
         };
     } catch (error) {
         return {
@@ -691,7 +691,7 @@ async function ensureShadowHome(baseHome: string, shadowHome: string) {
     try {
         entries = await readdir(baseHome);
     } catch (error) {
-        logger.warn('Could not read Codex base home', {baseHome, error: sanitizeAssistantProviderText(getErrorMessage(error))});
+        logger.warn('Could not read Codex base home', { baseHome, error: sanitizeAssistantProviderText(getErrorMessage(error)) });
     }
     for (const entry of entries) {
         if (SHADOW_PRIVATE_ENTRIES.has(entry)) {
@@ -740,7 +740,7 @@ function decryptLaunchArgs(stored: IStoredInstance, label: string) {
         try {
             return decrypt(stored.launchArgsEncrypted);
         } catch {
-            throw new Error(te('dialogs.agentAssistant.argsUnreadable', {label}));
+            throw new Error(te('dialogs.agentAssistant.argsUnreadable', { label }));
         }
     }
     return stored.launchArgs ?? '';
@@ -767,13 +767,13 @@ export async function resolveAssistantLaunchContext(
 ): Promise<IAssistantLaunchContext> {
     const match = (await getDerivedStoredInstances()).find((entry) => entry.stored.id === instanceId);
     if (!match) {
-        throw new Error(te('dialogs.agentAssistant.instanceNotConfigured', {id: instanceId}));
+        throw new Error(te('dialogs.agentAssistant.instanceNotConfigured', { id: instanceId }));
     }
-    const {stored, customized} = match;
+    const { stored, customized } = match;
     const instance = redact(stored, customized);
     const label = assistantInstanceLabel(instance);
     const instanceEnv = decryptEnvironment(stored.environment, label);
-    const env = {...(await getAssistantShellEnvironment())};
+    const env = { ...(await getAssistantShellEnvironment()) };
     if (instance.driver === 'claude') {
         for (const name of CLAUDE_HOST_ENV) {
             delete env[name];
@@ -893,7 +893,7 @@ function refuseCodexEnableFlags(tokens: readonly string[], label: string) {
  */
 export async function getAssistantInstanceFingerprints() {
     return new Map(
-        (await getDerivedStoredInstances()).map(({stored}) => [
+        (await getDerivedStoredInstances()).map(({ stored }) => [
             stored.id,
             JSON.stringify({
                 driver: stored.driver,

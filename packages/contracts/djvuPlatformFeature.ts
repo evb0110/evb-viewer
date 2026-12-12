@@ -1,4 +1,4 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 import {
     djvuCanceledResultSchema,
     djvuConvertOptionsSchema,
@@ -24,10 +24,10 @@ import {
     type IDjvuProgress,
     type IDjvuTextSearchOptions,
 } from '@contracts/electronApiDjvu';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {pdfSearchResponseSchema} from '@contracts/search';
-import {definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap} from '@contracts/platformFeature';
-import {parseJobId, parseRequestId, type TRequestId} from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { pdfSearchResponseSchema } from '@contracts/search';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
+import { parseJobId, parseRequestId, type TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const IPC_REQUEST_ID_MAX_LENGTH = 128;
@@ -139,7 +139,7 @@ const textSearchProgressSchema = v.pipe(
                     results: progress.results,
                     truncated: Boolean(progress.truncated),
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             );
             if (!parsed.success) {
                 throw new Error(error);
@@ -150,14 +150,14 @@ const textSearchProgressSchema = v.pipe(
             requestId: progress.requestId,
             processed: progress.processed,
             total: progress.total,
-            ...(results === undefined ? {} : {results}),
+            ...(results === undefined ? {} : { results }),
             ...(results === undefined || typeof progress.resultsStartIndex !== 'number'
                 ? {}
-                : {resultsStartIndex: progress.resultsStartIndex}),
-            ...(progress.truncated === undefined ? {} : {truncated: progress.truncated}),
-            ...(progress.canceled === undefined ? {} : {canceled: progress.canceled}),
-            ...(progress.status === undefined ? {} : {status: progress.status}),
-            ...(progress.error === undefined ? {} : {error: progress.error}),
+                : { resultsStartIndex: progress.resultsStartIndex }),
+            ...(progress.truncated === undefined ? {} : { truncated: progress.truncated }),
+            ...(progress.canceled === undefined ? {} : { canceled: progress.canceled }),
+            ...(progress.status === undefined ? {} : { status: progress.status }),
+            ...(progress.error === undefined ? {} : { error: progress.error }),
         };
     }),
 );
@@ -166,7 +166,7 @@ function defineDjvuMethod<
     const TName extends string,
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
->(definition: {name: TName; args: TArgs; result: TResult}) {
+>(definition: { name: TName; args: TArgs; result: TResult }) {
     return {
         kind: 'async',
         ipc: {
@@ -177,7 +177,7 @@ function defineDjvuMethod<
             method: definition.name,
             context: 'sender',
         },
-        browser: {method: definition.name},
+        browser: { method: definition.name },
         lazy: 'forwarded',
     } as const;
 }
@@ -186,17 +186,17 @@ function defineDjvuClientMethod<
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
     const TMapArgs extends (...args: never[]) => unknown,
->(definition: {name: TName; args: TArgs; result: TResult; mapArgs: TMapArgs}) {
+>(definition: { name: TName; args: TArgs; result: TResult; mapArgs: TMapArgs }) {
     return {
         ...defineDjvuMethod(definition),
-        client: {mapArgs: definition.mapArgs},
+        client: { mapArgs: definition.mapArgs },
     } as const;
 }
 function defineOptionalNativeDjvuMethod<
     const TName extends string,
     const TArgs extends v.GenericSchema<unknown, unknown[]>,
     const TResult extends v.GenericSchema<unknown, unknown>,
->(definition: {name: TName; args: TArgs; result: TResult}) {
+>(definition: { name: TName; args: TArgs; result: TResult }) {
     return {
         ...defineDjvuMethod(definition),
         browser: {
@@ -358,31 +358,31 @@ export const DJVU_PLATFORM_FEATURE = definePlatformFeature({
                     terminalRetentionMs: 30_000,
                 },
             },
-            browser: {method: 'onProgress'},
+            browser: { method: 'onProgress' },
             lazy: 'forwarded',
         },
         onConvertComplete: {
             kind: 'event',
             payload: djvuConvertResultSchema,
-            browser: {method: 'onConvertComplete'},
+            browser: { method: 'onConvertComplete' },
             lazy: 'forwarded',
         },
         onOpenComplete: {
             kind: 'event',
             payload: djvuOpenResultSchema,
-            browser: {method: 'onOpenComplete'},
+            browser: { method: 'onOpenComplete' },
             lazy: 'forwarded',
         },
         onTextSearchProgress: {
             kind: 'event',
             payload: textSearchProgressSchema,
-            browser: {method: 'onTextSearchProgress'},
+            browser: { method: 'onTextSearchProgress' },
             lazy: 'forwarded',
         },
         onMenuConvertToPdf: {
             kind: 'event',
             payload: v.undefined(),
-            browser: {method: 'onMenuConvertToPdf'},
+            browser: { method: 'onMenuConvertToPdf' },
             lazy: 'forwarded',
         },
     },

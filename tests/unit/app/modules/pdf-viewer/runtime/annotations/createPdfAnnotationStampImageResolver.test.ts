@@ -1,18 +1,18 @@
-import {computed, ref, shallowRef} from 'vue';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { computed, ref, shallowRef } from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IPlacedImageEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     createPdfAnnotationStampImageResolver,
     createPdfStampImageCache,
     encodeStampImageDataUrl,
     type IPdfStampImageData,
 } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationStampImageResolver';
-import type {IPdfDocument, IPdfPage, IPdfRef} from '@app/types/pdfDocument';
-import {setBrowserLogSink} from '@app/utils/browserLogger';
+import type { IPdfDocument, IPdfPage, IPdfRef } from '@app/types/pdfDocument';
+import { setBrowserLogSink } from '@app/utils/browserLogger';
 
 const baseEntity = {
     kind: 'placed-image',
-    identity: {id: 'stamp-1'},
+    identity: { id: 'stamp-1' },
     pageIndex: 0,
     revision: 0,
     persistedRevision: -1,
@@ -36,10 +36,10 @@ const baseEntity = {
 } as IPlacedImageEntity;
 
 function stubCanvas(dataUrl = 'data:image/png;base64,stamp') {
-    const outputs: Array<{width: number; height: number; data: Uint8ClampedArray}> = [];
+    const outputs: Array<{ width: number; height: number; data: Uint8ClampedArray }> = [];
     const context = {
         createImageData: vi.fn((width: number, height: number) => {
-            const output = {width, height, data: new Uint8ClampedArray(width * height * 4)};
+            const output = { width, height, data: new Uint8ClampedArray(width * height * 4) };
             outputs.push(output);
             return output;
         }),
@@ -51,8 +51,8 @@ function stubCanvas(dataUrl = 'data:image/png;base64,stamp') {
         getContext: vi.fn(() => context),
         toDataURL: vi.fn(() => dataUrl),
     };
-    vi.stubGlobal('document', {createElement: vi.fn(() => canvas)});
-    return {canvas, context, outputs};
+    vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+    return { canvas, context, outputs };
 }
 
 function createStampPageFixture(getStampImage: (ref: IPdfRef, signal: AbortSignal) => Promise<IPdfStampImageData | null>) {
@@ -76,7 +76,7 @@ function createStampPageFixture(getStampImage: (ref: IPdfRef, signal: AbortSigna
         getDestination: vi.fn(),
         getPageIndex: vi.fn(),
         cleanup: vi.fn(),
-        loadingTask: {destroy: vi.fn()},
+        loadingTask: { destroy: vi.fn() },
     };
     const activeDocument = shallowRef<IPdfDocument | null>(pdfDoc);
     const pdfDocument = computed(() => activeDocument.value);
@@ -85,7 +85,7 @@ function createStampPageFixture(getStampImage: (ref: IPdfRef, signal: AbortSigna
         page,
         release,
     }));
-    return {page, pdfDoc, activeDocument, pdfDocument, release, leasePage};
+    return { page, pdfDoc, activeDocument, pdfDocument, release, leasePage };
 }
 
 describe('createPdfAnnotationStampImageResolver', () => {
@@ -118,7 +118,7 @@ describe('createPdfAnnotationStampImageResolver', () => {
     });
 
     it('resolves a persisted stamp via page.getStampImage, preserves straight RGBA alpha, caches by content identity, and releases the lease', async () => {
-        const {canvas, context, outputs} = stubCanvas('data:image/png;base64,alpha-stamp');
+        const { canvas, context, outputs } = stubCanvas('data:image/png;base64,alpha-stamp');
         const pixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 128]);
         const fixture = createStampPageFixture(async () => ({
             width: 2,
@@ -130,7 +130,7 @@ describe('createPdfAnnotationStampImageResolver', () => {
         await expect(resolveImage(baseEntity)).resolves.toBe('data:image/png;base64,alpha-stamp');
         expect(fixture.leasePage).toHaveBeenCalledWith(1, 'transient-background');
         expect(fixture.page.getStampImage).toHaveBeenCalledOnce();
-        expect(fixture.page.getStampImage).toHaveBeenCalledWith({num: 11, gen: 0}, expect.any(AbortSignal));
+        expect(fixture.page.getStampImage).toHaveBeenCalledWith({ num: 11, gen: 0 }, expect.any(AbortSignal));
         expect(fixture.page.render).not.toHaveBeenCalled();
         expect(context.createImageData).toHaveBeenCalledWith(2, 1);
         expect(outputs[0]?.data).toEqual(new Uint8ClampedArray([255, 0, 0, 255, 0, 255, 0, 128]));
@@ -176,7 +176,7 @@ describe('createPdfAnnotationStampImageResolver', () => {
         const first = resolveImage(baseEntity);
         const second = resolveImage(baseEntity);
         await vi.waitFor(() => expect(fixture.page.getStampImage).toHaveBeenCalledOnce());
-        deferred.resolve({width: 1, height: 1, pixels: new Uint8Array([10, 20, 30, 40])});
+        deferred.resolve({ width: 1, height: 1, pixels: new Uint8Array([10, 20, 30, 40]) });
 
         await expect(Promise.all([first, second])).resolves.toEqual(['data:image/png;base64,deduped', 'data:image/png;base64,deduped']);
         expect(fixture.leasePage).toHaveBeenCalledOnce();
@@ -184,7 +184,7 @@ describe('createPdfAnnotationStampImageResolver', () => {
     });
 
     it('does not resolve or cache a stamp after the document changes during getStampImage', async () => {
-        const {canvas} = stubCanvas('data:image/png;base64,stale');
+        const { canvas } = stubCanvas('data:image/png;base64,stale');
         const firstDocument = {};
         const replacementDocument = {};
         const pdfDocument = ref<object | null>(firstDocument);
@@ -216,14 +216,14 @@ describe('createPdfAnnotationStampImageResolver', () => {
         expect(canvas.toDataURL).not.toHaveBeenCalled();
         expect(release).toHaveBeenCalledOnce();
 
-        deferred.resolve({width: 1, height: 1, pixels: new Uint8Array([1, 2, 3, 255])});
+        deferred.resolve({ width: 1, height: 1, pixels: new Uint8Array([1, 2, 3, 255]) });
         await deferred.promise;
         expect(release).toHaveBeenCalledOnce();
         expect(canvas.toDataURL).not.toHaveBeenCalled();
     });
 
     it('releases the page immediately when the document closes before getStampImage settles', async () => {
-        const {canvas} = stubCanvas('data:image/png;base64,closed');
+        const { canvas } = stubCanvas('data:image/png;base64,closed');
         const deferred = Promise.withResolvers<IPdfStampImageData | null>();
         let capturedSignal: AbortSignal | undefined;
         const fixture = createStampPageFixture((_ref, signal) => {
@@ -271,16 +271,16 @@ describe('createPdfAnnotationStampImageResolver', () => {
     });
 
     it('encodes sub-view Uint8Array slices and rejects invalid dimensions or mismatched pixel buffers', () => {
-        const {outputs} = stubCanvas('data:image/png;base64,subview');
+        const { outputs } = stubCanvas('data:image/png;base64,subview');
         const backing = new Uint8Array([99, 99, 1, 2, 3, 4, 5, 6, 7, 8, 88]);
         const subview = backing.subarray(2, 10);
-        expect(encodeStampImageDataUrl({width: 2, height: 1, pixels: subview})).toBe('data:image/png;base64,subview');
+        expect(encodeStampImageDataUrl({ width: 2, height: 1, pixels: subview })).toBe('data:image/png;base64,subview');
         expect(outputs[0]?.data).toEqual(new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]));
 
-        expect(encodeStampImageDataUrl({width: 0, height: 1, pixels: new Uint8Array(0)})).toBeNull();
-        expect(encodeStampImageDataUrl({width: 32_769, height: 1, pixels: new Uint8Array(0)})).toBeNull();
-        expect(encodeStampImageDataUrl({width: 4096, height: 4097, pixels: new Uint8Array(0)})).toBeNull();
-        expect(encodeStampImageDataUrl({width: 2, height: 1, pixels: new Uint8Array(4)})).toBeNull();
+        expect(encodeStampImageDataUrl({ width: 0, height: 1, pixels: new Uint8Array(0) })).toBeNull();
+        expect(encodeStampImageDataUrl({ width: 32_769, height: 1, pixels: new Uint8Array(0) })).toBeNull();
+        expect(encodeStampImageDataUrl({ width: 4096, height: 4097, pixels: new Uint8Array(0) })).toBeNull();
+        expect(encodeStampImageDataUrl({ width: 2, height: 1, pixels: new Uint8Array(4) })).toBeNull();
     });
 
     it('keeps the stamp data-url cache within its byte budget using LRU eviction', () => {
@@ -316,14 +316,14 @@ describe('createPdfAnnotationStampImageResolver', () => {
                 width: 0,
                 height: 0,
                 getContext: () => ({
-                    createImageData: () => ({data: new Uint8ClampedArray(8)}),
+                    createImageData: () => ({ data: new Uint8ClampedArray(8) }),
                     putImageData: () => {
                         throw new Error('Stamp canvas detached');
                     },
                 }),
             }),
         });
-        expect(encodeStampImageDataUrl({width: 2, height: 1, pixels: new Uint8Array(8)})).toBeNull();
+        expect(encodeStampImageDataUrl({ width: 2, height: 1, pixels: new Uint8Array(8) })).toBeNull();
         expect(retained.join(' ')).toContain('Stamp canvas detached');
     });
 });

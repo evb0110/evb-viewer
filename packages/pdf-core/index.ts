@@ -12,10 +12,10 @@ export {
     DEFAULT_TIFF_DECODE_MAX_FRAMES,
     DEFAULT_TIFF_DECODE_MAX_PIXELS,
 } from '@pdf-core/iterateDecodedTiffFrames';
-export type {IIterateDecodedTiffFramesOptions} from '@pdf-core/iterateDecodedTiffFrames';
-export {getPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
-export type {IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
-export {collectSearchMatchWords} from '@pdf-core/collectSearchMatchWords';
+export type { IIterateDecodedTiffFramesOptions } from '@pdf-core/iterateDecodedTiffFrames';
+export { getPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
+export type { IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
+export { collectSearchMatchWords } from '@pdf-core/collectSearchMatchWords';
 export type {
     INormalizedPdfSearchRequest,
     INormalizedPdfSearchWarmIndexRequest,
@@ -132,7 +132,7 @@ export type {
     TDocumentPageLabelLookup,
     TDocumentPageLabelStyle,
 } from '@pdf-core/pdfPageLabels';
-export {PDF_NATIVE_DATE_PATTERN} from '@contracts/pdfDateString';
+export { PDF_NATIVE_DATE_PATTERN } from '@contracts/pdfDateString';
 export {
     countBookmarkItems,
     collectExpectedNativeIdentityIds,
@@ -157,8 +157,8 @@ export {
     rewriteTiffResolutionDpi,
     writeClassicUncompressedIfds,
 } from '@pdf-core/tiffEncoding';
-export type {ITiffImageDescriptor, TClassicTiffIfd} from '@pdf-core/tiffEncoding';
-export {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+export type { ITiffImageDescriptor, TClassicTiffIfd } from '@pdf-core/tiffEncoding';
+export { addJpegJfifDensity, readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 export {
     normalizePdfPageRotation,
     normalizePdfUserUnit,
@@ -178,4 +178,4 @@ export type {
     TPdfPageQuarterRotation,
     TPopplerPageRenderKind,
 } from '@pdf-core/popplerPageGeometry';
-export {normalizePrintPageNumbers, shouldPrintPageMetricsDirectly} from '@pdf-core/printPageSelection';
+export { normalizePrintPageNumbers, shouldPrintPageMetricsDirectly } from '@pdf-core/printPageSelection';

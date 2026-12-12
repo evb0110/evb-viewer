@@ -1,12 +1,12 @@
-import type {IAnnotationCommentSummary, TMarkupSubtype} from '@app/types/annotations';
-import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import {collectMarkupSubtypeHints} from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/collectMarkupSubtypeHints';
-import type {IMarkupSubtypeHint} from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/pdfSerializationSubtypeHintsTypes';
-import type {IPdfNativeMarkupSubtypeHint} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {PDF_ANNOTATION_MARKUP_SUBTYPES} from '@contracts/annotations';
-import {isOneOf} from '@contracts/runtimeGuards';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
+import type { IAnnotationCommentSummary, TMarkupSubtype } from '@app/types/annotations';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import { collectMarkupSubtypeHints } from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/collectMarkupSubtypeHints';
+import type { IMarkupSubtypeHint } from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/pdfSerializationSubtypeHintsTypes';
+import type { IPdfNativeMarkupSubtypeHint } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { PDF_ANNOTATION_MARKUP_SUBTYPES } from '@contracts/annotations';
+import { isOneOf } from '@contracts/runtimeGuards';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutations';
 
 function isNativeMarkupSubtype(value: unknown): value is TMarkupSubtype {
     return isOneOf(PDF_ANNOTATION_MARKUP_SUBTYPES, value);
@@ -38,15 +38,15 @@ export function toNativeMarkupHint(hint: IMarkupSubtypeHint): IPdfNativeMarkupSu
         subtype: hint.subtype,
         pageIndex: requirePageIndex(hint.pageIndex),
         markerRect,
-        ...(hint.appAnnotationId?.trim() ? {appAnnotationId: hint.appAnnotationId.trim()} : {}),
-        ...(validMarkupGeometry ? {markupGeometry: validMarkupGeometry} : {}),
+        ...(hint.appAnnotationId?.trim() ? { appAnnotationId: hint.appAnnotationId.trim() } : {}),
+        ...(validMarkupGeometry ? { markupGeometry: validMarkupGeometry } : {}),
         annotationId: hint.annotationId ?? null,
         color: hint.color ?? null,
-        ...(hint.opacity !== undefined ? {opacity: hint.opacity} : {}),
-        ...(hint.contents !== undefined ? {contents: hint.contents} : {}),
-        ...(hint.author !== undefined ? {author: hint.author} : {}),
-        ...(hint.createdAt !== undefined ? {createdAt: hint.createdAt} : {}),
-        ...(hint.modifiedAt !== undefined ? {modifiedAt: hint.modifiedAt} : {}),
+        ...(hint.opacity !== undefined ? { opacity: hint.opacity } : {}),
+        ...(hint.contents !== undefined ? { contents: hint.contents } : {}),
+        ...(hint.author !== undefined ? { author: hint.author } : {}),
+        ...(hint.createdAt !== undefined ? { createdAt: hint.createdAt } : {}),
+        ...(hint.modifiedAt !== undefined ? { modifiedAt: hint.modifiedAt } : {}),
         id: hint.id ?? null,
         pageMarkupIndex:
             typeof hint.pageMarkupIndex === 'number' && Number.isSafeInteger(hint.pageMarkupIndex) ? hint.pageMarkupIndex : null,
@@ -89,7 +89,7 @@ export function buildNativeMarkupMutationForSave(opts: {
     }
     const currentMarkupHints = collectMarkupSubtypeHints(opts.canonicalComments);
     const changedMarkupHints = opts.changedComments
-        ? collectMarkupSubtypeHints(opts.changedComments, {includeContents: true})
+        ? collectMarkupSubtypeHints(opts.changedComments, { includeContents: true })
         : currentMarkupHints.filter((hint) => hint.color !== null || hint.source === 'editor');
     // Incremental native markup touches only canonical comments whose
     // revision changed. This includes note-only edits on imported markup.
@@ -100,5 +100,5 @@ export function buildNativeMarkupMutationForSave(opts: {
     if (hints.length === 0) {
         return null;
     }
-    return {hints};
+    return { hints };
 }

@@ -1,6 +1,6 @@
-import {useTimeoutFn} from '@vueuse/core';
-import {createDisposalFlag} from '@app/utils/createDisposalFlag';
-import {getErrorMessage} from '@app/utils/error';
+import { useTimeoutFn } from '@vueuse/core';
+import { createDisposalFlag } from '@app/utils/createDisposalFlag';
+import { getErrorMessage } from '@app/utils/error';
 
 interface IUsePlatformHydratedStateOptions<T> {
     key: string;
@@ -108,7 +108,7 @@ export const usePlatformHydratedState = <T>(options: IUsePlatformHydratedStateOp
             void load();
         },
         () => options.retryDelayMs ?? 0,
-        {immediate: false},
+        { immediate: false },
     );
 
     function clearRetryTimer() {

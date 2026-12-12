@@ -1,7 +1,7 @@
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {type TPageRotation, normalizePageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {getPageRectBounds, type IPageRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
-import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { type TPageRotation, normalizePageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { getPageRectBounds, type IPageRectBounds } from '@app/modules/pdf-viewer/engine/annotation-geometry/getPageRectBounds';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
 
 function toPdfPointInPageBounds(markerX: number, markerY: number, bounds: IPageRectBounds, pageRotation: TPageRotation) {
     let normX = markerX;
@@ -34,7 +34,7 @@ export function toPdfRectFromMarkerRect(
     markerRect: IAnnotationMarkerRect | null | undefined,
     pageView: number[] | null | undefined,
     pageRotation: TPageRotation = 0,
-    options: {preserveUnrotatedBounds?: boolean} = {},
+    options: { preserveUnrotatedBounds?: boolean } = {},
 ): [number, number, number, number] | null {
     // Rotated text/image rectangles describe unrotated dimensions. Their
     // unrotated bounds can cross a page edge while all visible corners fit.

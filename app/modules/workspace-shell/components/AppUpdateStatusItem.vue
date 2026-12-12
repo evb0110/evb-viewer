@@ -51,7 +51,7 @@
             :text="checkForUpdatesLabel"
             usefulness="always"
             :delay-duration="400"
-            :content="{align: 'end'}"
+            :content="{ align: 'end' }"
         >
             <button
                 ref="focusTarget"
@@ -83,10 +83,10 @@
 </template>
 
 <script setup lang="ts">
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {resolveUpdateStatusPresentation} from '@app/modules/workspace-shell/updateStatusPresentation';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { resolveUpdateStatusPresentation } from '@app/modules/workspace-shell/updateStatusPresentation';
 
-const {status, appVersion} = defineProps<{
+const { status, appVersion } = defineProps<{
     status: IAppUpdateStatus;
     appVersion: string;
 }>();
@@ -97,13 +97,13 @@ const emit = defineEmits<{
     openReady: [];
 }>();
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const focusTarget = useTemplateRef<HTMLElement>('focusTarget');
 const presentation = computed(() => resolveUpdateStatusPresentation(status, t, locale));
 const normalizedAppVersion = computed(() => appVersion.trim());
 const versionLabel = computed(() => (normalizedAppVersion.value ? `v${normalizedAppVersion.value}` : ''));
 const versionDescription = computed(() =>
-    normalizedAppVersion.value ? t('about.version', {version: normalizedAppVersion.value}) : undefined,
+    normalizedAppVersion.value ? t('about.version', { version: normalizedAppVersion.value }) : undefined,
 );
 const checkForUpdatesLabel = computed(() => t('settings.checkForUpdates'));
 

@@ -1,9 +1,9 @@
-import {VIEWER_BUG_REPORT_SCHEMA_VERSION} from '@contracts/diagnostics/viewerBugReport';
-import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
-import {checkViewerInvariants} from '@app/modules/viewer-invariants/checkViewerInvariants';
-import {readViewerSurface} from '@app/modules/viewer-invariants/readViewerSurface';
-import {readViewerUserActions} from '@app/modules/viewer-invariants/viewerActionLog';
-import type {IViewerInvariantReport} from '@app/modules/viewer-invariants/viewerInvariantTypes';
+import { VIEWER_BUG_REPORT_SCHEMA_VERSION } from '@contracts/diagnostics/viewerBugReport';
+import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
+import { checkViewerInvariants } from '@app/modules/viewer-invariants/checkViewerInvariants';
+import { readViewerSurface } from '@app/modules/viewer-invariants/readViewerSurface';
+import { readViewerUserActions } from '@app/modules/viewer-invariants/viewerActionLog';
+import type { IViewerInvariantReport } from '@app/modules/viewer-invariants/viewerInvariantTypes';
 
 const ZOOM_DISPLAY_SELECTOR = '#editor-global-toolbar-host .zoom-controls-display-value';
 
@@ -73,7 +73,7 @@ function readRenderedZoom(root: Document) {
 function readCheckpointShape(root: Document): IViewerBugReportCheckpointShape {
     const panes = [...root.querySelectorAll<HTMLElement>('.editor-pane')];
     const tabElements = [...root.querySelectorAll<HTMLElement>('[data-tab-id]')];
-    const {surface} = readViewerSurface(root);
+    const { surface } = readViewerSurface(root);
     const zoom = readRenderedZoom(root);
     return {
         activeTabIndex: tabElements.findIndex((tab) => tab.classList.contains('is-active')),
@@ -95,14 +95,14 @@ function readCheckpointShape(root: Document): IViewerBugReportCheckpointShape {
 }
 
 export function buildViewerBugReport(appVersion: string, root: Document = document): IViewerBugReport {
-    const {surface} = readViewerSurface(root);
+    const { surface } = readViewerSurface(root);
     return {
         appVersion,
         capturedAt: new Date().toISOString(),
         checkpointShape: readCheckpointShape(root),
         devicePixelRatio: window.devicePixelRatio,
-        document: {pageCount: surface?.toolbarTotalPages ?? null},
-        invariantReport: checkViewerInvariants({remember: false, stateless: true}),
+        document: { pageCount: surface?.toolbarTotalPages ?? null },
+        invariantReport: checkViewerInvariants({ remember: false, stateless: true }),
         recentActions: readViewerUserActions(),
         schemaVersion: VIEWER_BUG_REPORT_SCHEMA_VERSION,
         toolbar: {

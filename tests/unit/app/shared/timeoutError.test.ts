@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {isTimeoutError} from '@contracts/isTimeoutError';
+import { describe, expect, it } from 'vitest';
+import { isTimeoutError } from '@contracts/isTimeoutError';
 
 describe('isTimeoutError', () => {
     it('recognizes the legacy Error-based timeout shape', () => {

@@ -1,6 +1,6 @@
-import {shallowRef} from 'vue';
-import {until} from '@vueuse/core';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
+import { shallowRef } from 'vue';
+import { until } from '@vueuse/core';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
 
 const STARTUP_OPEN_VISUAL_READY_EVENT_NAME = 'evb:startup-open-visual-ready';
 export const STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS = 15_000;
@@ -55,7 +55,7 @@ export async function reportStartupFirstView(presented: Promise<boolean>) {
         },
         () => {},
     );
-    await until(shown).toBe(true, {timeout: resolveStartupOpenVisualReadyTimeoutMs()});
+    await until(shown).toBe(true, { timeout: resolveStartupOpenVisualReadyTimeoutMs() });
     // An expired wait reports that, never that the document painted.
     dispatchStartupOpenVisualReady(shown.value ? 'first-view-presented' : 'timed-out', !shown.value);
 }

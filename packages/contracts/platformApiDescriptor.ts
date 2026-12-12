@@ -1,18 +1,18 @@
-import {AGENT_PLATFORM_FEATURE} from '@contracts/agentPlatformFeature';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {DOCUMENT_PLATFORM_FEATURES} from '@contracts/documentsPlatformFeature';
-import {HOST_PLATFORM_FEATURE} from '@contracts/hostPlatformFeature';
-import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {IMAGE_EXPORT_PLATFORM_FEATURE} from '@contracts/imageExportPlatformFeature';
-import {PAGE_OPS_PLATFORM_FEATURE} from '@contracts/pageOpsPlatformFeature';
-import {SYSTEM_PLATFORM_FEATURE} from '@contracts/systemPlatformFeature';
-import {UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
-import {WINDOW_TABS_PLATFORM_FEATURE} from '@contracts/windowTabsPlatformFeature';
-import type {IPlatformApiDescriptor} from '@contracts/platformDescriptorTypes';
-import {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
-import {SETTINGS_PLATFORM_FEATURE} from '@contracts/settingsPlatformFeature';
-import {SHELL_PLATFORM_FEATURE} from '@contracts/shellPlatformFeature';
+import { AGENT_PLATFORM_FEATURE } from '@contracts/agentPlatformFeature';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { DOCUMENT_PLATFORM_FEATURES } from '@contracts/documentsPlatformFeature';
+import { HOST_PLATFORM_FEATURE } from '@contracts/hostPlatformFeature';
+import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { IMAGE_EXPORT_PLATFORM_FEATURE } from '@contracts/imageExportPlatformFeature';
+import { PAGE_OPS_PLATFORM_FEATURE } from '@contracts/pageOpsPlatformFeature';
+import { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
+import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
+import { WINDOW_TABS_PLATFORM_FEATURE } from '@contracts/windowTabsPlatformFeature';
+import type { IPlatformApiDescriptor } from '@contracts/platformDescriptorTypes';
+import { SEARCH_PLATFORM_FEATURE } from '@contracts/searchPlatformFeature';
+import { SETTINGS_PLATFORM_FEATURE } from '@contracts/settingsPlatformFeature';
+import { SHELL_PLATFORM_FEATURE } from '@contracts/shellPlatformFeature';
 
 export type {
     TPlatformMethodKind,

@@ -1,4 +1,4 @@
-import {getPerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
+import { getPerformanceProfile, type IPerformanceProfile } from '@app/utils/performanceProfile';
 
 export type TStartupWorkTier = 'low' | 'medium' | 'high';
 

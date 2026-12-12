@@ -1,12 +1,12 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TPaneDirection} from '@contracts/editorPanes';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TPaneDirection } from '@contracts/editorPanes';
 import type {
     IEvbAutomationEvent,
     TEvbAutomationEventListener,
     TEvbAutomationEventPredicate,
     TEvbAutomationEventType,
 } from '@app/types/evbAutomationEvents';
-import type {IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 
 export interface IEvbTestCommandResult<TResult = unknown> {
     called: boolean;

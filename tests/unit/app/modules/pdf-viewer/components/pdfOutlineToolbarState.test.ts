@@ -1,15 +1,15 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireDocumentRef } from '@contracts/documentRef';
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {PDFDocumentProxy} from 'pdfjs-dist';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { cast } from '@tests/helpers/cast';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -24,7 +24,7 @@ function stub(marker: string) {
         default: defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {attrs}) =>
+                (_props, { attrs }) =>
                 () =>
                     h('div', {
                         ...attrs,
@@ -36,7 +36,7 @@ function stub(marker: string) {
 
 let readOutline: (documentRef: string) => Promise<IPdfBookmarkEntry[]> = async () => [];
 vi.mock('@app/utils/platformDocuments', () => ({
-    getPageOpsCapability: () => ({readOutline: (documentRef: string) => readOutline(documentRef)}),
+    getPageOpsCapability: () => ({ readOutline: (documentRef: string) => readOutline(documentRef) }),
 }));
 vi.mock('@app/components/AppSpinner.vue', () => stub('data-spinner-stub'));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => stub('data-bookmark-toolbar-stub'));
@@ -52,7 +52,7 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', () => ({
             h('div', {
                 'data-bookmark-tree-stub': '',
                 'data-item-count': String(props.items.length),
-                'data-first-title': (props.items[0] as {title?: string} | undefined)?.title,
+                'data-first-title': (props.items[0] as { title?: string } | undefined)?.title,
             }),
     }),
 }));
@@ -98,7 +98,7 @@ async function mountOutline(readDocumentOutline: () => Promise<IPdfBookmarkEntry
                 }),
         }),
     );
-    app.component('UButton', defineComponent({setup: () => () => h('button')}));
+    app.component('UButton', defineComponent({ setup: () => () => h('button') }));
     app.mount(host);
     await nextTick();
 

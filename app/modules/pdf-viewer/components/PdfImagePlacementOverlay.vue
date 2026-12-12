@@ -82,12 +82,12 @@
 </template>
 
 <script setup lang="ts">
-import {isReleasedMouseCapture} from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
-import {useEventListener, useResizeObserver} from '@vueuse/core';
-import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
-import {getImagePlacementResizeCursorStyle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeCursorStyle';
-import {moveImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/moveImagePlacementRect';
+import { isReleasedMouseCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
+import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
+import { getImagePlacementResizeCursorStyle } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeCursorStyle';
+import { moveImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/moveImagePlacementRect';
 import {
     getImagePlacementResizeHandleViewportPosition,
     getImagePlacementRotateHandleViewportPosition,
@@ -100,10 +100,10 @@ import {
     type IImagePlacementClientBox,
     type IImagePlacementControlsPosition,
 } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resolveImagePlacementControlsPosition';
-import {resizeImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
-import {rotateImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
+import { resizeImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
+import { rotateImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 const {
     placement,
@@ -121,7 +121,7 @@ const emit = defineEmits<{
     cancel: [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const frameRef = ref<HTMLElement | null>(null);
 const GLOBAL_CURSOR_ATTRIBUTE = 'data-pdf-image-placement-cursor';
 // Only the active viewer's placement takes the keyboard: another pane may
@@ -150,7 +150,7 @@ const transformStyle = computed((): Record<string, string> => ({
 }));
 
 function getResizeHandleStyle(handle: TImagePlacementResizeHandle) {
-    return {cursor: getImagePlacementResizeCursorStyle(handle, placement?.rotationDegrees ?? 0)};
+    return { cursor: getImagePlacementResizeCursorStyle(handle, placement?.rotationDegrees ?? 0) };
 }
 
 function getResizeHandleAriaLabel(handle: TImagePlacementResizeHandle) {
@@ -169,7 +169,7 @@ const CONTROLS_OFFSET_PROPERTY = '--app-pdf-image-placement-controls-offset';
 
 const controlsStyle = computed((): Record<string, string> => {
     const position = controlsPosition.value;
-    return position ? {left: `${position.left}px`, top: `${position.top}px`} : {};
+    return position ? { left: `${position.left}px`, top: `${position.top}px` } : {};
 });
 
 function toClientBox(rect: DOMRect): IImagePlacementClientBox {
@@ -241,11 +241,11 @@ watch(
         () => placement?.viewRotation,
     ],
     updateControlsPosition,
-    {flush: 'post'},
+    { flush: 'post' },
 );
 const pageContainerElement = computed(() => frameRef.value?.parentElement ?? null);
 useResizeObserver([viewerElement, pageContainerElement, frameRef, controlsRef], updateControlsPosition);
-useEventListener(viewerElement, 'scroll', updateControlsPosition, {passive: true});
+useEventListener(viewerElement, 'scroll', updateControlsPosition, { passive: true });
 
 interface IActiveInteraction {
     mode: 'move' | 'resize' | 'rotate';
@@ -318,7 +318,7 @@ function resolveCursorThemeColors() {
 }
 
 function buildVirtualCursorSvg(mode: IActiveInteraction['mode'], handle?: TImagePlacementResizeHandle) {
-    const {fill, outline} = resolveCursorThemeColors();
+    const { fill, outline } = resolveCursorThemeColors();
     if (mode === 'rotate') {
         return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" fill="${fill}" stroke="${outline}" stroke-width="0.5"/></svg>`;
     }
@@ -414,7 +414,7 @@ function startInteraction(mode: IActiveInteraction['mode'], event: PointerEvent,
 
     activeInteraction = {
         mode,
-        ...(handle !== undefined ? {handle} : {}),
+        ...(handle !== undefined ? { handle } : {}),
         pointerId: event.pointerId,
         captureElement,
         originRectPx: getOriginRectPx(containerRect, placement),
@@ -502,7 +502,7 @@ function applyRotateInteraction(interaction: IActiveInteraction, event: PointerE
         x: interaction.containerRect.left,
         y: interaction.containerRect.top,
     };
-    const {rotationDegrees} = rotateImagePlacementRect({
+    const { rotationDegrees } = rotateImagePlacementRect({
         originRectPx: interaction.originRectPx,
         containerOrigin,
         originRotationDegrees: interaction.originRotationDegrees,

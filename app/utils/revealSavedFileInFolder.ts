@@ -1,15 +1,15 @@
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TTranslateFn} from '@i18n-app';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TTranslateFn } from '@i18n-app';
 import {
     createFailureToastPresenter,
     type IFailurePresentation,
     type IFailureToastAction,
     type IFailureToastTarget,
 } from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {getDocumentWindowCapability} from '@app/utils/platformDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 
 // Export-success toasts carry a Reveal action, so give the reader longer than the 5s default; hovering pauses either way.
 export const REVEAL_TOAST_DURATION_MS = 8_000;
@@ -45,7 +45,7 @@ export async function revealSavedFileInFolder(path: TDocumentRef, options: IReve
         presentFailure?.({
             ...captureFailureForPresentation({
                 code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                local: {source: logScope, message: logMessage, cause: error},
+                local: { source: logScope, message: logMessage, cause: error },
             }),
             title: options.t('errors.workspace.revealInFolderFailed'),
         });

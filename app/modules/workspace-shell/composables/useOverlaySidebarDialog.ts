@@ -1,5 +1,5 @@
-import type {ComputedRef, Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
+import type { ComputedRef, Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
 
 interface IUseOverlaySidebarDialogOptions {
     isDialogActive: ComputedRef<boolean>;
@@ -29,7 +29,7 @@ function isElementVisibleAndInteractive(element: HTMLElement, boundary: HTMLElem
             break;
         }
     }
-    return typeof element.checkVisibility !== 'function' || element.checkVisibility({checkVisibilityCSS: true});
+    return typeof element.checkVisibility !== 'function' || element.checkVisibility({ checkVisibilityCSS: true });
 }
 
 /**
@@ -87,7 +87,7 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
         const stops = getFocusStops();
         if (stops.length === 0) {
             event.preventDefault();
-            wrapper.focus({preventScroll: true});
+            wrapper.focus({ preventScroll: true });
             return;
         }
         const active = document.activeElement as HTMLElement | null;
@@ -96,11 +96,11 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
         if (event.shiftKey) {
             if (!active || active === first || active === wrapper || !wrapper.contains(active)) {
                 event.preventDefault();
-                last.focus({preventScroll: true});
+                last.focus({ preventScroll: true });
             }
         } else if (!active || active === last || !wrapper.contains(active)) {
             event.preventDefault();
-            first.focus({preventScroll: true});
+            first.focus({ preventScroll: true });
         }
     }
 
@@ -132,7 +132,7 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
                 if (!wrapper || wrapper.contains(document.activeElement)) {
                     return;
                 }
-                (getFocusStops()[0] ?? wrapper).focus({preventScroll: true});
+                (getFocusStops()[0] ?? wrapper).focus({ preventScroll: true });
             });
             return;
         }
@@ -145,10 +145,10 @@ export function useOverlaySidebarDialog(options: IUseOverlaySidebarDialogOptions
                     document.activeElement === document.body ||
                     options.sidebarWrapperRef.value?.contains(document.activeElement))
             ) {
-                target.focus({preventScroll: true});
+                target.focus({ preventScroll: true });
             }
         }
     });
 
-    return {handleOverlayKeydown};
+    return { handleOverlayKeydown };
 }

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {SIDEBAR} from '@app/constants/pdfLayout';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { SIDEBAR } from '@app/constants/pdfLayout';
 import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout/WorkspaceSidebarHost.vue';
 
 function mountHost() {
@@ -23,18 +23,18 @@ function mountHost() {
                         showSidebar: showSidebar.value,
                         sidebarContentWidth: SIDEBAR.DEFAULT_WIDTH,
                         sidebarMaxWidth: SIDEBAR.MAX_WIDTH,
-                        sidebarWrapperStyle: {width: `${String(SIDEBAR.DEFAULT_WIDTH + SIDEBAR.RESIZER_WIDTH)}px`},
+                        sidebarWrapperStyle: { width: `${String(SIDEBAR.DEFAULT_WIDTH + SIDEBAR.RESIZER_WIDTH)}px` },
                         onSlideStart: () => slideEvents.push('start'),
                         onSlideEnd: () => slideEvents.push('end'),
                         onDismiss: () => {
                             showSidebar.value = false;
                         },
                     },
-                    {sidebar: () => h('div', {class: 'panel'})},
+                    { sidebar: () => h('div', { class: 'panel' }) },
                 ),
         }),
     );
-    app.component('UButton', {setup: () => () => h('button')});
+    app.component('UButton', { setup: () => () => h('button') });
     app.mount(host);
     return {
         dispose() {
@@ -62,17 +62,17 @@ function stubWrapperWidthSlide(wrapper: HTMLElement | null, durationMs: number) 
         // Own data properties shadow happy-dom's prototype setters, which
         // reject writes from an object they did not construct.
         return Object.defineProperties(Object.create(style) as CSSStyleDeclaration, {
-            transitionProperty: {value: 'width'},
-            transitionDuration: {value: `${String(durationMs)}ms`},
-            transitionDelay: {value: '0s'},
+            transitionProperty: { value: 'width' },
+            transitionDuration: { value: `${String(durationMs)}ms` },
+            transitionDelay: { value: '0s' },
         });
     });
     return () => spy.mockRestore();
 }
 
 function dispatchTransitionEnd(target: HTMLElement, propertyName: string) {
-    const event = new Event('transitionend', {bubbles: true});
-    Object.defineProperty(event, 'propertyName', {value: propertyName});
+    const event = new Event('transitionend', { bubbles: true });
+    Object.defineProperty(event, 'propertyName', { value: propertyName });
     target.dispatchEvent(event);
 }
 

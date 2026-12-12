@@ -1,6 +1,6 @@
-import {decodeDocumentRefSegment} from '@app/utils/documentRef';
-import {createBrowserSafeId} from '@app/utils/browserSafe';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { decodeDocumentRefSegment } from '@app/utils/documentRef';
+import { createBrowserSafeId } from '@app/utils/browserSafe';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 
 const BROWSER_REF_PREFIX = 'browser://documents/';
 

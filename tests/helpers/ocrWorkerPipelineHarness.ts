@@ -1,24 +1,24 @@
-import {randomUUID} from 'node:crypto';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {vi} from 'vitest';
-import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
-import type {TDesktopOcrEngineRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import type {IOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
-import {setPdfTextLaneFactoryForTests} from '@electron/features/search/pdfPageTexts';
-import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
-import {getErrorMessage} from '@electron/utils/error';
-import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
-import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {createPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {createInProcessPdfTextLaneFactory} from '@tests/helpers/pdfTextTestLane';
-import {tesseractHocrLine} from '@tests/helpers/tesseractHocr';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { vi } from 'vitest';
+import type { TOcrJobResult } from '@electron/features/ocr/pipeline/types';
+import type { TDesktopOcrEngineRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import type { IOcrRasterRecipeIdentity } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import { setPdfTextLaneFactoryForTests } from '@electron/features/search/pdfPageTexts';
+import { setDesktopWasmOpenLaneForTests } from '@electron/native-tools/desktopWasmWorkerPool';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { IOpenPdfRasterJobOptions, IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
+import { getErrorMessage } from '@electron/utils/error';
+import { encodePnm, readPnmSize } from '@ocr-core/ppmRaster';
+import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { createPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { createInProcessPdfTextLaneFactory } from '@tests/helpers/pdfTextTestLane';
+import { tesseractHocrLine } from '@tests/helpers/tesseractHocr';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 export interface IOcrWorkerPipelineHarness {
     /** The pages this harness's engine recognized, in order. */
@@ -26,7 +26,7 @@ export interface IOcrWorkerPipelineHarness {
     close: () => Promise<void>;
     root: string;
     sourcePdfPath: string;
-    start: (jobId?: string) => Promise<{result: TOcrJobResult}>;
+    start: (jobId?: string) => Promise<{ result: TOcrJobResult }>;
     /** The word the engine reads before "page N"; change it to tell a fresh recognition from a restored one. */
     word: string;
     /** Optional raster recipe identity override to test checkpoint invalidation on raster policy/asset changes. */
@@ -64,7 +64,7 @@ function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string
         options.signal?.throwIfAborted();
         const jobDir = join(options.scratchRoot ?? fallbackRoot, `harness-raster-${randomUUID()}`);
         const stagedDir = join(jobDir, 'staged');
-        await mkdir(stagedDir, {recursive: true});
+        await mkdir(stagedDir, { recursive: true });
         let seq = 0;
         let pagesRendered = 0;
 
@@ -76,7 +76,7 @@ function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string
             rendererStartTime: '0',
             engineIdentity: 'harness-pdf-raster-host',
             stagedDir,
-            sourceWitness: options.expectedSourceWitness ?? {dev: '0', ino: '0', size: '1', mtimeNs: '0'},
+            sourceWitness: options.expectedSourceWitness ?? { dev: '0', ino: '0', size: '1', mtimeNs: '0' },
             probePage: async (request) => {
                 options.signal?.throwIfAborted();
                 request.signal?.throwIfAborted();
@@ -142,7 +142,7 @@ function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string
             }),
             close: async (closeOptions) => {
                 if (!closeOptions?.keepStagedOutputs) {
-                    await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                    await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
                 }
                 return {
                     terminationProven: true,
@@ -152,7 +152,7 @@ function createInProcessRasterHostOpener(pageCount: number, fallbackRoot: string
                 };
             },
             cleanupStagedOutputs: async () => {
-                await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
             },
         };
     };
@@ -179,7 +179,7 @@ export async function createOcrWorkerPipelineHarness(
     let harnessClosed = false;
     const sourcePdfPath = join(root, 'source.pdf');
     const document = await PDFDocument.create();
-    const pages = Array.from({length: options.pageCount ?? 3}, (_, index) => index + 1);
+    const pages = Array.from({ length: options.pageCount ?? 3 }, (_, index) => index + 1);
     for (const pageNumber of pages) {
         document.addPage([PAGE_WIDTH(pageNumber), PAGE_HEIGHT]);
     }
@@ -194,16 +194,16 @@ export async function createOcrWorkerPipelineHarness(
     for (const [name, value] of Object.entries(env)) {
         vi.stubEnv(name, value);
     }
-    const {runOcrJob} = await import('@electron/features/ocr/pipeline/runOcrJob');
-    const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-    const {configureMainJobBroker} = await import('@electron/resources/jobBroker');
+    const { runOcrJob } = await import('@electron/features/ocr/pipeline/runOcrJob');
+    const { getHostResourceProfileSnapshot, initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
+    const { configureMainJobBroker } = await import('@electron/resources/jobBroker');
     try {
         getHostResourceProfileSnapshot();
     } catch {
         // Main configures both at startup; the job sizes its lanes from them.
         configureMainJobBroker(
             initializeHostResourceProfile({
-                app: {getGPUFeatureStatus: () => ({})} as never,
+                app: { getGPUFeatureStatus: () => ({}) } as never,
                 performanceMode: 'auto',
             }),
         );
@@ -239,12 +239,12 @@ export async function createOcrWorkerPipelineHarness(
             }
             const controller = new AbortController();
             const runEngine = async (request: TDesktopOcrEngineRequest, signal: AbortSignal) => {
-                const {width, height} = request.image instanceof Uint8Array ? readPnmSize(request.image) : request.image;
+                const { width, height } = request.image instanceof Uint8Array ? readPnmSize(request.image) : request.image;
                 const pageNumber = (width - 600) / 10;
                 options.onEngineRequest?.(request);
                 if (pageNumber === options.stallPage) {
                     await new Promise((_resolve, reject) => {
-                        signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                     });
                 }
                 harness.calls.push(pageNumber);
@@ -284,7 +284,7 @@ export async function createOcrWorkerPipelineHarness(
                     tempDir: root,
                 },
                 openRasterJob,
-                ...(harness.rasterRecipeIdentity === undefined ? {} : {rasterRecipeIdentity: harness.rasterRecipeIdentity}),
+                ...(harness.rasterRecipeIdentity === undefined ? {} : { rasterRecipeIdentity: harness.rasterRecipeIdentity }),
                 runEngine,
                 prepareLanguageModels: async () => {},
                 prepareEarlyPrintModels: async () => {},
@@ -297,7 +297,7 @@ export async function createOcrWorkerPipelineHarness(
                 settled: run.catch(() => undefined),
             };
             try {
-                return {result: await run};
+                return { result: await run };
             } catch (error) {
                 return {
                     result: {
@@ -316,7 +316,7 @@ export async function hasOcrWorkerPipelineTools() {
     ensureOcrWorkerPipelineTestLanes();
     try {
         return await runDesktopQpdfWasm(
-            {command: 'inspect', inspect: {kind: 'version'}},
+            { command: 'inspect', inspect: { kind: 'version' } },
             {
                 timeoutMs: 10_000,
                 commandLabel: 'qpdf(ocr-harness-probe)',

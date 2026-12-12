@@ -1,13 +1,13 @@
 import * as fs from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {instantiateImageCombineHost, isSameCanonicalPath} from '@node-runtime/pdfImageCombineHostBindings';
-import {createPdfImageCombineHostWasmRunner} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { instantiateImageCombineHost, isSameCanonicalPath } from '@node-runtime/pdfImageCombineHostBindings';
+import { createPdfImageCombineHostWasmRunner } from '@node-runtime/pdfImageCombineHostWasmRunner';
 
-vi.mock('node:fs', {spy: true});
-vi.mock('@node-runtime/pdfImageCombineHostBindings', {spy: true});
+vi.mock('node:fs', { spy: true });
+vi.mock('@node-runtime/pdfImageCombineHostBindings', { spy: true });
 
 describe('Windows image-combine publication', () => {
     afterEach(() => {
@@ -18,10 +18,10 @@ describe('Windows image-combine publication', () => {
     it('compares canonical paths without regard to case only on Windows', () => {
         const input = 'C:\\Local\\Input.PDF';
         const alias = 'c:\\local\\input.pdf';
-        vi.stubGlobal('process', {...process, platform: 'win32'});
+        vi.stubGlobal('process', { ...process, platform: 'win32' });
         expect(isSameCanonicalPath(input, alias)).toBe(true);
         expect(isSameCanonicalPath(input, 'C:\\Local\\Other.PDF')).toBe(false);
-        vi.stubGlobal('process', {...process, platform: 'linux'});
+        vi.stubGlobal('process', { ...process, platform: 'linux' });
         expect(isSameCanonicalPath(input, alias)).toBe(false);
     });
 
@@ -32,9 +32,9 @@ describe('Windows image-combine publication', () => {
             failure: undefined,
             attempts: 5,
         },
-        {name: 'stops after five sharing violations', codes: Array<string>(5).fill('EBUSY'), failure: 'EBUSY', attempts: 5},
-        {name: 'fails immediately on a non-retryable rename', codes: ['EXDEV'], failure: 'EXDEV', attempts: 1},
-    ])('$name', async ({codes, failure, attempts}) => {
+        { name: 'stops after five sharing violations', codes: Array<string>(5).fill('EBUSY'), failure: 'EBUSY', attempts: 5 },
+        { name: 'fails immediately on a non-retryable rename', codes: ['EXDEV'], failure: 'EXDEV', attempts: 1 },
+    ])('$name', async ({ codes, failure, attempts }) => {
         const directory = await mkdtemp(join(tmpdir(), 'image-combine-win-publish-'));
         const inputPath = join(directory, 'input.pnm');
         const outputPath = join(directory, 'output.png');
@@ -51,10 +51,12 @@ describe('Windows image-combine publication', () => {
                 if (typeof write !== 'function') {
                     throw new Error('Missing WASM sink write import');
                 }
-                const memory = new WebAssembly.Memory({initial: 1});
+                const memory = new WebAssembly.Memory({ initial: 1 });
                 const bytes = new Uint8Array(memory.buffer);
                 const payload = new TextEncoder().encode('new image');
-                const receipt = new TextEncoder().encode(JSON.stringify({width: 1, height: 1, channels: 1, bytesWritten: payload.length}));
+                const receipt = new TextEncoder().encode(
+                    JSON.stringify({ width: 1, height: 1, channels: 1, bytesWritten: payload.length }),
+                );
                 bytes.set(payload, 4096);
                 bytes.set(receipt, 8192);
                 return {
@@ -68,7 +70,7 @@ describe('Windows image-combine publication', () => {
                     errorLen: () => 0,
                 };
             });
-            vi.stubGlobal('process', {...process, platform: 'win32'});
+            vi.stubGlobal('process', { ...process, platform: 'win32' });
             vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
             const rename = vi.mocked(fs.renameSync);
             rename.mockClear();
@@ -76,16 +78,16 @@ describe('Windows image-combine publication', () => {
             open.mockClear();
             for (const code of codes) {
                 rename.mockImplementationOnce(() => {
-                    throw Object.assign(new Error(code), {code});
+                    throw Object.assign(new Error(code), { code });
                 });
             }
 
-            const publish = () => runner.convertImageToFile({format: 'png', inputPath, outputPath, stagedOutputPath});
+            const publish = () => runner.convertImageToFile({ format: 'png', inputPath, outputPath, stagedOutputPath });
             if (failure) {
                 expect(publish).toThrow(failure);
                 expect(fs.readFileSync(outputPath, 'utf8')).toBe('previous output');
             } else {
-                expect(publish()).toMatchObject({outputPath, bytesWritten: 9});
+                expect(publish()).toMatchObject({ outputPath, bytesWritten: 9 });
                 expect(fs.readFileSync(outputPath, 'utf8')).toBe('new image');
             }
             expect(rename).toHaveBeenCalledTimes(attempts);
@@ -93,7 +95,7 @@ describe('Windows image-combine publication', () => {
             expect(fs.existsSync(stagedOutputPath)).toBe(false);
         } finally {
             runner.dispose();
-            await rm(directory, {recursive: true, force: true});
+            await rm(directory, { recursive: true, force: true });
         }
     });
 });

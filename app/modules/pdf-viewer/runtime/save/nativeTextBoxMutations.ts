@@ -1,24 +1,24 @@
-import type {IPdfDocument, IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
-import type {IPdfNativeTextBoxMutation, IPdfNativeTextBoxAppearanceRequest} from '@contracts/electronApiDocuments';
-import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfMutations';
-import type {IPdfAnnotationParseResult, TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';
-import type {IPdfAnnotationRenderInput} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
-import {getPageOpsCapability} from '@app/utils/platformDocuments';
-import {readPdfDocumentOriginalAnnotations} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {mapPdfAnnotationParseEntity} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import type { IPdfDocument, IPdfPage, IPdfAnnotation } from '@app/types/pdfDocument';
+import type { IPdfNativeTextBoxMutation, IPdfNativeTextBoxAppearanceRequest } from '@contracts/electronApiDocuments';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfMutations';
+import type { IPdfAnnotationParseResult, TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
+import type { IPdfAnnotationRenderInput } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
+import { getPageOpsCapability } from '@app/utils/platformDocuments';
+import { readPdfDocumentOriginalAnnotations } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import { mapPdfAnnotationParseEntity } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import {
     semanticEntityFingerprint,
     type AnnotationEntity,
     type ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {normalizePageRotation, type TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {toPdfRectFromMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/toPdfRectFromMarkerRect';
-import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import {parseCssRgbColor} from '@app/modules/pdf-viewer/engine/textMarkupColor';
-import type {ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {formatCompactPdfAnnotationRef, parsePdfAnnotationRef, normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import { normalizePageRotation, type TPageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { toPdfRectFromMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/toPdfRectFromMarkerRect';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import { parseCssRgbColor } from '@app/modules/pdf-viewer/engine/textMarkupColor';
+import type { ISerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { formatCompactPdfAnnotationRef, parsePdfAnnotationRef, normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
 
 interface IPdfTextBoxPageReader {
     getPage(pageNumber: number): Promise<Pick<IPdfPage, 'rotate' | 'view'>>;
@@ -44,7 +44,7 @@ export function toNativeTextBox(
     pageView: readonly number[],
     pageRotation: TPageRotation,
 ): IPdfNativeTextBoxMutation | null {
-    const rect = toPdfRectFromMarkerRect(entity.rect, [...pageView], pageRotation, {preserveUnrotatedBounds: true});
+    const rect = toPdfRectFromMarkerRect(entity.rect, [...pageView], pageRotation, { preserveUnrotatedBounds: true });
     const color =
         entity.color === null
             ? {
@@ -66,7 +66,7 @@ export function toNativeTextBox(
         // New native text boxes use the canonical id as /NM so the writer's
         // identity binding can be acknowledged by the annotation store.
         stableKey: entity.identity.id,
-        ...(parsedPdfRef ? {annotationId: formatCompactPdfAnnotationRef(parsedPdfRef)} : {}),
+        ...(parsedPdfRef ? { annotationId: formatCompactPdfAnnotationRef(parsedPdfRef) } : {}),
         text: entity.text,
         rect,
         rotation: entity.rotation,
@@ -159,11 +159,11 @@ function appearanceInput(
     const entry = parsedAnnotationForEntity(entity, parsed) ?? parsedAnnotationForEntity(entity, original ?? null);
     const source = entry?.kind === 'text-box' ? entry.source : undefined;
     if (preserveSavedAppearance && entry?.kind === 'text-box' && entry.recoveryData && matchesParsed(entity, entry)) {
-        textBox.originalAppearance = {recoveryData: entry.recoveryData};
+        textBox.originalAppearance = { recoveryData: entry.recoveryData };
     }
     return {
         textBox,
-        ...(source ? {source} : {}),
+        ...(source ? { source } : {}),
     };
 }
 
@@ -174,7 +174,7 @@ function appearancePage(page: IPdfPage): IPdfNativeTextBoxAppearanceRequest['pag
     return {
         view: [page.view[0]!, page.view[1]!, page.view[2]!, page.view[3]!],
         rotation: normalizePageRotation(page.rotate),
-        userUnit: page.getViewport({scale: 1}).userUnit,
+        userUnit: page.getViewport({ scale: 1 }).userUnit,
     };
 }
 
@@ -201,7 +201,7 @@ export interface INativeTextBoxAppearance {
 }
 
 /** A fitted text box and, when the native writer fitted it, the appearance it produced. */
-export type TNativeTextBoxFit = Pick<ITextBoxEntity, 'rect' | 'fontSize'> & {readonly appearance?: INativeTextBoxAppearance | undefined};
+export type TNativeTextBoxFit = Pick<ITextBoxEntity, 'rect' | 'fontSize'> & { readonly appearance?: INativeTextBoxAppearance | undefined };
 
 /** An accepted text box and the appearance its fit already produced. */
 export interface IAcceptedNativeTextBox {
@@ -224,7 +224,7 @@ export async function fitNativeTextBox(
             page: appearancePage(page),
             textBoxes: [request.input],
         },
-        signal ? {signal} : {},
+        signal ? { signal } : {},
     );
     return {
         rect: entity.rect,
@@ -280,7 +280,7 @@ export async function prepareNativeTextBoxPagePaint(options: {
     signal?: AbortSignal | undefined;
     reserveAppearanceBytes?: ((bytes: number) => void) | undefined;
 }): Promise<IPdfAnnotationRenderInput> {
-    const {document, page, annotations, entities, writerParse, signal} = options;
+    const { document, page, annotations, entities, writerParse, signal } = options;
     const original = readPdfDocumentOriginalAnnotations(document);
     const excludedIds = new Set(options.excludedIds);
     const loadedIds = new Set(annotations.flatMap((annotation) => normalizePdfAnnotationId(annotation.id) ?? []));
@@ -403,7 +403,7 @@ export async function prepareNativeTextBoxPagePaint(options: {
                 page: pageInput,
                 textBoxes: chunk.map((entry) => entry.request.input),
             },
-            signal ? {signal} : {},
+            signal ? { signal } : {},
         );
         signal?.throwIfAborted();
         if (
@@ -487,7 +487,7 @@ export async function prepareNativeTextBoxPagePaint(options: {
         ),
         signature: options.signature,
         nativeTextBoxInputs: Object.freeze([...nativeTextBoxInputs]),
-        ...(nativeAnnotationAppearance ? {nativeAnnotationAppearance} : {}),
+        ...(nativeAnnotationAppearance ? { nativeAnnotationAppearance } : {}),
     });
 }
 
@@ -534,8 +534,8 @@ export async function collectNativeTextBoxMutationsForSave(
         }
         if (entry?.kind === 'text-box' && matchesParsed(entity, entry)) {
             mutation.originalAppearance = entry.recoveryData
-                ? {recoveryData: entry.recoveryData}
-                : {sourceAnnotationId: `${entry.objectNumber} ${entry.generationNumber} R`};
+                ? { recoveryData: entry.recoveryData }
+                : { sourceAnnotationId: `${entry.objectNumber} ${entry.generationNumber} R` };
         }
         mutations.push(mutation);
     }

@@ -1,6 +1,6 @@
-import {useLocalStorage} from '@vueuse/core';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {modelPickerKey} from '@app/modules/agent-panel/utils/assistantModelPicker';
+import { useLocalStorage } from '@vueuse/core';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { modelPickerKey } from '@app/modules/agent-panel/utils/assistantModelPicker';
 
 // One list for every picker, so a star set in one window shows in the next.
 // Stored text is user-editable, so anything but a list of strings reads as no favorites.

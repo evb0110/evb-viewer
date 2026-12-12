@@ -1,8 +1,8 @@
-import type {IOcrDiagnostic, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {formatOcrPageSpan} from '@ocr-core/ocrPageSelection';
-import {classifyOcrPageText, isForeignHiddenOnlyVisibility, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import type { IOcrDiagnostic, TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
+import type { IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { formatOcrPageSpan } from '@ocr-core/ocrPageSelection';
+import { classifyOcrPageText, isForeignHiddenOnlyVisibility, shouldOcrClassifiedPage } from '@ocr-core/pageTextClassifier';
 
 interface IOcrSelectablePage {
     pageNumber: number;
@@ -11,7 +11,7 @@ interface IOcrSelectablePage {
 }
 
 type THybridPaintedBoxesResolution =
-    {status: 'not-hybrid'} | {status: 'ready'; boxes: TPdfOcrNormalizedBox[]} | {status: 'unavailable'; reason: string};
+    { status: 'not-hybrid' } | { status: 'ready'; boxes: TPdfOcrNormalizedBox[] } | { status: 'unavailable'; reason: string };
 
 /**
  * Shared fail-closed geometry rule for both desktop and browser pipelines:
@@ -25,15 +25,15 @@ function resolveHybridPaintedTextBoxes(
     paintedBoxes: readonly TPdfOcrNormalizedBox[] | undefined,
 ): THybridPaintedBoxesResolution {
     if (!pageVisibility?.paintedText) {
-        return {status: 'not-hybrid'};
+        return { status: 'not-hybrid' };
     }
     if (paintedBoxes === undefined) {
-        return {status: 'unavailable', reason: 'painted-text geometry probe was unavailable'};
+        return { status: 'unavailable', reason: 'painted-text geometry probe was unavailable' };
     }
     if (paintedBoxes.length === 0 && extractedText.trim().length > 0) {
-        return {status: 'unavailable', reason: 'painted-text geometry probe returned no word boxes'};
+        return { status: 'unavailable', reason: 'painted-text geometry probe returned no word boxes' };
     }
-    return {status: 'ready', boxes: [...paintedBoxes]};
+    return { status: 'ready', boxes: [...paintedBoxes] };
 }
 
 interface IOcrPageSelectionNotice {
@@ -49,7 +49,7 @@ interface IOcrPageSelectionNotice {
  * `Scheduled pages 1-500: ...` once instead of 500 times.
  */
 function coalesceNotices(notices: readonly IOcrPageSelectionNotice[]) {
-    const spans: Array<{firstPage: number; lastPage: number; notice: IOcrPageSelectionNotice}> = [];
+    const spans: Array<{ firstPage: number; lastPage: number; notice: IOcrPageSelectionNotice }> = [];
     for (const notice of notices) {
         const previous = spans.at(-1);
         if (
@@ -62,9 +62,9 @@ function coalesceNotices(notices: readonly IOcrPageSelectionNotice[]) {
             previous.lastPage = notice.pageNumber;
             continue;
         }
-        spans.push({firstPage: notice.pageNumber, lastPage: notice.pageNumber, notice});
+        spans.push({ firstPage: notice.pageNumber, lastPage: notice.pageNumber, notice });
     }
-    return spans.map(({firstPage, lastPage, notice}) => ({
+    return spans.map(({ firstPage, lastPage, notice }) => ({
         level: notice.level,
         message: `${notice.outcome} ${formatOcrPageSpan(firstPage, lastPage)}: ${notice.detail}`,
     }));
@@ -91,13 +91,13 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
     const notices: IOcrPageSelectionNotice[] = [];
     const diagnostics: IOcrDiagnostic[] = [];
     const schedule = (page: TPage, detail: string) => {
-        notices.push({pageNumber: page.pageNumber, outcome: 'Scheduled', detail, level: 'warn'});
+        notices.push({ pageNumber: page.pageNumber, outcome: 'Scheduled', detail, level: 'warn' });
         pages.push(page);
     };
     // Keeping a page's own text because the policy asked for it is information
     // about the run (`info`, `debug`), not a warning that it fell short.
     const skip = (pageNumber: number, detail: string, severity: 'warning' | 'info' = 'warning') => {
-        notices.push({pageNumber, outcome: 'Skipped', detail, level: severity === 'warning' ? 'warn' : 'debug'});
+        notices.push({ pageNumber, outcome: 'Skipped', detail, level: severity === 'warning' ? 'warn' : 'debug' });
         diagnostics.push({
             code: 'OCR_EXISTING_TEXT_SKIPPED',
             severity,
@@ -133,7 +133,7 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
         }
         const classification = classifyOcrPageText({
             extractedText,
-            ...(pageVisibility === undefined ? {} : {visibility: pageVisibility}),
+            ...(pageVisibility === undefined ? {} : { visibility: pageVisibility }),
             languages: [...page.languages],
         });
         if (shouldOcrClassifiedPage(classification, input.supersessionPolicy)) {
@@ -147,7 +147,7 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
                 continue;
             }
             pages.push(
-                paintedBoxes.status === 'ready' && paintedBoxes.boxes.length > 0 ? {...page, paintedTextBoxes: paintedBoxes.boxes} : page,
+                paintedBoxes.status === 'ready' && paintedBoxes.boxes.length > 0 ? { ...page, paintedTextBoxes: paintedBoxes.boxes } : page,
             );
             continue;
         }

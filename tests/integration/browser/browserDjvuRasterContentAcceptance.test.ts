@@ -1,12 +1,12 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {execFileSync} from 'node:child_process';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 let server: Server;
 let origin = '';
@@ -14,7 +14,7 @@ let bundlePath = '';
 let temporaryDirectory = '';
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-djvu-raster-content-'));
     bundlePath = join(temporaryDirectory, 'entry.js');
     await build({
@@ -118,7 +118,7 @@ beforeAll(async () => {
     server = createServer((request, response) => {
         const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
         const asset = assets.get(pathname);
-        response.writeHead(200, {'content-type': asset?.type ?? 'text/html'});
+        response.writeHead(200, { 'content-type': asset?.type ?? 'text/html' });
         response.end(asset?.bytes ?? '<!doctype html><title>DjVu scan pixel acceptance</title>');
     });
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -189,7 +189,7 @@ describe('browser compact DjVu saved scan pixels', () => {
                 }
                 await install();
             });
-            await page.getByRole('button', {name: 'Export compact PDF'}).click();
+            await page.getByRole('button', { name: 'Export compact PDF' }).click();
             await page.waitForFunction(() => Reflect.get(globalThis, '__evbDjvuRasterContentResult'));
             const result = await page.evaluate(() => Reflect.get(globalThis, '__evbDjvuRasterContentResult'));
             expect(result.error).toBeUndefined();

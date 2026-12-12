@@ -1,6 +1,6 @@
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 
 /** OPFS may invalidate a File even when its document revision is unchanged. */
 export function isStaleFileBlobError(error: unknown) {
@@ -14,20 +14,20 @@ export function isStaleFileBlobError(error: unknown) {
 
 /** Share one range-readable revision between PDF consumers, even across File refreshes. */
 export async function openBrowserPdfRevision(path: string, expectedToken?: TDocumentRevisionToken) {
-    const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(
+    const { blob, token, byteRevision, instance } = await browserDocumentStore.readableRevision(
         path,
-        expectedToken === undefined ? undefined : {token: expectedToken},
+        expectedToken === undefined ? undefined : { token: expectedToken },
     );
     let currentBlob = blob;
     const assertCurrent = () =>
         browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
             strict: true,
             expectedInstance: instance,
-            ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+            ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
         });
     const refreshBlob = async () => {
         await assertCurrent();
-        const refreshed = await browserDocumentStore.readableRevision(path, {token});
+        const refreshed = await browserDocumentStore.readableRevision(path, { token });
         if (
             refreshed.instance !== instance ||
             (byteRevision !== undefined && refreshed.byteRevision !== byteRevision) ||

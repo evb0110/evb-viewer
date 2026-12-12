@@ -1,7 +1,7 @@
-import {randomUUID} from 'node:crypto';
-import {basename} from 'node:path';
-import {webContents, type WebContents} from 'electron';
-import {decodeManifest, type DocumentDirectory, DOCUMENTS_DIR, isDirty, MANIFEST_NAME} from '@document-store/documentDirectory';
+import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
+import { webContents, type WebContents } from 'electron';
+import { decodeManifest, type DocumentDirectory, DOCUMENTS_DIR, isDirty, MANIFEST_NAME } from '@document-store/documentDirectory';
 import {
     readWorkspaceCheckpoints,
     removeWorkspaceCheckpoint,
@@ -20,11 +20,11 @@ import {
     type IWorkspaceCheckpointAnnotationRecovery,
     type IWorkspaceCheckpointTab,
 } from '@contracts/workspaceCheckpoint';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {createPaneId} from '@contracts/editorPanes';
-import {createEpochMs} from '@contracts/timestamps';
-import {createTabId} from '@contracts/windowTabs';
-import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { createPaneId } from '@contracts/editorPanes';
+import { createEpochMs } from '@contracts/timestamps';
+import { createTabId } from '@contracts/windowTabs';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import {
     getDocumentStore,
     getWorkingCopyBackingEntry,
@@ -36,17 +36,17 @@ import {
     setOpenDocumentDrafts,
     unheldUnsavedDocuments,
 } from '@electron/file-access/documentStore';
-import {findUnshownUnsavedDirectories} from '@electron/file-access/findUnshownUnsavedDirectories';
-import {findKeptOriginal, withKeptOriginalReadBatch} from '@electron/file-access/keptOriginalNotices';
-import {requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import { findUnshownUnsavedDirectories } from '@electron/file-access/findUnshownUnsavedDirectories';
+import { findKeptOriginal, withKeptOriginalReadBatch } from '@electron/file-access/keptOriginalNotices';
+import { requireOpenPath } from '@electron/file-access/openPathCapabilities';
 import {
     readPersistedProtectedSignedOriginal,
     restoreProtectedSignedOriginal,
 } from '@electron/features/documents/main/signedOriginalProtection';
-import {touchScanCleanupGeneratedOutput} from '@electron/features/scan-cleanup/public/generatedOutputs';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import { touchScanCleanupGeneratedOutput } from '@electron/features/scan-cleanup/public/generatedOutputs';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 
 const log = createLogger('workspace-checkpoint-store');
 
@@ -79,9 +79,11 @@ async function readRawCheckpointsSnapshot(reportUnreadable = false) {
     const workspaceEntries = await port().list(WORKSPACES_DIR);
     const checkpoints = await readWorkspaceCheckpoints(port(), unreadable, workspaceEntries);
     if (reportUnreadable) {
-        unreadable.forEach(({path, error}) => log.warn('Kept recovery data that cannot be read', {path, error: getErrorMessage(error)}));
+        unreadable.forEach(({ path, error }) =>
+            log.warn('Kept recovery data that cannot be read', { path, error: getErrorMessage(error) }),
+        );
     }
-    return {workspaceEntries, checkpoints};
+    return { workspaceEntries, checkpoints };
 }
 
 async function readRawCheckpoints(reportUnreadable = false) {
@@ -111,7 +113,7 @@ function watchOwner(ownerId: string, owner: WebContents, record: ICheckpointOwne
             }
             if (end === 'render-process-gone' && interrupted) {
                 void serialize(() => closeRestoreDocuments(ownerId, interrupted)).catch((error: unknown) => {
-                    log.warn('Could not close the documents of a restore that ended the renderer', {error: getErrorMessage(error)});
+                    log.warn('Could not close the documents of a restore that ended the renderer', { error: getErrorMessage(error) });
                 });
             }
             if (end !== 'destroyed') {
@@ -130,7 +132,7 @@ function watchOwner(ownerId: string, owner: WebContents, record: ICheckpointOwne
                 });
             }
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 
@@ -140,19 +142,19 @@ function getOwner(senderId: number, owner?: WebContents, includeDestroyed = fals
         ? (ownerIdsByWebContents.get(owner) ?? (owner.isDestroyed() ? undefined : randomUUID()))
         : `webcontents-${senderId}`;
     if (!ownerId) {
-        return {ownerId: undefined, record: undefined};
+        return { ownerId: undefined, record: undefined };
     }
     let record = owners.get(ownerId);
     if (!record && (includeDestroyed || !owner || !owner.isDestroyed())) {
         const live = owner !== undefined && !owner.isDestroyed();
-        record = {phase: 'live', ...(live ? {webContents: owner} : {})};
+        record = { phase: 'live', ...(live ? { webContents: owner } : {}) };
         owners.set(ownerId, record);
         if (live) {
             ownerIdsByWebContents.set(owner, ownerId);
             watchOwner(ownerId, owner, record);
         }
     }
-    return {ownerId, record};
+    return { ownerId, record };
 }
 
 function ownedDocument(ref: TDocumentRef | null | undefined, senderId: number) {
@@ -166,24 +168,24 @@ const decodeStored = (stored: IStoredCheckpoint | null) =>
 async function readOwnerCheckpoint(ownerId: string) {
     const stored = (await readRawCheckpoints()).get(ownerId) ?? null;
     const checkpoint = decodeStored(stored);
-    return stored && checkpoint ? {stored, checkpoint} : null;
+    return stored && checkpoint ? { stored, checkpoint } : null;
 }
 
 const encodeStored = (checkpoint: IWorkspaceCheckpoint, directories: ReadonlyMap<string, string>): IStoredCheckpoint => ({
-    tabs: Object.fromEntries([...directories].map(([tabId, directory]) => [tabId, {directory, view: null}])),
-    layout: {checkpoint: toStoredWorkspaceCheckpoint(checkpoint)},
+    tabs: Object.fromEntries([...directories].map(([tabId, directory]) => [tabId, { directory, view: null }])),
+    layout: { checkpoint: toStoredWorkspaceCheckpoint(checkpoint) },
 });
 
 async function writeOwnerCheckpoint(ownerId: string, senderId: number | undefined, stored: IStoredCheckpoint) {
-    const tabs = {...stored.tabs};
+    const tabs = { ...stored.tabs };
     const named = new Set(Object.values(tabs).map((tab) => tab.directory));
-    for (const {doc, ownerWebContentsId: holder} of openDocuments.values()) {
+    for (const { doc, ownerWebContentsId: holder } of openDocuments.values()) {
         if (holder === senderId && holder !== undefined && editedDocuments.has(doc) && !named.has(doc.id)) {
-            tabs[doc.id] = {directory: doc.id, view: null};
+            tabs[doc.id] = { directory: doc.id, view: null };
             named.add(doc.id);
         }
     }
-    await writeWorkspaceCheckpoint(port(), ownerId, {...stored, tabs});
+    await writeWorkspaceCheckpoint(port(), ownerId, { ...stored, tabs });
     const record = owners.get(ownerId);
     if (record) {
         record.namedDirectories = named;
@@ -200,11 +202,11 @@ function removeOwnerCheckpoint(ownerId: string) {
 
 function nameEditedDirectory(entry: IOpenDocument) {
     editedDocuments.add(entry.doc);
-    const {ownerWebContentsId: senderId} = entry;
+    const { ownerWebContentsId: senderId } = entry;
     if (senderId === undefined) {
         return Promise.resolve();
     }
-    const {ownerId, record} = getOwner(senderId, webContents.fromId(senderId) ?? undefined);
+    const { ownerId, record } = getOwner(senderId, webContents.fromId(senderId) ?? undefined);
     if (!ownerId || record?.namedDirectories?.has(entry.doc.id)) {
         return Promise.resolve();
     }
@@ -213,7 +215,7 @@ function nameEditedDirectory(entry: IOpenDocument) {
             return;
         }
         const own = (await readRawCheckpoints()).get(ownerId);
-        await writeOwnerCheckpoint(ownerId, senderId, own ?? {tabs: {}, layout: null});
+        await writeOwnerCheckpoint(ownerId, senderId, own ?? { tabs: {}, layout: null });
     });
 }
 
@@ -233,7 +235,7 @@ async function holdsUnsavedWork(directory: string, expectedSourceRef?: string | 
 
 async function unsavedTabIds(stored: IStoredCheckpoint) {
     const entries = Object.entries(stored.tabs);
-    const dirty = await Promise.all(entries.map(([, {directory}]) => holdsUnsavedWork(directory)));
+    const dirty = await Promise.all(entries.map(([, { directory }]) => holdsUnsavedWork(directory)));
     return new Set(entries.filter((_, index) => dirty[index]).map(([tabId]) => tabId));
 }
 
@@ -247,7 +249,7 @@ function isAdmittedOpenPath(sourceRef: TDocumentRef, owner: number | WebContents
 }
 
 export function saveWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoint, senderId: number, owner?: WebContents) {
-    const {ownerId} = getOwner(senderId, owner);
+    const { ownerId } = getOwner(senderId, owner);
     if (!ownerId) {
         return Promise.resolve(false);
     }
@@ -279,13 +281,13 @@ export function saveWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoint, sender
             tabs.push(
                 !entry && sourceRef === null && (tab.sourceRef !== null || tab.fileName !== null || tab.linkedToTabId !== undefined)
                     ? blankTab(tab.tabId, tab.paneId)
-                    : {...tab, sourceRef},
+                    : { ...tab, sourceRef },
             );
             if (sourceRef) {
                 void touchScanCleanupGeneratedOutput(sourceRef).catch(() => undefined);
             }
         }
-        await writeOwnerCheckpoint(ownerId, senderId, encodeStored({...checkpoint, tabs}, directories));
+        await writeOwnerCheckpoint(ownerId, senderId, encodeStored({ ...checkpoint, tabs }, directories));
         return true;
     });
 }
@@ -311,7 +313,7 @@ export async function setWorkspaceDocumentDrafts(drafts: IWorkspaceCheckpointAnn
     const status = await setOpenDocumentDrafts(
         entry,
         drafts.workingByteRevision,
-        drafts.payload === undefined ? undefined : {annotationRecovery: drafts},
+        drafts.payload === undefined ? undefined : { annotationRecovery: drafts },
     );
     if (status === 'conflict') {
         throw new Error('Drafts were not stored');
@@ -344,8 +346,8 @@ async function unshownUnsavedDirectories(checkpoints: ReadonlyMap<string, IStore
         ),
     );
     if (!hasSessionTouchedDocuments()) {
-        const prefetchedWorkspaces = workspaceEntries ? {workspaceEntries, checkpoints} : undefined;
-        return (await unheldUnsavedDocuments(prefetchedWorkspaces, {excludeOpenOnlyWhenReferencesKnown: true})).filter(
+        const prefetchedWorkspaces = workspaceEntries ? { workspaceEntries, checkpoints } : undefined;
+        return (await unheldUnsavedDocuments(prefetchedWorkspaces, { excludeOpenOnlyWhenReferencesKnown: true })).filter(
             (directory) => !shownDirectories.has(directory),
         );
     }
@@ -367,7 +369,7 @@ async function unshownTab(directory: string, paneId: IWorkspaceCheckpointTab['pa
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 return null;
             }
-            log.warn('Unsaved work no workspace shows cannot be read', {path, error: getErrorMessage(error)});
+            log.warn('Unsaved work no workspace shows cannot be read', { path, error: getErrorMessage(error) });
             return undefined;
         });
     if (manifest === null || (manifest && manifest.ext !== 'pdf')) {
@@ -379,18 +381,18 @@ async function unshownTab(directory: string, paneId: IWorkspaceCheckpointTab['pa
         ...blankTab(createTabId(), paneId),
         fileName: destination === undefined ? 'Recovered document.pdf' : basename(destination),
         sourceRef: destination === undefined ? null : requireDocumentRef(destination),
-        ...(destination === undefined || protectedOriginal !== null ? {requiresSaveAsOnFirstSave: true} : {}),
+        ...(destination === undefined || protectedOriginal !== null ? { requiresSaveAsOnFirstSave: true } : {}),
         isDirty: true,
     };
 }
 
 export function hasRecoverableWorkspaceCheckpoints(senderId: number, owner?: WebContents) {
-    const {ownerId: claimantId, record: claimant} = getOwner(senderId, owner);
+    const { ownerId: claimantId, record: claimant } = getOwner(senderId, owner);
     return serialize(async () => {
         if (!claimantId || !isActiveOwner(claimantId, claimant)) {
             return false;
         }
-        const {workspaceEntries, checkpoints} = await readRawCheckpointsSnapshot();
+        const { workspaceEntries, checkpoints } = await readRawCheckpointsSnapshot();
         return (
             hasClaimableCheckpoint(checkpoints, claimantId) || (await unshownUnsavedDirectories(checkpoints, workspaceEntries)).length > 0
         );
@@ -406,14 +408,14 @@ async function releaseDocument(ref: string) {
 }
 
 export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, onMoreRecoverable?: () => void) {
-    const {ownerId: claimantId, record: claimant} = getOwner(senderId, owner);
+    const { ownerId: claimantId, record: claimant } = getOwner(senderId, owner);
     pendingClaims += 1;
     return serialize(async () => {
         let checkedRemaining = false;
         let settled = false;
         let canSelfClaim = false;
         let wroteClaimant = false;
-        let newest: {ownerId: string; stored: IStoredCheckpoint; checkpoint: IWorkspaceCheckpoint} | null = null;
+        let newest: { ownerId: string; stored: IStoredCheckpoint; checkpoint: IWorkspaceCheckpoint } | null = null;
         let priorClaimant: IStoredCheckpoint | null = null;
         const priorOwners = new Map([...openDocuments].map(([ref, entry]) => [ref, entry.ownerWebContentsId]));
         const touchedRefs = new Set<string>();
@@ -453,7 +455,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
             if (canSelfClaim) {
                 claimant.phase = 'restoring';
             }
-            const {workspaceEntries, checkpoints} = await readRawCheckpointsSnapshot(true);
+            const { workspaceEntries, checkpoints } = await readRawCheckpointsSnapshot(true);
             priorClaimant = checkpoints.get(claimantId) ?? null;
             for (const [ownerId, stored] of checkpoints) {
                 const checkpoint = decodeStored(stored);
@@ -463,7 +465,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
                     isClaimable(ownerId, claimantId, canSelfClaim) &&
                     (!newest || checkpoint.capturedAt > newest.checkpoint.capturedAt)
                 ) {
-                    newest = {ownerId, stored, checkpoint};
+                    newest = { ownerId, stored, checkpoint };
                 }
             }
             const unshown = await unshownUnsavedDirectories(checkpoints, workspaceEntries);
@@ -476,19 +478,19 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
                 capturedAt: createEpochMs(),
                 activePaneId: paneId,
                 activeTabId: null,
-                layout: {type: 'leaf', paneId},
-                panes: [{paneId, tabIds: [], activeTabId: null}],
+                layout: { type: 'leaf', paneId },
+                panes: [{ paneId, tabIds: [], activeTabId: null }],
                 tabs: [],
             };
             const target = workspace.activePaneId ?? workspace.panes[0]?.paneId ?? paneId;
-            const stored = {tabs: {...newest?.stored.tabs}, layout: newest?.stored.layout ?? null};
+            const stored = { tabs: { ...newest?.stored.tabs }, layout: newest?.stored.layout ?? null };
             const offered: IWorkspaceCheckpointTab[] = [];
             for (const directory of unshown) {
                 const tab = await unshownTab(directory, target);
                 if (tab) {
                     offered.push(tab);
                 }
-                stored.tabs[tab?.tabId ?? directory] = {directory, view: null};
+                stored.tabs[tab?.tabId ?? directory] = { directory, view: null };
             }
             if (!isActiveOwner(claimantId, claimant)) {
                 return null;
@@ -508,7 +510,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
             }
             const added = reopened.slice(workspace.tabs.length).filter((tab) => tab.workingCopyRef !== null || tab.workingCopyLost);
             const tabs = [...reopened.slice(0, workspace.tabs.length), ...added];
-            for (const {workingCopyRef} of tabs) {
+            for (const { workingCopyRef } of tabs) {
                 const entry = ownedDocument(workingCopyRef, senderId);
                 if (entry) {
                     editedDocuments.add(entry.doc);
@@ -585,7 +587,7 @@ export function claimWorkspaceCheckpoint(senderId: number, owner?: WebContents, 
 async function claimTab(tab: IWorkspaceCheckpointTab, stored: IStoredCheckpoint, senderId: number, touchedRefs: Set<string>) {
     const claimed = await reopenTab(tab, stored, senderId, touchedRefs);
     const kept = claimed.sourceRef ? await findKeptOriginal(claimed.sourceRef) : undefined;
-    return kept ? {...claimed, keptOriginalPath: requireDocumentRef(kept)} : claimed;
+    return kept ? { ...claimed, keptOriginalPath: requireDocumentRef(kept) } : claimed;
 }
 
 async function reopenTab(
@@ -598,11 +600,11 @@ async function reopenTab(
     if (!directory || !(await holdsUnsavedWork(directory, tab.sourceRef))) {
         return tab;
     }
-    const {annotationRecovery: _stale, annotationRecoveryInvalid: _staleInvalid, ...rest} = tab;
+    const { annotationRecovery: _stale, annotationRecoveryInvalid: _staleInvalid, ...rest } = tab;
     try {
         const entry = await reopenStoredDocument(directory, {
             ownerWebContentsId: senderId,
-            ...(tab.sourceRef ? {originalPath: tab.sourceRef} : {}),
+            ...(tab.sourceRef ? { originalPath: tab.sourceRef } : {}),
         });
         touchedRefs.add(entry.ref);
         const state = entry.doc.state();
@@ -629,7 +631,7 @@ async function reopenTab(
             isDirty: true,
             workingCopyRef: ref,
             sourceRef: requireDocumentRef(state.destination ?? entry.originalPath ?? tab.sourceRef ?? entry.ref),
-            ...(protectedSignedOriginal ? {requiresSaveAsOnFirstSave: true as const} : {}),
+            ...(protectedSignedOriginal ? { requiresSaveAsOnFirstSave: true as const } : {}),
             ...decodeWorkspaceTabDrafts(
                 rawDrafts,
                 (issue) =>
@@ -640,11 +642,11 @@ async function reopenTab(
                     }),
                 ref,
             ),
-            ...(state.damaged ? {workingCopyLost: true as const} : {}),
+            ...(state.damaged ? { workingCopyLost: true as const } : {}),
         };
     } catch (error) {
-        log.warn('Unsaved work of a restored tab is unavailable', {error: getErrorMessage(error)});
-        return {...rest, isDirty: false, workingCopyRef: null, workingCopyLost: true};
+        log.warn('Unsaved work of a restored tab is unavailable', { error: getErrorMessage(error) });
+        return { ...rest, isDirty: false, workingCopyRef: null, workingCopyLost: true };
     }
 }
 
@@ -685,14 +687,14 @@ async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFligh
         }
         closedTabCount += 1;
         if (!notReopened.some((doc) => doc.sourceRef === tab.sourceRef && doc.fileName === tab.fileName)) {
-            notReopened.push({fileName: tab.fileName, sourceRef: tab.sourceRef});
+            notReopened.push({ fileName: tab.fileName, sourceRef: tab.sourceRef });
         }
         return blankTab(tab.tabId, tab.paneId);
     });
     if (closedTabCount === 0) {
         return false;
     }
-    log.warn('Renderer ended while restoring; document tabs will not reopen', {closedTabCount});
+    log.warn('Renderer ended while restoring; document tabs will not reopen', { closedTabCount });
     const directories = new Map(
         tabs.flatMap((tab) =>
             tab.workingCopyRef !== null && own.stored.tabs[tab.tabId] ? [[tab.tabId, own.stored.tabs[tab.tabId]!.directory] as const] : [],
@@ -701,7 +703,7 @@ async function closeRestoreDocuments(ownerId: string, documents: IRestoreInFligh
     if (shouldContinue && !shouldContinue()) {
         return false;
     }
-    await writeOwnerCheckpoint(ownerId, undefined, encodeStored({...own.checkpoint, tabs, notReopened}, directories));
+    await writeOwnerCheckpoint(ownerId, undefined, encodeStored({ ...own.checkpoint, tabs, notReopened }, directories));
     return true;
 }
 
@@ -714,7 +716,7 @@ export function deferCleanCheckpointDocumentsForOomRecovery(senderId: number, ow
     if (shouldContinue && !shouldContinue()) {
         return Promise.resolve(false);
     }
-    const {ownerId, record} = getOwner(senderId, owner, true);
+    const { ownerId, record } = getOwner(senderId, owner, true);
     if (!ownerId || !record || record.phase === 'discarded') {
         return Promise.resolve(false);
     }
@@ -733,12 +735,12 @@ export function deferCleanCheckpointDocumentsForOomRecovery(senderId: number, ow
         if (documents.tabIds.size === 0) {
             return false;
         }
-        return closeRestoreDocuments(ownerId, {tabIds: documents.tabIds, sourceRefs: new Set()}, shouldContinue);
+        return closeRestoreDocuments(ownerId, { tabIds: documents.tabIds, sourceRefs: new Set() }, shouldContinue);
     });
 }
 
 export function acknowledgeWorkspaceCheckpoint(senderId: number, owner?: WebContents) {
-    const {ownerId, record} = getOwner(senderId, owner);
+    const { ownerId, record } = getOwner(senderId, owner);
     return serialize(async () => {
         if (!ownerId || !record || (record.phase !== 'restoring' && record.phase !== 'claimed')) {
             throw new Error('Workspace checkpoint acknowledgement is not owned by this renderer');
@@ -773,7 +775,7 @@ export function clearWorkspaceCheckpoint() {
 
 export async function discardWorkspaceCheckpoint(senderId: number, owner?: WebContents) {
     const token = String(nextDiscardToken++);
-    const {ownerId, record} = getOwner(senderId, owner, true);
+    const { ownerId, record } = getOwner(senderId, owner, true);
     if (!ownerId || !record) {
         return token;
     }
@@ -804,7 +806,7 @@ export async function discardWorkspaceCheckpoint(senderId: number, owner?: WebCo
 }
 
 export function resumeWorkspaceCheckpoint(senderId: number, discardToken: string, owner?: WebContents) {
-    const {record} = getOwner(senderId, owner);
+    const { record } = getOwner(senderId, owner);
     if (!record || record.phase !== 'discarded' || record.discardToken !== discardToken) {
         throw new Error('Workspace checkpoint discard token is stale or invalid');
     }

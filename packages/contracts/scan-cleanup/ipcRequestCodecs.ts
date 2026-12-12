@@ -1,8 +1,8 @@
 import * as v from 'valibot';
 
-import {isRecord} from '@contracts/runtimeGuards';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
-import {parseJobId, parseRequestId} from '@contracts/shared';
+import { isRecord } from '@contracts/runtimeGuards';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
+import { parseJobId, parseRequestId } from '@contracts/shared';
 import {
     SCAN_CLEANUP_ALIGNMENTS,
     SCAN_CLEANUP_AUTO_DEWARP_DEPTH_MAX,
@@ -37,9 +37,9 @@ import {
     consumeScanCleanupZones,
     createScanCleanupInputBudget,
 } from '@contracts/scan-cleanup/inputLimits';
-import {assertSimpleScanCleanupPolygon} from '@contracts/scan-cleanup/assertSimpleScanCleanupPolygon';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA} from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
+import { assertSimpleScanCleanupPolygon } from '@contracts/scan-cleanup/assertSimpleScanCleanupPolygon';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA } from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
 import {
     SCAN_CLEANUP_PLACEMENT_ANCHOR_X_SCHEMA,
     SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
@@ -133,9 +133,9 @@ export const SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA = v.pipe(
         right: v.exactOptional(placementAnchorSchema),
     }),
     v.transform((anchors) => ({
-        ...(anchors.full === undefined ? {} : {full: anchors.full}),
-        ...(anchors.left === undefined ? {} : {left: anchors.left}),
-        ...(anchors.right === undefined ? {} : {right: anchors.right}),
+        ...(anchors.full === undefined ? {} : { full: anchors.full }),
+        ...(anchors.left === undefined ? {} : { left: anchors.left }),
+        ...(anchors.right === undefined ? {} : { right: anchors.right }),
     })),
 );
 const placementAnchorsSchema = SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA;
@@ -191,9 +191,9 @@ const pageOutputMapSchema = v.pipe(
         right: v.exactOptional(pageOutputSchema),
     }),
     v.transform((outputs) => ({
-        ...(outputs.full === undefined ? {} : {full: outputs.full}),
-        ...(outputs.left === undefined ? {} : {left: outputs.left}),
-        ...(outputs.right === undefined ? {} : {right: outputs.right}),
+        ...(outputs.full === undefined ? {} : { full: outputs.full }),
+        ...(outputs.left === undefined ? {} : { left: outputs.left }),
+        ...(outputs.right === undefined ? {} : { right: outputs.right }),
     })),
 );
 const pageKeySchema = v.pipe(
@@ -212,14 +212,14 @@ const pageMapInputCap = v.check(
     (value) => !isRecord(value) || Object.keys(value).length <= SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES,
     'too many scan-cleanup page entries',
 );
-const pageOverrideInputCaps = v.rawCheck(({dataset, addIssue}) => {
+const pageOverrideInputCaps = v.rawCheck(({ dataset, addIssue }) => {
     const value = dataset.value;
     if (!isRecord(value)) {
         return;
     }
     const keys = Object.keys(value);
     if (keys.length > SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES) {
-        addIssue({message: 'too many scan-cleanup page overrides'});
+        addIssue({ message: 'too many scan-cleanup page overrides' });
         return;
     }
     let zones = 0;
@@ -229,13 +229,13 @@ const pageOverrideInputCaps = v.rawCheck(({dataset, addIssue}) => {
         if (!isRecord(override) || !isRecord(override.manualZones)) {
             continue;
         }
-        const {picture, fill} = override.manualZones;
+        const { picture, fill } = override.manualZones;
         if (!Array.isArray(picture) || !Array.isArray(fill)) {
             continue;
         }
         zones += picture.length + fill.length;
         if (zones > SCAN_CLEANUP_INPUT_MAX_ZONES || picture.length + fill.length > SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE) {
-            addIssue({message: 'too many scan-cleanup manual zones'});
+            addIssue({ message: 'too many scan-cleanup manual zones' });
             return;
         }
         for (const zones of [picture, fill]) {
@@ -245,12 +245,12 @@ const pageOverrideInputCaps = v.rawCheck(({dataset, addIssue}) => {
                     continue;
                 }
                 if (polygon.points.length > SCAN_CLEANUP_INPUT_MAX_VERTICES_PER_POLYGON) {
-                    addIssue({message: 'too many vertices in fill zone or picture zone'});
+                    addIssue({ message: 'too many vertices in fill zone or picture zone' });
                     return;
                 }
                 vertices += polygon.points.length;
                 if (vertices > SCAN_CLEANUP_INPUT_MAX_VERTICES) {
-                    addIssue({message: 'too many scan-cleanup manual-zone vertices'});
+                    addIssue({ message: 'too many scan-cleanup manual-zone vertices' });
                     return;
                 }
             }
@@ -346,9 +346,9 @@ const pageOverrideShapeSchema = v.pipe(
                     right: v.exactOptional(normalizedRectSchema),
                 }),
                 v.transform((boxes) => ({
-                    ...(boxes.full === undefined ? {} : {full: boxes.full}),
-                    ...(boxes.left === undefined ? {} : {left: boxes.left}),
-                    ...(boxes.right === undefined ? {} : {right: boxes.right}),
+                    ...(boxes.full === undefined ? {} : { full: boxes.full }),
+                    ...(boxes.left === undefined ? {} : { left: boxes.left }),
+                    ...(boxes.right === undefined ? {} : { right: boxes.right }),
                 })),
             ),
         ),
@@ -362,9 +362,9 @@ const pageOverrideShapeSchema = v.pipe(
                     right: v.exactOptional(v.picklist(SCAN_CLEANUP_ALIGNMENTS)),
                 }),
                 v.transform((overrides) => ({
-                    ...(overrides.full === undefined ? {} : {full: overrides.full}),
-                    ...(overrides.left === undefined ? {} : {left: overrides.left}),
-                    ...(overrides.right === undefined ? {} : {right: overrides.right}),
+                    ...(overrides.full === undefined ? {} : { full: overrides.full }),
+                    ...(overrides.left === undefined ? {} : { left: overrides.left }),
+                    ...(overrides.right === undefined ? {} : { right: overrides.right }),
                 })),
             ),
         ),
@@ -381,11 +381,11 @@ const pageOverrideShapeSchema = v.pipe(
         'invalid scan-cleanup page override geometry',
     ),
     v.transform((override) => {
-        const {manualContentBoxes, placementOverrides, ...fields} = override;
+        const { manualContentBoxes, placementOverrides, ...fields } = override;
         return {
             ...fields,
-            ...(Object.keys(manualContentBoxes ?? {}).length > 0 ? {manualContentBoxes} : {}),
-            ...(Object.keys(placementOverrides ?? {}).length > 0 ? {placementOverrides} : {}),
+            ...(Object.keys(manualContentBoxes ?? {}).length > 0 ? { manualContentBoxes } : {}),
+            ...(Object.keys(placementOverrides ?? {}).length > 0 ? { placementOverrides } : {}),
         };
     }),
 );
@@ -432,8 +432,8 @@ const pagePlanEvidenceSchema = v.pipe(
         pageNumber: evidence.pageNumber,
         rotationDegrees: evidence.rotationDegrees,
         layoutClassification: evidence.layoutClassification,
-        ...(evidence.automaticSplit === undefined ? {} : {automaticSplit: evidence.automaticSplit}),
-        ...(evidence.sourceCleanupGeometry === undefined ? {} : {sourceCleanupGeometry: evidence.sourceCleanupGeometry}),
+        ...(evidence.automaticSplit === undefined ? {} : { automaticSplit: evidence.automaticSplit }),
+        ...(evidence.sourceCleanupGeometry === undefined ? {} : { sourceCleanupGeometry: evidence.sourceCleanupGeometry }),
         outputs: evidence.outputs,
     })),
 );
@@ -572,7 +572,7 @@ const optionsSchema = v.pipe(
     optionsInputSchema,
     v.check((options) => options.marginsMm !== undefined, 'invalid scan-cleanup margins'),
     v.transform((options) => {
-        const pageOverrides = {...options.pageOverrides};
+        const pageOverrides = { ...options.pageOverrides };
         attachScanCleanupPageOverrideDefaults(pageOverrides, options.pageOverrideDefaults, options.marginsMm);
         return {
             ...options,
@@ -730,7 +730,7 @@ export const SCAN_CLEANUP_PLACEMENT_ANCHOR_CALIBRATION_ARGS_SCHEMA = v.strictTup
 
 // Accumulate page, zone, and vertex budgets across the nested preference payload.
 export function decodeScanCleanupPageOverride(value: unknown, budget = createScanCleanupInputBudget()) {
-    const parsed = v.parse(pageOverrideShapeSchema, value, {abortEarly: true});
+    const parsed = v.parse(pageOverrideShapeSchema, value, { abortEarly: true });
     const polygons = [...(parsed.manualZones?.picture.map((zone) => zone.polygon) ?? []), ...(parsed.manualZones?.fill ?? [])];
     consumeScanCleanupZones(budget, polygons.length, 'manual zones');
     const vertices = polygons.reduce((count, polygon) => count + polygon.points.length, 0);
@@ -742,7 +742,7 @@ export function decodeScanCleanupPageOverride(value: unknown, budget = createSca
 }
 
 export function decodeScanCleanupPageOverrides(value: unknown, budget = createScanCleanupInputBudget()) {
-    const parsed = v.parse(pageOverridesSchema, value, {abortEarly: true});
+    const parsed = v.parse(pageOverridesSchema, value, { abortEarly: true });
     consumeScanCleanupPages(budget, Object.keys(parsed).length, 'page overrides');
     for (const override of Object.values(parsed)) {
         const polygons = [...(override.manualZones?.picture.map((zone) => zone.polygon) ?? []), ...(override.manualZones?.fill ?? [])];
@@ -770,7 +770,7 @@ export function decodeScanCleanupPageOverrideEdits(value: unknown, budget = crea
             v.maxEntries(SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES),
         ),
         value,
-        {abortEarly: true},
+        { abortEarly: true },
     );
     const overrides = decodeScanCleanupPageOverrides(
         Object.fromEntries(Object.entries(parsed).filter(([, override]) => override !== null)),

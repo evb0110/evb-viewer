@@ -1,6 +1,6 @@
-import type {IDebugLogEntry, IRendererLogEntry, TDebugLogLevel, TRendererLogLevel} from '@contracts/electronApiCommon';
-import type {ISettingsCapability, SETTINGS_PLATFORM_FEATURE} from '@contracts/settingsPlatformFeature';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
+import type { IDebugLogEntry, IRendererLogEntry, TDebugLogLevel, TRendererLogLevel } from '@contracts/electronApiCommon';
+import type { ISettingsCapability, SETTINGS_PLATFORM_FEATURE } from '@contracts/settingsPlatformFeature';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import {
     DEFAULT_SETTINGS,
     migrateSettings,
@@ -9,11 +9,11 @@ import {
     type TSettingsRecoveryReason,
     UnsupportedSettingsSchemaError,
 } from '@contracts/settings';
-import {formatLogData, toLogData} from '@contracts/logRecord';
-import {redactLogText} from '@contracts/redactLogText';
-import {parseClientDiagnosticsPreference, type TClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import type {ISettingsData} from '@contracts/shared';
-import {readLocalStorageItem, safeSetLocalStorageItem, setLocalStorageItemOrThrow} from '@app/utils/localStorage';
+import { formatLogData, toLogData } from '@contracts/logRecord';
+import { redactLogText } from '@contracts/redactLogText';
+import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import type { ISettingsData } from '@contracts/shared';
+import { readLocalStorageItem, safeSetLocalStorageItem, setLocalStorageItemOrThrow } from '@app/utils/localStorage';
 import {
     BROWSER_LOCALE_COOKIE_KEY,
     BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
@@ -27,12 +27,12 @@ import {
     parseBrowserSettingsPayload,
     parseBrowserSettingsStoragePayload,
 } from '@app/utils/browserSettingsPersistence';
-import {SETTINGS_STORAGE_KEY} from '@app/platform/browser-api/browserApiStorageKeys';
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
-import {BrowserLogger, setBrowserLogSink} from '@app/utils/browserLogger';
+import { SETTINGS_STORAGE_KEY } from '@app/platform/browser-api/browserApiStorageKeys';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
+import { BrowserLogger, setBrowserLogSink } from '@app/utils/browserLogger';
 
-let settingsState: ISettingsData = {...DEFAULT_SETTINGS};
+let settingsState: ISettingsData = { ...DEFAULT_SETTINGS };
 let browserSettingsLoaded = false;
 let diagnosticsPreferenceOverride: TClientDiagnosticsPreference | null = null;
 let diagnosticsPreferenceRevision = 0;
@@ -69,8 +69,8 @@ function writeBrowserSettingsToStorage(nextSettings: ISettingsData) {
 }
 
 function recordSettingsRecovery(reason: TSettingsRecoveryReason) {
-    BrowserLogger.warn('settings', 'Stored settings could not be used; defaults were restored', {reason});
-    settingsRecoveryNotice ??= {reason};
+    BrowserLogger.warn('settings', 'Stored settings could not be used; defaults were restored', { reason });
+    settingsRecoveryNotice ??= { reason };
 }
 
 /** The stored settings, and whether storage could be read at all. */
@@ -126,7 +126,7 @@ function readLatestBrowserSettingsForSave() {
         return applyDiagnosticsPreferenceOverride(settingsState);
     }
 
-    return applyDiagnosticsPreferenceOverride(readAndMigrateBrowserSettings()?.settings ?? {...DEFAULT_SETTINGS});
+    return applyDiagnosticsPreferenceOverride(readAndMigrateBrowserSettings()?.settings ?? { ...DEFAULT_SETTINGS });
 }
 
 function applyDiagnosticsPreferenceOverride(settings: ISettingsData) {
@@ -138,7 +138,7 @@ function applyDiagnosticsPreferenceOverride(settings: ISettingsData) {
           };
 }
 
-function writeBrowserSettingsBootstrapCookies(nextSettings: ISettingsData, options: {expireLegacySettingsCookie?: boolean} = {}) {
+function writeBrowserSettingsBootstrapCookies(nextSettings: ISettingsData, options: { expireLegacySettingsCookie?: boolean } = {}) {
     if (typeof document === 'undefined') {
         return;
     }
@@ -175,7 +175,7 @@ function readAndMigrateBrowserSettings(options: IBrowserSettingsReadOptions = {}
     const cookieSnapshot = readBrowserSettingsCookies();
     const rawLegacySettings = cookieSnapshot?.rawSettings ?? null;
     assertSupportedBrowserSettingsPayload(rawLegacySettings);
-    const {settings: persistedSettings, available: storageAvailable} = readBrowserSettingsFromStorage(options);
+    const { settings: persistedSettings, available: storageAvailable } = readBrowserSettingsFromStorage(options);
     const isValidLegacyCookie = rawLegacySettings !== null && isValidLegacyBrowserSettingsPayload(rawLegacySettings);
 
     if (persistedSettings) {
@@ -228,11 +228,11 @@ function readAndMigrateBrowserSettings(options: IBrowserSettingsReadOptions = {}
 function refreshSharedSettings() {
     const previousPreference = settingsState.clientDiagnosticsPreference;
     try {
-        const shared = hasFutureLegacyBrowserSettingsCookie() ? null : readBrowserSettingsFromStorage({allowUnavailable: true}).settings;
-        settingsState = applyDiagnosticsPreferenceOverride(shared ?? {...DEFAULT_SETTINGS});
+        const shared = hasFutureLegacyBrowserSettingsCookie() ? null : readBrowserSettingsFromStorage({ allowUnavailable: true }).settings;
+        settingsState = applyDiagnosticsPreferenceOverride(shared ?? { ...DEFAULT_SETTINGS });
     } catch {
         // A cleared, unreadable or unsupported shared preference grants nothing.
-        settingsState = applyDiagnosticsPreferenceOverride({...DEFAULT_SETTINGS});
+        settingsState = applyDiagnosticsPreferenceOverride({ ...DEFAULT_SETTINGS });
     }
     browserSettingsLoaded = true;
     if (settingsState.clientDiagnosticsPreference !== previousPreference) {
@@ -332,9 +332,9 @@ export const browserSettingsCapability: ISettingsCapability = {
                     recordSettingsRecovery('unsupported');
                     unsupported = true;
                 }
-                settingsState = applyDiagnosticsPreferenceOverride(migration?.settings ?? {...DEFAULT_SETTINGS});
+                settingsState = applyDiagnosticsPreferenceOverride(migration?.settings ?? { ...DEFAULT_SETTINGS });
                 if (!unsupported) {
-                    writeBrowserSettingsBootstrapCookies(settingsState, {expireLegacySettingsCookie: migration?.persisted !== false});
+                    writeBrowserSettingsBootstrapCookies(settingsState, { expireLegacySettingsCookie: migration?.persisted !== false });
                 }
                 browserSettingsLoaded = true;
             }

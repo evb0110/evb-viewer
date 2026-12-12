@@ -1,10 +1,10 @@
-import {DEFAULT_LOCALE, resolveLocale, type TLocale} from '@i18n-core';
-import {isBoolean, isString} from 'es-toolkit/predicate';
-import {trim} from 'es-toolkit/string';
-import type {ISettingsData} from '@contracts/shared';
-import {parseClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { DEFAULT_LOCALE, resolveLocale, type TLocale } from '@i18n-core';
+import { isBoolean, isString } from 'es-toolkit/predicate';
+import { trim } from 'es-toolkit/string';
+import type { ISettingsData } from '@contracts/shared';
+import { parseClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 const DEFAULT_ANNOTATION_COLOR = '#ffd400';
 const SETTINGS_SCHEMA_VERSION = 2;
@@ -64,7 +64,7 @@ export function pickSettingsSavePatch(settings: ISettingsData): TSettingsSavePat
     const patch: TSettingsSavePatch = {};
     for (const key of SETTINGS_SAVE_KEYS) {
         if (Object.hasOwn(settings, key)) {
-            Object.assign(patch, {[key]: settings[key]});
+            Object.assign(patch, { [key]: settings[key] });
         }
     }
     return patch;
@@ -107,7 +107,7 @@ export function decodeSettingsRecoveryNotice(value: unknown): ISettingsRecoveryN
     }
     return {
         reason: value.reason,
-        ...(typeof value.quarantinePath === 'string' ? {quarantinePath: value.quarantinePath} : {}),
+        ...(typeof value.quarantinePath === 'string' ? { quarantinePath: value.quarantinePath } : {}),
     };
 }
 
@@ -230,7 +230,7 @@ function sanitizeSettingsForStorage(raw: unknown): ISettingsData {
 
     for (const [key, value] of Object.entries(raw)) {
         if (!SETTINGS_STORAGE_KNOWN_KEYS.has(key)) {
-            Object.assign(sanitized, {[key]: value});
+            Object.assign(sanitized, { [key]: value });
         }
     }
     return sanitized;

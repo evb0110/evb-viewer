@@ -1,6 +1,6 @@
-import {watch} from 'vue';
-import {requestBrowserToolPanelPrewarm} from '@app/utils/platform';
-import type {TBrowserToolPanel} from '@app/platform/browser/browserToolWasmPaths';
+import { watch } from 'vue';
+import { requestBrowserToolPanelPrewarm } from '@app/utils/platform';
+import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
 
 export function useBrowserToolPanelPrewarm(panel: TBrowserToolPanel, isVisible: () => boolean) {
     watch(
@@ -12,6 +12,6 @@ export function useBrowserToolPanelPrewarm(panel: TBrowserToolPanel, isVisible: 
                 requestBrowserToolPanelPrewarm(panel, controller.signal);
             }
         },
-        {immediate: true, flush: 'post'},
+        { immediate: true, flush: 'post' },
     );
 }

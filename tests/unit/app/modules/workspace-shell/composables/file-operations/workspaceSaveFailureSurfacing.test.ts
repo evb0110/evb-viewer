@@ -1,12 +1,12 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref} from 'vue';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, ref } from 'vue';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     createDeps,
     createShapeAnnotation,
@@ -15,7 +15,7 @@ import {
     type TPdfNativeMutationSave,
     useWorkspaceSaveServiceForTest,
 } from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
-import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
+import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 type TSaveFixtureDeps = ReturnType<typeof createDeps>['deps'];
 
@@ -54,7 +54,7 @@ describe('workspace save failure surfacing', () => {
         const committed = requireDocumentRevisionToken('rev-own-save');
         const revision = ref(requireDocumentRevisionToken('rev-before-save'));
         const receipts: Array<typeof committed> = [];
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             documentRevisionToken: revision,
             hasPendingUnsavedChanges: computed(() => true),
             saveWorkingCopy: async () => {
@@ -85,7 +85,7 @@ describe('workspace save failure surfacing', () => {
     it('saves dirty changes before optimizing the PDF for interaction', async () => {
         const saveCalls: string[] = [];
         const shapesDirty = ref(true);
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             ...unsavedShapeEdit(),
             hasShapeChanges: vi.fn(() => shapesDirty.value),
             optimizeWorkingCopy: vi.fn(async () => {
@@ -116,7 +116,7 @@ describe('workspace save failure surfacing', () => {
     });
 
     it('reports a validation rejection instead of returning a silent false', async () => {
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             validatePdfPath: vi.fn(async () => ({
                 isValid: false,
                 tool: 'qpdf' as const,
@@ -140,7 +140,7 @@ describe('workspace save failure surfacing', () => {
     });
 
     it('reports a failed open-note persistence', async () => {
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             annotationDirty: ref(true),
             annotationNoteWindowsCount: ref(1),
             persistAllAnnotationNotes: vi.fn(async () => false),
@@ -169,7 +169,7 @@ describe('workspace save failure surfacing', () => {
             const preparation = vi.fn(async (): Promise<void> => {
                 throw new Error(cause);
             });
-            const {deps} = createDeps({
+            const { deps } = createDeps({
                 annotationDirty,
                 commitPdfEditorsForSave: preparation,
                 markAnnotationSaved: vi.fn(() => {
@@ -204,7 +204,7 @@ describe('workspace save failure surfacing', () => {
     );
 
     it('says nothing about a replaced document when the persist of the old one was refused', async () => {
-        const {deps} = createDeps(unsavedShapeEdit());
+        const { deps } = createDeps(unsavedShapeEdit());
         deps.trySavePdfNativeMutations = vi.fn(async () => {
             replaceOpenDocument(deps);
             return {
@@ -241,7 +241,7 @@ describe('workspace save failure surfacing', () => {
                 didSaveAs: false,
             };
         });
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             annotationDirty: ref(true),
             pageLabelsDirty: ref(true),
             pageLabelRanges: ref([
@@ -291,7 +291,7 @@ describe('workspace save failure surfacing', () => {
             saveMode: 'rewrite' as const,
             didSaveAs: false,
         }));
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             annotationDirty: ref(true),
             bookmarksDirty: ref(true),
             bookmarkItems: ref([
@@ -337,7 +337,7 @@ describe('workspace save failure surfacing', () => {
                 didSaveAs: false,
             };
         });
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             annotationDirty: ref(true),
             bookmarksDirty: ref(true),
             pageLabelsDirty: ref(true),
@@ -365,13 +365,13 @@ describe('workspace save failure surfacing', () => {
         expect(deps.markAnnotationSaved).not.toHaveBeenCalled();
         // Metadata is acknowledged as the values the Repair wrote, captured at
         // its frontier; their owner keeps the later edits unsaved against them.
-        expect(deps.markBookmarksSaved).toHaveBeenCalledWith([expect.objectContaining({title: 'Pending bookmark'})]);
+        expect(deps.markBookmarksSaved).toHaveBeenCalledWith([expect.objectContaining({ title: 'Pending bookmark' })]);
         expect(deps.markPageLabelsSaved).toHaveBeenCalledWith(deps.pageLabelRanges.value);
     });
 
     it.each([false, true])('the changed-original Save As action belongs to its document (replaced: %s)', async (replaced) => {
         let publishedPath = '';
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             ...unsavedShapeEdit(),
             trySavePdfNativeMutations: vi
                 .fn<TPdfNativeMutationSave>()
@@ -423,7 +423,7 @@ describe('workspace save failure surfacing', () => {
     it('still reports a validation rejection when the same revision is still open', async () => {
         // The pre-write revision match must not reject a save whose document
         // never moved, or every ordinary validation failure would go silent.
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             validatePdfPath: vi.fn(async () => ({
                 isValid: false,
                 tool: 'qpdf' as const,
@@ -449,7 +449,7 @@ describe('workspace save failure surfacing', () => {
     it('still reports a refused persist whose own write moved the revision', async () => {
         // A write moves the revision by design. Matching it after the fact
         // would drop the refusal of the very save that caused the move.
-        const {deps} = createDeps({annotationDirty: ref(true)});
+        const { deps } = createDeps({ annotationDirty: ref(true) });
         deps.saveWorkingCopy = vi.fn(async () => {
             deps.documentRevisionToken.value = requireDocumentRevisionToken('rev-2');
             return {
@@ -483,9 +483,9 @@ describe('workspace save failure surfacing', () => {
         const annotationDirty = ref(true);
         const previousNavigator = globalThis.navigator;
         const clipboard = vi.fn(async (_text: string) => undefined);
-        vi.stubGlobal('navigator', {clipboard: {writeText: clipboard}});
+        vi.stubGlobal('navigator', { clipboard: { writeText: clipboard } });
         try {
-            const {deps} = createDeps({
+            const { deps } = createDeps({
                 totalPages: ref(2),
                 annotationDirty,
                 markAnnotationSaved: vi.fn(() => {
@@ -516,10 +516,10 @@ describe('workspace save failure surfacing', () => {
             expect(annotationDirty.value).toBe(true);
             expect(service.hasSaveFailure.value).toBe(true);
             expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({description: toastDescriptionContaining(expectedDescription)}),
+                expect.objectContaining({ description: toastDescriptionContaining(expectedDescription) }),
             );
             const toast = toastAddMock.mock.calls[0]?.[0];
-            await toast.actions.find((action: {label: string}) => action.label === 'errors.runtime.copy').onClick();
+            await toast.actions.find((action: { label: string }) => action.label === 'errors.runtime.copy').onClick();
             expect(clipboard).toHaveBeenCalledWith(expect.stringContaining(message));
         } finally {
             vi.stubGlobal('navigator', previousNavigator);
@@ -542,7 +542,7 @@ describe('workspace save failure surfacing', () => {
                 saveMode: 'rewrite' as const,
                 didSaveAs: false,
             }));
-            const {deps} = createDeps({
+            const { deps } = createDeps({
                 totalPages: ref(2),
                 hasShapeChanges: vi.fn(() => true),
                 getAllShapes: vi.fn(() => [createShapeAnnotation()]),
@@ -570,9 +570,9 @@ describe('workspace save failure surfacing', () => {
 
     it('tells a revision conflict once, without retrying, and keeps the edit unsaved', async () => {
         const trySavePdfNativeMutations = vi.fn(async () => {
-            throw createStaleRevisionError({message: 'The working copy changed'});
+            throw createStaleRevisionError({ message: 'The working copy changed' });
         });
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             ...unsavedShapeEdit(),
             trySavePdfNativeMutations,
         });
@@ -598,10 +598,10 @@ describe('workspace save failure surfacing', () => {
             `Error invoking remote method 'file:savePdfAs': Error: ${encodeSerializableErrorEnvelope({
                 code: 'save-publication-outcome',
                 message: cleanMessage,
-                details: {externalWriteCommitted: true},
+                details: { externalWriteCommitted: true },
             })}`,
         );
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             saveWorkingCopyAs: vi.fn(async () => ({
                 success: false,
                 outPath: null,
@@ -651,10 +651,10 @@ describe('workspace save failure surfacing', () => {
             `Error invoking remote method 'file:savePdfAs': Error: ${encodeSerializableErrorEnvelope({
                 code: 'save-publication-outcome',
                 message: unconfirmedMessage,
-                details: {externalWriteCommitted: null},
+                details: { externalWriteCommitted: null },
             })}`,
         );
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             saveWorkingCopyAs: vi.fn(async () => ({
                 success: false,
                 outPath: null,

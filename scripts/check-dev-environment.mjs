@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import {spawnSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {delimiter, dirname, join} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const projectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -34,8 +34,8 @@ function run(command, commandArgs = [], options = {}) {
 function commandPath(command) {
     const result =
         process.platform === 'win32'
-            ? run('where', [command], {timeout: 5_000})
-            : run('sh', ['-lc', `command -v ${command}`], {timeout: 5_000});
+            ? run('where', [command], { timeout: 5_000 })
+            : run('sh', ['-lc', `command -v ${command}`], { timeout: 5_000 });
     return result.ok ? (result.stdout.split('\n')[0] ?? '').trim() || null : null;
 }
 
@@ -133,7 +133,7 @@ Options:
         status: isNode26(nodeVersion) ? 'ok' : 'fail',
     });
 
-    const pnpmResult = run('pnpm', ['--version'], {timeout: 10_000});
+    const pnpmResult = run('pnpm', ['--version'], { timeout: 10_000 });
     addCheck({
         detail: pnpmResult.ok ? pnpmResult.stdout : pnpmResult.stderr || pnpmResult.error,
         name: 'pnpm',
@@ -225,7 +225,7 @@ console.log(executablePath);
     });
 
     if (process.platform === 'linux') {
-        const fpmResult = run('fpm', ['--version'], {timeout: 10_000});
+        const fpmResult = run('fpm', ['--version'], { timeout: 10_000 });
         addCheck({
             detail: fpmResult.ok ? fpmResult.stdout : fpmResult.stderr || fpmResult.error,
             name: 'Linux packaging fpm',
@@ -237,7 +237,7 @@ console.log(executablePath);
 
     for (const command of ['codex', 'claude']) {
         const path = commandPath(command);
-        const version = path ? run(command, ['--version'], {timeout: 10_000}) : null;
+        const version = path ? run(command, ['--version'], { timeout: 10_000 }) : null;
         addCheck({
             detail: version?.ok ? `${path} (${version.stdout || version.stderr})` : (path ?? ''),
             name: `${command} CLI`,

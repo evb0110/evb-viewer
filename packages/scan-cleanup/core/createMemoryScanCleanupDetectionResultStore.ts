@@ -1,6 +1,6 @@
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {IScanCleanupDetectionResult, TScanCleanupLayoutByPage} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { IScanCleanupDetectionResult, TScanCleanupLayoutByPage } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 import {
     assertMaxReadPages,
     assertPageCount,
@@ -62,7 +62,7 @@ export function createMemoryScanCleanupDetectionResultStore(pageCount: number, m
         assertPageNumber(pageNumber, pageCount);
         return {
             page: read(pageNumber),
-            layoutByPage: includeLayouts ? {...layoutByPage} : {},
+            layoutByPage: includeLayouts ? { ...layoutByPage } : {},
         };
     };
     return {
@@ -97,5 +97,5 @@ export function createMemoryScanCleanupDetectionResultStore(pageCount: number, m
             records.clear();
             layoutByPage = {};
         },
-    } satisfies IScanCleanupDetectionResultStore & {readPreviewSnapshot: typeof readPreviewSnapshot};
+    } satisfies IScanCleanupDetectionResultStore & { readPreviewSnapshot: typeof readPreviewSnapshot };
 }

@@ -19,11 +19,11 @@ if (process.argv.includes('--version')) {
             itemId: turnId,
             delta: text,
         });
-        emit('item/completed', {item: {
+        emit('item/completed', { item: {
             type: 'agentMessage',
             id: turnId,
             text,
-        }});
+        } });
         emit('turn/completed');
     };
     // Calls the embedded EVB MCP server the way Codex does: the URL from the
@@ -64,26 +64,26 @@ if (process.argv.includes('--version')) {
         if (!response.ok || !result) {throw new Error(`MCP request failed: HTTP ${response.status}`);}
         return result.isError ? `error ${result.content?.[0]?.text ?? ''}` : 'ok';
     };
-    createInterface({input: process.stdin}).on('line', line => {
+    createInterface({ input: process.stdin }).on('line', line => {
         const request = JSON.parse(line);
         if (request.id !== undefined) {
             const threadId = request.params?.threadId ?? `thread-${process.pid}-${request.id}`;
             const turnId = `turn-${process.pid}-${request.id}`;
             const result = request.method === 'model/list' ? catalog
-                : request.method === 'account/read' ? {account: {
+                : request.method === 'account/read' ? { account: {
                     type: 'chatgpt',
                     email: 'local-fixture@example.test',
-                }}
+                } }
                     : request.method === 'getAuthStatus' ? {
                         requiresOpenaiAuth: false,
                         authMethod: 'chatgpt',
                     }
-                        : request.method === 'mcpServerStatus/list' ? {data: [{
+                        : request.method === 'mcpServerStatus/list' ? { data: [{
                             name: 'evb_viewer_embedded_v4',
                             tools: {},
-                        }]}
-                            : request.method === 'thread/start' || request.method === 'thread/resume' ? {thread: {id: threadId}}
-                                : request.method === 'turn/start' ? {turn: {id: turnId}} : {};
+                        }] }
+                            : request.method === 'thread/start' || request.method === 'thread/resume' ? { thread: { id: threadId } }
+                                : request.method === 'turn/start' ? { turn: { id: turnId } } : {};
             process.stdout.write(`${JSON.stringify({
                 id: request.id,
                 result,
@@ -96,7 +96,7 @@ if (process.argv.includes('--version')) {
                 });
                 notify('turn/started', {
                     threadId,
-                    turn: {id: turnId},
+                    turn: { id: turnId },
                 });
                 const prompt = request.params?.input?.find(item => item.type === 'text')?.text ?? '';
                 if (prompt.includes('AP-B01 fenced table')) {
@@ -125,7 +125,7 @@ if (process.argv.includes('--version')) {
                     // workspace snapshot and read page-labels on the discovered activeTabId.
                     void (async () => {
                         await new Promise(resolve => setTimeout(resolve, 600));
-                        const {payload: snapPayload} = await callEvbToolJson('evb_workspace_snapshot', {}, `${turnId}-snap`);
+                        const { payload: snapPayload } = await callEvbToolJson('evb_workspace_snapshot', {}, `${turnId}-snap`);
                         const snap = snapPayload.result?.structuredContent;
                         const discoveredTabId = snap?.activeTabId ?? '';
                         const tabCount = Array.isArray(snap?.tabs) ? snap.tabs.length : -1;

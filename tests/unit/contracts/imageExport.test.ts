@@ -1,13 +1,13 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     assertCaptureImageBudget,
     CAPTURE_MAX_EDGE_PX,
     CAPTURE_MAX_PIXELS,
     IMAGE_EXPORT_PLATFORM_FEATURE,
 } from '@contracts/imageExportPlatformFeature';
-import {requireRequestId} from '@contracts/shared';
+import { requireRequestId } from '@contracts/shared';
 import * as v from 'valibot';
-import {normalizeImageExportFileName} from '@pdf-core/imageExportFileName';
+import { normalizeImageExportFileName } from '@pdf-core/imageExportFileName';
 
 describe('image export platform feature schemas', () => {
     const channels = IMAGE_EXPORT_PLATFORM_FEATURE.invokeChannels;
@@ -100,11 +100,11 @@ describe('image export platform feature schemas', () => {
         expect(() => codecs[channels.exportPdfToImages]!.decodeArgs(['/tmp/book.pdf', [1], undefined, 'epub'])).toThrow(
             'sourceKind must be pdf or djvu',
         );
-        expect(() => codecs[channels.exportPdfToImages]!.decodeResult({success: 'yes'})).toThrow('invalid image export result');
+        expect(() => codecs[channels.exportPdfToImages]!.decodeResult({ success: 'yes' })).toThrow('invalid image export result');
         expect(() =>
             codecs[channels.exportPdfToImages]!.decodeResult({
                 success: true,
-                outputPaths: Array.from({length: 100_001}, () => '/tmp/export.jpg'),
+                outputPaths: Array.from({ length: 100_001 }, () => '/tmp/export.jpg'),
             }),
         ).toThrow('outputPaths exceeds maximum item count (100000)');
         expect(
@@ -132,7 +132,7 @@ describe('image export platform feature schemas', () => {
             status: 'running' as const,
         };
 
-        expect(v.parse(event.payload, progress, {abortEarly: true})).toEqual(progress);
+        expect(v.parse(event.payload, progress, { abortEarly: true })).toEqual(progress);
         expect(event.subscription.replay.key(progress)).toBe('export-1');
         expect(event.subscription.replay.terminal(progress)).toBe(false);
         expect(
@@ -148,7 +148,7 @@ describe('image export platform feature schemas', () => {
                     ...progress,
                     processed: '1',
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('invalid image export progress');
     });

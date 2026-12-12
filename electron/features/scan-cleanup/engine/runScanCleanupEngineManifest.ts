@@ -1,8 +1,8 @@
-import {lstat, readFile, realpath, stat} from 'node:fs/promises';
-import {basename, dirname, isAbsolute, join, normalize, resolve} from 'node:path';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import * as v from 'valibot';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {isRecord} from '@contracts/runtimeGuards';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA,
     type INativeScanCleanupManifestV3,
@@ -18,7 +18,7 @@ import {
     validateScanCleanupAnalysisJobs,
     type INativeScanCleanupPageArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {isScanCleanupInkSampleEligible} from '@contracts/scan-cleanup/scanCleanupInkCalibration';
+import { isScanCleanupInkSampleEligible } from '@contracts/scan-cleanup/scanCleanupInkCalibration';
 import type {
     AnalysisJob,
     BackgroundFile,
@@ -36,7 +36,7 @@ import type {
     WasmRenderPageRequestV2,
     WasmSampleInkRequestV3,
 } from '@contracts/scan-cleanup/nativeWire.generated';
-import type {TWorkerLog} from '@electron/features/ocr/publicNative';
+import type { TWorkerLog } from '@electron/features/ocr/publicNative';
 import {
     estimateScanCleanupEnginePageResidentBytes,
     resolveScanCleanupEngineMemoryBoundedConcurrency,
@@ -58,7 +58,7 @@ import {
     ScanCleanupEnginePublicationTransaction,
     type IStagedDestinationFile,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEnginePublication';
-import {NativeScanCleanupError, replayScanCleanupPublicationJournal} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import { NativeScanCleanupError, replayScanCleanupPublicationJournal } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {
     chainJobBrokerRunContext,
     getActiveJobBrokerLease,
@@ -66,16 +66,16 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import {
     assertScanCleanupPathWithinCanonicalRoot,
     canonicalizeScanCleanupAllowedRoot,
     createScanCleanupPathResolutionCache,
 } from '@evb/scan-cleanup/core/assertScanCleanupPathWithinRoot';
-import {ScanCleanupContractError, ScanCleanupNativeToolUnavailableError} from '@evb/scan-cleanup/core/errors';
-import type {IScanCleanupExecutedEngineModule, TScanCleanupSidecarResult} from '@evb/scan-cleanup/core/types';
+import { ScanCleanupContractError, ScanCleanupNativeToolUnavailableError } from '@evb/scan-cleanup/core/errors';
+import type { IScanCleanupExecutedEngineModule, TScanCleanupSidecarResult } from '@evb/scan-cleanup/core/types';
 
 const DEFAULT_SCAN_CLEANUP_MANIFEST_TIMEOUT_MS = 6 * 60 * 60 * 1_000;
 const MAX_MANIFEST_PAGES_PER_BATCH = 20_000;
@@ -533,7 +533,7 @@ async function resolveExistingAncestorPath(candidatePath: string): Promise<strin
 
 async function readExistingFileIdentity(filePath: string): Promise<string | null> {
     try {
-        const info = await stat(filePath, {bigint: true});
+        const info = await stat(filePath, { bigint: true });
         if (info.dev === 0n && info.ino === 0n) {
             return null;
         }
@@ -630,7 +630,7 @@ async function loadAndValidateManifest(
         throw invalidRequest('A scan-cleanup manifest cannot declare both inkCalibrationPages and documentInkPrior');
     }
     if (sanitized.documentInkPrior != null) {
-        const parsedPrior = v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, sanitized.documentInkPrior, {abortEarly: true});
+        const parsedPrior = v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, sanitized.documentInkPrior, { abortEarly: true });
         if (!parsedPrior.success) {
             throw invalidRequest('documentInkPrior values are out of range');
         }
@@ -797,7 +797,7 @@ async function loadAndValidateManifest(
         }
     }
 
-    return {manifest, inputPaths, destinationPaths};
+    return { manifest, inputPaths, destinationPaths };
 }
 
 function buildPageProgressMetadataFields(metadata: INativeScanCleanupPageArtifactMetadataV3): Partial<TNativeScanCleanupProgressV3> {
@@ -819,9 +819,9 @@ function buildPageProgressMetadataFields(metadata: INativeScanCleanupPageArtifac
             agreementStrength: metadata.documentPrior.agreementStrength,
             ...(metadata.documentPrior.strokeWidthMedianPx == null
                 ? {}
-                : {strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx}),
-            ...(metadata.documentPrior.xHeightMedianPx == null ? {} : {xHeightMedianPx: metadata.documentPrior.xHeightMedianPx}),
-            ...(metadata.documentPrior.cutterCorridor == null ? {} : {cutterCorridor: metadata.documentPrior.cutterCorridor}),
+                : { strokeWidthMedianPx: metadata.documentPrior.strokeWidthMedianPx }),
+            ...(metadata.documentPrior.xHeightMedianPx == null ? {} : { xHeightMedianPx: metadata.documentPrior.xHeightMedianPx }),
+            ...(metadata.documentPrior.cutterCorridor == null ? {} : { cutterCorridor: metadata.documentPrior.cutterCorridor }),
         };
     }
     if (metadata.textAxis !== undefined && metadata.textAxis !== null) {
@@ -907,7 +907,7 @@ async function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
             resolveSleep();
         }, ms);
         timer.unref?.();
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -957,7 +957,7 @@ async function runPoolWithDynamicLimit<TItem, TResult>(
     if (signal.aborted) {
         poolAbort.abort(signal.reason);
     } else {
-        signal.addEventListener('abort', onCallerAbort, {once: true});
+        signal.addEventListener('abort', onCallerAbort, { once: true });
     }
 
     let nextIndex = 0;
@@ -1063,7 +1063,7 @@ function parseReduceInkPriorDetails(detailsJson: string): TNativeScanCleanupDocu
     if (!isRecord(parsed)) {
         throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM ink prior details must be an object');
     }
-    const validated = v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, parsed.documentInkPrior, {abortEarly: true});
+    const validated = v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, parsed.documentInkPrior, { abortEarly: true });
     if (!validated.success) {
         throw new NativeScanCleanupError('native-failure', 'Scan-cleanup WASM returned an invalid documentInkPrior');
     }
@@ -1093,7 +1093,7 @@ async function runSampleInkCall(
         thickness: input.thickness,
         maxPixels: input.maxPixels,
         maxDimensionPx: input.maxDimensionPx,
-        ...(trustedForegroundJbig2 ? {trustedForegroundJbig2: true} : {}),
+        ...(trustedForegroundJbig2 ? { trustedForegroundJbig2: true } : {}),
     };
     const result = await runScanCleanupEngineCall(
         {
@@ -1101,10 +1101,10 @@ async function runSampleInkCall(
             planesMode: 'raw',
             requestJson: JSON.stringify(payload),
             attachments: [
-                {role: 'trusted-foreground-selection', path: input.trustedForegroundMaskPath},
-                {role: 'trusted-mrc-background', path: input.trustedMrcBackgroundPath},
+                { role: 'trusted-foreground-selection', path: input.trustedForegroundMaskPath },
+                { role: 'trusted-mrc-background', path: input.trustedMrcBackgroundPath },
             ],
-            memoryHint: {pixelCount: 0, layeredFinalOutput: false},
+            memoryHint: { pixelCount: 0, layeredFinalOutput: false },
         },
         {
             brokerRun,
@@ -1121,7 +1121,7 @@ async function runReduceInkPriorCall(
     brokerRun: IJobBrokerRunContext,
     signal: AbortSignal,
 ): Promise<TNativeScanCleanupDocumentInkPriorV3> {
-    const payload: WasmReduceInkPriorRequestV3 = {samples};
+    const payload: WasmReduceInkPriorRequestV3 = { samples };
     const result = await runScanCleanupEngineCall(
         {
             operation: 'reduce-ink-prior',
@@ -1302,7 +1302,7 @@ async function resolveManifestInkCalibration(
 function buildRenderOutputPlanes(page: INativeScanCleanupPageV3): OutputPlanes[] {
     return page.outputs.map((output) => ({
         bilevel: output.bilevelOutputPath != null,
-        ...(output.backgroundOutputPath != null ? {background: backgroundFileOfPath(output.backgroundOutputPath)} : {}),
+        ...(output.backgroundOutputPath != null ? { background: backgroundFileOfPath(output.backgroundOutputPath) } : {}),
         foregroundMask: output.foregroundMaskOutputPath != null,
         foregroundAlpha: output.foregroundAlphaOutputPath != null,
         pictureMask: output.pictureMaskOutputPath != null,
@@ -1421,7 +1421,7 @@ export async function resolveScanCleanupManifestMaxInFlight(
         cpuTokens: input.cpuTokens,
         leaseResidentBytes: input.leaseResidentBytes,
         perPageResidentBytes,
-        ...(input.reservedProducerResidentBytes === undefined ? {} : {reservedResidentBytes: input.reservedProducerResidentBytes}),
+        ...(input.reservedProducerResidentBytes === undefined ? {} : { reservedResidentBytes: input.reservedProducerResidentBytes }),
     });
     return Math.max(1, Math.min(manifest.pages.length, memoryBounded));
 }
@@ -1446,7 +1446,7 @@ async function executeRenderManifest(
         totalPages,
     });
 
-    const {pageInkConsistencies, resolvedDocumentInkPrior} = await resolveManifestInkCalibration(
+    const { pageInkConsistencies, resolvedDocumentInkPrior } = await resolveManifestInkCalibration(
         manifest,
         brokerRun,
         getPageConcurrency,
@@ -1472,21 +1472,21 @@ async function executeRenderManifest(
         const analysisIsInput = page.analysisInputPath != null && page.analysisInputPath === page.inputPath;
         const trustedForegroundJbig2 = page.trustedForegroundMaskPath != null && isJbig2SelectionPath(page.trustedForegroundMaskPath);
 
-        const attachments: IScanCleanupEngineAttachment[] = [{role: 'input', path: page.inputPath}];
+        const attachments: IScanCleanupEngineAttachment[] = [{ role: 'input', path: page.inputPath }];
         if (page.analysisInputPath != null && !analysisIsInput) {
-            attachments.push({role: 'analysis', path: page.analysisInputPath});
+            attachments.push({ role: 'analysis', path: page.analysisInputPath });
         }
         if (page.trustedForegroundMaskPath != null) {
-            attachments.push({role: 'trusted-foreground-selection', path: page.trustedForegroundMaskPath});
+            attachments.push({ role: 'trusted-foreground-selection', path: page.trustedForegroundMaskPath });
         }
         if (page.trustedMrcBackgroundPath != null) {
-            attachments.push({role: 'trusted-mrc-background', path: page.trustedMrcBackgroundPath});
+            attachments.push({ role: 'trusted-mrc-background', path: page.trustedMrcBackgroundPath });
         }
         if (page.detailRenderPlan != null) {
-            attachments.push({role: 'detail-base-metadata', path: page.detailRenderPlan.baseMetadataPath});
-            attachments.push({role: 'detail-base-source', path: page.detailRenderPlan.baseRasterPath});
+            attachments.push({ role: 'detail-base-metadata', path: page.detailRenderPlan.baseMetadataPath });
+            attachments.push({ role: 'detail-base-source', path: page.detailRenderPlan.baseRasterPath });
             if (page.detailRenderPlan.baseCleanedRasterPath != null) {
-                attachments.push({role: 'detail-base-cleaned', path: page.detailRenderPlan.baseCleanedRasterPath});
+                attachments.push({ role: 'detail-base-cleaned', path: page.detailRenderPlan.baseCleanedRasterPath });
             }
         }
 
@@ -1539,15 +1539,15 @@ async function executeRenderManifest(
             sourcePageIndex: page.sourcePageIndex,
             canvasScope: manifest.canvasScope,
             renderMode: manifest.renderMode,
-            ...(page.analysisInputPath != null && page.analysisDpi != null ? {analysisDpi: page.analysisDpi} : {}),
-            ...(analysisIsInput ? {analysisIsInput: true} : {}),
-            ...(page.documentPrior != null ? {documentPrior: page.documentPrior} : {}),
-            ...(manifest.documentCanvas != null ? {documentCanvas: manifest.documentCanvas} : {}),
-            ...(trustedForegroundJbig2 ? {trustedForegroundJbig2: true} : {}),
-            ...(page.detailRenderPlan != null ? {detailRenderPlan: extractDetailGeometry(page.detailRenderPlan)} : {}),
-            ...(page.pdfPage != null ? {pdfPage: page.pdfPage} : {}),
+            ...(page.analysisInputPath != null && page.analysisDpi != null ? { analysisDpi: page.analysisDpi } : {}),
+            ...(analysisIsInput ? { analysisIsInput: true } : {}),
+            ...(page.documentPrior != null ? { documentPrior: page.documentPrior } : {}),
+            ...(manifest.documentCanvas != null ? { documentCanvas: manifest.documentCanvas } : {}),
+            ...(trustedForegroundJbig2 ? { trustedForegroundJbig2: true } : {}),
+            ...(page.detailRenderPlan != null ? { detailRenderPlan: extractDetailGeometry(page.detailRenderPlan) } : {}),
+            ...(page.pdfPage != null ? { pdfPage: page.pdfPage } : {}),
             outputs: outputPlanes,
-            ...(pageInkConsistency !== undefined ? {inkConsistency: pageInkConsistency} : {}),
+            ...(pageInkConsistency !== undefined ? { inkConsistency: pageInkConsistency } : {}),
         };
 
         const canProduceLayeredFinal = canPageProduceLayeredFinal(manifest, page);
@@ -1574,7 +1574,7 @@ async function executeRenderManifest(
                           ? stableSingleFlightCpuTokens
                           : getPageConcurrency(),
                     exclusivePage: standaloneSinglePageManifest,
-                    ...(useSingleFlightThreadedBand ? {allowThreadedInSingleFlightBand: true} : {}),
+                    ...(useSingleFlightThreadedBand ? { allowThreadedInSingleFlightBand: true } : {}),
                     signal: laneSignal,
                     onSlotAdmitted: () => {
                         admittedEnginePages += 1;
@@ -1702,9 +1702,9 @@ async function executeAnalyzeManifest(
     const planPages: WasmAnalysisPageV3[] = manifest.pages.map((page) => ({
         options: page.options,
         sourcePageIndex: page.sourcePageIndex,
-        ...(page.documentPrior != null ? {documentPrior: page.documentPrior} : {}),
-        ...(page.pdfPage != null ? {pdfPage: page.pdfPage} : {}),
-        ...(page.alternateView != null ? {alternateView: page.alternateView} : {}),
+        ...(page.documentPrior != null ? { documentPrior: page.documentPrior } : {}),
+        ...(page.pdfPage != null ? { pdfPage: page.pdfPage } : {}),
+        ...(page.alternateView != null ? { alternateView: page.alternateView } : {}),
     }));
 
     const analyses: WasmPageAnalysisV3[] = [];
@@ -1726,7 +1726,7 @@ async function executeAnalyzeManifest(
             completedPages: 0,
             totalPages,
             pageNumber,
-            ...(alternateView ? {alternateView: true as const} : {}),
+            ...(alternateView ? { alternateView: true as const } : {}),
         });
         await emitter.flush();
     };
@@ -1740,7 +1740,7 @@ async function executeAnalyzeManifest(
         useExclusivePage: boolean,
         hasMoreWorkInChunk: () => boolean,
         laneSignal: AbortSignal,
-    ): Promise<{pageMetadataJson: string; reconciliation: ReconciliationCandidate} | null> => {
+    ): Promise<{ pageMetadataJson: string; reconciliation: ReconciliationCandidate } | null> => {
         const page = manifest.pages[job.index]!;
         const pageNumber = requirePageNumber(job.index + 1);
         let leaseAcquired = false;
@@ -1749,7 +1749,7 @@ async function executeAnalyzeManifest(
         try {
             if (leaseEnabled) {
                 // Phase boundary: retire any idle grown WASM workers before PDF raster production resumes.
-                await releaseScanCleanupEngineLeaseWorkers(brokerRun, {grownOnly: true});
+                await releaseScanCleanupEngineLeaseWorkers(brokerRun, { grownOnly: true });
                 await announceLease('page-input-required', job.index, alternateView);
                 leaseAcquired = true;
                 await waitForStagedPageInput(inputPath, job.index + 1, laneSignal);
@@ -1776,7 +1776,7 @@ async function executeAnalyzeManifest(
                 sourcePageIndex: page.sourcePageIndex,
                 canvasScope: manifest.canvasScope,
                 analysisPurpose,
-                ...(job.documentPrior != null ? {documentPrior: job.documentPrior} : {}),
+                ...(job.documentPrior != null ? { documentPrior: job.documentPrior } : {}),
             };
 
             const engineResult = await runScanCleanupEngineCall(
@@ -1784,8 +1784,8 @@ async function executeAnalyzeManifest(
                     operation: 'analyze-page',
                     planesMode: 'raw',
                     requestJson: JSON.stringify(analyzeRequest),
-                    attachments: [{role: 'input', path: inputPath}],
-                    memoryHint: {pixelCount: 0, layeredFinalOutput: false},
+                    attachments: [{ role: 'input', path: inputPath }],
+                    memoryHint: { pixelCount: 0, layeredFinalOutput: false },
                 },
                 {
                     brokerRun,
@@ -1809,7 +1809,7 @@ async function executeAnalyzeManifest(
             );
 
             onEngineResult(engineResult);
-            const {reconciliation} = decodeScanCleanupAnalyzeDetails(engineResult.detailsJson);
+            const { reconciliation } = decodeScanCleanupAnalyzeDetails(engineResult.detailsJson);
             return {
                 pageMetadataJson: engineResult.pageMetadataJson,
                 reconciliation,
@@ -1837,7 +1837,7 @@ async function executeAnalyzeManifest(
         }
         const planRequest: WasmPlanAnalysisRequestV3 = {
             renderMode: manifest.renderMode,
-            ...(manifest.documentCanvas != null ? {documentCanvas: manifest.documentCanvas} : {}),
+            ...(manifest.documentCanvas != null ? { documentCanvas: manifest.documentCanvas } : {}),
             pages: planPages,
             analyses,
         };
@@ -1862,7 +1862,7 @@ async function executeAnalyzeManifest(
                     `Scan-cleanup analysis returned ${String(step.pages.length)} finished pages for ${String(totalPages)} inputs`,
                 );
             }
-            for (const [index, {pageMetadata, pageMetadataJson}] of step.pages.entries()) {
+            for (const [index, { pageMetadata, pageMetadataJson }] of step.pages.entries()) {
                 if (signal.aborted) {
                     throw abortErrorFromSignal(signal);
                 }
@@ -1968,7 +1968,7 @@ async function executeAnalyzeManifest(
                     reconciliation: analyzed.reconciliation,
                 };
             }
-            return {job};
+            return { job };
         };
 
         let jobIndex = 0;
@@ -2047,7 +2047,7 @@ export async function runScanCleanupEngineManifest(
     const onCallerAbort = () => {
         manifestAbort.abort(signal.reason);
     };
-    signal.addEventListener('abort', onCallerAbort, {once: true});
+    signal.addEventListener('abort', onCallerAbort, { once: true });
     if (signal.aborted) {
         manifestAbort.abort(signal.reason);
     }
@@ -2073,7 +2073,7 @@ export async function runScanCleanupEngineManifest(
     let manifestPageCount = 0;
     try {
         throwIfPreflightAborted();
-        const {manifest, destinationPaths} = await loadAndValidateManifest(manifestPath, options.allowedPathRoot);
+        const { manifest, destinationPaths } = await loadAndValidateManifest(manifestPath, options.allowedPathRoot);
         manifestPageCount = manifest.pages.length;
         throwIfPreflightAborted();
 
@@ -2171,7 +2171,7 @@ export async function runScanCleanupEngineManifest(
                     options.disposableScratchPublication === true &&
                         options.allowedPathRoot !== undefined &&
                         manifest.operation === 'render'
-                        ? {disposableScratchRoot: options.allowedPathRoot}
+                        ? { disposableScratchRoot: options.allowedPathRoot }
                         : undefined,
                 );
             } catch (error) {
@@ -2270,8 +2270,8 @@ export async function runScanCleanupEngineManifest(
                 }),
             );
             await options.onResult?.({
-                ...(resolvedDocumentInkPrior === undefined ? {} : {documentInkPrior: resolvedDocumentInkPrior}),
-                ...(executedEngineModules.length === 0 ? {} : {executedEngineModules}),
+                ...(resolvedDocumentInkPrior === undefined ? {} : { documentInkPrior: resolvedDocumentInkPrior }),
+                ...(executedEngineModules.length === 0 ? {} : { executedEngineModules }),
             });
         };
 

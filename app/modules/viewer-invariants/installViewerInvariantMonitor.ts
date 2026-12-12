@@ -1,10 +1,10 @@
-import {version as applicationVersion} from '@root-package';
-import type {IHostBugReportWriteResult} from '@contracts/hostPlatformFeature';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {captureViewerBugReport} from '@app/modules/viewer-invariants/captureViewerBugReport';
-import {checkViewerInvariants, resetViewerInvariantMemory} from '@app/modules/viewer-invariants/checkViewerInvariants';
-import {disposeViewerActionLog, installViewerActionLog, readViewerUserActions} from '@app/modules/viewer-invariants/viewerActionLog';
-import {disposeViewerDiagnosticLog} from '@app/modules/viewer-invariants/viewerDiagnosticLog';
+import { version as applicationVersion } from '@root-package';
+import type { IHostBugReportWriteResult } from '@contracts/hostPlatformFeature';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { captureViewerBugReport } from '@app/modules/viewer-invariants/captureViewerBugReport';
+import { checkViewerInvariants, resetViewerInvariantMemory } from '@app/modules/viewer-invariants/checkViewerInvariants';
+import { disposeViewerActionLog, installViewerActionLog, readViewerUserActions } from '@app/modules/viewer-invariants/viewerActionLog';
+import { disposeViewerDiagnosticLog } from '@app/modules/viewer-invariants/viewerDiagnosticLog';
 import {
     waitForViewerSettled,
     type IViewerSettleOptions,
@@ -107,7 +107,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
     }
 
     function checkNow(checkOptions: IViewerInvariantCheckNowOptions = {}) {
-        const {retain = true, ...invariantOptions} = checkOptions;
+        const { retain = true, ...invariantOptions } = checkOptions;
         const report = checkViewerInvariants(invariantOptions);
         if (retain) {
             retainViolations(report);
@@ -133,7 +133,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
                 // rather than reported. A test declares its own settle bound.
                 return;
             }
-            checkNow({settleFailure: null});
+            checkNow({ settleFailure: null });
         } finally {
             if (activeCheckAbort === checkAbort) {
                 activeCheckAbort = null;
@@ -146,7 +146,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
             const result = await captureViewerBugReport(applicationVersion);
             options.announceBugReport?.(result);
         } catch (error) {
-            BrowserLogger.warn('viewer-invariants', 'Bug report capture failed', {error});
+            BrowserLogger.warn('viewer-invariants', 'Bug report capture failed', { error });
         }
     }
 
@@ -161,14 +161,14 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
         void captureBugReport();
     };
 
-    window.addEventListener('keydown', handleKeydown, {capture: true});
+    window.addEventListener('keydown', handleKeydown, { capture: true });
     for (const type of ['pointerup', 'keyup', 'wheel'] as const) {
         window.addEventListener(type, handleSettleTrigger, {
             capture: true,
             passive: true,
         });
     }
-    window.addEventListener('resize', handleSettleTrigger, {passive: true});
+    window.addEventListener('resize', handleSettleTrigger, { passive: true });
 
     const handle: IViewerInvariantMonitorHandle = {
         captureBugReport,
@@ -177,9 +177,9 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
             activeCheckAbort?.abort();
             activeCheckAbort = null;
             lifetime.abort();
-            window.removeEventListener('keydown', handleKeydown, {capture: true});
+            window.removeEventListener('keydown', handleKeydown, { capture: true });
             for (const type of ['pointerup', 'keyup', 'wheel'] as const) {
-                window.removeEventListener(type, handleSettleTrigger, {capture: true});
+                window.removeEventListener(type, handleSettleTrigger, { capture: true });
             }
             window.removeEventListener('resize', handleSettleTrigger);
             disposeViewerActionLog();

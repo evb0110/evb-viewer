@@ -31,7 +31,7 @@
         @focusin="handleContainerFocusIn"
         @keydown="handleContainerKeyDown"
     >
-        <template #overlay="{pageNumber}">
+        <template #overlay="{ pageNumber }">
             <span
                 v-if="dropInsertIndex === pageNumber - 1"
                 class="pdf-thumbnail-drop pdf-thumbnail-drop--before"
@@ -54,7 +54,7 @@
                     :aria-pressed="isSelected(pageNumber)"
                     :aria-label="getThumbnailSelectionLabel(pageNumber)"
                     class="pdf-thumbnail-selection-toggle"
-                    :class="{'is-selected': isSelected(pageNumber)}"
+                    :class="{ 'is-selected': isSelected(pageNumber) }"
                     @mousedown.stop
                     @click.stop="toggleSinglePageSelection(pageNumber)"
                 >
@@ -66,25 +66,25 @@
                 </button>
             </AppTooltip>
         </template>
-        <template #label="{pageNumber}">{{ formatPageIndicatorWithOptions(pageNumber, pageLabels ?? null) }}</template>
+        <template #label="{ pageNumber }">{{ formatPageIndicatorWithOptions(pageNumber, pageLabels ?? null) }}</template>
     </DocumentThumbnailList>
 </template>
 
 <script setup lang="ts">
-import {groupBy} from 'es-toolkit/array';
-import {formatPageIndicatorWithOptions} from '@app/modules/document-viewer/public';
+import { groupBy } from 'es-toolkit/array';
+import { formatPageIndicatorWithOptions } from '@app/modules/document-viewer/public';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
-import {usePageDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
-import {usePdfThumbnailSelection} from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
+import { usePageDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
+import { usePdfThumbnailSelection } from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
 import {
     createEditedTextMarkupThumbnailVisualSignature,
     createHiddenAnnotationIdsSignature,
     getEditedTextMarkupThumbnailComments,
 } from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailTextMarkupVisuals';
-import {pdfDocumentAnnotationsKey} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import type {IPdfThumbnailsEmits, IPdfThumbnailsProps} from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
-import type {TPageMoveOperation, TPageSelection} from '@contracts/pageNumbers';
+import { pdfDocumentAnnotationsKey } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import type { IPdfThumbnailsEmits, IPdfThumbnailsProps } from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
+import type { TPageMoveOperation, TPageSelection } from '@contracts/pageNumbers';
 
 const {
     annotationComments = undefined,
@@ -103,7 +103,7 @@ const {
     totalPages,
 } = defineProps<IPdfThumbnailsProps>();
 const emit = defineEmits<IPdfThumbnailsEmits>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const hasPageSelectionModel = selectedPageSelection !== undefined;
 const list = useTemplateRef<InstanceType<typeof DocumentThumbnailList>>('list');
 const containerRef = computed<HTMLElement | null>(() => list.value?.scrollRoot ?? null);
@@ -192,7 +192,7 @@ const editedMarkupsByPage = computed(() =>
 const pageRevision = computed(() => {
     void pageEpochVersion.value;
     void pageGeometry?.version;
-    const {fallbackSignature, perPage} = hiddenAnnotationSignatures.value;
+    const { fallbackSignature, perPage } = hiddenAnnotationSignatures.value;
     const markups = editedMarkupsByPage.value;
     const settings = annotationSettings;
     const metrics = pageGeometry?.metrics;
@@ -227,7 +227,7 @@ watch(
             bumpPages(request.pages);
         }
     },
-    {flush: 'sync'},
+    { flush: 'sync' },
 );
 watch(
     () => source,
@@ -292,12 +292,12 @@ const {
     consumeClickSkip,
     currentPage: computed(() => currentPage),
     focusPageElement: (page) =>
-        containerRef.value?.querySelector<HTMLElement>(`[data-thumbnail-page="${String(page)}"]`)?.focus({preventScroll: true}),
+        containerRef.value?.querySelector<HTMLElement>(`[data-thumbnail-page="${String(page)}"]`)?.focus({ preventScroll: true }),
     isDragging,
     isExternalDragOver,
     markUserInteraction: () => {},
     onContextMenu: (payload) => emit('page-context-menu', payload),
-    onGoToPage: (page) => emit('go-to-page', page, {navigationSource: 'thumbnail'}),
+    onGoToPage: (page) => emit('go-to-page', page, { navigationSource: 'thumbnail' }),
     onMove: hasPageSelectionModel ? (move: TPageMoveOperation) => emit('move', move) : undefined,
     onReorder: (newOrder) => emit('reorder', newOrder),
     onSelectedPagesChange: (pages) => emit('update:selected-pages', pages),
@@ -309,7 +309,7 @@ const {
     selectedPageSelection: hasPageSelectionModel ? computed<TPageSelection | null>(() => selectedPageSelection ?? null) : undefined,
     totalPages: computed(() => totalPages),
 });
-const selectedPageLookup = {has: isSelected};
+const selectedPageLookup = { has: isSelected };
 
 function handleRowMouseDown(event: MouseEvent) {
     const page = resolveRowPage(event.target);
@@ -331,7 +331,7 @@ function getThumbnailSelectionTooltip(page: number) {
 }
 
 function getThumbnailSelectionLabel(page: number) {
-    return isSelected(page) ? t('pageOps.deselectPage', {page}) : t('pageOps.selectPage', {page});
+    return isSelected(page) ? t('pageOps.deselectPage', { page }) : t('pageOps.selectPage', { page });
 }
 </script>
 <style src="./PdfThumbnails.css"></style>

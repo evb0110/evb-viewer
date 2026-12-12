@@ -1,11 +1,11 @@
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {stageBrowserWasmCohorts} from '../stage-browser-wasm.mjs';
-import {checkoutIdentity, RELEASE_SHARED_ARCHIVE, restoreWasmTransfer, TRANSFER_REPOSITORY} from '../wasm-transfer.mjs';
+import { pathToFileURL } from 'node:url';
+import { stageBrowserWasmCohorts } from '../stage-browser-wasm.mjs';
+import { checkoutIdentity, RELEASE_SHARED_ARCHIVE, restoreWasmTransfer, TRANSFER_REPOSITORY } from '../wasm-transfer.mjs';
 
 /**
  * @typedef {{name: string, expired?: boolean, state: string, digest: string | null, size: number}} IStoreAsset
@@ -16,7 +16,7 @@ export function assertStoreReleaseAsset(release, tag) {
     if (!/^v\d+\.\d+\.\d+$/u.test(tag) || release.tagName !== tag || release.isDraft !== false || !release.publishedAt) {
         throw new Error(`Store inputs require the published release for ${tag}`);
     }
-    const asset = release.assets.find(({name}) => name === RELEASE_SHARED_ARCHIVE);
+    const asset = release.assets.find(({ name }) => name === RELEASE_SHARED_ARCHIVE);
     if (
         !asset ||
         asset.expired ||
@@ -36,11 +36,11 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         throw new Error('Usage: restore-store-inputs.mjs <release-tag>');
     }
     /** @param {string[]} args */
-    const gh = (...args) => execFileSync('gh', args, {encoding: 'utf8'}).trim();
+    const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' }).trim();
     const release = JSON.parse(gh('release', 'view', tag, '--repo', TRANSFER_REPOSITORY, '--json', 'tagName,isDraft,publishedAt,assets'));
     const asset = assertStoreReleaseAsset(release, tag);
     const root = process.cwd();
-    const {commit, tree} = checkoutIdentity(root);
+    const { commit, tree } = checkoutIdentity(root);
     const tagCommit = checkoutIdentity(root, `refs/tags/${tag}`).commit;
     if (commit !== tagCommit) {
         throw new Error(`Store checkout ${commit} differs from ${tag} (${tagCommit})`);
@@ -57,10 +57,10 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
         await restoreWasmTransfer({
             archive,
             destination: root,
-            expected: {kind: 'release', commits: [tagCommit], tree, tag, sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main']},
+            expected: { kind: 'release', commits: [tagCommit], tree, tag, sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main'] },
         });
         stageBrowserWasmCohorts(root);
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }

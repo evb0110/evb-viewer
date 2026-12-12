@@ -1,12 +1,12 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {SerializableError} from '@contracts/serializableError';
-import {requireEpochMs} from '@contracts/timestamps';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import type {IWorkspaceViewerLifecycleHooks} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { SerializableError } from '@contracts/serializableError';
+import { requireEpochMs } from '@contracts/timestamps';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import type { IWorkspaceViewerLifecycleHooks } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
 
 const mocks = vi.hoisted(() => ({
     convertToPdf: vi.fn(),
@@ -20,11 +20,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const state = vi.hoisted(() => ({
-    originalPath: {value: null as string | null},
-    pdfError: {value: null as string | null},
-    pdfFailurePresentation: {value: null as unknown},
-    pendingDjvu: {value: null as string | null},
-    workingCopyPath: {value: null as string | null},
+    originalPath: { value: null as string | null },
+    pdfError: { value: null as string | null },
+    pdfFailurePresentation: { value: null as unknown },
+    pendingDjvu: { value: null as string | null },
+    workingCopyPath: { value: null as string | null },
 }));
 
 const djvuState = {
@@ -109,19 +109,20 @@ vi.mock('@app/composables/useRecentFiles', () => ({
     }),
 }));
 
-const {useWorkspaceFileLifecycleController} = await import('@app/modules/workspace-shell/composables/useWorkspaceFileLifecycleController');
+const { useWorkspaceFileLifecycleController } =
+    await import('@app/modules/workspace-shell/composables/useWorkspaceFileLifecycleController');
 
 function createController(hooks?: () => IWorkspaceViewerLifecycleHooks[]) {
-    const document = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     return Object.assign(
         useWorkspaceFileLifecycleController({
-            ...(hooks ? {createViewerLifecycleHooks: hooks} : {}),
+            ...(hooks ? { createViewerLifecycleHooks: hooks } : {}),
             runDocumentOpen: async (_request, run) => (await run()).status === 'opened',
             document,
             admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
             resetDocumentPresentation: vi.fn(),
         }),
-        {document},
+        { document },
     );
 }
 
@@ -192,7 +193,7 @@ describe('useWorkspaceFileLifecycleController', () => {
         expect(mocks.openDjvuFile).toHaveBeenCalledTimes(1);
 
         activation.resolve();
-        await expect(openPromise).resolves.toMatchObject({status: 'opened'});
+        await expect(openPromise).resolves.toMatchObject({ status: 'opened' });
         expect(settled).toBe(true);
         expect(mocks.openDjvuFile).toHaveBeenCalledTimes(1);
         expect(mocks.releaseActiveSource).not.toHaveBeenCalled();
@@ -223,7 +224,7 @@ describe('useWorkspaceFileLifecycleController', () => {
                     code: 'invalid-djvu',
                     message: nativeCause,
                 }),
-                {failure: receipt},
+                { failure: receipt },
             ),
         );
 
@@ -261,7 +262,7 @@ describe('useWorkspaceFileLifecycleController', () => {
 
         const controller = createController();
 
-        await expect(controller.openFileDirectWithViewerLifecycle(path)).resolves.toMatchObject({status: 'stale'});
+        await expect(controller.openFileDirectWithViewerLifecycle(path)).resolves.toMatchObject({ status: 'stale' });
     });
 
     it('does not let a delayed close clear a newer activation of the same DjVu path', async () => {
@@ -290,7 +291,7 @@ describe('useWorkspaceFileLifecycleController', () => {
         });
         // The activation commits the reopened document under its open, which starts a new instance.
         mocks.openDjvuFile.mockImplementation(
-            async (_path: unknown, activation: {setOriginalPath: (documentPath: typeof path) => void}) => {
+            async (_path: unknown, activation: { setOriginalPath: (documentPath: typeof path) => void }) => {
                 activation.setOriginalPath(path);
                 djvuState.isDjvuMode.value = true;
                 djvuState.sourcePath.value = path;
@@ -298,7 +299,7 @@ describe('useWorkspaceFileLifecycleController', () => {
             },
         );
         // The reopen claims the document's open transaction, as every shell open does.
-        controller.document.claimOpen({kind: 'open', target: null});
+        controller.document.claimOpen({ kind: 'open', target: null });
         const reopening = controller.openFileDirectWithViewerLifecycle(path);
         await reopening;
         cancelGate.resolve();
@@ -354,18 +355,18 @@ describe('useWorkspaceFileLifecycleController', () => {
         const controller = createController();
         mocks.openFileDirect.mockImplementation(async () => {
             state.workingCopyPath.value = bWorkingPath;
-            controller.document.commitFile({originalPath: bPath, workingCopyPath: bWorkingPath, isDjvu: false});
-            return {status: 'opened', result: {kind: 'pdf', originalPath: bPath, workingPath: bWorkingPath}};
+            controller.document.commitFile({ originalPath: bPath, workingCopyPath: bWorkingPath, isDjvu: false });
+            return { status: 'opened', result: { kind: 'pdf', originalPath: bPath, workingPath: bWorkingPath } };
         });
 
         const closing = controller.closeFileWithViewerLifecycle();
         try {
             await cancelStarted.promise;
-            const newer = controller.document.runOpen({kind: 'open', target: null}, async () => {
+            const newer = controller.document.runOpen({ kind: 'open', target: null }, async () => {
                 const result = await controller.openFileDirectWithViewerLifecycle(bPath);
-                return result.status === 'opened' ? {presentation: Promise.resolve({status: 'presented'})} : null;
+                return result.status === 'opened' ? { presentation: Promise.resolve({ status: 'presented' }) } : null;
             });
-            await expect(newer.finished).resolves.toEqual({status: 'presented'});
+            await expect(newer.finished).resolves.toEqual({ status: 'presented' });
             expect(state.workingCopyPath.value).toBe(bWorkingPath);
             resumeCancel.resolve();
             await closing;
@@ -399,7 +400,7 @@ describe('useWorkspaceFileLifecycleController', () => {
             await beforeCloseStarted.promise;
             // After onCloseCommit reveals Start, a reopen can claim the tab and start
             // loading its working copy before committing a new documentInstanceId.
-            controller.document.claimOpen({kind: 'open', target: null});
+            controller.document.claimOpen({ kind: 'open', target: null });
             state.workingCopyPath.value = reopenedWorkingPath;
 
             resumeBeforeClose.resolve();

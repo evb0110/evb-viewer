@@ -1,12 +1,12 @@
-import type {PDFDocumentProxy, PDFPageProxy} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
     createPdfPageViewport,
     type IPdfPageViewport,
     type IPdfPageViewportCloneOptions,
     type IPdfPageViewportOptions,
 } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
-import {PDFDocument, PDFName, PDFNumber, degrees} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { PDFDocument, PDFName, PDFNumber, degrees } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 type TPdfjsPageViewportInstance = ReturnType<PDFPageProxy['getViewport']>;
 type TPdfjsPageViewportConstructor = new (params: {
@@ -69,7 +69,7 @@ function expectViewportsEquivalent(actual: IPdfPageViewport, reference: TPdfjsPa
 
 describe('createPdfPageViewport', () => {
     let PdfjsPageViewport: TPdfjsPageViewportConstructor;
-    let pdfjsLoadingTask: {destroy(): Promise<void>} | null = null;
+    let pdfjsLoadingTask: { destroy(): Promise<void> } | null = null;
     let pdfjsDocument: PDFDocumentProxy;
 
     beforeAll(async () => {
@@ -101,7 +101,7 @@ describe('createPdfPageViewport', () => {
         pdfjsDocument = await loadingTask.promise;
 
         const firstPage = await pdfjsDocument.getPage(1);
-        const firstViewport = firstPage.getViewport({scale: 1});
+        const firstViewport = firstPage.getViewport({ scale: 1 });
         PdfjsPageViewport = firstViewport.constructor as TPdfjsPageViewportConstructor;
     });
 
@@ -116,7 +116,7 @@ describe('createPdfPageViewport', () => {
             for (const scale of [0.5, 1, 1.39, 2.25]) {
                 for (const rotation of [page.rotate, (page.rotate + 90) % 360, (page.rotate + 180) % 360, (page.rotate + 270) % 360]) {
                     for (const dontFlip of [false, true]) {
-                        const reference = page.getViewport({scale, rotation, offsetX: 12.5, offsetY: -8.75, dontFlip});
+                        const reference = page.getViewport({ scale, rotation, offsetX: 12.5, offsetY: -8.75, dontFlip });
                         const actual = createPdfPageViewport({
                             viewBox: page.view,
                             userUnit: page.userUnit,
@@ -231,19 +231,19 @@ describe('createPdfPageViewport', () => {
             dontFlip: true,
         };
         const actualBase = createPdfPageViewport(baseParams);
-        const referenceBase = new PdfjsPageViewport({...baseParams, viewBox: [...baseParams.viewBox]});
+        const referenceBase = new PdfjsPageViewport({ ...baseParams, viewBox: [...baseParams.viewBox] });
 
         const cloneCases: ReadonlyArray<IPdfPageViewportCloneOptions | undefined> = [
             undefined,
             {},
-            {scale: 2.5},
-            {rotation: 180},
-            {rotation: -90, scale: 0.75},
-            {offsetX: 0, offsetY: 0},
-            {offsetX: -12.5, offsetY: 33.75},
-            {dontFlip: true},
-            {dontFlip: false},
-            {scale: 1 / 3, rotation: 270, offsetX: 7, offsetY: 9, dontFlip: true},
+            { scale: 2.5 },
+            { rotation: 180 },
+            { rotation: -90, scale: 0.75 },
+            { offsetX: 0, offsetY: 0 },
+            { offsetX: -12.5, offsetY: 33.75 },
+            { dontFlip: true },
+            { dontFlip: false },
+            { scale: 1 / 3, rotation: 270, offsetX: 7, offsetY: 9, dontFlip: true },
         ];
 
         for (const [index, cloneOptions] of cloneCases.entries()) {
@@ -276,8 +276,8 @@ describe('createPdfPageViewport', () => {
             pageY: 20,
         });
 
-        expect(() => createPdfPageViewport({viewBox: [0, 0, 100], scale: 1, rotation: 0})).toThrow(RangeError);
-        expect(() => createPdfPageViewport({viewBox: [0, 0, 100, 200], scale: 1, rotation: 45})).toThrow();
-        expect(() => createPdfPageViewport({viewBox: [0, 0, 100, 200], scale: 1, rotation: Number.NaN})).toThrow();
+        expect(() => createPdfPageViewport({ viewBox: [0, 0, 100], scale: 1, rotation: 0 })).toThrow(RangeError);
+        expect(() => createPdfPageViewport({ viewBox: [0, 0, 100, 200], scale: 1, rotation: 45 })).toThrow();
+        expect(() => createPdfPageViewport({ viewBox: [0, 0, 100, 200], scale: 1, rotation: Number.NaN })).toThrow();
     });
 });

@@ -1,9 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {afterAll, describe, expect, it} from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { afterAll, describe, expect, it } from 'vitest';
 
 const receiptModule = (await import(pathToFileURL(path.resolve('scripts/ci/exact-head-receipt.mjs')).href)) as {
     BROWSER_WASM_ARTIFACT_NAME: string;
@@ -79,7 +79,7 @@ const SAMPLE_RUST_SHARDS = [
 ];
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-exact-head-receipt-test-'));
 
-afterAll(() => rmSync(scratch, {recursive: true, force: true}));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function makeZip(entries: Record<string, string>, stored = false): Buffer {
     const dir = mkdtempSync(path.join(scratch, 'zip-'));
@@ -94,7 +94,7 @@ function makeZip(entries: Record<string, string>, stored = false): Buffer {
         execFileSync('zip', stored ? ['-0', '-q', '-j', zipPath, ...entryPaths] : ['-q', '-j', zipPath, ...entryPaths]);
         return readFileSync(zipPath);
     } finally {
-        rmSync(dir, {recursive: true, force: true});
+        rmSync(dir, { recursive: true, force: true });
     }
 }
 
@@ -126,8 +126,8 @@ function makeReceipt(overrides: Record<string, unknown> = {}) {
 
 function makeV1Receipt(overrides: Record<string, unknown> = {}) {
     const v2 = makeReceipt(overrides);
-    const {rustShards: _omitted, ...rest} = v2;
-    return {...rest, schemaVersion: 1};
+    const { rustShards: _omitted, ...rest } = v2;
+    return { ...rest, schemaVersion: 1 };
 }
 
 function makeBaselineDeps({
@@ -145,7 +145,7 @@ function makeBaselineDeps({
     artifacts?: Record<string, unknown>[];
     jobs?: Record<string, unknown>[];
     jobsByAttempt?: Record<string, Record<string, unknown>[]>;
-    classifyMainMerge?: (headSha: string) => {selected: string[]; lanes: string[]; browser_specs: string[]};
+    classifyMainMerge?: (headSha: string) => { selected: string[]; lanes: string[]; browser_specs: string[] };
 } = {}) {
     const receipt = rawReceipt ?? makeReceipt(receiptOverrides);
     const runId = Number(receipt.runId);
@@ -157,14 +157,14 @@ function makeBaselineDeps({
         conclusion: 'success',
         event: 'pull_request',
         head_sha: PR_HEAD_SHA,
-        repository: {id: Number(REPO_ID)},
-        head_repository: {id: Number(REPO_ID)},
+        repository: { id: Number(REPO_ID) },
+        head_repository: { id: Number(REPO_ID) },
         ...runOverrides,
     };
     const hasWasmProducer = receipt.wasmProducerRunId !== '';
     const defaultArtifacts = [
-        {id: 1001, name: getReceiptArtifactName(runAttempt), expired: false, workflow_run: {id: runId}},
-        ...(hasWasmProducer ? [{id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: {id: runId}}] : []),
+        { id: 1001, name: getReceiptArtifactName(runAttempt), expired: false, workflow_run: { id: runId } },
+        ...(hasWasmProducer ? [{ id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: { id: runId } }] : []),
     ];
     const defaultJobs = [
         'Changed Area Detection (base:main)',
@@ -179,13 +179,13 @@ function makeBaselineDeps({
     return {
         ghJson: (endpoint: string) => {
             if (endpoint.includes('/actions/workflows/')) {
-                return {workflow_runs: [run]};
+                return { workflow_runs: [run] };
             }
             if (endpoint === `repos/${REPO}/actions/runs/${runId}`) {
                 return run;
             }
             if (endpoint === `repos/${REPO}/actions/runs/${runId}/artifacts?per_page=100`) {
-                return {artifacts: artifacts ?? defaultArtifacts};
+                return { artifacts: artifacts ?? defaultArtifacts };
             }
             const attemptJobsMatch = endpoint.match(
                 new RegExp(`^repos/${REPO}/actions/runs/${runId}/attempts/([0-9]+)/jobs\\?per_page=100$`),
@@ -193,18 +193,18 @@ function makeBaselineDeps({
             if (attemptJobsMatch) {
                 const attempt = attemptJobsMatch[1]!;
                 if (jobsByAttempt?.[attempt]) {
-                    return {jobs: jobsByAttempt[attempt]};
+                    return { jobs: jobsByAttempt[attempt] };
                 }
                 if (attempt === String(runAttempt)) {
-                    return {jobs: jobs ?? defaultJobs};
+                    return { jobs: jobs ?? defaultJobs };
                 }
-                return {jobs: []};
+                return { jobs: [] };
             }
             throw new Error(`Unexpected ghJson endpoint: ${endpoint}`);
         },
         ghBuffer: (endpoint: string) => {
             if (endpoint === `repos/${REPO}/actions/artifacts/1001/zip`) {
-                return makeZip({[RECEIPT_FILE_NAME]: JSON.stringify(receipt)});
+                return makeZip({ [RECEIPT_FILE_NAME]: JSON.stringify(receipt) });
             }
             throw new Error(`Unexpected ghBuffer endpoint: ${endpoint}`);
         },
@@ -220,19 +220,19 @@ function makeBaselineDeps({
 
 describe('exact-head CI receipt module', () => {
     it('creates and validates schema v2 receipts and accepts schema v1 receipts', () => {
-        const receipt = makeReceipt({rustShards: SAMPLE_RUST_SHARDS});
+        const receipt = makeReceipt({ rustShards: SAMPLE_RUST_SHARDS });
         expect(EXACT_HEAD_RECEIPT_SCHEMA_VERSION).toBe(2);
         expect(receipt.schemaVersion).toBe(2);
         expect(isValidExactHeadReceipt(receipt)).toBe(true);
         expect(isValidExactHeadReceipt(makeV1Receipt())).toBe(true);
-        expect(isValidExactHeadReceipt({...receipt, schemaVersion: 3})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, schemaVersion: 0})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, rustShards: undefined})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, rustShards: 'scan-cleanup-lib'})).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, schemaVersion: 3 })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, schemaVersion: 0 })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, rustShards: undefined })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, rustShards: 'scan-cleanup-lib' })).toBe(false);
         expect(
             isValidExactHeadReceipt({
                 ...receipt,
-                rustShards: [{...SAMPLE_RUST_SHARDS[0], targets: 'invalid'}],
+                rustShards: [{ ...SAMPLE_RUST_SHARDS[0], targets: 'invalid' }],
             }),
         ).toBe(false);
         expect(
@@ -241,22 +241,22 @@ describe('exact-head CI receipt module', () => {
                 rustShards: [SAMPLE_RUST_SHARDS[0], SAMPLE_RUST_SHARDS[0]],
             }),
         ).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, gateMode: 'other'})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, lanes: 'e2e-save'})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, browserSpecs: null})).toBe(false);
-        expect(isValidExactHeadReceipt({...receipt, wasmProducerRunId: '', wasmProducerAttempt: ''})).toBe(true);
-        expect(isValidExactHeadReceipt({...receipt, wasmProducerRunId: '42001', wasmProducerAttempt: ''})).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, gateMode: 'other' })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, lanes: 'e2e-save' })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, browserSpecs: null })).toBe(false);
+        expect(isValidExactHeadReceipt({ ...receipt, wasmProducerRunId: '', wasmProducerAttempt: '' })).toBe(true);
+        expect(isValidExactHeadReceipt({ ...receipt, wasmProducerRunId: '42001', wasmProducerAttempt: '' })).toBe(false);
     });
 
     it('extracts stored and deflated single-file zip payloads and rejects corrupt or unexpected archives', () => {
         const payload = JSON.stringify(makeReceipt());
-        expect(extractSingleFileFromZip(makeZip({[RECEIPT_FILE_NAME]: payload}, true)).toString('utf8')).toBe(payload);
-        expect(extractSingleFileFromZip(makeZip({[RECEIPT_FILE_NAME]: payload}, false)).toString('utf8')).toBe(payload);
-        expect(() => extractSingleFileFromZip(makeZip({'other.json': payload}))).toThrow(/Expected single receipt file/u);
-        expect(() => extractSingleFileFromZip(makeZip({[RECEIPT_FILE_NAME]: payload, 'extra.txt': 'x'}))).toThrow(
+        expect(extractSingleFileFromZip(makeZip({ [RECEIPT_FILE_NAME]: payload }, true)).toString('utf8')).toBe(payload);
+        expect(extractSingleFileFromZip(makeZip({ [RECEIPT_FILE_NAME]: payload }, false)).toString('utf8')).toBe(payload);
+        expect(() => extractSingleFileFromZip(makeZip({ 'other.json': payload }))).toThrow(/Expected single receipt file/u);
+        expect(() => extractSingleFileFromZip(makeZip({ [RECEIPT_FILE_NAME]: payload, 'extra.txt': 'x' }))).toThrow(
             /Expected single receipt file/u,
         );
-        expect(() => extractSingleFileFromZip(makeZip({[RECEIPT_FILE_NAME]: payload, ' ': 'whitespace-entry'}))).toThrow(
+        expect(() => extractSingleFileFromZip(makeZip({ [RECEIPT_FILE_NAME]: payload, ' ': 'whitespace-entry' }))).toThrow(
             /Expected single receipt file/u,
         );
         expect(() => extractSingleFileFromZip(Buffer.from('not-a-zip'))).toThrow();
@@ -342,10 +342,10 @@ describe('exact-head CI receipt module', () => {
 
         // Partial rerun: attempt 2 succeeded while Build Browser WASM ran on attempt 1.
         const partialRerunDeps = makeBaselineDeps({
-            receiptOverrides: {runAttempt: '2', wasmProducerAttempt: '1'},
+            receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
             jobsByAttempt: {
-                '1': [{name: 'Build Browser WASM', conclusion: 'success'}],
-                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({name, conclusion: 'success'})),
+                '1': [{ name: 'Build Browser WASM', conclusion: 'success' }],
+                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
             },
         });
         expect(findReusableBaseline(baseOptions, partialRerunDeps)).toEqual({
@@ -363,10 +363,10 @@ describe('exact-head CI receipt module', () => {
             findReusableBaseline(
                 baseOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {runAttempt: '2', wasmProducerAttempt: '1'},
+                    receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
                     jobsByAttempt: {
-                        '1': [{name: 'Build Browser WASM', conclusion: 'failure'}],
-                        '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({name, conclusion: 'success'})),
+                        '1': [{ name: 'Build Browser WASM', conclusion: 'failure' }],
+                        '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
                     },
                 }),
             ),
@@ -380,10 +380,10 @@ describe('exact-head CI receipt module', () => {
             findReusableBaseline(
                 baseOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {runAttempt: '2', wasmProducerAttempt: '1'},
+                    receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
                     artifacts: [
-                        {id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: {id: 42001}},
-                        {id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: {id: 42001}},
+                        { id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: { id: 42001 } },
+                        { id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: { id: 42001 } },
                     ],
                 }),
             ),
@@ -451,17 +451,17 @@ describe('exact-head CI receipt module', () => {
             repoId: REPO_ID,
         };
 
-        expect(findReusableBaseline({...baseOptions, headRepoId: '111111'}, makeBaselineDeps())).toEqual({
+        expect(findReusableBaseline({ ...baseOptions, headRepoId: '111111' }, makeBaselineDeps())).toEqual({
             reusable: false,
             reason: 'fork_or_missing_repo_id',
         });
 
-        expect(findReusableBaseline({...baseOptions, treeSha: '9'.repeat(40)}, makeBaselineDeps())).toEqual({
+        expect(findReusableBaseline({ ...baseOptions, treeSha: '9'.repeat(40) }, makeBaselineDeps())).toEqual({
             reusable: false,
             reason: 'receipt_metadata_mismatch',
         });
 
-        expect(findReusableBaseline({...baseOptions, nodeVersion: '26.12.0'}, makeBaselineDeps())).toEqual({
+        expect(findReusableBaseline({ ...baseOptions, nodeVersion: '26.12.0' }, makeBaselineDeps())).toEqual({
             reusable: false,
             reason: 'receipt_metadata_mismatch',
         });
@@ -486,8 +486,8 @@ describe('exact-head CI receipt module', () => {
                 baseOptions,
                 makeBaselineDeps({
                     artifacts: [
-                        {id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: {id: 42001}},
-                        {id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: true, workflow_run: {id: 42001}},
+                        { id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: { id: 42001 } },
+                        { id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: true, workflow_run: { id: 42001 } },
                     ],
                 }),
             ),
@@ -524,26 +524,26 @@ describe('exact-head CI receipt module', () => {
             repoId: REPO_ID,
         };
         const partialRerunDeps = makeBaselineDeps({
-            receiptOverrides: {runAttempt: '2', wasmProducerAttempt: '1'},
+            receiptOverrides: { runAttempt: '2', wasmProducerAttempt: '1' },
             jobsByAttempt: {
-                '1': [{name: 'Build Browser WASM', conclusion: 'success'}],
-                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({name, conclusion: 'success'})),
+                '1': [{ name: 'Build Browser WASM', conclusion: 'success' }],
+                '2': [...REQUIRED_BASELINE_JOB_NAMES, 'draft_gates'].map((name) => ({ name, conclusion: 'success' })),
             },
         });
         expect(verifyReusedBaseline(baseOptions, partialRerunDeps).valid).toBe(true);
-        expect(verifyReusedBaseline({...baseOptions, testedCommitSha: 'f'.repeat(40)}, partialRerunDeps)).toEqual({
+        expect(verifyReusedBaseline({ ...baseOptions, testedCommitSha: 'f'.repeat(40) }, partialRerunDeps)).toEqual({
             valid: false,
             reason: 'receipt_commit_mismatch',
         });
-        expect(verifyReusedBaseline({...baseOptions, wasmProducerAttempt: '2'}, partialRerunDeps)).toEqual({
+        expect(verifyReusedBaseline({ ...baseOptions, wasmProducerAttempt: '2' }, partialRerunDeps)).toEqual({
             valid: false,
             reason: 'receipt_wasm_attempt_mismatch',
         });
-        expect(verifyReusedBaseline({...baseOptions, wasmProducerAttempt: '3'}, partialRerunDeps)).toEqual({
+        expect(verifyReusedBaseline({ ...baseOptions, wasmProducerAttempt: '3' }, partialRerunDeps)).toEqual({
             valid: false,
             reason: 'invalid_verification_parameters',
         });
-        expect(verifyReusedBaseline({...baseOptions, runAttempt: '1'}, partialRerunDeps)).toEqual({
+        expect(verifyReusedBaseline({ ...baseOptions, runAttempt: '1' }, partialRerunDeps)).toEqual({
             valid: false,
             reason: 'run_attempt_mismatch',
         });
@@ -595,12 +595,12 @@ describe('exact-head CI receipt module', () => {
         });
 
         expect(
-            verifyMainMerge(baseOptions, makeBaselineDeps({receiptOverrides: fullGatesReceipt, classifyMainMerge: matchingSelection}))
+            verifyMainMerge(baseOptions, makeBaselineDeps({ receiptOverrides: fullGatesReceipt, classifyMainMerge: matchingSelection }))
                 .valid,
         ).toBe(true);
 
         // Rejects draft_gates receipts.
-        expect(verifyMainMerge(baseOptions, makeBaselineDeps({receiptOverrides: {gateMode: 'draft_gates'}}))).toEqual({
+        expect(verifyMainMerge(baseOptions, makeBaselineDeps({ receiptOverrides: { gateMode: 'draft_gates' } }))).toEqual({
             valid: false,
             reason: 'receipt_metadata_mismatch',
         });
@@ -608,8 +608,8 @@ describe('exact-head CI receipt module', () => {
         // Rejects tree mismatch.
         expect(
             verifyMainMerge(
-                {...baseOptions, headTreeSha: 'e'.repeat(40)},
-                makeBaselineDeps({receiptOverrides: fullGatesReceipt, classifyMainMerge: matchingSelection}),
+                { ...baseOptions, headTreeSha: 'e'.repeat(40) },
+                makeBaselineDeps({ receiptOverrides: fullGatesReceipt, classifyMainMerge: matchingSelection }),
             ),
         ).toEqual({
             valid: false,
@@ -622,7 +622,7 @@ describe('exact-head CI receipt module', () => {
                 baseOptions,
                 makeBaselineDeps({
                     receiptOverrides: fullGatesReceipt,
-                    runOverrides: {head_repository: {id: 111111}},
+                    runOverrides: { head_repository: { id: 111111 } },
                     classifyMainMerge: matchingSelection,
                 }),
             ),
@@ -637,7 +637,7 @@ describe('exact-head CI receipt module', () => {
                 baseOptions,
                 makeBaselineDeps({
                     receiptOverrides: fullGatesReceipt,
-                    jobs: [{name: 'gates_ok', conclusion: 'success'}],
+                    jobs: [{ name: 'gates_ok', conclusion: 'success' }],
                     classifyMainMerge: matchingSelection,
                 }),
             ),
@@ -668,7 +668,7 @@ describe('exact-head CI receipt module', () => {
             verifyMainMerge(
                 baseOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {...fullGatesReceipt, lanes: []},
+                    receiptOverrides: { ...fullGatesReceipt, lanes: [] },
                     classifyMainMerge: matchingSelection,
                 }),
             ),
@@ -681,7 +681,7 @@ describe('exact-head CI receipt module', () => {
             verifyMainMerge(
                 baseOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {...fullGatesReceipt, browserSpecs: []},
+                    receiptOverrides: { ...fullGatesReceipt, browserSpecs: [] },
                     classifyMainMerge: matchingSelection,
                 }),
             ),
@@ -702,7 +702,7 @@ describe('exact-head CI receipt module', () => {
             headRepoId: REPO_ID,
             repoId: REPO_ID,
         };
-        const v1Deps = makeBaselineDeps({rawReceipt: makeV1Receipt()});
+        const v1Deps = makeBaselineDeps({ rawReceipt: makeV1Receipt() });
         expect(findReusableBaseline(baselineOptions, v1Deps).reusable).toBe(true);
         expect(
             verifyReusedBaseline(
@@ -717,8 +717,8 @@ describe('exact-head CI receipt module', () => {
             ).valid,
         ).toBe(true);
 
-        const v1GatesReceipt = makeV1Receipt({gateMode: 'gates_ok'});
-        const v2GatesReceipt = makeReceipt({gateMode: 'gates_ok', rustShards: SAMPLE_RUST_SHARDS});
+        const v1GatesReceipt = makeV1Receipt({ gateMode: 'gates_ok' });
+        const v2GatesReceipt = makeReceipt({ gateMode: 'gates_ok', rustShards: SAMPLE_RUST_SHARDS });
         const mergeOptions = {
             repo: REPO,
             workflow: WORKFLOW,
@@ -729,8 +729,8 @@ describe('exact-head CI receipt module', () => {
             runId: '42001',
             runAttempt: '1',
         };
-        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({rawReceipt: v1GatesReceipt})).valid).toBe(true);
-        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({rawReceipt: v2GatesReceipt})).valid).toBe(true);
+        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({ rawReceipt: v1GatesReceipt })).valid).toBe(true);
+        expect(verifyMainMerge(mergeOptions, makeBaselineDeps({ rawReceipt: v2GatesReceipt })).valid).toBe(true);
     });
 
     it('reads verified v2 Rust proofs in readRustProof and CLI mode and fails closed to empty proof on invalid evidence', () => {
@@ -743,17 +743,17 @@ describe('exact-head CI receipt module', () => {
             runId: '42001',
             runAttempt: '1',
         };
-        const emptyProof = {rustShards: [], catastrophe: false};
+        const emptyProof = { rustShards: [], catastrophe: false };
         const v2RustReceipt = {
             gateMode: 'gates_ok',
             rustShards: SAMPLE_RUST_SHARDS,
         };
         const rustJobsWithCatastrophe = [
-            {name: 'Changed Area Detection (base:main)', conclusion: 'success'},
-            {name: 'gates_ok', conclusion: 'success'},
-            {name: 'Rust (scan-cleanup-lib)', conclusion: 'success'},
-            {name: 'Rust (scan-cleanup-suite)', conclusion: 'success'},
-            {name: 'Scan Cleanup Catastrophe Oracle', conclusion: 'success'},
+            { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+            { name: 'gates_ok', conclusion: 'success' },
+            { name: 'Rust (scan-cleanup-lib)', conclusion: 'success' },
+            { name: 'Rust (scan-cleanup-suite)', conclusion: 'success' },
+            { name: 'Scan Cleanup Catastrophe Oracle', conclusion: 'success' },
         ];
 
         // Happy path with catastrophe and reused PR WASM (no browser-wasm artifact in this run).
@@ -763,7 +763,7 @@ describe('exact-head CI receipt module', () => {
                 wasmProducerRunId: '99999',
                 wasmProducerAttempt: '1',
             },
-            artifacts: [{id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: {id: 42001}}],
+            artifacts: [{ id: 1001, name: getReceiptArtifactName(1), expired: false, workflow_run: { id: 42001 } }],
             jobs: rustJobsWithCatastrophe,
         });
         expect(readRustProof(proofOptions, reusedWasmDeps)).toEqual({
@@ -790,10 +790,10 @@ describe('exact-head CI receipt module', () => {
             readRustProof(
                 proofOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {gateMode: 'gates_ok', rustShards: []},
+                    receiptOverrides: { gateMode: 'gates_ok', rustShards: [] },
                     jobs: [
-                        {name: 'Changed Area Detection (base:main)', conclusion: 'success'},
-                        {name: 'gates_ok', conclusion: 'success'},
+                        { name: 'Changed Area Detection (base:main)', conclusion: 'success' },
+                        { name: 'gates_ok', conclusion: 'success' },
                     ],
                 }),
             ),
@@ -873,7 +873,7 @@ describe('exact-head CI receipt module', () => {
             readRustProof(
                 proofOptions,
                 makeBaselineDeps({
-                    rawReceipt: makeV1Receipt({gateMode: 'gates_ok'}),
+                    rawReceipt: makeV1Receipt({ gateMode: 'gates_ok' }),
                     jobs: rustJobsWithCatastrophe,
                 }),
             ),
@@ -882,16 +882,16 @@ describe('exact-head CI receipt module', () => {
         // Wrong tree SHA returns empty proof.
         expect(
             readRustProof(
-                {...proofOptions, headTreeSha: 'e'.repeat(40)},
-                makeBaselineDeps({receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe}),
+                { ...proofOptions, headTreeSha: 'e'.repeat(40) },
+                makeBaselineDeps({ receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe }),
             ),
         ).toEqual(emptyProof);
 
         // Wrong run attempt returns empty proof.
         expect(
             readRustProof(
-                {...proofOptions, runAttempt: '2'},
-                makeBaselineDeps({receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe}),
+                { ...proofOptions, runAttempt: '2' },
+                makeBaselineDeps({ receiptOverrides: v2RustReceipt, jobs: rustJobsWithCatastrophe }),
             ),
         ).toEqual(emptyProof);
 
@@ -900,7 +900,7 @@ describe('exact-head CI receipt module', () => {
             readRustProof(
                 proofOptions,
                 makeBaselineDeps({
-                    receiptOverrides: {...v2RustReceipt, gateMode: 'draft_gates'},
+                    receiptOverrides: { ...v2RustReceipt, gateMode: 'draft_gates' },
                     jobs: rustJobsWithCatastrophe,
                 }),
             ),
@@ -913,7 +913,7 @@ describe('exact-head CI receipt module', () => {
                 makeBaselineDeps({
                     receiptOverrides: v2RustReceipt,
                     jobs: rustJobsWithCatastrophe.map((job) =>
-                        job.name === 'Rust (scan-cleanup-suite)' ? {...job, conclusion: 'failure'} : job,
+                        job.name === 'Rust (scan-cleanup-suite)' ? { ...job, conclusion: 'failure' } : job,
                     ),
                 }),
             ),
@@ -925,7 +925,7 @@ describe('exact-head CI receipt module', () => {
                 proofOptions,
                 makeBaselineDeps({
                     receiptOverrides: v2RustReceipt,
-                    runOverrides: {head_repository: {id: 111111}},
+                    runOverrides: { head_repository: { id: 111111 } },
                     jobs: rustJobsWithCatastrophe,
                 }),
             ),

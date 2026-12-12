@@ -1,8 +1,8 @@
-import type {Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPageMoveRangeSegment, TPageSelection, TPageMoveOperation} from '@pdf-core/pdfPageSelection';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
+import type { Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPageMoveRangeSegment, TPageSelection, TPageMoveOperation } from '@pdf-core/pdfPageSelection';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import {
     buildPageMoveOrder,
     createPageMoveRange,
@@ -12,13 +12,13 @@ import {
     iteratePageSelectionRanges,
     pageMoveRangesRestInsertIndex,
 } from '@pdf-core/pdfPageSelection';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {useEventListener, useIntervalFn} from '@vueuse/core';
-import {getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {isSupportedPdfInsertFilePath} from '@app/utils/supportedDocumentPaths';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { useEventListener, useIntervalFn } from '@vueuse/core';
+import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { isSupportedPdfInsertFilePath } from '@app/utils/supportedDocumentPaths';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 interface IPageDragDropDeps {
     containerRef: Ref<HTMLElement | null>;
@@ -41,7 +41,7 @@ interface IDragReorderContext {
     nonDraggedPrefixBySlot: number[];
     originalRestInsertIndex: number;
     canBeNoOp: boolean;
-    compactMove?: {ranges: IPageMoveRangeSegment[]};
+    compactMove?: { ranges: IPageMoveRangeSegment[] };
 }
 
 // Keep the full-permutation fallback reorder path bounded when a caller does
@@ -74,8 +74,8 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
     const isWindowDragListenerActive = ref(false);
     let dragReorderContext: IDragReorderContext | null = null;
     const autoScrollStep = ref(0);
-    const {t} = useTypedI18n();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
 
     const THRESHOLD = 5;
     const SCROLL_ZONE = 40;
@@ -134,7 +134,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
             scrollRailTo?.(container.scrollTop + autoScrollStep.value);
         },
         AUTO_SCROLL_INTERVAL_MS,
-        {immediate: false},
+        { immediate: false },
     );
 
     function getDragPages(page: number) {
@@ -144,7 +144,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
                 if (!onMove && selection.endPage - selection.startPage + 1 > LEGACY_REORDER_MAX_PAGES) {
                     return [page];
                 }
-                return Array.from({length: selection.endPage - selection.startPage + 1}, (_value, index) => selection.startPage + index);
+                return Array.from({ length: selection.endPage - selection.startPage + 1 }, (_value, index) => selection.startPage + index);
             }
             if (selection.kind === 'explicit' && selection.pages.length <= 100_000) {
                 return [...selection.pages].sort((a, b) => a - b);
@@ -224,7 +224,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
                 nonDraggedPrefixBySlot: [],
                 originalRestInsertIndex: page - 1,
                 canBeNoOp: true,
-                compactMove: {ranges},
+                compactMove: { ranges },
             };
         }
         const dragSet = new Set(sortedPages);
@@ -546,7 +546,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
             'page-drag-drop',
             'Failed to register dropped page file',
             error,
-            getFailureReceipt(error) ?? {code: 'RENDERER_PDF_PAGE_OPERATION_FAILED'},
+            getFailureReceipt(error) ?? { code: 'RENDERER_PDF_PAGE_OPERATION_FAILED' },
         );
         presentFailureToast({
             failure,

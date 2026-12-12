@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsHost';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readPdfPageOpsWasmIdentity } from '@node-runtime/pdfPageOpsHost';
 
 const packaged = vi.hoisted(() => ({
     root: '',
@@ -50,15 +50,15 @@ describe('packaged PageOps raster capability', () => {
         packaged.overridePath = undefined;
         packaged.root = await mkdtemp(join(tmpdir(), 'evb-packaged-page-ops-'));
         wasmPath = join(packaged.root, 'app.asar', 'nuxt-output', 'public', 'wasm', 'evb-pdf-page-ops.wasm');
-        await mkdir(dirname(wasmPath), {recursive: true});
+        await mkdir(dirname(wasmPath), { recursive: true });
         await writeFile(wasmPath, qualifiedBytes);
         vi.stubGlobal('__EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__', createHash('sha256').update(qualifiedBytes).digest('hex'));
-        ({verifyPdfPageOpsRasterCapabilities: verify} = await import('@electron/pdf/sourceDpiDetection'));
+        ({ verifyPdfPageOpsRasterCapabilities: verify } = await import('@electron/pdf/sourceDpiDetection'));
     });
 
     afterEach(async () => {
         vi.unstubAllGlobals();
-        await rm(packaged.root, {recursive: true, force: true});
+        await rm(packaged.root, { recursive: true, force: true });
     });
 
     it('requires the worker for an explicitly configured override even when it is the qualified default file', async () => {
@@ -71,7 +71,7 @@ describe('packaged PageOps raster capability', () => {
 
     it('rejects a mismatched packaged digest before the worker probe', async () => {
         await writeFile(wasmPath, 'different bytes at the packaged default path');
-        await expect(verify()).rejects.toMatchObject({code: 'wasm-integrity', message: expect.stringContaining('SHA-256 mismatch')});
+        await expect(verify()).rejects.toMatchObject({ code: 'wasm-integrity', message: expect.stringContaining('SHA-256 mismatch') });
         expect(packaged.probe).not.toHaveBeenCalled();
     });
 

@@ -1,7 +1,7 @@
-import {readdirSync, readFileSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
-import {decodeManifest, isDirty} from '@document-store/documentDirectory';
-import {electronAppTempDirPath} from '@scripts/electron-run/electronRunSessionPaths';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { decodeManifest, isDirty } from '@document-store/documentDirectory';
+import { electronAppTempDirPath } from '@scripts/electron-run/electronRunSessionPaths';
 
 /** A session's document store keeps one checkpoint per window under `workspaces/`. */
 export function workspaceCheckpointDirectory(name: string) {
@@ -25,8 +25,8 @@ function listWorkspaceRecoveryRecordPaths(name: string) {
 }
 
 interface IStoredRecord {
-    tabs?: Record<string, {directory?: string}>;
-    layout?: {checkpoint?: {tabs?: Array<Record<string, unknown> & {tabId?: string}>}};
+    tabs?: Record<string, { directory?: string }>;
+    layout?: { checkpoint?: { tabs?: Array<Record<string, unknown> & { tabId?: string }> } };
 }
 
 /**
@@ -43,7 +43,7 @@ function withDocumentState(name: string, stored: IStoredRecord) {
                 const directory = tab.tabId === undefined ? undefined : stored.tabs?.[tab.tabId]?.directory;
                 try {
                     if (directory === undefined) {
-                        return {...tab, isDirty: false};
+                        return { ...tab, isDirty: false };
                     }
                     const manifest = decodeManifest(readFileSync(join(documents, directory, 'manifest.json')));
                     const drafts =
@@ -54,9 +54,9 @@ function withDocumentState(name: string, stored: IStoredRecord) {
                                       annotationRecovery?: unknown;
                                   }
                               ).annotationRecovery;
-                    return {...tab, isDirty: isDirty(manifest), ...(drafts === undefined ? {} : {annotationRecovery: drafts})};
+                    return { ...tab, isDirty: isDirty(manifest), ...(drafts === undefined ? {} : { annotationRecovery: drafts }) };
                 } catch {
-                    return {...tab, isDirty: false};
+                    return { ...tab, isDirty: false };
                 }
             }),
         }
@@ -64,12 +64,12 @@ function withDocumentState(name: string, stored: IStoredRecord) {
 }
 
 /** The renderer checkpoint of each window that has a workspace to restore, with its tabs' document state, newest first. */
-export function readWorkspaceRecoveryRecords<T extends {checkpoint?: {capturedAt?: number}}>(name: string): T[] {
+export function readWorkspaceRecoveryRecords<T extends { checkpoint?: { capturedAt?: number } }>(name: string): T[] {
     return listWorkspaceRecoveryRecordPaths(name)
         .flatMap((path) => {
             try {
                 const checkpoint = withDocumentState(name, JSON.parse(readFileSync(path, 'utf8')) as IStoredRecord);
-                return checkpoint ? [{checkpoint} as unknown as T] : [];
+                return checkpoint ? [{ checkpoint } as unknown as T] : [];
             } catch {
                 return [];
             }
@@ -112,7 +112,7 @@ export function readAnnotationRecoveryDraft(name: string, artifactId: string) {
         for (const entry of entries.filter((file) => file.startsWith('drafts-') && file.endsWith('.json'))) {
             try {
                 const drafts = JSON.parse(readFileSync(join(documents, directory, entry), 'utf8')) as {
-                    annotationRecovery?: {artifactId?: string};
+                    annotationRecovery?: { artifactId?: string };
                 };
                 if (drafts.annotationRecovery?.artifactId === artifactId) {
                     return JSON.stringify(drafts.annotationRecovery);

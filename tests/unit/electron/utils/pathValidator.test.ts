@@ -1,17 +1,17 @@
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {resolve} from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolve } from 'node:path';
 
 const mocks = vi.hoisted(() => ({
     tempDir: '/tmp/electron-test',
     userDataDir: '/profiles/electron-test',
     existsSync: vi.fn<(path: string) => boolean>(),
-    lstatSync: vi.fn<(path: string) => {isSymbolicLink: () => boolean}>(),
+    lstatSync: vi.fn<(path: string) => { isSymbolicLink: () => boolean }>(),
     realpathSync: vi.fn<(path: string) => string>(),
     statSync: vi.fn<(path: string, options?: unknown) => unknown>(),
 }));
 
 function createStat(isSymlink: boolean) {
-    return {isSymbolicLink: () => isSymlink};
+    return { isSymbolicLink: () => isSymlink };
 }
 
 vi.mock('electron', () => ({
@@ -69,7 +69,7 @@ beforeEach(() => {
     mocks.lstatSync.mockReturnValue(createStat(false));
     mocks.realpathSync.mockImplementation((path: string) => path);
     mocks.statSync.mockImplementation(() => {
-        throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     });
 });
 
@@ -148,7 +148,7 @@ describe('resolveAllowedReadPath', () => {
         mocks.realpathSync.mockImplementation((path: string) => {
             if (path.toLowerCase().startsWith(configuredBase.toLowerCase())) {
                 if (!tempDirExists) {
-                    throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
+                    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
                 }
                 return `${canonicalBase}${path.slice(configuredBase.length)}`;
             }
@@ -228,7 +228,7 @@ describe('pinned document revisions', () => {
                     ino: 43n,
                 };
             }
-            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         });
 
         expect(isAllowedReadPath(aliasFile)).toBe(false);
@@ -252,12 +252,12 @@ describe('pinned document revisions', () => {
 
         mocks.statSync.mockImplementation((target: string) => {
             if (target === inRoot('pinned-revisions') || target === aliasDir) {
-                return {dev: 1n, ino: 42n};
+                return { dev: 1n, ino: 42n };
             }
             if (target === aliasFile) {
-                return {dev: 1n, ino: 44n};
+                return { dev: 1n, ino: 44n };
             }
-            throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         });
         mocks.realpathSync.mockImplementation((target: string) => {
             if (target === outsideLink) {

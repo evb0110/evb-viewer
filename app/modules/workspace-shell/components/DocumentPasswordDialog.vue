@@ -3,12 +3,12 @@
         :open="open"
         :title="t('errors.file.passwordPromptTitle')"
         :dismissible="!checking"
-        :close="{disabled: checking}"
+        :close="{ disabled: checking }"
         @update:open="handleOpenUpdate"
     >
         <template #description>
             <span class="sr-only">
-                {{ t('errors.file.passwordPromptDescription', {name: fileName}) }}
+                {{ t('errors.file.passwordPromptDescription', { name: fileName }) }}
             </span>
         </template>
 
@@ -18,7 +18,7 @@
                 @submit.prevent="handleSubmit"
             >
                 <p class="wrap-anywhere text-sm text-muted">
-                    {{ t('errors.file.passwordPromptDescription', {name: fileName}) }}
+                    {{ t('errors.file.passwordPromptDescription', { name: fileName }) }}
                 </p>
                 <!--
                     The blank help line holds the error's place, so a wrong
@@ -64,12 +64,12 @@
 </template>
 
 <script setup lang="ts">
-import {useDocumentPasswordPrompt} from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
+import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
-const {t} = useTypedI18n();
-const {open, fileName, checking, errorMessage, submitPassword, cancelPasswordPrompt} = useDocumentPasswordPrompt();
+const { t } = useTypedI18n();
+const { open, fileName, checking, errorMessage, submitPassword, cancelPasswordPrompt } = useDocumentPasswordPrompt();
 const password = ref('');
-const passwordInput = useTemplateRef<{inputRef: HTMLInputElement | null}>('passwordInput');
+const passwordInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('passwordInput');
 
 // Clear the field on visibility changes and after a failed password check
 // finishes while the dialog stays open (also returning focus).

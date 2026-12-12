@@ -1,5 +1,5 @@
-import type {IOcrWord} from '@contracts/shared';
-import type {TOcrIndexRotation} from '@contracts/ocrIndex';
+import type { IOcrWord } from '@contracts/shared';
+import type { TOcrIndexRotation } from '@contracts/ocrIndex';
 
 export interface IPdfPageViewBox {
     xMin: number;
@@ -21,7 +21,7 @@ function normalizePageRotation(value: unknown): TOcrIndexRotation {
     return normalized === 90 || normalized === 180 || normalized === 270 ? normalized : 0;
 }
 
-export function getPdfPageViewBox(page: {view?: unknown; rotate?: unknown}): IPdfPageViewBox {
+export function getPdfPageViewBox(page: { view?: unknown; rotate?: unknown }): IPdfPageViewBox {
     const view = Array.isArray(page.view) || ArrayBuffer.isView(page.view) ? Array.from(page.view as ArrayLike<unknown>) : [];
     const xMin = finiteNumber(view[0], 0);
     const yMin = finiteNumber(view[1], 0);

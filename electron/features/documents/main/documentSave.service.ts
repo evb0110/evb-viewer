@@ -1,14 +1,14 @@
-import {resolveTypedStagedArtifact} from '@electron/features/documents/main/managedTempFileHandles';
-import {randomUUID} from 'node:crypto';
-import {rm} from 'node:fs/promises';
-import {copyNewWorkingFile} from '@document-store/nodeStorePort';
-import type {IDocumentMutationRevisionOptions, IPdfSaveAsOptions} from '@contracts/electronApiDocuments';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {basename, dirname, extname, join} from 'path';
-import {addRecentFile} from '@electron/recentFiles';
-import {updateRecentFilesMenu} from '@electron/menu';
-import {allowDocxWritePath} from '@electron/file-access/docxExportPaths';
-import {allowDjvuWritePath} from '@electron/features/djvu/public';
+import { resolveTypedStagedArtifact } from '@electron/features/documents/main/managedTempFileHandles';
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { copyNewWorkingFile } from '@document-store/nodeStorePort';
+import type { IDocumentMutationRevisionOptions, IPdfSaveAsOptions } from '@contracts/electronApiDocuments';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { basename, dirname, extname, join } from 'path';
+import { addRecentFile } from '@electron/recentFiles';
+import { updateRecentFilesMenu } from '@electron/menu';
+import { allowDocxWritePath } from '@electron/file-access/docxExportPaths';
+import { allowDjvuWritePath } from '@electron/features/djvu/public';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     getWorkingCopyOriginalPath,
@@ -24,20 +24,20 @@ import {
     getProtectedSignedOriginal,
     isSameProtectedSignedOriginalPath,
 } from '@electron/features/documents/main/signedOriginalProtection';
-import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {te} from '@electron/te';
-import {validatePdfFile} from '@electron/features/documents/main/pdfConformance';
-import {rewritePdfWithQpdf} from '@electron/pdf/pdfAppendBase';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
-import {optimizePdfForSaveAs} from '@electron/features/documents/public/pdfSaveAsOptimization';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {SavePublicationError} from '@document-store/documentDirectory';
-import {explainWriteRefusal} from '@electron/file-access/explainWriteRefusal';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { te } from '@electron/te';
+import { validatePdfFile } from '@electron/features/documents/main/pdfConformance';
+import { rewritePdfWithQpdf } from '@electron/pdf/pdfAppendBase';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
+import { optimizePdfForSaveAs } from '@electron/features/documents/public/pdfSaveAsOptimization';
+import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { SavePublicationError } from '@document-store/documentDirectory';
+import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('document-save');
 const SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
@@ -146,11 +146,11 @@ export async function savePdfAs(
             // Save As skips staging copies completely.
             const optimizedValidation = stagedForCommit
                 ? await optimizePdfForSaveAs(tempPath, options)
-                : await optimizePdfForSaveAs(sourcePath, options, {outputPath: tempPath});
+                : await optimizePdfForSaveAs(sourcePath, options, { outputPath: tempPath });
             let result: Awaited<ReturnType<typeof saveOpenDocument>>;
             try {
                 result = await saveOpenDocument(entry, expectedDocumentRevisionToken, {
-                    ...(stagedForCommit || optimizedValidation ? {commit: {kind: 'move' as const, file: tempPath}} : {}),
+                    ...(stagedForCommit || optimizedValidation ? { commit: { kind: 'move' as const, file: tempPath } } : {}),
                     saveAs: targetPath,
                 });
             } catch (error) {
@@ -170,9 +170,9 @@ export async function savePdfAs(
                         encodeSerializableErrorEnvelope({
                             code: 'save-publication-outcome',
                             message: detail,
-                            details: {externalWriteCommitted: error.externalWriteCommitted},
+                            details: { externalWriteCommitted: error.externalWriteCommitted },
                         }),
-                        {cause: error},
+                        { cause: error },
                     );
                 }
                 throw error;
@@ -189,7 +189,7 @@ export async function savePdfAs(
             }
             await clearProtectedSignedOriginal(entry);
         } finally {
-            await rm(tempPath, {force: true}).catch(() => undefined);
+            await rm(tempPath, { force: true }).catch(() => undefined);
         }
     });
 

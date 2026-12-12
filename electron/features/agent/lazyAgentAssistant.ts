@@ -49,7 +49,7 @@ export async function disposeAgentAssistantTabIfLoaded(
         return runtimeModule.disposeAgentAssistantTab(...args);
     }
     if (!runtimeModulePromise) {
-        return {ok: true};
+        return { ok: true };
     }
     const runtime = await runtimeModulePromise;
     return runtime.disposeAgentAssistantTab(...args);

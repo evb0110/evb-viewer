@@ -1,6 +1,6 @@
 import type * as TViMockOriginalModule from '@app/constants/storageKeys';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@app/constants/storageKeys', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -9,7 +9,7 @@ vi.mock('@app/constants/storageKeys', async (importOriginal) => ({
     },
 }));
 
-const {clearHighlightAPIForLayer, createCssHighlightState, updateHighlightAPI, registerHighlightRange, getHighlightMode} =
+const { clearHighlightAPIForLayer, createCssHighlightState, updateHighlightAPI, registerHighlightRange, getHighlightMode } =
     await import('@app/modules/pdf-viewer/engine/search/pdfSearchHighlightCss');
 
 beforeEach(() => {
@@ -17,17 +17,17 @@ beforeEach(() => {
 });
 
 function stubHighlightApi() {
-    vi.stubGlobal('CSS', {highlights: new Map()});
+    vi.stubGlobal('CSS', { highlights: new Map() });
     vi.stubGlobal(
         'Highlight',
-        vi.fn(() => ({enabled: true})),
+        vi.fn(() => ({ enabled: true })),
     );
 }
 
 describe('linked-view CSS registry ownership', () => {
     it('retains both viewers and removes only the clearing layer contribution', () => {
         const registry = new Map<string, Highlight>();
-        vi.stubGlobal('CSS', {highlights: registry});
+        vi.stubGlobal('CSS', { highlights: registry });
         vi.stubGlobal(
             'Highlight',
             class extends Set<Range> {

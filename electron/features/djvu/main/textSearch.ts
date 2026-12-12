@@ -1,16 +1,16 @@
-import {createHash} from 'node:crypto';
-import {mkdir, stat} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {IPdfSearchResult} from '@contracts/search';
-import type {IOcrWord} from '@contracts/shared';
-import type {IDjvuPageTextRaw, IDjvuTextRawZone} from '@djvu-core/djvuLibreTypes';
-import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry} from '@djvu-core/djvuSearchGeometry';
-import {assembleSearchablePageTextItems} from '@pdf-core';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import {streamItems, type IPageText, type ISearchIndexedDocument} from '@electron/features/search/public';
-import {JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
+import { createHash } from 'node:crypto';
+import { mkdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { IPdfSearchResult } from '@contracts/search';
+import type { IOcrWord } from '@contracts/shared';
+import type { IDjvuPageTextRaw, IDjvuTextRawZone } from '@djvu-core/djvuLibreTypes';
+import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox, type IDjvuSearchPageGeometry } from '@djvu-core/djvuSearchGeometry';
+import { assembleSearchablePageTextItems } from '@pdf-core';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import { streamItems, type IPageText, type ISearchIndexedDocument } from '@electron/features/search/public';
+import { JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
 
 const DJVU_PAGE_TEXT_TIMEOUT_MS = 30_000;
 const DJVU_MAX_PAGE_NUMBER = 2_147_483_647;
@@ -118,7 +118,7 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
             admissionClass: 'interactive',
             memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
             resources: DJVU_PAGE_TEXT_BROKER_RESOURCES,
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         },
         async (brokerRun) => {
             try {
@@ -130,7 +130,7 @@ export async function readDjvuPageText(filePath: string, pageNumber: number, sig
                         includeZones: true,
                     },
                     {
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                         brokerRun,
                         timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                     },
@@ -185,7 +185,7 @@ function wordsForPageRange(zoneSpans: readonly IDjvuZoneSpan[], geometry: IDjvuS
 export async function djvuSearchDocument(djvuPath: string): Promise<ISearchIndexedDocument> {
     const source = await stat(djvuPath);
     const directory = join(getAppTempDir(), 'djvu-search');
-    await mkdir(directory, {recursive: true});
+    await mkdir(directory, { recursive: true });
     return {
         indexPath: join(directory, `${createHash('sha256').update(djvuPath).digest('hex')}.evb-search-index`),
         documentRevision: `djvu:${source.size}:${Math.trunc(source.mtimeMs)}`,
@@ -255,7 +255,7 @@ export async function addDjvuMatchGeometry(
                 includeZones: true,
             },
             {
-                ...(signal ? {signal} : {}),
+                ...(signal ? { signal } : {}),
                 memoryAdmissionTimeoutMs: null,
                 timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
             },
@@ -274,7 +274,7 @@ export async function addDjvuMatchGeometry(
                         pageNumber,
                     },
                     {
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                         memoryAdmissionTimeoutMs: null,
                         timeoutMs: DJVU_PAGE_TEXT_TIMEOUT_MS,
                     },
@@ -315,7 +315,7 @@ export async function detectDjvuHasText(
     filePath: string,
     signal: AbortSignal | undefined,
     onTerminationProof: TTerminationProofSink | undefined,
-    options: {memoryAdmissionTimeoutMs: number | null},
+    options: { memoryAdmissionTimeoutMs: number | null },
 ) {
     return runDjvuEngine(
         {
@@ -323,8 +323,8 @@ export async function detectDjvuHasText(
             djvuPath: filePath,
         },
         {
-            ...(signal ? {signal} : {}),
-            ...(onTerminationProof ? {onTerminationProof} : {}),
+            ...(signal ? { signal } : {}),
+            ...(onTerminationProof ? { onTerminationProof } : {}),
             memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
             timeoutMs: 60_000,
         },

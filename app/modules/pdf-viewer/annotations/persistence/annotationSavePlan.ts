@@ -1,12 +1,12 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import type {AnnotationEntity, AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationSaveFrontier} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-export type {TAnnotationMutationOperation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
+import type { AnnotationEntity, AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationSaveFrontier } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import type { TAnnotationMutationOperation } from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+export type { TAnnotationMutationOperation } from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 
 export type TSerializationBackend = 'native-append';
 export type TSaveMutationPhase = 'page-tree' | 'metadata' | 'ocr' | 'annotations' | 'postconditions';
@@ -207,7 +207,7 @@ export function buildSerializationPlan(
                 annotationId: entity.identity.id,
                 operation: 'prepare-free-text-appearance',
                 dependsOn: [],
-                fields: {position: entity.kind === 'note' ? entity.position : entity.rect},
+                fields: { position: entity.kind === 'note' ? entity.position : entity.rect },
             });
             addStep({
                 id: `${prefix}:contents`,
@@ -238,7 +238,7 @@ export function buildSerializationPlan(
                 identity: entity.identity,
                 pageIndex: entity.pageIndex,
                 kind: entity.kind,
-                ...(entity.kind === 'text-markup' ? {subtype: entity.subtype} : {}),
+                ...(entity.kind === 'text-markup' ? { subtype: entity.subtype } : {}),
                 knownPdfRefs,
             },
         });

@@ -1,6 +1,6 @@
-import {readFile, readdir, stat} from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const artifactRoots = ['dist-electron', 'nuxt-output', '.vercel/output', '.output'];
@@ -37,7 +37,7 @@ export function shouldScanPublicArtifactContent(relativePath) {
 }
 
 /** @param {string | Buffer} content @param {{target: string}} options @returns {string[]} */
-export function collectPublicArtifactContentViolations(content, {target}) {
+export function collectPublicArtifactContentViolations(content, { target }) {
     const text = Buffer.isBuffer(content) ? content.toString('utf8') : String(content);
     const violations = [];
 
@@ -59,7 +59,7 @@ export function collectPublicArtifactContentViolations(content, {target}) {
 
 /** @param {string} dirPath @param {string} relativeRoot @returns {Promise<IArtifactFile[]>} */
 async function collectFiles(dirPath, relativeRoot) {
-    const entries = await readdir(dirPath, {withFileTypes: true});
+    const entries = await readdir(dirPath, { withFileTypes: true });
     const files = [];
 
     for (const entry of entries) {
@@ -84,7 +84,7 @@ async function collectFiles(dirPath, relativeRoot) {
 }
 
 /** @param {{rootPath: string, target: string}} options @returns {Promise<string[]>} */
-export async function scanPublicArtifactDirectory({rootPath, target}) {
+export async function scanPublicArtifactDirectory({ rootPath, target }) {
     const files = await collectFiles(rootPath, '');
     const violations = [];
 
@@ -97,7 +97,7 @@ export async function scanPublicArtifactDirectory({rootPath, target}) {
             continue;
         }
         const content = await readFile(file.absolutePath);
-        for (const problem of collectPublicArtifactContentViolations(content, {target})) {
+        for (const problem of collectPublicArtifactContentViolations(content, { target })) {
             violations.push(`${file.relativePath}: ${problem}`);
         }
     }
@@ -136,7 +136,7 @@ function targetForArtifact(relativeRoot, relativePath) {
 }
 
 /** @param {{root?: string}} options @returns {Promise<string[]>} */
-export async function runBuildArtifactHygiene({root = projectRoot} = {}) {
+export async function runBuildArtifactHygiene({ root = projectRoot } = {}) {
     const violations = [];
     for (const artifactRoot of artifactRoots) {
         const files = await collectArtifactFiles(artifactRoot, root);
@@ -150,7 +150,7 @@ export async function runBuildArtifactHygiene({root = projectRoot} = {}) {
             }
             const content = await readFile(file.absolutePath);
             const target = targetForArtifact(artifactRoot, file.relativePath);
-            for (const problem of collectPublicArtifactContentViolations(content, {target})) {
+            for (const problem of collectPublicArtifactContentViolations(content, { target })) {
                 violations.push(`${file.relativePath}: ${problem}`);
             }
         }

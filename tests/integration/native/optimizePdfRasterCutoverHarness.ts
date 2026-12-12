@@ -1,15 +1,15 @@
-import {existsSync} from 'node:fs';
-import {mkdir, readFile, stat, writeFile} from 'node:fs/promises';
-import {basename} from 'node:path';
-import {app, BrowserWindow} from 'electron';
-import type {IPdfOptimizeOptions, IPdfOptimizeProgress, TPdfOptimizePreset} from '@contracts/electronApiDocuments';
-import {requireRequestId} from '@contracts/shared';
-import {optimizePdfToFile} from '@electron/features/documents/main/pdfOptimization';
-import {PDF_RASTER_HOST_ORIGIN} from '@electron/pdf/pdfRasterHost';
-import {initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
-import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
-import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
-import {isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime} from '@electron/utils/processIdentity';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { basename } from 'node:path';
+import { app, BrowserWindow } from 'electron';
+import type { IPdfOptimizeOptions, IPdfOptimizeProgress, TPdfOptimizePreset } from '@contracts/electronApiDocuments';
+import { requireRequestId } from '@contracts/shared';
+import { optimizePdfToFile } from '@electron/features/documents/main/pdfOptimization';
+import { PDF_RASTER_HOST_ORIGIN } from '@electron/pdf/pdfRasterHost';
+import { initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
+import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
+import { countWorkingJobLeases } from '@tests/helpers/countWorkingJobLeases';
+import { isRecordedProcessRunning, OWN_PROFILE, readProcessStartTime } from '@electron/utils/processIdentity';
 
 interface IOptimizeCaseInput {
     id: string;
@@ -55,7 +55,7 @@ interface IRunStats {
 
 declare global {
     var __evbOptimizeHarnessOnNativeToolCommand:
-        | ((command: string, args: string[], options?: {commandLabel?: string}) => void)
+        | ((command: string, args: string[], options?: { commandLabel?: string }) => void)
         | undefined;
 }
 
@@ -72,7 +72,7 @@ async function runHarness() {
 
     configureMainJobBroker(
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({})} as never,
+            app: { getGPUFeatureStatus: () => ({}) } as never,
             performanceMode: 'auto',
         }),
     );
@@ -83,14 +83,14 @@ async function runHarness() {
         throw new Error('Missing EVB_W05_OPT_HARNESS_INPUT or EVB_W05_OPT_HARNESS_OUTPUT');
     }
     const input = JSON.parse(await readFile(inputPath, 'utf8')) as IHarnessInput;
-    await mkdir(input.outputDir, {recursive: true});
+    await mkdir(input.outputDir, { recursive: true });
 
     // Keep an unrelated hidden sibling "viewer" window open on defaultSession throughout
     // to prove Optimize's hidden raster renderer NEVER shares a renderer OS PID with the viewer.
     const siblingWindow = new BrowserWindow({
         show: false,
         focusable: false,
-        webPreferences: {sandbox: true, contextIsolation: true, nodeIntegration: false},
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     await siblingWindow.loadURL('data:text/html,<!doctype html><title>sibling-viewer</title>');
     const siblingPid = siblingWindow.webContents.getOSProcessId();
@@ -116,7 +116,7 @@ async function runHarness() {
                     return;
                 }
                 const pid = win.webContents.getOSProcessId();
-                const entry: IRecordedRasterWindow = {pid, startTime: null};
+                const entry: IRecordedRasterWindow = { pid, startTime: null };
                 activeCaseWindows.push(entry);
                 void readProcessStartTime(pid)
                     .then((startTime) => {
@@ -145,12 +145,12 @@ async function runHarness() {
             spec.outputPath,
             {
                 preset: spec.preset,
-                ...(spec.settings ? {settings: spec.settings} : {}),
+                ...(spec.settings ? { settings: spec.settings } : {}),
             },
             {
                 requestId: requireRequestId(`w05opt-candidate-${spec.id}`),
                 onProgress,
-                ...(spec.appendExtents ? {appendExtents: spec.appendExtents} : {}),
+                ...(spec.appendExtents ? { appendExtents: spec.appendExtents } : {}),
             },
         );
         const durationMs = Math.round(performance.now() - startedAt);
@@ -240,7 +240,7 @@ async function runHarness() {
                 await optimizePdfToFile(
                     input.cancelCase.inputPath,
                     input.cancelCase.outputPath,
-                    {preset: input.cancelCase.preset},
+                    { preset: input.cancelCase.preset },
                     {
                         requestId: requireRequestId('w05opt-cancel'),
                         signal: cancelController.signal,
@@ -275,7 +275,7 @@ async function runHarness() {
                     ok: true,
                     siblingPid,
                     cases: caseResults,
-                    ...(cancelResult ? {cancelResult} : {}),
+                    ...(cancelResult ? { cancelResult } : {}),
                     finalBrokerActive: countWorkingJobLeases(mainJobBroker.getSnapshot()),
                 },
                 null,

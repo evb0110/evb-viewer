@@ -4,7 +4,7 @@ import {
     readNavigatorBrowserMemoryEnvironment,
     type IBrowserMemoryEnvironment,
 } from '@app/utils/performanceProfile';
-import {HOST_TIER_LOW_CPU_MAX} from '@contracts/hostResourceProfile';
+import { HOST_TIER_LOW_CPU_MAX } from '@contracts/hostResourceProfile';
 import {
     isPrecompiledWasmModuleMessage,
     isRealWasmModule,
@@ -12,8 +12,8 @@ import {
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
     type IPrecompiledWasmModuleMessage,
 } from '@contracts/precompiledWasmModule';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
-export {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, type IPrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
+export { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, type IPrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
 
 const DEFAULT_WASM_STALL_TIMEOUT_MS = 30_000;
 const MIB = 1024 * 1024;
@@ -80,12 +80,12 @@ export const exceedsWasmMemoryHighWater = (memory: WebAssembly.Memory) => memory
 interface IReadyWasmModule {
     module: WebAssembly.Module;
     digest: string;
-    speculative?: {expiresAt: number; drop: () => void};
+    speculative?: { expiresAt: number; drop: () => void };
 }
 
 const moduleDigests = new WeakMap<WebAssembly.Module, Promise<string>>();
 const readyModules = new Map<string, IReadyWasmModule>();
-const latestLoads = new Map<string, {digest?: Promise<string>}>();
+const latestLoads = new Map<string, { digest?: Promise<string> }>();
 const sharedCompiledWasmPromises = new Map<string, Promise<IReadyWasmModule>>();
 
 export function readWasmModuleDigest(module: WebAssembly.Module) {
@@ -93,7 +93,7 @@ export function readWasmModuleDigest(module: WebAssembly.Module) {
 }
 
 export function registerPrecompiledWasmModule(path: string, module: WebAssembly.Module, digest: string) {
-    const ready = parsePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest});
+    const ready = parsePrecompiledWasmModuleMessage({ type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest });
     if (ready && !moduleDigests.has(module)) {
         moduleDigests.set(module, Promise.resolve(ready.digest));
         const key = wasmCacheKey(path);
@@ -114,7 +114,7 @@ export function retainSpeculativeWasmModule(
     onDrop: () => void,
 ) {
     const key = wasmCacheKey(path);
-    const ready = parsePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, ...message});
+    const ready = parsePrecompiledWasmModuleMessage({ type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, ...message });
     if (!ready || readyModules.has(key) || sharedCompiledWasmPromises.has(key)) {
         return null;
     }
@@ -124,7 +124,7 @@ export function retainSpeculativeWasmModule(
             onDrop();
         }
     };
-    readyModules.set(key, {...ready, speculative: {expiresAt, drop}});
+    readyModules.set(key, { ...ready, speculative: { expiresAt, drop } });
     return drop;
 }
 
@@ -141,7 +141,7 @@ export function handlePrecompiledWasmModuleMessage(data: unknown): boolean {
 }
 
 export function resolveWasmUrl(path: string) {
-    const baseHref = globalThis.location?.href ?? (globalThis as {self?: {location?: {href?: string}}}).self?.location?.href;
+    const baseHref = globalThis.location?.href ?? (globalThis as { self?: { location?: { href?: string } } }).self?.location?.href;
     return baseHref ? new URL(path, baseHref).toString() : path;
 }
 
@@ -163,7 +163,7 @@ export function compileWasmModuleOnce(path: string, stallTimeoutMs = DEFAULT_WAS
         if (digest === undefined) {
             throw new Error('The WebAssembly module has no SHA-256');
         }
-        return {module, digest};
+        return { module, digest };
     })();
     sharedCompiledWasmPromises.set(key, pending);
     pending.catch(() => {
@@ -237,7 +237,7 @@ function readReadyModule(key: string) {
         return undefined;
     }
     if (ready) {
-        latestLoads.set(key, {digest: moduleDigests.get(ready.module)!});
+        latestLoads.set(key, { digest: moduleDigests.get(ready.module)! });
     }
     return ready;
 }
@@ -250,9 +250,9 @@ function observeLoad<TResult>(
     telemetry: WasmJobCollector | null,
 ) {
     const key = wasmCacheKey(url);
-    const load: {digest?: Promise<string>} = {};
+    const load: { digest?: Promise<string> } = {};
     latestLoads.set(key, load);
-    return fetchWasmWithDeadline(url, stallTimeoutMs, build, telemetry).then(({result, digest}) => {
+    return fetchWasmWithDeadline(url, stallTimeoutMs, build, telemetry).then(({ result, digest }) => {
         load.digest = digest;
         const module = moduleOf(result);
         if (module) {
@@ -261,7 +261,7 @@ function observeLoad<TResult>(
                 (sha256) => {
                     if (isRealWasmModule(module) && latestLoads.get(key) === load) {
                         readyModules.get(key)?.speculative?.drop();
-                        readyModules.set(key, {module, digest: sha256});
+                        readyModules.set(key, { module, digest: sha256 });
                         reportCompiledWasmModuleToParent(resolveWasmUrl(url), module, sha256);
                     }
                 },
@@ -289,7 +289,9 @@ async function sha256Hex(bytes: ArrayBuffer) {
 
 const wasmCacheKey = (url: string) => {
     const baseHref =
-        globalThis.location?.href ?? (globalThis as {self?: {location?: {href?: string}}}).self?.location?.href ?? 'https://evb.local/';
+        globalThis.location?.href ??
+        (globalThis as { self?: { location?: { href?: string } } }).self?.location?.href ??
+        'https://evb.local/';
     try {
         const resolved = new URL(url, baseHref);
         resolved.hash = '';
@@ -363,7 +365,7 @@ export function loadWasmWithDeadline(
 async function instantiateCompiledWasm(module: WebAssembly.Module, imports: WebAssembly.Imports, telemetry: WasmJobCollector | null) {
     telemetry?.begin('instantiateMs');
     try {
-        return {instance: await WebAssembly.instantiate(module, imports), module};
+        return { instance: await WebAssembly.instantiate(module, imports), module };
     } finally {
         telemetry?.end('instantiateMs');
     }
@@ -438,7 +440,7 @@ async function fetchWasmWithDeadline<TResult>(
     try {
         return await Promise.race([
             (async () => {
-                const response = await fetch(url, {signal: abortController.signal});
+                const response = await fetch(url, { signal: abortController.signal });
                 if (!response.ok) {
                     throw new Error(`WASM module request failed with status ${response.status}`);
                 }
@@ -465,12 +467,12 @@ async function fetchWasmWithDeadline<TResult>(
                 if (streaming) {
                     const digest = bytes.then(sha256Hex);
                     void digest.catch(() => undefined);
-                    return {result: await streaming(response), digest};
+                    return { result: await streaming(response), digest };
                 }
                 const buffer = await bytes;
                 const digest = sha256Hex(buffer);
                 void digest.catch(() => undefined);
-                return {result: await build.buffered(buffer), digest};
+                return { result: await build.buffered(buffer), digest };
             })(),
             stalled,
         ]);

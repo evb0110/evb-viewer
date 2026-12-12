@@ -1,16 +1,16 @@
-import {readdir, readFile, writeFile, rm} from 'node:fs/promises';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createOcrWorkerPipelineHarness,
     hasOcrWorkerPipelineTools,
     type IOcrWorkerPipelineHarness,
 } from '@tests/helpers/ocrWorkerPipelineHarness';
 
-import {join} from 'node:path';
-import {createHash} from 'node:crypto';
-import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {resolveOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
-import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { resolveOcrRasterRecipeIdentity } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
+import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
 
 let harnesses: IOcrWorkerPipelineHarness[] = [];
 
@@ -34,7 +34,7 @@ async function waitForFirstCheckpoint(root: string) {
     await expect
         .poll(
             async () => {
-                const files = await readdir(`${root}/ocr-checkpoints`, {recursive: true}).catch(() => []);
+                const files = await readdir(`${root}/ocr-checkpoints`, { recursive: true }).catch(() => []);
                 return files.some((file) => file.endsWith('page-1.json'));
             },
             {
@@ -51,7 +51,7 @@ describe('real OCR worker durable page checkpoints', () => {
 
         beforeEach(async () => {
             // One saved page proves recipe invalidation.
-            first = await createOcrWorkerPipelineHarness({pageCount: 1});
+            first = await createOcrWorkerPipelineHarness({ pageCount: 1 });
             harnesses.push(first);
             await first.start('old-recipe');
             first.word = 'newrecipe';
@@ -63,7 +63,7 @@ describe('real OCR worker durable page checkpoints', () => {
                 await first.start('same-recipe');
                 const readSavedText = async () => {
                     const root = join(first.root, 'ocr-checkpoints');
-                    const files = await readdir(root, {recursive: true});
+                    const files = await readdir(root, { recursive: true });
                     return Promise.all(
                         files
                             .filter((file) => file.endsWith('page-1.layer.json'))
@@ -71,11 +71,11 @@ describe('real OCR worker durable page checkpoints', () => {
                     );
                 };
                 expect(await readSavedText()).toEqual(['checkpoint page 1']);
-                Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: 'new-model-hash'});
+                Object.assign(OCR_LANGUAGE_MODEL_SHA256, { eng: 'new-model-hash' });
                 await first.start('changed-recipe');
                 expect(await readSavedText()).toContain('newrecipe page 1');
             } finally {
-                Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: originalModelHash});
+                Object.assign(OCR_LANGUAGE_MODEL_SHA256, { eng: originalModelHash });
             }
         });
 
@@ -85,7 +85,7 @@ describe('real OCR worker durable page checkpoints', () => {
             await first.start('base-tile-recipe');
             const readSavedText = async () => {
                 const root = join(first.root, 'ocr-checkpoints');
-                const files = await readdir(root, {recursive: true});
+                const files = await readdir(root, { recursive: true });
                 return Promise.all(
                     files
                         .filter((file) => file.endsWith('page-1.layer.json'))
@@ -106,14 +106,14 @@ describe('real OCR worker durable page checkpoints', () => {
     describe('checkpoint integrity', () => {
         let harness: IOcrWorkerPipelineHarness;
         beforeEach(async () => {
-            harness = await createOcrWorkerPipelineHarness({concurrency: 3});
+            harness = await createOcrWorkerPipelineHarness({ concurrency: 3 });
             harnesses.push(harness);
             await harness.start('recognize');
         });
 
         it('rejects same-size checkpoint corruption while retaining the other recognized pages', async () => {
             const root = join(harness.root, 'ocr-checkpoints');
-            const files = await readdir(root, {recursive: true});
+            const files = await readdir(root, { recursive: true });
             const pageOne = files.find((file) => file.endsWith('page-1.layer.json'))!;
             const layer = await readFile(join(root, pageOne));
             const at = layer.indexOf('checkpoint');
@@ -134,7 +134,7 @@ describe('real OCR worker durable page checkpoints', () => {
         let first: IOcrWorkerPipelineHarness;
         let twin: IOcrWorkerPipelineHarness;
         beforeEach(async () => {
-            first = await createOcrWorkerPipelineHarness({concurrency: 3});
+            first = await createOcrWorkerPipelineHarness({ concurrency: 3 });
             twin = await createOcrWorkerPipelineHarness({
                 tempRoot: first.root,
                 concurrency: 3,
@@ -146,7 +146,7 @@ describe('real OCR worker durable page checkpoints', () => {
             const sourceBefore = await readFile(first.sourcePdfPath);
             await Promise.all([first.start('first'), twin.start('twin')]);
             const root = join(first.root, 'ocr-checkpoints');
-            const files = await readdir(root, {recursive: true});
+            const files = await readdir(root, { recursive: true });
             const pageFiles = files.filter((file) => /page-\d+\.json$/u.test(file));
             expect(pageFiles).toHaveLength(6);
             for (const file of pageFiles) {
@@ -165,7 +165,7 @@ describe('real OCR worker durable page checkpoints', () => {
             return;
         }
 
-        const first = await createOcrWorkerPipelineHarness({stallPage: 2});
+        const first = await createOcrWorkerPipelineHarness({ stallPage: 2 });
         harnesses.push(first);
         void first.start('crash-run').catch(() => undefined);
         await waitForFirstCheckpoint(first.root);
@@ -173,21 +173,21 @@ describe('real OCR worker durable page checkpoints', () => {
 
         expect(first.calls).toContain(1);
 
-        const resumed = await createOcrWorkerPipelineHarness({tempRoot: first.root});
+        const resumed = await createOcrWorkerPipelineHarness({ tempRoot: first.root });
         harnesses.push(resumed);
         const resumedResult = await resumed.start('resume-run');
 
-        const {calls} = resumed;
+        const { calls } = resumed;
         expect(calls).not.toContain(1);
-        expect(calls, JSON.stringify({result: resumedResult.result})).toEqual(expect.arrayContaining([2, 3]));
+        expect(calls, JSON.stringify({ result: resumedResult.result })).toEqual(expect.arrayContaining([2, 3]));
     });
 
     it('streams searchable-PDF instructions page by page and removes temp artifacts on abort', async () => {
-        const {mkdtemp} = await import('node:fs/promises');
-        const {tmpdir} = await import('node:os');
+        const { mkdtemp } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-ocr-stream-finalize-'));
         try {
-            const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
+            const { writeSearchablePdf } = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
             const controller = new AbortController();
             let yieldedPages = 0;
 
@@ -197,7 +197,7 @@ describe('real OCR worker durable page checkpoints', () => {
                     if (pageNumber === 3) {
                         controller.abort(new Error('Finalization canceled mid-stream'));
                     }
-                    yield {pageNumber, layerPath: join(tempDir, `page-${pageNumber}.layer.json`)};
+                    yield { pageNumber, layerPath: join(tempDir, `page-${pageNumber}.layer.json`) };
                 }
             }
 
@@ -215,7 +215,7 @@ describe('real OCR worker durable page checkpoints', () => {
             expect(yieldedPages).toBe(3);
             expect(await readdir(tempDir)).toEqual([]);
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 });

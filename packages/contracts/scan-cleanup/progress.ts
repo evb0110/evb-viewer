@@ -1,5 +1,5 @@
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {SCAN_CLEANUP_SUB_PAGE_STAGES} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_SUB_PAGE_STAGES } from '@contracts/scan-cleanup/nativeProtocolV3';
 import * as v from 'valibot';
 
 const progress = v.message(

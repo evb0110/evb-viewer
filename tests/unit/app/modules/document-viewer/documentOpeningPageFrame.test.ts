@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it} from 'vitest';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {createDocumentOpeningPageFrame} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import { describe, expect, it } from 'vitest';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { createDocumentOpeningPageFrame } from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
 
-const uniformPages = Array.from({length: 431}, () => ({
+const uniformPages = Array.from({ length: 431 }, () => ({
     widthPoints: 600,
     heightPoints: 800,
     rotation: 0,
@@ -35,7 +35,7 @@ function createAuthority(
     return createDocumentOpeningPageFrame({
         instanceId: 'chassis-test',
         openSurface: surface,
-        ...(readLayoutRevision ? {readLayoutRevision} : {}),
+        ...(readLayoutRevision ? { readLayoutRevision } : {}),
         readPolicy: () => ({
             fitMode: 'width',
             viewMode: 'single',
@@ -210,7 +210,7 @@ describe('documentOpeningPageFrame', () => {
     });
 
     it('places a paged facing spread from the top inset, with its page beside its partner', () => {
-        const pages = Array.from({length: 4}, () => ({
+        const pages = Array.from({ length: 4 }, () => ({
             widthPoints: 300,
             heightPoints: 400,
             rotation: 0,
@@ -230,13 +230,13 @@ describe('documentOpeningPageFrame', () => {
     });
 
     it('turns every page with a quarter-turned view before laying them out', () => {
-        const pages = Array.from({length: 2}, () => ({
+        const pages = Array.from({ length: 2 }, () => ({
             widthPoints: 300,
             heightPoints: 500,
             rotation: 0,
             userUnit: 2,
         }));
-        expect(placeShell(1, pages, {viewRotation: 90})).toMatchObject({
+        expect(placeShell(1, pages, { viewRotation: 90 })).toMatchObject({
             width: '1000px',
             height: '600px',
         });
@@ -340,8 +340,8 @@ describe('documentOpeningPageFrame', () => {
         let zoomMode: 'fit-width' | 'custom' = 'fit-width';
         const viewport = document.createElement('div');
         Object.defineProperties(viewport, {
-            offsetWidth: {value: 1_018},
-            clientWidth: {value: 1_000},
+            offsetWidth: { value: 1_018 },
+            clientWidth: { value: 1_000 },
         });
         const generation = surface.begin(
             {
@@ -402,10 +402,10 @@ describe('documentOpeningPageFrame', () => {
         const surface = createDocumentOpenSurfaceSession();
         const viewport = document.createElement('div');
         Object.defineProperties(viewport, {
-            offsetWidth: {value: 867},
-            clientWidth: {value: 850},
+            offsetWidth: { value: 867 },
+            clientWidth: { value: 850 },
         });
-        const pages = Array.from({length: 3}, () => ({
+        const pages = Array.from({ length: 3 }, () => ({
             widthPoints: 410,
             heightPoints: 350,
             rotation: 0,
@@ -475,7 +475,7 @@ describe('documentOpeningPageFrame', () => {
                 pageNumber: 1,
                 width: 410,
                 height: 350,
-                pages: [{widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1}],
+                pages: [{ widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1 }],
             },
             1,
         );
@@ -489,7 +489,7 @@ describe('documentOpeningPageFrame', () => {
                 zoomMode: 'fit-height',
                 continuousScroll: false,
             }),
-            readViewportSize: () => ({width: 850, height: 740}),
+            readViewportSize: () => ({ width: 850, height: 740 }),
             readViewport: () => viewport,
         });
         expect(pagedAuthority.prepareOpeningPageFrame(pagedGeneration)).toBe(true);
@@ -511,7 +511,7 @@ describe('documentOpeningPageFrame', () => {
                 pageNumber: 1,
                 width: 410,
                 height: 350,
-                pages: [{widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1}],
+                pages: [{ widthPoints: 410, heightPoints: 350, rotation: 0, userUnit: 1 }],
             },
             1,
         );
@@ -535,7 +535,7 @@ describe('documentOpeningPageFrame', () => {
                 zoomMode: 'fit-height',
                 continuousScroll: true,
             }),
-            readViewportSize: () => ({width: 850, height: 740}),
+            readViewportSize: () => ({ width: 850, height: 740 }),
             readViewport: () => viewport,
         });
         expect(singleAuthority.prepareOpeningPageFrame(singleGeneration)).toBe(true);
@@ -570,7 +570,7 @@ describe('documentOpeningPageFrame', () => {
                 zoomMode: 'fit-height',
                 continuousScroll: true,
             }),
-            readViewportSize: () => ({width: 850, height: 740}),
+            readViewportSize: () => ({ width: 850, height: 740 }),
             readViewport: () => viewport,
         });
         expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
@@ -596,10 +596,10 @@ describe('documentOpeningPageFrame', () => {
                 widestPageWidth: 1_280,
                 tallestPageHeight: 906,
                 pages: [
-                    {widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1},
-                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
-                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
-                    {widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1},
+                    { widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1 },
+                    { widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1 },
+                    { widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1 },
+                    { widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1 },
                 ],
             },
             1,
@@ -615,7 +615,7 @@ describe('documentOpeningPageFrame', () => {
                 continuousScroll: true,
                 equalizePageWidths: true,
             }),
-            readViewportSize: () => ({width: 1_000, height: 800}),
+            readViewportSize: () => ({ width: 1_000, height: 800 }),
         });
         expect(tableAuthority.prepareOpeningPageFrame(tableGeneration)).toBe(true);
         // Median width of [300, 600, 600, 1280] is 600pt (oversized 1280pt scan shrinks instead of hijacking scale).
@@ -654,7 +654,7 @@ describe('documentOpeningPageFrame', () => {
                 continuousScroll: true,
                 equalizePageWidths: true,
             }),
-            readViewportSize: () => ({width: 1_000, height: 800}),
+            readViewportSize: () => ({ width: 1_000, height: 800 }),
         });
         expect(fallbackAuthority.prepareOpeningPageFrame(fallbackGeneration)).toBe(true);
         expect(fallbackSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(960 / 600, 6);
@@ -676,9 +676,9 @@ describe('documentOpeningPageFrame', () => {
                 width: 1_280,
                 height: 906,
                 pages: [
-                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
-                    {widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1},
-                    {widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1},
+                    { widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1 },
+                    { widthPoints: 600, heightPoints: 800, rotation: 0, userUnit: 1 },
+                    { widthPoints: 1_280, heightPoints: 906, rotation: 0, userUnit: 1 },
                 ],
             },
             3,
@@ -694,7 +694,7 @@ describe('documentOpeningPageFrame', () => {
                 continuousScroll: true,
                 equalizePageWidths: true,
             }),
-            readViewportSize: () => ({width: 1_000, height: 840}),
+            readViewportSize: () => ({ width: 1_000, height: 840 }),
         });
         expect(fitHeightAuthority.prepareOpeningPageFrame(fitHeightGeneration)).toBe(true);
         // Available height is 800px; equalized row heights are [424.6875, 800, 800] -> upper median 800 -> scale 1.0.
@@ -727,7 +727,7 @@ describe('documentOpeningPageFrame', () => {
             pageNumber: 1,
             intentKey: 'fit-width:1',
             scale: 1,
-            style: {width: '600px', height: '800px'},
+            style: { width: '600px', height: '800px' },
         });
         const writtenZoomStates: unknown[] = [];
         const wheelAuthority = createDocumentOpeningPageFrame({
@@ -741,9 +741,9 @@ describe('documentOpeningPageFrame', () => {
                 continuousScroll: true,
                 equalizePageWidths: true,
             }),
-            readViewportSize: () => ({width: 1_000, height: 800}),
+            readViewportSize: () => ({ width: 1_000, height: 800 }),
             readZoom: () => ({
-                state: {kind: 'fit', axis: 'width'},
+                state: { kind: 'fit', axis: 'width' },
                 manualScale: 1,
                 set: (state) => writtenZoomStates.push(state),
             }),
@@ -769,7 +769,7 @@ describe('documentOpeningPageFrame', () => {
                 },
             });
             expect(writtenZoomStates).toHaveLength(1);
-            const zoomState = writtenZoomStates[0] as {kind: string; scale: number};
+            const zoomState = writtenZoomStates[0] as { kind: string; scale: number };
             expect(zoomState.kind).toBe('custom');
             // Starting from prepared frame scale 1 (not fallback 600/300 = 2), deltaPx -100 lands near exp(0.16) (~1.17).
             expect(zoomState.scale).toBeCloseTo(Math.exp(0.16), 2);
@@ -795,8 +795,8 @@ describe('documentOpeningPageFrame', () => {
                 width: 595.28,
                 height: 841.89,
                 pages: [
-                    {widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1},
-                    {widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1},
+                    { widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1 },
+                    { widthPoints: 595.28, heightPoints: 841.89, rotation: 0, userUnit: 1 },
                 ],
             },
         );
@@ -810,7 +810,7 @@ describe('documentOpeningPageFrame', () => {
                 zoomMode: 'custom',
                 continuousScroll: true,
             }),
-            readViewportSize: () => ({width: 1_500, height: 1_100}),
+            readViewportSize: () => ({ width: 1_500, height: 1_100 }),
             readDimensionRoundStep: () => 4,
         }).prepareOpeningPageFrame(generation);
 
@@ -845,7 +845,7 @@ describe('documentOpeningPageFrame', () => {
                 zoomMode: 'custom',
                 continuousScroll: true,
             }),
-            readViewportSize: () => ({width: 1_500, height: 1_100}),
+            readViewportSize: () => ({ width: 1_500, height: 1_100 }),
             readDimensionRoundStep: () => 4,
         }).prepareOpeningPageFrame(fallbackGen);
 

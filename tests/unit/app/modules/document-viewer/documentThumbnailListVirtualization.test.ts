@@ -2,7 +2,7 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createDocumentThumbnailSourceHarness,
     installDocumentThumbnailListEnvironment,
@@ -22,7 +22,7 @@ import {
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 beforeEach(installDocumentThumbnailListEnvironment);
@@ -31,7 +31,7 @@ afterEach(restoreDocumentThumbnailListEnvironment);
 describe('DocumentThumbnailList virtualization', () => {
     it('keeps a 500-page source to a bounded mounted row count', async () => {
         const harness = createDocumentThumbnailSourceHarness(500, '/large.pdf');
-        const {host} = mountDocumentThumbnailList(harness.source);
+        const { host } = mountDocumentThumbnailList(harness.source);
         await settleDocumentThumbnailList();
 
         const rows = host.querySelectorAll('[data-document-thumbnail-item]');

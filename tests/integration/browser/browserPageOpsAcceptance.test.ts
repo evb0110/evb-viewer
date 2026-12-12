@@ -1,15 +1,15 @@
-import {spawnSync} from 'node:child_process';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {chromium, type Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {writeQpdfRangeFixture} from '../qpdfRangeFixture';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { spawnSync } from 'node:child_process';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { chromium, type Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { writeQpdfRangeFixture } from '../qpdfRangeFixture';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 let server: Server;
 let origin = '';
@@ -24,7 +24,7 @@ const SERVED = {
 } as const;
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-page-ops-'));
     const bundle = (entry: string, outfile: string) =>
         build({
@@ -42,27 +42,27 @@ beforeAll(async () => {
         bundle('app/platform/browser-api/browserQpdfEngine.worker.ts', SERVED['/browserQpdfEngine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
-    const files: Record<string, {path: string; type: string}> = {
+    const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
-            Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
+            Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
         [browserWasmPath('evb-pdf-page-ops.wasm')]: {
             path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
             type: 'application/wasm',
         },
-        [browserWasmPath('evb-qpdf.wasm')]: {path: loadStagedWasmFixture('public/wasm/evb-qpdf.wasm').path, type: 'application/wasm'},
-        [browserWasmPath('evb-qpdf.mjs')]: {path: resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
-        '/pdf.worker.mjs': {path: resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), type: 'text/javascript'},
+        [browserWasmPath('evb-qpdf.wasm')]: { path: loadStagedWasmFixture('public/wasm/evb-qpdf.wasm').path, type: 'application/wasm' },
+        [browserWasmPath('evb-qpdf.mjs')]: { path: resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'), type: 'text/javascript' },
+        '/pdf.worker.mjs': { path: resolve(process.cwd(), 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), type: 'text/javascript' },
     };
     server = createServer((request, response) => {
         const file = files[request.url?.split('?')[0] ?? ''];
         if (!file) {
-            response.writeHead(200, {'content-type': 'text/html'});
+            response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser page-ops acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
         void readFile(file.path).then((body) => {
-            response.writeHead(200, {'content-type': file.type});
+            response.writeHead(200, { 'content-type': file.type });
             response.end(body);
         });
     });
@@ -225,9 +225,9 @@ describe('browser page-ops capability acceptance in Chromium', () => {
                 page1RedInk: 0,
                 page2Ink: 0,
             });
-            expect((printAppearances as {page1TextInkInRect: number}).page1TextInkInRect).toBeGreaterThan(200);
-            expect((printAppearances as {page1CyanInExplicitAp: number}).page1CyanInExplicitAp).toBeGreaterThan(1_000);
-            expect((printAppearances as {composedOmittedCount: number}).composedOmittedCount).toBeGreaterThanOrEqual(1);
+            expect((printAppearances as { page1TextInkInRect: number }).page1TextInkInRect).toBeGreaterThan(200);
+            expect((printAppearances as { page1CyanInExplicitAp: number }).page1CyanInExplicitAp).toBeGreaterThan(1_000);
+            expect((printAppearances as { composedOmittedCount: number }).composedOmittedCount).toBeGreaterThanOrEqual(1);
         } finally {
             await closeChromiumBrowser(browser);
         }
@@ -235,7 +235,7 @@ describe('browser page-ops capability acceptance in Chromium', () => {
 });
 
 function runExternalPdfOracle(executable: string, args: string[]) {
-    const result = spawnSync(executable, args, {encoding: 'utf8', env: {...process.env, LC_ALL: 'C'}});
+    const result = spawnSync(executable, args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
     // As in the WASM parity lane, the semantic assertions still run on hosts without the external tools.
     if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
         return undefined;
@@ -255,7 +255,7 @@ it('rewrites dense and sparse file-backed inputs through the real Browser qpdf w
         writeQpdfRangeFixture(oversized, 'Refused page', 227, 'stream'),
     ]);
 
-    const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'qpdf-profile-')), {headless: true});
+    const context = await chromium.launchPersistentContext(await mkdtemp(join(temporaryDirectory, 'qpdf-profile-')), { headless: true });
     try {
         const page = await context.newPage();
         await openHarness(page);
@@ -271,7 +271,7 @@ it('rewrites dense and sparse file-backed inputs through the real Browser qpdf w
             inputSizes: number[];
             exits: number[];
             pageCount: string;
-            refusal: {code: string; message: string};
+            refusal: { code: string; message: string };
             refusedSize: number;
             denseFromBytes: number[];
             denseFromBlob: number[];

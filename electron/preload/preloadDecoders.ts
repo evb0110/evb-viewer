@@ -1,6 +1,6 @@
-import type {IAppUpdateStatus, TAppUpdateCheckOrigin, TAppUpdatePhase, TAppUpdateReason} from '@contracts/updatesPlatformFeature';
-import type {IHostEnvironmentSnapshot, THostPlatform} from '@contracts/hostPlatformFeature';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import type { IAppUpdateStatus, TAppUpdateCheckOrigin, TAppUpdatePhase, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
+import type { IHostEnvironmentSnapshot, THostPlatform } from '@contracts/hostPlatformFeature';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 export const UPDATES_STATUS_EVENT_CHANNEL = 'updates:status';
 export const HOST_ENVIRONMENT_ARGUMENT_PREFIX = '--evb-host-environment=';
@@ -50,7 +50,7 @@ export function decodePreloadAppUpdateStatus(value: unknown): IAppUpdateStatus |
     if (!isRecord(value)) {
         return null;
     }
-    const {reason, phase, origin, version, percent, bytes, message, requestedHere} = value;
+    const { reason, phase, origin, version, percent, bytes, message, requestedHere } = value;
     if (!isOneOf(APP_UPDATE_PHASES, phase) || !isOneOf(APP_UPDATE_ORIGINS, origin)) {
         return null;
     }
@@ -74,18 +74,18 @@ export function decodePreloadAppUpdateStatus(value: unknown): IAppUpdateStatus |
     }
 
     return {
-        ...(reason === undefined ? {} : {reason}),
+        ...(reason === undefined ? {} : { reason }),
         phase,
         origin,
         version,
         percent,
-        ...(bytes === undefined ? {} : {bytes: {transferred: bytes.transferred, total: bytes.total}}),
+        ...(bytes === undefined ? {} : { bytes: { transferred: bytes.transferred, total: bytes.total } }),
         message,
-        ...(requestedHere === undefined ? {} : {requestedHere}),
+        ...(requestedHere === undefined ? {} : { requestedHere }),
     };
 }
 
-function isUpdateByteProgress(value: unknown): value is {transferred: number; total: number} {
+function isUpdateByteProgress(value: unknown): value is { transferred: number; total: number } {
     return (
         isRecord(value) &&
         typeof value.transferred === 'number' &&
@@ -107,7 +107,7 @@ export function decodePreloadHostEnvironmentSnapshot(value: unknown): IHostEnvir
     if (!isRecord(value)) {
         return null;
     }
-    const {platform, osScaleFactor} = value;
+    const { platform, osScaleFactor } = value;
     if (
         !isOneOf(HOST_PLATFORMS, platform) ||
         typeof osScaleFactor !== 'number' ||

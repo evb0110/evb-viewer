@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 const tempDirs: string[] = [];
 const helperPath = resolve(process.cwd(), 'scripts/sha256-file.sh');
@@ -48,7 +48,7 @@ describe('sha256_file shell helper', () => {
         const sha256sumPath = join(binDir, 'sha256sum');
         mkdirSync(binDir);
         addRequiredUnixTools(binDir);
-        writeFileSync(sha256sumPath, `#!/bin/sh\nprintf '\\\\%s  %s\\n' '${expectedSha256}' "$1"\n`, {mode: 0o755});
+        writeFileSync(sha256sumPath, `#!/bin/sh\nprintf '\\\\%s  %s\\n' '${expectedSha256}' "$1"\n`, { mode: 0o755 });
 
         expect(runSha256WithPath(binDir, filePath)).toBe(expectedSha256);
     });

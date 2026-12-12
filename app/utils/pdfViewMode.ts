@@ -1,5 +1,5 @@
-import type {TPdfViewMode} from '@contracts/shared';
-import {clamp} from 'es-toolkit/math';
+import type { TPdfViewMode } from '@contracts/shared';
+import { clamp } from 'es-toolkit/math';
 
 export type TSpreadStepDirection = -1 | 1;
 

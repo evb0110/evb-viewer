@@ -1,9 +1,9 @@
 import type * as TViMockOriginalModule from '@electron/features/diagnostics/public';
 
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     setMainDiagnosticsPreference: vi.fn(),
@@ -17,8 +17,8 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('electron', () => ({app: {getPath: () => mocks.userDataPath}}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userDataPath } }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('@electron/features/diagnostics/public', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     setMainDiagnosticsPreference: mocks.setMainDiagnosticsPreference,
@@ -39,7 +39,7 @@ describe('settings corruption quarantine', () => {
         mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-quarantine-'));
         const settingsPath = join(mocks.userDataPath, 'settings.json');
         writeFileSync(settingsPath, '{malformed');
-        const {consumeSettingsRecoveryNotice, loadSettings} = await import('@electron/settings');
+        const { consumeSettingsRecoveryNotice, loadSettings } = await import('@electron/settings');
 
         const settings = await loadSettings();
 
@@ -66,7 +66,7 @@ describe('settings corruption quarantine', () => {
             futureSetting: true,
         });
         writeFileSync(settingsPath, futureContent);
-        const {consumeSettingsRecoveryNotice, loadSettings} = await import('@electron/settings');
+        const { consumeSettingsRecoveryNotice, loadSettings } = await import('@electron/settings');
 
         await expect(loadSettings()).resolves.toMatchObject({
             version: 2,
@@ -96,21 +96,21 @@ describe('settings corruption quarantine', () => {
             JSON.stringify({
                 version: 1,
                 authorName: 'Migrated user',
-                futureSetting: {enabled: true},
+                futureSetting: { enabled: true },
             }),
         );
-        const {loadSettings, updateSettings} = await import('@electron/settings');
+        const { loadSettings, updateSettings } = await import('@electron/settings');
 
         await expect(loadSettings()).resolves.toMatchObject({
             version: 2,
-            futureSetting: {enabled: true},
+            futureSetting: { enabled: true },
         });
-        await updateSettings(() => ({theme: 'dark'}));
+        await updateSettings(() => ({ theme: 'dark' }));
 
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject({
             version: 2,
             authorName: 'Migrated user',
-            futureSetting: {enabled: true},
+            futureSetting: { enabled: true },
             theme: 'dark',
         });
     });
@@ -119,7 +119,7 @@ describe('settings corruption quarantine', () => {
         mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-atomic-failure-'));
         const settingsPath = join(mocks.userDataPath, 'settings.json');
         mkdirSync(settingsPath);
-        const {updateSettings} = await import('@electron/settings');
+        const { updateSettings } = await import('@electron/settings');
 
         await expect(
             updateSettings((settings) => ({
@@ -136,7 +136,7 @@ describe('settings corruption quarantine', () => {
     it('serializes concurrent updates without losing either mutation', async () => {
         mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-concurrent-'));
         const settingsPath = join(mocks.userDataPath, 'settings.json');
-        const {updateSettings} = await import('@electron/settings');
+        const { updateSettings } = await import('@electron/settings');
         let releaseFirst: () => void = () => {};
         const firstCanFinish = new Promise<void>((resolve) => {
             releaseFirst = resolve;
@@ -162,16 +162,16 @@ describe('settings corruption quarantine', () => {
 
     it('settles a pending Windows atomicReplace journal on ENOENT instead of silently falling back to defaults', async () => {
         const originalPlatform = process.platform;
-        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
         mocks.userDataPath = mkdtempSync(join(tmpdir(), 'evb-settings-win-journal-'));
         try {
             const settingsPath = join(mocks.userDataPath, 'settings.json');
             const stagedPath = join(mocks.userDataPath, '.staged.tmp');
             const backupPath = `${settingsPath}.bak-0123456789abcdef`;
             const journalPath = `${settingsPath}.evb-atomic-replace.json`;
-            writeFileSync(settingsPath, JSON.stringify({version: 2, theme: 'dark', authorName: 'Recovered User'}));
-            writeFileSync(stagedPath, JSON.stringify({version: 2, theme: 'light', authorName: 'New User'}));
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            writeFileSync(settingsPath, JSON.stringify({ version: 2, theme: 'dark', authorName: 'Recovered User' }));
+            writeFileSync(stagedPath, JSON.stringify({ version: 2, theme: 'light', authorName: 'New User' }));
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(settingsPath))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
             writeFileSync(
@@ -188,7 +188,7 @@ describe('settings corruption quarantine', () => {
             // Simulate a crash after displacing settings.json to backupPath and before promoting stagedPath.
             renameSync(settingsPath, backupPath);
 
-            const {loadSettings} = await import('@electron/settings');
+            const { loadSettings } = await import('@electron/settings');
             await expect(loadSettings()).resolves.toMatchObject({
                 theme: 'dark',
                 authorName: 'Recovered User',
@@ -199,7 +199,7 @@ describe('settings corruption quarantine', () => {
             });
             expect(readdirSync(mocks.userDataPath)).not.toContain('settings.json.evb-atomic-replace.json');
         } finally {
-            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+            Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
         }
     });
 });

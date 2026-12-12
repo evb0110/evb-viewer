@@ -1,9 +1,9 @@
-import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
-import {findFreePort, isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 import {
     electronAppTempDirPath,
     electronUserDataPath,
@@ -16,10 +16,10 @@ import {
     cleanupStaleSessionArtifacts,
     classifySessionControllerOwnership,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import type {IProcessIdentitySnapshot} from '@scripts/electron-run/electronRunProcessIdentity';
-import {workspaceCrashCheckpointPath} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {pruneStaleE2ESessions} from '@scripts/electron-run/electronRunE2ESessionPrune';
-import type {ISessionInfo} from '@scripts/electron-run/electronRunSessionTypes';
+import type { IProcessIdentitySnapshot } from '@scripts/electron-run/electronRunProcessIdentity';
+import { workspaceCrashCheckpointPath } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { pruneStaleE2ESessions } from '@scripts/electron-run/electronRunE2ESessionPrune';
+import type { ISessionInfo } from '@scripts/electron-run/electronRunSessionTypes';
 
 const UNUSED_PID = 4_194_305;
 const STALE_MTIME_MS = 1_700_000_000_000;
@@ -57,7 +57,7 @@ function staleCandidate(name: string) {
 
 function writeEvidence(name: string, fileName: string) {
     const evidencePath = join(sessionDir(name), 'evidence', fileName);
-    mkdirSync(join(sessionDir(name), 'evidence'), {recursive: true});
+    mkdirSync(join(sessionDir(name), 'evidence'), { recursive: true });
     writeFileSync(evidencePath, 'keep this sentinel', 'utf8');
     return evidencePath;
 }
@@ -72,7 +72,7 @@ async function writeSessionInfo(name: string, pid: number, options: ITestSession
         nuxtPort: options.nuxtPort ?? (await findFreePort()),
         runId: null,
     };
-    mkdirSync(sessionDir(name), {recursive: true});
+    mkdirSync(sessionDir(name), { recursive: true });
     writeFileSync(sessionFilePath(name), JSON.stringify(info), 'utf8');
     return info;
 }
@@ -85,7 +85,7 @@ function writeSessionStarting(
         nuxtPort?: number | null;
     } = {},
 ) {
-    mkdirSync(sessionDir(name), {recursive: true});
+    mkdirSync(sessionDir(name), { recursive: true });
     writeFileSync(
         sessionStartingFilePath(name),
         JSON.stringify({
@@ -344,10 +344,10 @@ describe('TH-2 automatic E2E session pruning', () => {
         const checkpointPath = workspaceCrashCheckpointPath(name);
         const workingCopyPath = join(appTempPath, 'pdf-work-recovery', 'document.pdf');
         await writeSessionInfo(name, UNUSED_PID);
-        mkdirSync(join(appTempPath, 'pdf-work-recovery'), {recursive: true});
-        mkdirSync(electronUserDataPath(name), {recursive: true});
+        mkdirSync(join(appTempPath, 'pdf-work-recovery'), { recursive: true });
+        mkdirSync(electronUserDataPath(name), { recursive: true });
         writeFileSync(workingCopyPath, 'recover this file', 'utf8');
-        mkdirSync(dirname(checkpointPath), {recursive: true});
+        mkdirSync(dirname(checkpointPath), { recursive: true });
         writeFileSync(checkpointPath, '{"checkpoint":true}', 'utf8');
 
         try {
@@ -376,7 +376,7 @@ describe('TH-2 automatic E2E session pruning', () => {
 
     it('retains malformed session metadata instead of treating age as abandonment proof', async () => {
         const name = freshSessionName('malformed');
-        mkdirSync(sessionDir(name), {recursive: true});
+        mkdirSync(sessionDir(name), { recursive: true });
         const evidencePath = writeEvidence(name, 'malformed-session.txt');
         writeFileSync(sessionFilePath(name), '{malformed json', 'utf8');
 
@@ -402,7 +402,7 @@ describe('TH-2 automatic E2E session pruning', () => {
         const appTempPath = electronAppTempDirPath(name);
         const workingCopyPath = join(appTempPath, 'pdf-work-abandoned', 'document.pdf');
         await writeSessionInfo(name, UNUSED_PID);
-        mkdirSync(join(appTempPath, 'pdf-work-abandoned'), {recursive: true});
+        mkdirSync(join(appTempPath, 'pdf-work-abandoned'), { recursive: true });
         writeFileSync(workingCopyPath, 'stale and disposable', 'utf8');
 
         try {

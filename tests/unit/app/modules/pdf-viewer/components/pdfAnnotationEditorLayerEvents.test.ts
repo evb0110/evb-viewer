@@ -1,18 +1,18 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, effectScope, h, nextTick, provide, ref, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, effectScope, h, nextTick, provide, ref, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
 import PdfTextBoxAnnotation from '@app/modules/pdf-viewer/components/PdfTextBoxAnnotation.vue';
-import type {IAnnotationMarkerRect, TAnnotationTool} from '@app/types/annotations';
+import type { IAnnotationMarkerRect, TAnnotationTool } from '@app/types/annotations';
 import {
     annotationEditorSurfaceKey,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import {
     annotationId,
     createApp,
@@ -36,18 +36,18 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 settings: computed(() => DEFAULT_ANNOTATION_SETTINGS),
             }),
         )!;
-        const box = surface.createTextBoxAt(0, createdTextBox.rect, {text: 'Original'});
+        const box = surface.createTextBoxAt(0, createdTextBox.rect, { text: 'Original' });
         const host = document.createElement('div');
         document.body.append(host);
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);
         onTestFinished(() => {
-            surface.endTextEditing(box.identity.id, {cancelled: true});
+            surface.endTextEditing(box.identity.id, { cancelled: true });
             app.unmount();
             scope.stop();
         });
@@ -55,7 +55,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         await surface.beginTextEditing(box.identity.id);
         await nextTick();
         const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
-        editor.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true}));
+        editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
         editor.textContent = 'café';
         editor.dispatchEvent(
             new InputEvent('input', {
@@ -63,7 +63,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 isComposing: true,
             }),
         );
-        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'Original'});
+        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Original' });
         editor.dispatchEvent(
             new CompositionEvent('compositionend', {
                 bubbles: true,
@@ -78,7 +78,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
             }),
         );
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'café'});
+        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'café' });
         expect(host.querySelector('[contenteditable="true"]')).toBeNull();
     });
 
@@ -113,12 +113,12 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);
         onTestFinished(() => {
-            surface.endTextEditing(surface.editingId.value ?? first.identity.id, {cancelled: true});
+            surface.endTextEditing(surface.editingId.value ?? first.identity.id, { cancelled: true });
             app.unmount();
             scope.stop();
         });
@@ -127,7 +127,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         await nextTick();
         const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
         editor.textContent = 'Accepted first';
-        editor.dispatchEvent(new InputEvent('input', {bubbles: true}));
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
         editor.dispatchEvent(
             new KeyboardEvent('keydown', {
                 bubbles: true,
@@ -150,11 +150,11 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 }),
             );
         }
-        layer.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        layer.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         expect(surface.getEntitiesForPage(0)).toHaveLength(1);
         publication.resolve(undefined);
         await vi.waitFor(() => expect(surface.getEntitiesForPage(0)).toHaveLength(2));
-        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'Accepted first'});
+        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Accepted first' });
         const nextEditor = host.querySelector<HTMLElement>('[contenteditable="true"]');
         expect(nextEditor).not.toBeNull();
         expect(document.activeElement).toBe(nextEditor);
@@ -166,7 +166,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
             failure: new Error('Native appearance unavailable'),
             newerInput: true,
         },
-    ])('retains visible draft when cancellation painting fails with newer input=$newerInput', async ({failure, newerInput}) => {
+    ])('retains visible draft when cancellation painting fails with newer input=$newerInput', async ({ failure, newerInput }) => {
         const annotationApplication = shallowRef(new AnnotationApplication('cancel-failure'));
         const scope = effectScope();
         const publication = Promise.withResolvers<undefined>();
@@ -184,18 +184,18 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 },
             }),
         )!;
-        const box = surface.createTextBoxAt(0, createdTextBox.rect, {text: 'Original'});
+        const box = surface.createTextBoxAt(0, createdTextBox.rect, { text: 'Original' });
         const host = document.createElement('div');
         document.body.append(host);
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);
         onTestFinished(() => {
-            surface.endTextEditing(box.identity.id, {cancelled: true});
+            surface.endTextEditing(box.identity.id, { cancelled: true });
             app.unmount();
             scope.stop();
         });
@@ -204,17 +204,17 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         await nextTick();
         const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
         editor.textContent = 'Unaccepted draft';
-        editor.dispatchEvent(new InputEvent('input', {bubbles: true}));
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
         expect(surface.cancelActiveInteraction()).toBe(true);
         if (newerInput) {
             editor.textContent = 'Newer input';
-            editor.dispatchEvent(new InputEvent('input', {bubbles: true}));
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
         }
         publication.reject(failure);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         expect(surface.editingId.value).toBe(box.identity.id);
         expect(annotationApplication.value.store.get(box.identity.id)?.kind).toBe('text-box');
-        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'Original'});
+        expect(surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Original' });
         expect(host.querySelector('[contenteditable="true"]')).toBe(editor);
         expect(editor.textContent).toBe(newerInput ? 'Newer input' : 'Unaccepted draft');
         expect(host.querySelector<HTMLElement>('.pdf-annotation-editor-text-box')!.style.color).not.toBe('transparent');
@@ -242,7 +242,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(25) });
             },
         });
         app.mount(host);
@@ -289,7 +289,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 pointerId: 11,
             }),
         );
-        layer!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        layer!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await nextTick();
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
@@ -314,7 +314,7 @@ describe('PdfAnnotationEditorLayer SVG events', () => {
                 pointerId: 12,
             }),
         );
-        layer!.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        layer!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await nextTick();
 
         expect(surface.selectedIds.value).toEqual(new Set());

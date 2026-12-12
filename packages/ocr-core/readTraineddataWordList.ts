@@ -20,7 +20,7 @@ export function readTraineddataComponent(data: Uint8Array, index: number) {
     if (entries <= index || 4 + 8 * entries > data.byteLength) {
         return null;
     }
-    const offsets = Array.from({length: entries}, (_, entry) => Number(view.getBigInt64(4 + 8 * entry, true)));
+    const offsets = Array.from({ length: entries }, (_, entry) => Number(view.getBigInt64(4 + 8 * entry, true)));
     const start = offsets[index]!;
     if (start < 0) {
         return null;

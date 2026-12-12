@@ -1,4 +1,4 @@
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 type TDirectOpenDelegate = (path: TDocumentRef) => Promise<boolean>;
 

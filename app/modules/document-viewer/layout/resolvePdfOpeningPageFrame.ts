@@ -1,12 +1,12 @@
-import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {TFitMode, TDocumentViewMode, TPdfViewRotation, TZoomMode} from '@contracts/shared';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import {buildPageLayoutMetrics} from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
-import {normalizePageMetrics, projectPdfPageMetricForView} from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
-import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
-import {resolvePdfFitWidthDimensions} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
+import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { TFitMode, TDocumentViewMode, TPdfViewRotation, TZoomMode } from '@contracts/shared';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { buildPageLayoutMetrics } from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
+import { normalizePageMetrics, projectPdfPageMetricForView } from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import { resolveCurrentSpreadBaseWidth } from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
+import { resolvePdfFitWidthDimensions } from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
 import {
     getLayoutContentHeight,
     getLayoutPageTop,
@@ -26,10 +26,10 @@ import {
     getViewportGeometryRowForPage,
     resolveScrollForPageRect,
 } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
-import {getViewColumnCount} from '@app/utils/pdfViewMode';
-import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
-import type {IDocumentOpenSurfacePageGeometry} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { getViewColumnCount } from '@app/utils/pdfViewMode';
+import { clampDocumentFitScale, clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
+import type { IDocumentOpenSurfacePageGeometry } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
 
 export interface IDocumentOpeningPageFramePolicy {
     readonly viewRotation?: TPdfViewRotation | undefined;
@@ -131,9 +131,9 @@ export function resolvePdfOpeningPageFrameStyle(
         }),
         scale: placed?.scale ?? scale,
         ...(policy.zoomMode === 'fit-height' && policy.continuousScroll && !policy.equalizePageWidths
-            ? {targetRowHeight: placed?.targetRowHeight ?? availableHeight}
+            ? { targetRowHeight: placed?.targetRowHeight ?? availableHeight }
             : {}),
-        ...(placed?.trailingSpacerHeight !== undefined ? {trailingSpacerHeight: placed.trailingSpacerHeight} : {}),
+        ...(placed?.trailingSpacerHeight !== undefined ? { trailingSpacerHeight: placed.trailingSpacerHeight } : {}),
     };
 }
 
@@ -334,7 +334,7 @@ function placeOnPageLayout(
         width: rect.width,
         height: rect.height,
         scale,
-        ...(isPerRowFitHeight ? {targetRowHeight: availableFitHeight} : {}),
-        ...(trailingSpacerHeight !== undefined ? {trailingSpacerHeight} : {}),
+        ...(isPerRowFitHeight ? { targetRowHeight: availableFitHeight } : {}),
+        ...(trailingSpacerHeight !== undefined ? { trailingSpacerHeight } : {}),
     };
 }

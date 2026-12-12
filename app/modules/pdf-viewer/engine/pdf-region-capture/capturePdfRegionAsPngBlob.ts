@@ -1,8 +1,8 @@
-import type {IClientRect} from '@app/modules/document-viewer/public';
-import {getRectHeight, getRectWidth, intersectClientRects, toClientRect} from '@app/modules/document-viewer/public';
-import {buildCanvasCapturePlan} from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
-import type {ICapturePlan, IPdfRegionPaintCapture} from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
-import {assertCaptureImageBudget, CAPTURE_MAX_BYTES, readCapturePngSize} from '@contracts/imageExportPlatformFeature';
+import type { IClientRect } from '@app/modules/document-viewer/public';
+import { getRectHeight, getRectWidth, intersectClientRects, toClientRect } from '@app/modules/document-viewer/public';
+import { buildCanvasCapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
+import type { ICapturePlan, IPdfRegionPaintCapture } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
+import { assertCaptureImageBudget, CAPTURE_MAX_BYTES, readCapturePngSize } from '@contracts/imageExportPlatformFeature';
 
 /** Freeze the visible initiating pane and its page mask before any asynchronous read. */
 export function freezePdfRegionCapture(viewerContainer: HTMLElement, selection: IClientRect): ICapturePlan {
@@ -56,7 +56,7 @@ export function freezePdfRegionCapture(viewerContainer: HTMLElement, selection: 
 
 /** One composed frame supplies every fragment. A missing reader never falls back to PDF canvases. */
 export async function capturePdfRegionAsPngBlob(request: IPdfRegionPaintCapture) {
-    const {plan, assertCurrent} = request;
+    const { plan, assertCurrent } = request;
     const outputRect = plan.outputRect;
     if (!outputRect || !plan.fragments.length) {
         return null;
@@ -70,7 +70,7 @@ export async function capturePdfRegionAsPngBlob(request: IPdfRegionPaintCapture)
     const size = readCapturePngSize(bytes);
     const scaleX = size.width / getRectWidth(outputRect);
     const scaleY = size.height / getRectHeight(outputRect);
-    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type: 'image/png'}));
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
     const canvas = document.createElement('canvas');
     try {
         assertCurrent();

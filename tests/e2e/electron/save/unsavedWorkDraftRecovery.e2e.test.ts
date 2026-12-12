@@ -1,24 +1,28 @@
-import {decodeManifest} from '@document-store/documentDirectory';
-import {copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename, dirname, join} from 'node:path';
-import {expect, it} from 'vitest';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAnnotationTool, createStickyNoteWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {getActiveWorkspaceWorkingCopyPath} from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { decodeManifest } from '@document-store/documentDirectory';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { expect, it } from 'vitest';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { clickAnnotationTool, createStickyNoteWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { getActiveWorkspaceWorkingCopyPath } from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {
     createBlankFixturePdf,
     createMultiPageTextFixturePdf,
     readPdfPageSnapshots,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {readWorkspaceStateValues, requireWorkspaceCommand, waitForWorkspaceToolbarIdle} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {hasWorkspaceCrashCheckpoint, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
+import {
+    readWorkspaceStateValues,
+    requireWorkspaceCommand,
+    waitForWorkspaceToolbarIdle,
+} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { hasWorkspaceCrashCheckpoint, readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
 
 interface IPoint {
     readonly x: number;
@@ -38,7 +42,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await requireWorkspaceCommand(session.page, 'handleRotateCw', [[1]]);
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
         await clickAnnotationTool(session.page, 'Text', 30_000);
         const pointHandle = await session.page.waitForFunction(
             () => {
@@ -73,7 +77,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
                       }
                     : false;
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         const point = (await pointHandle.jsonValue()) as IPoint;
         await pointHandle.dispose();
@@ -82,7 +86,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
         try {
             await session.page.waitForFunction(
                 (selector: string) => document.activeElement === document.querySelector(selector),
-                {timeout: 30_000},
+                { timeout: 30_000 },
                 editor,
             );
         } catch (error) {
@@ -108,9 +112,9 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
         if (typeof pid !== 'number') {
             throw new Error('Owned Electron main PID is missing');
         }
-        await session.page.keyboard.type(draftText, {delay: 10});
+        await session.page.keyboard.type(draftText, { delay: 10 });
         // Recovery promises one durable draft write after the change, independent of host speed.
-        await expect.poll(() => JSON.stringify(readWorkspaceRecoveryRecords(session.name)), {timeout: 30_000}).toContain(draftText);
+        await expect.poll(() => JSON.stringify(readWorkspaceRecoveryRecords(session.name)), { timeout: 30_000 }).toContain(draftText);
         process.kill(pid, 'SIGKILL');
         const crashed = session;
         await crashed.browser.disconnect();
@@ -118,7 +122,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
             preserveWorkspaceCheckpoint: true,
             crashElectronBeforeStop: true,
         });
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await session.page
@@ -135,7 +139,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
                         comments.some((comment) => comment.innerText.trim() === text && comment.getClientRects().length > 0)
                     );
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
                 draftText,
             )
             .catch(async (error) => {
@@ -163,7 +167,7 @@ it('restores focused text-box typing after SIGKILL following a durable draft wri
                 ),
             }),
         );
-        const state = await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState']);
+        const state = await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState']);
         expect(state.dirtyState?.fileDirty).toBe(true);
     } finally {
         await session.stop();
@@ -190,7 +194,7 @@ it("keeps a restored tab's unsaved changes for a later start when its working co
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await requireWorkspaceCommand(session.page, 'handleRotateCw', [[1]]);
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
         const workingCopyPath = await getActiveWorkspaceWorkingCopyPath(session.page);
         const readStoredTab = () => {
             if (!hasWorkspaceCrashCheckpoint(session.name)) {
@@ -208,7 +212,7 @@ it("keeps a restored tab's unsaved changes for a later start when its working co
                 | undefined;
             return record?.checkpoint?.tabs?.[0] ?? null;
         };
-        await expect.poll(readStoredTab, {timeout: 60_000}).toMatchObject({
+        await expect.poll(readStoredTab, { timeout: 60_000 }).toMatchObject({
             isDirty: true,
             workingCopyRef: workingCopyPath,
         });
@@ -227,7 +231,7 @@ it("keeps a restored tab's unsaved changes for a later start when its working co
                 crashElectronBeforeStop: true,
             });
             renameSync(from, to);
-            session = await startElectronE2ESession(sessionName, {clean: false});
+            session = await startElectronE2ESession(sessionName, { clean: false });
             await waitForPdfLoaded(session.page, 60_000);
             await waitForViewerInteractive(session.page, 60_000);
         };
@@ -241,31 +245,31 @@ it("keeps a restored tab's unsaved changes for a later start when its working co
                 Array.from(document.querySelectorAll<HTMLElement>('li, [role="status"], [role="alert"]'))
                     .map((element) => element.innerText)
                     .find((text) => text.includes('Unsaved changes not found')) ?? false,
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         expect(await note.jsonValue()).toContain(
             `The unsaved changes to ${fileName} are in a working copy that is missing or could not be read on this computer, so the document opened as last saved. They are kept for a later start that finds the working copy.`,
         );
-        await expect.poll(() => session.page.evaluate(firstPageIsLandscape), {timeout: 60_000}).toBe(false);
+        await expect.poll(() => session.page.evaluate(firstPageIsLandscape), { timeout: 60_000 }).toBe(false);
         // Saving the document as it shows would drop those changes, so Save refuses and the tab stays changed.
         await clickAsUser(session.page, 'button.save-split-primary');
-        await session.page.waitForFunction(() => document.body.innerText.includes('these changes cannot be saved'), {timeout: 60_000});
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 60_000});
+        await session.page.waitForFunction(() => document.body.innerText.includes('these changes cannot be saved'), { timeout: 60_000 });
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 60_000 });
         expect(
-            (await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState'])).dirtyState?.fileDirty,
+            (await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState'])).dirtyState?.fileDirty,
         ).toBe(true);
         expect(existsSync(revisionPath)).toBe(false);
-        await expect.poll(readStoredTab, {timeout: 60_000}).toMatchObject({
+        await expect.poll(readStoredTab, { timeout: 60_000 }).toMatchObject({
             isDirty: true,
             workingCopyRef: workingCopyPath,
         });
 
         await crashAndRestart(awayPath, revisionPath);
-        await expect.poll(() => session.page.evaluate(firstPageIsLandscape), {timeout: 60_000}).toBe(true);
+        await expect.poll(() => session.page.evaluate(firstPageIsLandscape), { timeout: 60_000 }).toBe(true);
         expect((await readPdfPageSnapshots(sourcePath))[0]?.rotation).toBe(0);
     } finally {
         await session.stop();
-        rmSync(sourcePath, {force: true});
+        rmSync(sourcePath, { force: true });
     }
 });
 
@@ -278,24 +282,24 @@ it('saves unsaved notes whose pending Save plan is past 4 MiB', async () => {
     try {
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
-        await createStickyNoteWithPointer(session.page, 'Pasted minutes', {x: 0.2, y: 0.2});
+        await createStickyNoteWithPointer(session.page, 'Pasted minutes', { x: 0.2, y: 0.2 });
         const pasted = 'Minutes of the meeting, pasted in full. '.repeat(1_500);
         // Copies of that note, each holding a long pasted text, make the document's unsaved notes outgrow 4 MiB.
         // They enter as recovered drafts do, in replays of 2 MiB each, which any build admits.
         const copies = await session.page.evaluate(
-            async ({count, contents}: {count: number; contents: string}) => {
+            async ({ count, contents }: { count: number; contents: string }) => {
                 const handle = (window as IE2EWindow).__evbTestApi?.getActiveWorkspaceHandle();
                 const plan = handle?.captureCanonicalAnnotationRecovery?.();
                 const template = plan?.entities.find((entity) => entity.kind === 'note');
                 if (!handle?.restoreCanonicalAnnotationRecovery || !plan || !template) {
                     return null;
                 }
-                const {metadata: _metadata, ...annotations} = plan;
+                const { metadata: _metadata, ...annotations } = plan;
                 const changed = plan.changedFields?.[template.identity.id] ?? [];
                 for (let first = 0; first < count; first += 32) {
-                    const entities = Array.from({length: Math.min(32, count - first)}, (_, index) => ({
+                    const entities = Array.from({ length: Math.min(32, count - first) }, (_, index) => ({
                         ...template,
-                        identity: {id: `pasted-note-${String(first + index)}`},
+                        identity: { id: `pasted-note-${String(first + index)}` },
                         contents,
                     }));
                     await handle.restoreCanonicalAnnotationRecovery({
@@ -308,7 +312,7 @@ it('saves unsaved notes whose pending Save plan is past 4 MiB', async () => {
                 }
                 return count;
             },
-            {count: 80, contents: pasted},
+            { count: 80, contents: pasted },
         );
         if (copies === null) {
             throw new Error('The created note is not among the unsaved annotations');
@@ -326,19 +330,19 @@ it('saves unsaved notes whose pending Save plan is past 4 MiB', async () => {
                 interval: 500,
             })
             .toBe(true);
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 120_000});
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 120_000 });
         const failures = await readFailures();
         const saved = (await readPdfTextAnnotationRecords(sourcePath)).filter((record) => record.subtype === '/Text');
-        console.info('LARGE_PLAN_SAVE', JSON.stringify({copies, saved: saved.length, failures}));
+        console.info('LARGE_PLAN_SAVE', JSON.stringify({ copies, saved: saved.length, failures }));
         expect(failures).toEqual([]);
         // Each note's whole text is in the PDF.
         expect(saved.map((record) => record.contents).sort()).toEqual(
-            [...Array.from({length: copies}, () => pasted), 'Pasted minutes'].sort(),
+            [...Array.from({ length: copies }, () => pasted), 'Pasted minutes'].sort(),
         );
-        const state = await readWorkspaceStateValues<{dirtyState?: {fileDirty?: boolean}}>(session.page, ['dirtyState']);
+        const state = await readWorkspaceStateValues<{ dirtyState?: { fileDirty?: boolean } }>(session.page, ['dirtyState']);
         expect(state.dirtyState?.fileDirty).toBe(false);
     } finally {
         await session.stop();
-        rmSync(sourcePath, {force: true});
+        rmSync(sourcePath, { force: true });
     }
 });

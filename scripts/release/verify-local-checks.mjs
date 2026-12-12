@@ -1,8 +1,8 @@
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {run} from './shared.mjs';
-import {RELEASE_BUILD_RECEIPT_ENV_VAR, validateReleaseBuildReceipt, writeReleaseBuildReceipt} from './build-receipt.mjs';
-import {getLocalReleaseCheckGateScripts, getReleaseCiEnv} from './policy.mjs';
+import { fileURLToPath } from 'node:url';
+import { run } from './shared.mjs';
+import { RELEASE_BUILD_RECEIPT_ENV_VAR, validateReleaseBuildReceipt, writeReleaseBuildReceipt } from './build-receipt.mjs';
+import { getLocalReleaseCheckGateScripts, getReleaseCiEnv } from './policy.mjs';
 
 const SKIP_ACK_ENV_VAR = 'EVB_RELEASE_VERIFY_SKIP_ACK';
 const SKIP_LIST_ENV_VAR = 'EVB_RELEASE_VERIFY_SKIP';
@@ -13,7 +13,7 @@ const STRICT_BUILD_DUPLICATE_GATES = new Set();
 /** @typedef {{write: (chunk: string) => unknown}} IWritable */
 
 /** @param {string | undefined} rawSkipList @param {{knownScripts?: string[]}} [options] @returns {string[]} */
-export function parseReleaseVerifySkipList(rawSkipList, {knownScripts} = {}) {
+export function parseReleaseVerifySkipList(rawSkipList, { knownScripts } = {}) {
     const requested = (rawSkipList ?? '')
         .split(',')
         .map((entry) => entry.trim())
@@ -34,7 +34,7 @@ export function parseReleaseVerifySkipList(rawSkipList, {knownScripts} = {}) {
 }
 
 /** @param {{argv?: string[], env?: NodeJS.ProcessEnv}} [options] @returns {boolean} */
-export function isReleaseVerifySkipAcknowledged({argv = process.argv.slice(2), env = process.env} = {}) {
+export function isReleaseVerifySkipAcknowledged({ argv = process.argv.slice(2), env = process.env } = {}) {
     return env[SKIP_ACK_ENV_VAR] === '1' || argv.includes('--allow-skip');
 }
 
@@ -58,7 +58,7 @@ function writeSkippedGateSummary(skippedScripts, stderr) {
 }
 
 /** @param {string[]} skippedScripts @param {{allowSkip?: boolean}} [options] */
-export function assertReleaseVerifySkipAcknowledged(skippedScripts, {allowSkip} = {}) {
+export function assertReleaseVerifySkipAcknowledged(skippedScripts, { allowSkip } = {}) {
     if (skippedScripts.length === 0 || allowSkip) {
         return;
     }
@@ -71,7 +71,7 @@ export function assertReleaseVerifySkipAcknowledged(skippedScripts, {allowSkip} 
 }
 
 /** @param {{scanCleanupIdentity?: boolean}} [options] @returns {IReleaseCheckCommand[]} */
-export function getLocalReleaseCheckCommands({scanCleanupIdentity = false} = {}) {
+export function getLocalReleaseCheckCommands({ scanCleanupIdentity = false } = {}) {
     const scriptNames = [...getLocalReleaseCheckGateScripts()];
     if (scanCleanupIdentity && !scriptNames.includes('test:scan-cleanup:canonical-identity')) {
         scriptNames.push('test:scan-cleanup:canonical-identity');
@@ -96,13 +96,13 @@ export function runLocalReleaseChecks({
     validateBuildReceipt = validateReleaseBuildReceipt,
     writeBuildReceipt = writeReleaseBuildReceipt,
 } = {}) {
-    const commands = getLocalReleaseCheckCommands({scanCleanupIdentity: argv.includes('--scan-cleanup-identity')});
+    const commands = getLocalReleaseCheckCommands({ scanCleanupIdentity: argv.includes('--scan-cleanup-identity') });
     const knownScripts = commands
         .filter((command) => command.args[0] === 'run')
         .flatMap((command) => (command.args[1] ? [command.args[1]] : []));
-    const skippedScripts = parseReleaseVerifySkipList(skipList, {knownScripts});
+    const skippedScripts = parseReleaseVerifySkipList(skipList, { knownScripts });
 
-    assertReleaseVerifySkipAcknowledged(skippedScripts, {allowSkip});
+    assertReleaseVerifySkipAcknowledged(skippedScripts, { allowSkip });
     writeSkippedGateSummary(skippedScripts, stderr);
     const receiptPath = env[RELEASE_BUILD_RECEIPT_ENV_VAR];
     const canHandoffStrictBuild = Boolean(receiptPath) && skippedScripts.every((script) => !STRICT_BUILD_DUPLICATE_GATES.has(script));
@@ -111,7 +111,7 @@ export function runLocalReleaseChecks({
         const reason = receiptPath ? 'the skip list removes a strict-build prerequisite' : `${RELEASE_BUILD_RECEIPT_ENV_VAR} is missing`;
         throw new Error(`Cannot reuse the all-gates strict build: ${reason}`);
     }
-    const receiptValidation = canHandoffStrictBuild && reuseRequested ? validateBuildReceipt(receiptPath ?? '', {env}) : null;
+    const receiptValidation = canHandoffStrictBuild && reuseRequested ? validateBuildReceipt(receiptPath ?? '', { env }) : null;
     if (receiptValidation && !receiptValidation.valid) {
         throw new Error(`Cannot reuse strict-build receipt ${receiptPath}: ${receiptValidation.reason ?? 'invalid'}`);
     }
@@ -128,7 +128,7 @@ export function runLocalReleaseChecks({
             env,
             stdio: 'inherit',
         });
-        writeBuildReceipt(receiptPath ?? '', {env});
+        writeBuildReceipt(receiptPath ?? '', { env });
         stderr.write(`Recorded strict-build receipt for the packaging phase: ${receiptPath}\n`);
         strictBuildPrepared = true;
     };

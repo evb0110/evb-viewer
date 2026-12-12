@@ -1,29 +1,29 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createRouter} from 'vue-router';
-import {resolveAppRouterOptions} from '@app/router.options';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRouter } from 'vue-router';
+import { resolveAppRouterOptions } from '@app/router.options';
 
 const TEST_ROUTES = [
     {
         name: 'index',
         path: '/',
-        component: {template: '<div />'},
+        component: { template: '<div />' },
     },
     {
         name: 'about',
         path: '/about',
-        component: {template: '<div />'},
+        component: { template: '<div />' },
     },
     {
         name: 'privacy',
         path: '/privacy',
-        component: {template: '<div />'},
+        component: { template: '<div />' },
     },
 ];
 
 function setHappyDomUrl(url: string) {
-    const happyDom = (window as Window & {happyDOM?: {setURL: (nextUrl: string) => void}}).happyDOM;
+    const happyDom = (window as Window & { happyDOM?: { setURL: (nextUrl: string) => void } }).happyDOM;
     if (!happyDom) {
         throw new Error('Expected happy-dom window.happyDOM');
     }
@@ -66,7 +66,7 @@ describe('resolveAppRouterOptions', () => {
     it('uses browser-backed history with hash-free viewer URLs, index.html#/ secondary links, preserved query/state, and working Back', async () => {
         const launchQuery = '?file=https://math.phys.msu.ru/data/28/Lecture_1.pdf?token=abc%23page=7';
         const extensionUrl = `chrome-extension://emheppcmboellngecbpoclbkhoonkaem/index.html${launchQuery}`;
-        const {router, routerHistory} = await createExtensionRouter(extensionUrl, {evbExtensionDocument: 'doc:launch-1'});
+        const { router, routerHistory } = await createExtensionRouter(extensionUrl, { evbExtensionDocument: 'doc:launch-1' });
 
         try {
             // Simulate Nuxt's initial router.replace on /index.html?file=...
@@ -92,7 +92,7 @@ describe('resolveAppRouterOptions', () => {
 
             // Simulate Chrome Back returning to the viewer's browser history entry.
             history.replaceState(viewerState, '', extensionUrl);
-            window.dispatchEvent(new PopStateEvent('popstate', {state: viewerState}));
+            window.dispatchEvent(new PopStateEvent('popstate', { state: viewerState }));
             await vi.waitFor(() => {
                 expect(router.currentRoute.value.path).toBe('/');
             });

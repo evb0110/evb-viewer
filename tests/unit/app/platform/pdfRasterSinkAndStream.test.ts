@@ -1,11 +1,11 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createPdfRasterSinkController} from '@app/platform/pdf-raster/sink.worker';
-import {streamBrowserPdfRasterTiles} from '@app/platform/browser-api/browserPdfRaster';
-import type {TPdfRasterSinkToRendererMessage} from '@contracts/pdfRasterJob';
-import {computePnmByteLength, createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
-import {cast} from '@tests/helpers/cast';
-import {renderPdfPageTiles} from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
-import type {TPdfPageRenderOptions} from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import { createPdfRasterSinkController } from '@app/platform/pdf-raster/sink.worker';
+import { streamBrowserPdfRasterTiles } from '@app/platform/browser-api/browserPdfRaster';
+import type { TPdfRasterSinkToRendererMessage } from '@contracts/pdfRasterJob';
+import { computePnmByteLength, createPpmRaster, writePpmTile } from '@ocr-core/ppmRaster';
+import { cast } from '@tests/helpers/cast';
+import { renderPdfPageTiles } from '@app/modules/pdf-viewer/engine/pdf-document-source/renderPdfPageTiles';
+import type { TPdfPageRenderOptions } from '@app/types/pdfDocument';
 
 describe('pdf-raster bounded tile packer worker controller', () => {
     it('packs row-major tiles into one reused bounded buffer matching full-buffer P6 and P5 bytes identically', async () => {
@@ -31,7 +31,7 @@ describe('pdf-raster bounded tile packer worker controller', () => {
                 transfers.push(transfer);
             });
 
-            await controller.handleMessage({type: 'begin', job: 'job-1', seq: 1, width, height, channels, tileCapPx});
+            await controller.handleMessage({ type: 'begin', job: 'job-1', seq: 1, width, height, channels, tileCapPx });
             expect(replies.at(-1)?.type).toBe('ready');
 
             const layout = computePnmByteLength(width, height, channels);
@@ -60,7 +60,7 @@ describe('pdf-raster bounded tile packer worker controller', () => {
                         tileWidth,
                         tileHeight,
                         rgbaBuffer: tileRgba.buffer,
-                        ...(reusableBuffer === undefined ? {} : {returnBuffer: reusableBuffer}),
+                        ...(reusableBuffer === undefined ? {} : { returnBuffer: reusableBuffer }),
                     });
                     const packed = replies.at(-1);
                     expect(packed?.type).toBe('packedTile');
@@ -85,9 +85,9 @@ describe('pdf-raster bounded tile packer worker controller', () => {
                 }
             }
 
-            await controller.handleMessage({type: 'finish', job: 'job-1', seq: 1});
+            await controller.handleMessage({ type: 'finish', job: 'job-1', seq: 1 });
             const completed = replies.at(-1);
-            expect(completed).toEqual({type: 'completed', job: 'job-1', seq: 1, bytes: layout.totalBytes});
+            expect(completed).toEqual({ type: 'completed', job: 'job-1', seq: 1, bytes: layout.totalBytes });
             expect(controller.getActiveStreamState()).toBeNull();
 
             const expected = createPpmRaster(width, height, channels);
@@ -100,13 +100,13 @@ describe('pdf-raster bounded tile packer worker controller', () => {
         const replies: TPdfRasterSinkToRendererMessage[] = [];
         const controller = createPdfRasterSinkController((msg) => replies.push(msg));
 
-        await controller.handleMessage({type: 'begin', job: 'job-2', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64});
-        await controller.handleMessage({type: 'finish', job: 'job-2', seq: 1});
-        expect(replies.at(-1)).toMatchObject({type: 'error', code: 'VERIFICATION_FAILED'});
+        await controller.handleMessage({ type: 'begin', job: 'job-2', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64 });
+        await controller.handleMessage({ type: 'finish', job: 'job-2', seq: 1 });
+        expect(replies.at(-1)).toMatchObject({ type: 'error', code: 'VERIFICATION_FAILED' });
         expect(controller.getActiveStreamState()).toBeNull();
 
         // Out-of-order tile index is rejected and clears active stream.
-        await controller.handleMessage({type: 'begin', job: 'job-3', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64});
+        await controller.handleMessage({ type: 'begin', job: 'job-3', seq: 1, width: 100, height: 100, channels: 3, tileCapPx: 64 });
         await controller.handleMessage({
             type: 'tile',
             job: 'job-3',
@@ -118,15 +118,15 @@ describe('pdf-raster bounded tile packer worker controller', () => {
             tileHeight: 64,
             rgbaBuffer: new ArrayBuffer(36 * 64 * 4),
         });
-        expect(replies.at(-1)).toMatchObject({type: 'error', code: 'INVALID_MESSAGE'});
+        expect(replies.at(-1)).toMatchObject({ type: 'error', code: 'INVALID_MESSAGE' });
         expect(controller.getActiveStreamState()).toBeNull();
 
         // Starting another page while a stream is active is refused until released/aborted.
-        await controller.handleMessage({type: 'begin', job: 'job-4', seq: 1, width: 16, height: 16, channels: 3, tileCapPx: 64});
-        await controller.handleMessage({type: 'begin', job: 'job-4', seq: 2, width: 16, height: 16, channels: 3, tileCapPx: 64});
-        expect(replies.at(-1)).toMatchObject({type: 'error', code: 'INVALID_STATE'});
-        await controller.handleMessage({type: 'release', job: 'job-4', seq: 1});
-        expect(replies.at(-1)).toEqual({type: 'released', job: 'job-4', seq: 1});
+        await controller.handleMessage({ type: 'begin', job: 'job-4', seq: 1, width: 16, height: 16, channels: 3, tileCapPx: 64 });
+        await controller.handleMessage({ type: 'begin', job: 'job-4', seq: 2, width: 16, height: 16, channels: 3, tileCapPx: 64 });
+        expect(replies.at(-1)).toMatchObject({ type: 'error', code: 'INVALID_STATE' });
+        await controller.handleMessage({ type: 'release', job: 'job-4', seq: 1 });
+        expect(replies.at(-1)).toEqual({ type: 'released', job: 'job-4', seq: 1 });
         expect(controller.getActiveStreamState()).toBeNull();
     });
 });
@@ -143,24 +143,24 @@ describe('browserPdfRaster shared streaming paint loop', () => {
             height: 0,
             getContext: () => fakeCtx,
         } as unknown as HTMLCanvasElement;
-        vi.stubGlobal('document', {createElement: () => fakeCanvas});
+        vi.stubGlobal('document', { createElement: () => fakeCanvas });
         try {
             const page = cast<Parameters<typeof streamBrowserPdfRasterTiles>[0]>({
-                render: (params: {transform?: number[]; intent?: string}) => {
+                render: (params: { transform?: number[]; intent?: string }) => {
                     transforms.push(params.transform ?? []);
                     intents.push(params.intent);
-                    return {promise: Promise.resolve(), cancel: vi.fn()};
+                    return { promise: Promise.resolve(), cancel: vi.fn() };
                 },
             });
-            const viewport = cast<Parameters<typeof streamBrowserPdfRasterTiles>[1]>({width: 200, height: 150});
-            const seenTiles: Array<{tileIndex: number; left: number; top: number; tileWidth: number; tileHeight: number}> = [];
+            const viewport = cast<Parameters<typeof streamBrowserPdfRasterTiles>[1]>({ width: 200, height: 150 });
+            const seenTiles: Array<{ tileIndex: number; left: number; top: number; tileWidth: number; tileHeight: number }> = [];
             const result = await streamBrowserPdfRasterTiles(page, viewport, new AbortController().signal, {
                 annotationMode: 0,
                 intent: 'print',
                 maxPixels: 100_000,
                 maxDimensionPx: 1000,
                 tileSizePx: 64,
-                region: {x: 10, y: 20, width: 100, height: 80},
+                region: { x: 10, y: 20, width: 100, height: 80 },
                 tooLarge: (w, h) => new Error(`too large ${w}x${h}`),
                 onTile: async (tile) => {
                     activeOnTile += 1;
@@ -177,13 +177,13 @@ describe('browserPdfRaster shared streaming paint loop', () => {
                 },
             });
 
-            expect(result).toEqual({width: 100, height: 80, tileCount: 4});
+            expect(result).toEqual({ width: 100, height: 80, tileCount: 4 });
             expect(maxConcurrentOnTile).toBe(1);
             expect(seenTiles).toEqual([
-                {tileIndex: 0, left: 0, top: 0, tileWidth: 64, tileHeight: 64},
-                {tileIndex: 1, left: 64, top: 0, tileWidth: 36, tileHeight: 64},
-                {tileIndex: 2, left: 0, top: 64, tileWidth: 64, tileHeight: 16},
-                {tileIndex: 3, left: 64, top: 64, tileWidth: 36, tileHeight: 16},
+                { tileIndex: 0, left: 0, top: 0, tileWidth: 64, tileHeight: 64 },
+                { tileIndex: 1, left: 64, top: 0, tileWidth: 36, tileHeight: 64 },
+                { tileIndex: 2, left: 0, top: 64, tileWidth: 64, tileHeight: 16 },
+                { tileIndex: 3, left: 64, top: 64, tileWidth: 36, tileHeight: 16 },
             ]);
             expect(transforms).toEqual([
                 [1, 0, 0, 1, -10, -20],
@@ -211,7 +211,7 @@ describe('browserPdfRaster shared streaming paint loop', () => {
                     async (request) => {
                         const pixels = new Uint8Array(request.width * request.height * 4).fill(200);
                         emitted.push(pixels.buffer);
-                        return {pixels};
+                        return { pixels };
                     },
                     lifetime.signal,
                 );
@@ -236,7 +236,7 @@ describe('browserPdfRaster shared streaming paint loop', () => {
                 consumed.push(rgba.buffer);
             },
         });
-        expect(result).toEqual({width: 100, height: 80, tileCount: 4});
+        expect(result).toEqual({ width: 100, height: 80, tileCount: 4 });
         expect(consumed).toHaveLength(4);
     });
 });

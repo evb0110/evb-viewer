@@ -1,4 +1,4 @@
-import {formatLauncherElapsed, logLauncher} from '@scripts/electron-run/terminalLog';
+import { formatLauncherElapsed, logLauncher } from '@scripts/electron-run/terminalLog';
 
 /**
  * Startup milestones share the launcher's process clock, so a session start
@@ -6,6 +6,6 @@ import {formatLauncherElapsed, logLauncher} from '@scripts/electron-run/terminal
  */
 export function createStartupLogger(startedAt?: number) {
     return (message: string) => {
-        logLauncher('info', 'startup', message, {elapsed: formatLauncherElapsed(startedAt)});
+        logLauncher('info', 'startup', message, { elapsed: formatLauncherElapsed(startedAt) });
     };
 }

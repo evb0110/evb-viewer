@@ -1,4 +1,4 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
     BROWSER_QPDF_ENGINE_ERROR_CODES,
@@ -13,40 +13,40 @@ import {
     type TBrowserQpdfFixedRewriteCommand,
     type TBrowserQpdfReadOnlyCommand,
 } from '@contracts/browserQpdfEngine';
-import {getBrowserPageOpsWorkerRequestId, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {isAbortError} from '@contracts/isAbortError';
-import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
-import {SerializableError} from '@contracts/serializableError';
-import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
-import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { getBrowserPageOpsWorkerRequestId, isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
+import { SerializableError } from '@contracts/serializableError';
+import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
+import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     BrowserQpdfEngineTimeoutError,
     BrowserQpdfEngineUnavailableError,
     isBrowserQpdfEngineUnavailableError,
 } from '@app/utils/browserOpenErrors';
-import {BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
+import { BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { stopPrefetchingBrowserPdfOpenEngines } from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
 
-export {BrowserQpdfEngineTimeoutError, BrowserQpdfEngineUnavailableError, isBrowserQpdfEngineUnavailableError};
+export { BrowserQpdfEngineTimeoutError, BrowserQpdfEngineUnavailableError, isBrowserQpdfEngineUnavailableError };
 import {
     BrowserWorkerClient,
     BrowserWorkerRequestOwner,
     canUseBrowserWorker,
     startBrowserWorkerAdmissionDeadline,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
+import { settleBrowserWorkerResult, type ITypedPendingBrowserWorkerRequest } from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
     BROWSER_WEIGHTED_LANE_UNIT_BYTES,
     BrowserWorkerLaneMemory,
     type TBrowserHeavyWorkerPriority,
 } from '@app/platform/browser-api/browserWorkerAdmission';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {getErrorMessage} from '@app/utils/error';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { getErrorMessage } from '@app/utils/error';
 import * as v from 'valibot';
-import {QPDF_LOSSLESS_REWRITE_TIMEOUT_MS} from '@pdf-core/qpdfCommands';
+import { QPDF_LOSSLESS_REWRITE_TIMEOUT_MS } from '@pdf-core/qpdfCommands';
 
 // Each command instantiates and drops its Emscripten FS/WASM memory when done,
 // keeping only the compiled module; a 15 s idle TTL avoids cold-booting the
@@ -100,7 +100,7 @@ function createEngineClient() {
         createWorker: () => {
             // The worker downloads the engine itself, so a download started ahead of an open gives it the network.
             stopPrefetchingBrowserPdfOpenEngines();
-            return new Worker(new URL('./browserQpdfEngine.worker.ts', import.meta.url), {type: 'module'});
+            return new Worker(new URL('./browserQpdfEngine.worker.ts', import.meta.url), { type: 'module' });
         },
         createError: (event) =>
             new BrowserQpdfEngineUnavailableError(
@@ -140,7 +140,7 @@ function requestEngine<TSchema extends v.GenericSchema>(
     options: IBrowserQpdfRequestOptions,
 ): Promise<v.InferOutput<TSchema>> {
     type TResult = v.InferOutput<TSchema>;
-    const {signal} = options;
+    const { signal } = options;
     signal?.throwIfAborted();
     if (!canUseBrowserWorker()) {
         return Promise.reject(new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker'));
@@ -206,7 +206,7 @@ function postEngineRequest<TResult>(
     payload: Record<string, unknown>,
     schema: v.GenericSchema,
     job: WasmJob,
-    deadline: {createAbortError: () => Error; remainingMs: number; createTimeoutError: () => Error},
+    deadline: { createAbortError: () => Error; remainingMs: number; createTimeoutError: () => Error },
 ) {
     return new Promise<TResult>((resolve, reject) => {
         if (!isAdmitted()) {
@@ -219,7 +219,7 @@ function postEngineRequest<TResult>(
         }
         job.end('queueMs');
         // Admitted: only now are bytes taken over for the engine; a Blob is posted by reference and read there by range.
-        const message = {...payload};
+        const message = { ...payload };
         const transfer: ArrayBuffer[] = [];
         for (const key of INPUT_KEYS) {
             const value = message[key];
@@ -239,7 +239,7 @@ function postEngineRequest<TResult>(
                 job,
                 reject,
                 resolveData: (data) => {
-                    const parsed = v.safeParse(schema, data, {abortEarly: true});
+                    const parsed = v.safeParse(schema, data, { abortEarly: true });
                     if (!parsed.success) {
                         return false;
                     }
@@ -270,11 +270,11 @@ function runEngineCommand(
     if (outputFile === undefined) {
         return requestEngine('run', payload, BROWSER_QPDF_RUN_RESULT_SCHEMA, options);
     }
-    return requestEngine('run', {...payload, outputFile}, BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA, options).then(
-        async ({outputLength, ...diagnostics}) => {
+    return requestEngine('run', { ...payload, outputFile }, BROWSER_QPDF_FILE_RUN_RESULT_SCHEMA, options).then(
+        async ({ outputLength, ...diagnostics }) => {
             options.signal?.throwIfAborted();
             if (outputLength === null) {
-                return {...diagnostics, output: null};
+                return { ...diagnostics, output: null };
             }
             const output = await (await opfsFileHandle(outputFile)).getFile();
             options.signal?.throwIfAborted();
@@ -284,7 +284,7 @@ function runEngineCommand(
                     message: `The qpdf output file holds ${output.size} bytes, not the ${outputLength} the engine wrote`,
                 });
             }
-            return {...diagnostics, output};
+            return { ...diagnostics, output };
         },
         (error: unknown) => {
             if (error instanceof SerializableError && error.code === BROWSER_QPDF_ENGINE_ERROR_CODES.storageFull) {
@@ -332,17 +332,17 @@ export function runBrowserQpdfCommand(
  */
 export function runBrowserQpdfOptimizeRewrite(
     input: Uint8Array | Blob,
-    optimize: {compressStreams: boolean; linearize: boolean},
+    optimize: { compressStreams: boolean; linearize: boolean },
     options: IBrowserQpdfFileOutputOptions,
 ): Promise<IBrowserQpdfFileOutputResult>;
 export function runBrowserQpdfOptimizeRewrite(
     input: Uint8Array | Blob,
-    optimize: {compressStreams: boolean; linearize: boolean},
+    optimize: { compressStreams: boolean; linearize: boolean },
     options?: IBrowserQpdfRequestOptions,
 ): Promise<IBrowserQpdfRunResult>;
 export function runBrowserQpdfOptimizeRewrite(
     input: Uint8Array | Blob,
-    optimize: {compressStreams: boolean; linearize: boolean},
+    optimize: { compressStreams: boolean; linearize: boolean },
     options: IBrowserQpdfRequestOptions | IBrowserQpdfFileOutputOptions = {},
 ) {
     return runEngineCommand(
@@ -387,7 +387,7 @@ export function runBrowserQpdfCompactInterleave(
             command: BROWSER_QPDF_COMPACT_INTERLEAVE_COMMAND,
             primaryInput,
             secondaryInput,
-            runs: runs.map(({source, firstPage, lastPage}) => ({
+            runs: runs.map(({ source, firstPage, lastPage }) => ({
                 source,
                 firstPage,
                 lastPage,
@@ -409,11 +409,11 @@ async function readAppendAdmission(input: Uint8Array | Blob, options: IBrowserQp
     try {
         result = await runBrowserPageOpsWorkerRequest(
             'appendAdmission',
-            {source},
+            { source },
             {
                 requireWorker: true,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             },
         );
     } catch (error) {
@@ -442,11 +442,11 @@ async function repairBrowserPdfPageTree(source: Blob, options: IBrowserQpdfReque
     try {
         result = await runBrowserPageOpsWorkerRequest(
             'repairPageTree',
-            {source},
+            { source },
             {
                 requireWorker: true,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             },
         );
     } catch (error) {
@@ -473,7 +473,7 @@ async function repairBrowserPdfPageTree(source: Blob, options: IBrowserQpdfReque
             message: result.error.message,
         });
     }
-    return result.data.byteLength > 0 ? new Blob([source, result.data as Uint8Array<ArrayBuffer>], {type: 'application/pdf'}) : source;
+    return result.data.byteLength > 0 ? new Blob([source, result.data as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }) : source;
 }
 
 /**
@@ -515,7 +515,7 @@ export async function normalizeBrowserPdfAppendBase(
     if (!canUseBrowserWorker()) {
         throw new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker');
     }
-    const initialSource = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>], {type: 'application/pdf'});
+    const initialSource = input instanceof Blob ? input : new Blob([input as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
     const initialAdmission = await readAppendAdmission(initialSource, options);
     if (initialAdmission.verdict !== 'repairable') {
         return {
@@ -539,7 +539,7 @@ export async function normalizeBrowserPdfAppendBase(
             });
         }
         stderr = rewrite.stderr;
-        currentBlob = new Blob([rewrite.output as Uint8Array<ArrayBuffer>], {type: 'application/pdf'});
+        currentBlob = new Blob([rewrite.output as Uint8Array<ArrayBuffer>], { type: 'application/pdf' });
         currentAdmission = await readAppendAdmission(currentBlob, options);
         if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
             throw new SerializableError({
@@ -585,12 +585,12 @@ function isNonRecoverableConformanceError(error: unknown) {
 async function readBrowserPdfStructuralSignature(source: Blob, options: IBrowserQpdfRequestOptions) {
     const facts = await runBrowserPageOpsWorkerRequest(
         'conformance',
-        {source},
+        { source },
         {
             dedicated: true,
             requireWorker: true,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         },
     );
     return facts.isSigned;

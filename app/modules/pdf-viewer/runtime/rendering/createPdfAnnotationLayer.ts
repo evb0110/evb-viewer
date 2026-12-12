@@ -1,4 +1,4 @@
-import type {IPdfViewport} from '@app/types/pdfDocument';
+import type { IPdfViewport } from '@app/types/pdfDocument';
 import {
     renderIconAnnotationElement,
     renderLinkAnnotationElement,
@@ -14,7 +14,7 @@ import {
     resolvePageBounds,
     resolveTotalScale,
 } from './pdf-annotation-layer/annotationGeometry';
-import {sanitizeImageResourcesPath} from './pdf-annotation-layer/annotationIcons';
+import { sanitizeImageResourcesPath } from './pdf-annotation-layer/annotationIcons';
 import {
     PDF_ANNOTATION_FLAG,
     resolveAnnotationId,
@@ -71,7 +71,7 @@ function syncContainerViewport(container: HTMLElement, viewport: IPdfViewport, b
     const rotation = normalizeQuarterRotation(viewport.rotation);
     container.setAttribute('data-main-rotation', String(rotation));
 
-    const {scaleFactor, userUnit, totalScaleFactor} = resolveTotalScale(viewport);
+    const { scaleFactor, userUnit, totalScaleFactor } = resolveTotalScale(viewport);
     if (ownsScaleCssVars) {
         container.style.setProperty('--scale-factor', String(scaleFactor));
         container.style.setProperty('--user-unit', String(userUnit));
@@ -163,7 +163,7 @@ export async function renderPdfAnnotationLayer({
     };
 
     const fragment = doc.createDocumentFragment();
-    const {userUnit} = resolveTotalScale(currentViewport);
+    const { userUnit } = resolveTotalScale(currentViewport);
 
     for (const annotation of annotations) {
         if (shouldSkipAnnotation(annotation)) {

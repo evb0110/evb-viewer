@@ -1,6 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {shouldPreferDesktopPlatform} from '@app/utils/platform';
+import { describe, expect, it, vi } from 'vitest';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { shouldPreferDesktopPlatform } from '@app/utils/platform';
 
 describe('platform runtime detection', () => {
     it('prefers the desktop platform only when runtime state or the bridge requires it', () => {
@@ -15,13 +15,13 @@ describe('platform runtime detection', () => {
         let browserPlatformImportCount = 0;
         vi.doMock('@app/platform/browserPlatformApi', () => {
             browserPlatformImportCount += 1;
-            return {browserPlatformApi: {shell: {openExternal: vi.fn().mockResolvedValue(undefined)}}};
+            return { browserPlatformApi: { shell: { openExternal: vi.fn().mockResolvedValue(undefined) } } };
         });
 
-        const electronAPI = createElectronPlatformApiFixture({shell: {openExternal: vi.fn().mockResolvedValue(undefined)}});
-        vi.stubGlobal('window', {electronAPI});
+        const electronAPI = createElectronPlatformApiFixture({ shell: { openExternal: vi.fn().mockResolvedValue(undefined) } });
+        vi.stubGlobal('window', { electronAPI });
 
-        const {getPlatformAPI} = await import('@app/utils/platform');
+        const { getPlatformAPI } = await import('@app/utils/platform');
 
         await getPlatformAPI().shell.openExternal('https://example.com');
         expect(electronAPI.shell.openExternal).toHaveBeenCalledWith('https://example.com');

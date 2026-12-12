@@ -1,13 +1,13 @@
-import {requireEpochMs} from '@contracts/timestamps';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {IPdfSearchRequestOptions, ISearchErrorEnvelope} from '@contracts/search';
-import {isReactive, ref, type Ref} from 'vue';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {usePdfSearch} from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { IPdfSearchRequestOptions, ISearchErrorEnvelope } from '@contracts/search';
+import { isReactive, ref, type Ref } from 'vue';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { usePdfSearch } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearch';
 
 interface IPdfSearchTestExcerpt {
     after: string;
@@ -57,7 +57,7 @@ interface IPdfSearchRunResult {
 const mockSearch = {
     onProgress: vi.fn<(listener: (progress: IPdfSearchTestProgress) => void) => () => void>(),
     run: vi.fn<(pdfPath: string, query: string, options: IPdfSearchRunOptions) => Promise<IPdfSearchRunResult>>(),
-    cancel: vi.fn<(requestId?: string) => Promise<{canceled: boolean}>>(),
+    cancel: vi.fn<(requestId?: string) => Promise<{ canceled: boolean }>>(),
     resetCache: vi.fn<() => Promise<boolean>>(),
 };
 const platformApi = createElectronPlatformApiFixture({
@@ -68,15 +68,15 @@ const platformApi = createElectronPlatformApiFixture({
         resetCache: mockSearch.resetCache as never,
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
-vi.mock('#imports', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
+vi.mock('#imports', () => ({ useTypedI18n: () => ({ t: (key: string) => key }) }));
 
 type TPdfSearchApi = ReturnType<typeof usePdfSearch>;
 
 async function createPdfSearch(options?: {
     documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
 }): Promise<
-    Omit<TPdfSearchApi, 'getMatchesForPage'> & {getMatchesForPage: (pageIndex: number) => ReturnType<TPdfSearchApi['getMatchesForPage']>}
+    Omit<TPdfSearchApi, 'getMatchesForPage'> & { getMatchesForPage: (pageIndex: number) => ReturnType<TPdfSearchApi['getMatchesForPage']> }
 > {
     const search = usePdfSearch(options);
     return {
@@ -102,7 +102,7 @@ describe('usePdfSearch', () => {
 
     it('presents invalid regex as a correctable query error', async () => {
         const search = await createPdfSearch();
-        const operation = search.search('[', '/tmp/work.pdf', 1, {useRegex: true});
+        const operation = search.search('[', '/tmp/work.pdf', 1, { useRegex: true });
         await vi.advanceTimersByTimeAsync(0);
         expect(await operation).toBe(false);
         expect(search.searchError.value).toBe('searchResults.invalidRegex:{"count":512}');
@@ -167,7 +167,7 @@ describe('usePdfSearch', () => {
 
     it('maps backend matches to result and page match state', async () => {
         const progressUnsubscribe = vi.fn();
-        let progressListener: ((progress: {requestId: string; processed: number; total: number}) => void) | null = null;
+        let progressListener: ((progress: { requestId: string; processed: number; total: number }) => void) | null = null;
 
         mockSearch.onProgress.mockImplementation((listener) => {
             progressListener = listener;
@@ -270,7 +270,7 @@ describe('usePdfSearch', () => {
                   truncated?: boolean;
               }) => void)
             | null = null;
-        let resolveSearch: (value: {results: unknown[]; truncated: boolean}) => void = () => {};
+        let resolveSearch: (value: { results: unknown[]; truncated: boolean }) => void = () => {};
 
         mockSearch.onProgress.mockImplementation((listener) => {
             progressListener = listener;
@@ -328,7 +328,7 @@ describe('usePdfSearch', () => {
         let progressListener: (progress: IPdfSearchTestProgress) => void = () => {
             throw new Error('Progress listener was not registered');
         };
-        let resolveSearch: (value: {results: IPdfSearchBackendMatch[]; truncated: boolean}) => void = () => {};
+        let resolveSearch: (value: { results: IPdfSearchBackendMatch[]; truncated: boolean }) => void = () => {};
         const firstResult: IPdfSearchBackendMatch = {
             pageNumber: 2,
             pageMatchIndex: 0,
@@ -524,7 +524,7 @@ describe('usePdfSearch', () => {
             }
             const start = options.resultOffset === 'last' ? 62 : (options.resultOffset ?? 0);
             return {
-                results: Array.from({length: Math.min(500, 562 - start)}, (_, index) => {
+                results: Array.from({ length: Math.min(500, 562 - start) }, (_, index) => {
                     const ordinal = start + index;
                     return {
                         pageNumber: ordinal < 560 ? 1 : ordinal === 560 ? 64 : 80,
@@ -537,7 +537,7 @@ describe('usePdfSearch', () => {
                 truncated: start + 500 < 562,
             };
         });
-        const search = await createPdfSearch({documentRevisionToken: revision});
+        const search = await createPdfSearch({ documentRevisionToken: revision });
         const initial = search.search('alpha', '/tmp/work.pdf');
         await vi.advanceTimersByTimeAsync(0);
         await initial;
@@ -624,8 +624,8 @@ describe('usePdfSearch', () => {
         });
         mockSearch.cancel.mockImplementation(
             async () =>
-                new Promise<{canceled: boolean}>((resolve) => {
-                    resolveCancel = () => resolve({canceled: true});
+                new Promise<{ canceled: boolean }>((resolve) => {
+                    resolveCancel = () => resolve({ canceled: true });
                 }),
         );
         const search = await createPdfSearch();
@@ -680,7 +680,7 @@ describe('usePdfSearch', () => {
             code: 'SEARCH_PATH_DENIED',
             message: 'Search path denied',
             retryable: false,
-            details: {timestamp: requireEpochMs(123)},
+            details: { timestamp: requireEpochMs(123) },
         };
         mockSearch.run.mockRejectedValue(new Error(encodeSerializableErrorEnvelope(envelope)));
         const search = await createPdfSearch();
@@ -748,7 +748,7 @@ describe('usePdfSearch', () => {
                 resolveSearch = resolve;
             });
         });
-        const search = await createPdfSearch({documentRevisionToken});
+        const search = await createPdfSearch({ documentRevisionToken });
 
         const searchPromise = search.search('alpha', '/tmp/work.pdf', 1);
         await vi.advanceTimersByTimeAsync(0);
@@ -808,7 +808,7 @@ describe('usePdfSearch', () => {
             results: matches,
             truncated: false,
         });
-        const search = await createPdfSearch({documentRevisionToken});
+        const search = await createPdfSearch({ documentRevisionToken });
         void search.search('alpha', '/tmp/work.pdf', 2);
         await vi.advanceTimersByTimeAsync(0);
         progressListener({
@@ -855,7 +855,7 @@ describe('usePdfSearch', () => {
                     truncated: false,
                 }),
         },
-    ])('reruns a search the rotation rewrite $ending once the rotated revision is published', async ({revisionWhenRunEnds, outcome}) => {
+    ])('reruns a search the rotation rewrite $ending once the rotated revision is published', async ({ revisionWhenRunEnds, outcome }) => {
         const documentRevisionToken = ref<TDocumentRevisionToken | null>(requireDocumentRevisionToken('revision-a'));
         const runEnds = Promise.withResolvers<undefined>();
         mockSearch.run
@@ -875,7 +875,7 @@ describe('usePdfSearch', () => {
                 ],
                 truncated: false,
             });
-        const search = await createPdfSearch({documentRevisionToken});
+        const search = await createPdfSearch({ documentRevisionToken });
         const searched = search.search('alpha', '/tmp/work.pdf', 4);
         await vi.advanceTimersByTimeAsync(0);
         // The main process can announce the new revision before the page operation returns.
@@ -917,7 +917,7 @@ describe('usePdfSearch', () => {
                 results: [match(1)],
                 truncated: false,
             });
-        const search = await createPdfSearch({documentRevisionToken});
+        const search = await createPdfSearch({ documentRevisionToken });
         await expect(search.search('alpha', '/tmp/work.pdf', 2)).resolves.toBe(true);
         const nextWindow = search.goToResult('next');
         continuation.resolve({
@@ -1028,7 +1028,7 @@ describe('usePdfSearch', () => {
             matchIndex: 0,
             startOffset: 4,
             endOffset: 9,
-            excerpt: {before: 'a ', match: 'alpha', after: ' b'},
+            excerpt: { before: 'a ', match: 'alpha', after: ' b' },
         };
         const hitPage2: IPdfSearchBackendMatch = {
             pageNumber: 2,
@@ -1036,7 +1036,7 @@ describe('usePdfSearch', () => {
             matchIndex: 1,
             startOffset: 10,
             endOffset: 15,
-            excerpt: {before: 'c ', match: 'alpha', after: ' d'},
+            excerpt: { before: 'c ', match: 'alpha', after: ' d' },
         };
         const hitPage3: IPdfSearchBackendMatch = {
             pageNumber: 3,
@@ -1044,7 +1044,7 @@ describe('usePdfSearch', () => {
             matchIndex: 2,
             startOffset: 20,
             endOffset: 25,
-            excerpt: {before: 'e ', match: 'alpha', after: ' f'},
+            excerpt: { before: 'e ', match: 'alpha', after: ' f' },
         };
         const hitPage4Replacement: IPdfSearchBackendMatch = {
             pageNumber: 4,
@@ -1052,7 +1052,7 @@ describe('usePdfSearch', () => {
             matchIndex: 1,
             startOffset: 30,
             endOffset: 35,
-            excerpt: {before: 'g ', match: 'alpha', after: ' h'},
+            excerpt: { before: 'g ', match: 'alpha', after: ' h' },
         };
 
         mockSearch.onProgress.mockImplementation((listener) => {
@@ -1114,7 +1114,7 @@ describe('usePdfSearch', () => {
             requestId,
             processed: 120,
             total: 500,
-            results: [{...hitPage1, excerpt: {...hitPage1.excerpt!}}],
+            results: [{ ...hitPage1, excerpt: { ...hitPage1.excerpt! } }],
             resultsStartIndex: 0,
             truncated: true,
         });

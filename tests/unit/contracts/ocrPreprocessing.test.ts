@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import type {TNativeScanCleanupOutputArtifactMetadataV3} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {readOcrScanCleanupGeometry} from '@contracts/scan-cleanup/ocrPreprocessing';
+import { describe, expect, it } from 'vitest';
+import type { TNativeScanCleanupOutputArtifactMetadataV3 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { readOcrScanCleanupGeometry } from '@contracts/scan-cleanup/ocrPreprocessing';
 
 function geometryOf(matrix: number[][] | null, skewApplied = matrix !== null) {
     return readOcrScanCleanupGeometry({
         skewApplied,
-        inverseTransform: matrix === null ? null : {matrix},
+        inverseTransform: matrix === null ? null : { matrix },
     } as TNativeScanCleanupOutputArtifactMetadataV3);
 }
 
@@ -17,7 +17,7 @@ describe('OCR preprocessing inverse transform', () => {
             [0.0349, 0.999, -8],
             [0, 0, 1],
         ];
-        expect(geometryOf(deskew)).toEqual({inverseTransform: {matrix: deskew}});
+        expect(geometryOf(deskew)).toEqual({ inverseTransform: { matrix: deskew } });
     });
 
     it('refuses a projective matrix the page engine would flatten to its first two rows', () => {

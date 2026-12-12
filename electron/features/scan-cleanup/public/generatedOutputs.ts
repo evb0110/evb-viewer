@@ -1,8 +1,8 @@
 // Public because document opening must distinguish managed cleanup outputs from user files.
 import type { App } from 'electron';
 import * as electron from 'electron';
-import {randomUUID} from 'crypto';
-import {realpathSync} from 'fs';
+import { randomUUID } from 'crypto';
+import { realpathSync } from 'fs';
 import {
     mkdir,
     lstat,
@@ -27,13 +27,13 @@ import {
 import {
     parseDocumentRef, type TDocumentRef,
 } from '@contracts/documentRef';
-import {atomicReplace} from '@electron/utils/atomicReplace';
+import { atomicReplace } from '@electron/utils/atomicReplace';
 import { getLegacyAppTempDirPath } from '@electron/utils/appTempDir';
-import {formatScanCleanupOutputName} from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
+import { formatScanCleanupOutputName } from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
 
 export const SCAN_CLEANUP_OUTPUT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-export {SCAN_CLEANUP_OUTPUT_LEAF_MAX_BYTES} from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
+export { SCAN_CLEANUP_OUTPUT_LEAF_MAX_BYTES } from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
 const COMPLETED_OUTPUT_JOURNAL_VERSION = 1;
 export const SCAN_CLEANUP_COMPLETED_OUTPUT_JOURNAL_NAME = '.evb-scan-cleanup-completed-outputs.json';
 
@@ -56,7 +56,7 @@ export function getScanCleanupOutputBaseDirs() {
     // The Electron app is reachable from the main process only, which is the
     // only place outputs are created, classified or swept; elsewhere the legacy
     // root is all there is to report.
-    const appDataDir = (electron as {app?: Pick<App, 'getPath'>}).app?.getPath('userData');
+    const appDataDir = (electron as { app?: Pick<App, 'getPath'> }).app?.getPath('userData');
     // Removal condition for this compatibility root: only after every
     // supported checkpoint/recovery reader has stopped producing paths under
     // the pre-app-data location. Until then it remains a read-and-sweep root.
@@ -150,7 +150,7 @@ async function writeCompletedOutputJournal(baseDir: string, entries: readonly IC
             encoding: 'utf8',
             flag: 'wx',
         });
-        await atomicReplace(temporaryPath, journalPath, {markMutationCommitStarted: false});
+        await atomicReplace(temporaryPath, journalPath, { markMutationCommitStarted: false });
     } finally {
         await unlink(temporaryPath).catch(() => undefined);
     }
@@ -189,7 +189,7 @@ export function recordScanCleanupCompletedOutput(
 
 /** Returns completed outputs until the renderer confirms that it opened them. */
 export async function getPendingScanCleanupCompletedOutputs(
-    options: {baseDir?: string} = {},
+    options: { baseDir?: string } = {},
 ): Promise<TDocumentRef[]> {
     await completedOutputJournalWrite;
     const baseDir = options.baseDir ?? getScanCleanupOutputBaseDirs()[0]!;
@@ -222,7 +222,7 @@ export async function getPendingScanCleanupCompletedOutputs(
 
 export function acknowledgeScanCleanupCompletedOutputs(
     outputPaths: readonly string[],
-    options: {baseDir?: string} = {},
+    options: { baseDir?: string } = {},
 ) {
     const baseDir = options.baseDir ?? getScanCleanupOutputBaseDirs()[0]!;
     const acknowledged = new Set(outputPaths.map(path => String(path)));
@@ -309,7 +309,7 @@ export async function pruneScanCleanupGeneratedOutputs(options: {
     const baseDirs = options.baseDirs ?? getScanCleanupOutputBaseDirs();
     const nowMs = options.nowMs ?? Date.now();
     const pendingOutputs = new Set<string>(
-        (await Promise.all(baseDirs.map(baseDir => getPendingScanCleanupCompletedOutputs({baseDir}))))
+        (await Promise.all(baseDirs.map(baseDir => getPendingScanCleanupCompletedOutputs({ baseDir }))))
             .flat(),
     );
     const isOutputLive = (outputPath: string) => (
@@ -330,7 +330,7 @@ async function pruneOutputRoot(
     const resolvedRoot = resolve(outputRoot);
     let entries;
     try {
-        entries = await readdir(outputRoot, {withFileTypes: true});
+        entries = await readdir(outputRoot, { withFileTypes: true });
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
             return 0;
@@ -352,7 +352,7 @@ async function pruneOutputRoot(
         ) {
             continue;
         }
-        const files = await readdir(directoryPath, {withFileTypes: true}).catch(() => []);
+        const files = await readdir(directoryPath, { withFileTypes: true }).catch(() => []);
         const outputPdfPaths = files
             .filter(file => file.isFile() && extname(file.name).toLowerCase() === '.pdf')
             .map(file => join(directoryPath, file.name));

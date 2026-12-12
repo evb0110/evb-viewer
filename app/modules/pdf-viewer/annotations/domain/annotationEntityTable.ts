@@ -1,5 +1,9 @@
-import type {AnnotationEntity, AnnotationId, ISavedSemanticEntry} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {semanticEntityFingerprint} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type {
+    AnnotationEntity,
+    AnnotationId,
+    ISavedSemanticEntry,
+} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { semanticEntityFingerprint } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 type TKind = AnnotationEntity['kind'];
 
@@ -197,7 +201,7 @@ export class AnnotationEntityTable {
             }
             this.#saved.delete(id);
         } else {
-            const stored = Object.isFrozen(entry) ? entry : Object.freeze({...entry});
+            const stored = Object.isFrozen(entry) ? entry : Object.freeze({ ...entry });
             if (this.#saved.get(id) === stored) {
                 return;
             }

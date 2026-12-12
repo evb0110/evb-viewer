@@ -1,7 +1,7 @@
-import {writeFile} from 'node:fs/promises';
-import {createCanvas} from '@napi-rs/canvas';
-import {PDFDocument, PDFName, StandardFonts} from 'pdf-lib';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
+import { writeFile } from 'node:fs/promises';
+import { createCanvas } from '@napi-rs/canvas';
+import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 
 /**
  * Three pages matching scanned books that typeset vector folios or footnotes beside scans:

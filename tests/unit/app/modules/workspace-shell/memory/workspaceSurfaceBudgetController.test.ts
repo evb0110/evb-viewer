@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {createWorkspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import { describe, expect, it } from 'vitest';
+import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 describe('workspace surface budget controller', () => {
     it('accounts surface leases by category and scope and releases idempotently', () => {
         const controller = createWorkspaceSurfaceBudgetController(1_000);

@@ -1,14 +1,18 @@
-import type {TNativeAnnotationDeleteEffects} from '@contracts/nativePdfSaveReport';
-import {PDF_ANNOTATION_PARSE_MAX_PAGE_INDICES} from '@contracts/pdfAnnotationParseSchemas';
-import type {IAnnotationCommentSummary, IShapeAnnotation} from '@app/types/annotations';
-import {toLegacyShapeAnnotation} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IShapeEntity, AnnotationEntity, IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {computeSummaryStableKey} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
-import {assertAnnotationBackendSemanticConformance} from '@app/modules/pdf-viewer/annotations/persistence/annotationBackendConformance';
-import {getPdfAnnotationIdFromStableKey} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
-import type {ISerializationPlan, TSerializationBackend} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {annotationCommentSource, selectSerializationBackend} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import type { TNativeAnnotationDeleteEffects } from '@contracts/nativePdfSaveReport';
+import { PDF_ANNOTATION_PARSE_MAX_PAGE_INDICES } from '@contracts/pdfAnnotationParseSchemas';
+import type { IAnnotationCommentSummary, IShapeAnnotation } from '@app/types/annotations';
+import { toLegacyShapeAnnotation } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type {
+    IShapeEntity,
+    AnnotationEntity,
+    IPlacedImageEntity,
+} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { computeSummaryStableKey } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { assertAnnotationBackendSemanticConformance } from '@app/modules/pdf-viewer/annotations/persistence/annotationBackendConformance';
+import { getPdfAnnotationIdFromStableKey } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import type { ISerializationPlan, TSerializationBackend } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { annotationCommentSource, selectSerializationBackend } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
 import type {
     INativeAppendSaveRoute,
     TNativePdfMutationSaveMode,
@@ -34,9 +38,13 @@ import {
     isReplayableEditorOnlyFreeTextNote,
     isReplayableCanonicalStickyNote,
 } from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
-import {isReplayableCanonicalTextBox} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
-import type {IPdfNativePlacedImage, IPdfNativePlacedImageGeometryUpdate, IPdfNativeTextBoxMutation} from '@contracts/electronApiDocuments';
-import {buildNativeMarkupMutationForSave} from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
+import { isReplayableCanonicalTextBox } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
+import type {
+    IPdfNativePlacedImage,
+    IPdfNativePlacedImageGeometryUpdate,
+    IPdfNativeTextBoxMutation,
+} from '@contracts/electronApiDocuments';
+import { buildNativeMarkupMutationForSave } from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
 import {
     buildNativeBookmarksMutationForSave,
     buildNativePageLabelsMutationForSave,
@@ -45,11 +53,14 @@ import {
     arePendingTextsCoveredByNativeChanges,
     buildNativeNoteTextUpdatesForSave,
 } from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteTextUpdateProjection';
-import {nativeNoteGeometryProjection} from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteGeometryProjection';
-import {buildNativeShapesMutationForSave} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { nativeNoteGeometryProjection } from '@app/modules/pdf-viewer/annotations/persistence/nativeNoteGeometryProjection';
+import { buildNativeShapesMutationForSave } from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
-export type {IPdfSaveByteRouteDecision, IPdfSaveCanonicalInputs} from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
+export type {
+    IPdfSaveByteRouteDecision,
+    IPdfSaveCanonicalInputs,
+} from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
 
 /** Everything outside the frozen plan that save routing is allowed to depend on. */
 export interface IPdfSaveRouteCapabilities {
@@ -259,14 +270,14 @@ function collectReplayableEmbeddedAnnotationIds(input: {
     const ids = new Set<string>();
     const placedImageGeometryUpdates = input.placedImages?.map((image) => ({
         stableKey: image.identity.id,
-        ...(image.identity.pdfRef === undefined ? {} : {annotationId: image.identity.pdfRef}),
+        ...(image.identity.pdfRef === undefined ? {} : { annotationId: image.identity.pdfRef }),
     }));
     addReplayableNativeEntityIds(ids, {
         shapes: input.shapes ?? null,
         deletedShapeAnnotationIds: input.deletedShapeAnnotationIds ?? [],
         deletedShapeStableKeys: input.deletedShapeStableKeys ?? [],
         textBoxes: input.nativeTextBoxes ?? [],
-        ...(placedImageGeometryUpdates === undefined ? {} : {placedImageGeometryUpdates}),
+        ...(placedImageGeometryUpdates === undefined ? {} : { placedImageGeometryUpdates }),
     });
     const commentsByStableKey = Map.groupBy<string, IAnnotationCommentSummary>(input.comments, (comment) => comment.stableKey);
     input.pendingTexts.forEach((_text, stableKey) => {
@@ -350,7 +361,7 @@ function deriveCanonicalSaveInputs(plan: ISerializationPlan, capabilities: IPdfS
             changedComments,
             replayableCanonicalStickyNoteStableKeys,
             frontierChanges,
-            ...(capabilities.nativeTextBoxes === undefined ? {} : {nativeTextBoxes: capabilities.nativeTextBoxes ?? []}),
+            ...(capabilities.nativeTextBoxes === undefined ? {} : { nativeTextBoxes: capabilities.nativeTextBoxes ?? [] }),
             shapes: capabilities.shapes,
             deletedShapeAnnotationIds: capabilities.deletedEmbeddedShapeAnnotationIds,
             deletedShapeStableKeys: capabilities.deletedEmbeddedShapeStableKeys,
@@ -426,7 +437,7 @@ function admitNativeAppendRoute(
     if (selectSerializationBackend(plan, capabilities.availableBackends) !== 'native-append') {
         return 'backend-not-native-append';
     }
-    const {nativeCapabilities, dirtyState, documentStructure} = capabilities;
+    const { nativeCapabilities, dirtyState, documentStructure } = capabilities;
     if (!nativeCapabilities || !dirtyState || !documentStructure) {
         return 'save-descriptors-unavailable';
     }
@@ -467,8 +478,8 @@ function buildNativePlacedImageGeometryUpdates(plan: ISerializationPlan): IPdfNa
                           stableKey: entity.identity.id,
                           author: entity.author,
                           ...(entity.identity.pdfRef
-                              ? {annotationId: normalizePdfAnnotationId(entity.identity.pdfRef)}
-                              : {sourceImage: {...entity.image}}),
+                              ? { annotationId: normalizePdfAnnotationId(entity.identity.pdfRef) }
+                              : { sourceImage: { ...entity.image } }),
                           x: entity.rect.left,
                           y: entity.rect.top,
                           width: entity.rect.width,
@@ -489,7 +500,7 @@ function buildNativePlacedImages(plan: ISerializationPlan): IPdfNativePlacedImag
                 pageIndex: requirePageIndex(entity.pageIndex),
                 stableKey: entity.identity.id,
                 author: entity.author,
-                ...(entity.identity.pdfRef ? {annotationId: normalizePdfAnnotationId(entity.identity.pdfRef)} : {}),
+                ...(entity.identity.pdfRef ? { annotationId: normalizePdfAnnotationId(entity.identity.pdfRef) } : {}),
                 x: entity.rect.left,
                 y: entity.rect.top,
                 width: entity.rect.width,
@@ -600,7 +611,7 @@ function buildClassifiedNativeMutationProjection(
         canonicalComments: replayAllowed ? changedNotes : canonicalStickyNotesForNativeAppend,
         replayableCanonicalStickyNoteStableKeys: canonical.replayableCanonicalStickyNoteStableKeys,
     });
-    const annotationDeletesResult = replayAllowed ? projectNativeAnnotationDeletes({pendingDeletes: canonical.pendingDeletes}) : null;
+    const annotationDeletesResult = replayAllowed ? projectNativeAnnotationDeletes({ pendingDeletes: canonical.pendingDeletes }) : null;
     const noteTextUpdates = noteTextUpdatesResult?.value ?? [];
     const noteGeometryUpdatesResult = replayAllowed ? nativeNoteGeometryProjection(changedNotes) : null;
     if (noteGeometryUpdatesResult?.skipEvents.length) {
@@ -722,17 +733,17 @@ function buildClassifiedNativeMutationProjection(
     canonical.pendingDeletes.splice(0);
     return {
         mutations: {
-            ...(noteTextUpdates.length > 0 ? {updates: noteTextUpdates} : {}),
-            ...(noteGeometryUpdates.length > 0 ? {geometryUpdates: noteGeometryUpdates} : {}),
-            ...(freeTextNotes.length > 0 ? {freeTextNotes} : {}),
-            ...(textBoxes.length > 0 ? {textBoxes} : {}),
-            ...(annotationDeletes.length > 0 ? {deletes: annotationDeletes} : {}),
-            ...(pageLabels ? {pageLabels} : {}),
-            ...(bookmarks ? {bookmarks} : {}),
-            ...(shapes ? {shapes} : {}),
-            ...(markup ? {markup} : {}),
-            ...(placedImageGeometryUpdates.length > 0 ? {placedImageGeometryUpdates} : {}),
-            ...(placedImages.length > 0 ? {placedImages} : {}),
+            ...(noteTextUpdates.length > 0 ? { updates: noteTextUpdates } : {}),
+            ...(noteGeometryUpdates.length > 0 ? { geometryUpdates: noteGeometryUpdates } : {}),
+            ...(freeTextNotes.length > 0 ? { freeTextNotes } : {}),
+            ...(textBoxes.length > 0 ? { textBoxes } : {}),
+            ...(annotationDeletes.length > 0 ? { deletes: annotationDeletes } : {}),
+            ...(pageLabels ? { pageLabels } : {}),
+            ...(bookmarks ? { bookmarks } : {}),
+            ...(shapes ? { shapes } : {}),
+            ...(markup ? { markup } : {}),
+            ...(placedImageGeometryUpdates.length > 0 ? { placedImageGeometryUpdates } : {}),
+            ...(placedImages.length > 0 ? { placedImages } : {}),
         },
         placedImageGeometryUpdates,
         noteTextUpdates,
@@ -812,7 +823,7 @@ export function committedAffectedPageIndices(
     projection: INativePdfMutationProjection,
     deleteEffects?: TNativeAnnotationDeleteEffects,
 ) {
-    const {mutations} = projection;
+    const { mutations } = projection;
     const shapes = mutations.shapes;
     const needsEffects =
         projection.annotationDeletes.length > 0 ||

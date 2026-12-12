@@ -1,22 +1,22 @@
-import {randomUUID} from 'node:crypto';
-import {chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, statfs} from 'node:fs/promises';
-import {basename, dirname, join, resolve} from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { chmod, lstat, mkdir, mkdtemp, realpath, rm, stat, statfs } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import * as v from 'valibot';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import {
     PDF_DECRYPT_OUTCOME_FORMAT,
     PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
     type TPdfDecryptOutcomeWire,
 } from '@contracts/pdfPageOpsWire.generated';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import type {TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import type { TDesktopPageOpsKind, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import {
     runDesktopPageOpsWasm,
     type IRunDesktopPageOpsWasmOptions,
     type TRunDesktopPageOps,
 } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {readPdfNativePageGeometry, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import { readPdfNativePageGeometry, type IPdfPageSize } from '@electron/pdf/pdfPageSizes';
 import {
     chainJobBrokerRunContext,
     getActiveJobBrokerLease,
@@ -27,12 +27,12 @@ import {
     type TJobBrokerPriority,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFile, isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFile, isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const logger = createLogger('pdf-derived-view');
 
@@ -69,7 +69,7 @@ export class PdfDerivedViewError extends Error {
     readonly code: TPdfDerivedViewFailureCode;
     readonly canceled: boolean;
 
-    constructor(code: TPdfDerivedViewFailureCode, message: string, options?: {cause?: unknown}) {
+    constructor(code: TPdfDerivedViewFailureCode, message: string, options?: { cause?: unknown }) {
         super(message, options);
         this.name = code === 'CANCELED' ? 'AbortError' : 'PdfDerivedViewError';
         this.code = code;
@@ -151,11 +151,11 @@ const decryptOutcomeSchema = v.variant('outcome', [
 ]);
 
 function parseDecryptOutcomeReceipt(value: unknown): TPdfDecryptOutcomeWire {
-    const base = v.safeParse(decryptOutcomeBaseSchema, value, {abortEarly: true});
+    const base = v.safeParse(decryptOutcomeBaseSchema, value, { abortEarly: true });
     if (!base.success) {
         throw new PdfDerivedViewError('DECRYPT_RECEIPT_INVALID', 'Native PDF decrypt returned an invalid outcome receipt');
     }
-    const parsed = v.safeParse(decryptOutcomeSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(decryptOutcomeSchema, value, { abortEarly: true });
     if (!parsed.success) {
         throw new PdfDerivedViewError(
             'DECRYPT_RECEIPT_INVALID',
@@ -318,7 +318,7 @@ async function assertTargetPathSafeBeforeWrite(resolvedSourcePath: string, resol
 async function assertDistinctRegularOutput(resolvedSourcePath: string, resolvedTargetPath: string): Promise<IFileIdentity> {
     let targetLstat;
     try {
-        targetLstat = await lstat(resolvedTargetPath, {bigint: true});
+        targetLstat = await lstat(resolvedTargetPath, { bigint: true });
     } catch (error) {
         throw new PdfDerivedViewError('DERIVED_VIEW_FAILED', `Derived view output is missing: ${getErrorMessage(error)}`, {
             cause: error,
@@ -349,13 +349,13 @@ function mapNativeDecryptError(error: unknown): PdfDerivedViewError | null {
         return null;
     }
     if (error.code === 'too-large') {
-        return new PdfDerivedViewError('too-large', getErrorMessage(error), {cause: error});
+        return new PdfDerivedViewError('too-large', getErrorMessage(error), { cause: error });
     }
     if (error.code === 'needs-password') {
-        return new PdfDerivedViewError('needs-password', getErrorMessage(error), {cause: error});
+        return new PdfDerivedViewError('needs-password', getErrorMessage(error), { cause: error });
     }
     if (error.code === 'unsupported-filter' || error.code === 'encrypted') {
-        return new PdfDerivedViewError('unsupported-filter', getErrorMessage(error), {cause: error});
+        return new PdfDerivedViewError('unsupported-filter', getErrorMessage(error), { cause: error });
     }
     return null;
 }
@@ -389,7 +389,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
     if (options.sourceWitness !== undefined && !isSameFileIdentity(initialIdentity, options.sourceWitness)) {
         throw new PdfDerivedViewError('SOURCE_REPLACED', 'PDF source witness does not match pinned revision');
     }
-    const sourceStat = await stat(resolvedSourcePath, {bigint: true});
+    const sourceStat = await stat(resolvedSourcePath, { bigint: true });
     if (!sourceStat.isFile()) {
         throw new PdfDerivedViewError('INVALID_REQUEST', `PDF source is not a regular file: ${resolvedSourcePath}`);
     }
@@ -413,7 +413,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
 
     // Disk admission: sourceBytes + 16 MiB against free scratch minus headroom (D20/P2-05).
     const scratchBase = resolve(options.scratchRoot ?? getAppTempDir());
-    await mkdir(scratchBase, {recursive: true});
+    await mkdir(scratchBase, { recursive: true });
     if (options.signal?.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
@@ -477,7 +477,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                 nativeProcesses: 1,
                 ioWeight: 2,
             },
-            ...(options.signal === undefined ? {} : {signal: options.signal}),
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
         effectiveBrokerRun = {
             broker: standaloneBroker,
@@ -487,11 +487,11 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         };
     }
 
-    const trackedRunOptions = <TOptions extends {onTerminationProof?: TTerminationProofSink}>(cmdOptions: TOptions): TOptions => {
+    const trackedRunOptions = <TOptions extends { onTerminationProof?: TTerminationProofSink }>(cmdOptions: TOptions): TOptions => {
         const outerProof = cmdOptions.onTerminationProof;
         return {
             ...cmdOptions,
-            ...(effectiveBrokerRun === undefined ? {} : {brokerRun: effectiveBrokerRun}),
+            ...(effectiveBrokerRun === undefined ? {} : { brokerRun: effectiveBrokerRun }),
             onTerminationProof: (proof: Promise<boolean>) => {
                 trackPageOpsProof(proof);
                 outerProof?.(proof);
@@ -547,7 +547,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             const sourcePages = await readPdfNativePageGeometry(resolvedSourcePath, {
                 pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
-                ...(options.signal === undefined ? {} : {signal: options.signal}),
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
                 runPageOps: runTrackedPageOps,
             });
             for (const page of selectedPages) {
@@ -564,11 +564,11 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             await assertOriginalSourceCurrent();
 
             await runTrackedTypedPageOps(
-                {kind: 'removeCrop', inputPath: resolvedSourcePath, outputPath: stagedPdfPath, pages: selectedPages},
+                { kind: 'removeCrop', inputPath: resolvedSourcePath, outputPath: stagedPdfPath, pages: selectedPages },
                 {
                     timeoutMs,
                     commandLabel: 'evb-pdf-page-ops(remove-crop)',
-                    ...(options.signal === undefined ? {} : {signal: options.signal}),
+                    ...(options.signal === undefined ? {} : { signal: options.signal }),
                 },
             );
             if (options.signal?.aborted) {
@@ -581,7 +581,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             const stagedPages = await readPdfNativePageGeometry(stagedPdfPath, {
                 pdfPageOpsBinary: pageOpsBinary,
                 tempDir: stageDir,
-                ...(options.signal === undefined ? {} : {signal: options.signal}),
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
                 runPageOps: runTrackedPageOps,
             });
             verifyRemoveCropGeometry(sourcePages, stagedPages, selectedPageSet);
@@ -594,11 +594,11 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             let outcome: unknown;
             try {
                 outcome = await runTrackedTypedPageOps(
-                    {kind: 'decrypt', inputPath: resolvedSourcePath, outputPath: stagedPdfPath},
+                    { kind: 'decrypt', inputPath: resolvedSourcePath, outputPath: stagedPdfPath },
                     {
                         timeoutMs,
                         commandLabel: 'evb-pdf-page-ops(decrypt)',
-                        ...(options.signal === undefined ? {} : {signal: options.signal}),
+                        ...(options.signal === undefined ? {} : { signal: options.signal }),
                     },
                 );
             } catch (error) {
@@ -652,7 +652,7 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
 
         const dispose = async (): Promise<IPdfDerivedViewDisposeResult> => {
             if (disposed) {
-                return {removed: true, terminationProven: true};
+                return { removed: true, terminationProven: true };
             }
             // Close consumer registration synchronously before awaiting in-flight proofs
             // so no late consumer can attach while dispose() waits and then lose its stage.
@@ -668,9 +668,9 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
                     logger.warn(detail);
                     throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail), detail);
                 }
-                await rm(createdStageDir, {recursive: true, force: true});
+                await rm(createdStageDir, { recursive: true, force: true });
                 disposed = true;
-                return {removed: true, terminationProven: true};
+                return { removed: true, terminationProven: true };
             })().finally(() => {
                 disposeInFlight = null;
             });
@@ -683,8 +683,8 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             stageDir: createdStageDir,
             witness: finalWitness,
             sourceWitness: initialIdentity,
-            ...(wasEncrypted === undefined ? {} : {wasEncrypted}),
-            ...(encryptionRevision === undefined ? {} : {encryptionRevision}),
+            ...(wasEncrypted === undefined ? {} : { wasEncrypted }),
+            ...(encryptionRevision === undefined ? {} : { encryptionRevision }),
             assertCurrent,
             trackConsumerTerminationProof: (proof) => {
                 if (disposing || disposed) {
@@ -704,17 +704,17 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
             const detail =
                 alreadyUnproven ??
                 `Derived view (${options.kind}) page-ops worker termination could not be proven; retaining stage and broker lease`;
-            logger.warn(detail, {stageDir});
+            logger.warn(detail, { stageDir });
             if (alreadyUnproven !== undefined) {
                 throw error;
             }
-            throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail, {cause: error}), detail);
+            throw markUnprovenNativeTermination(new PdfDerivedViewError('TERMINATION_UNPROVEN', detail, { cause: error }), detail);
         }
 
         standaloneLease?.release();
         standaloneLease = null;
         if (stageDir !== null) {
-            await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
+            await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
         }
         if (isAbortError(error) || options.signal?.aborted) {
             throw isAbortError(error) ? error : abortErrorFromSignal(options.signal!);

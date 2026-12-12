@@ -1,13 +1,13 @@
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {isWasmSha256} from '@contracts/precompiledWasmModule';
-import {isRecord} from '@contracts/runtimeGuards';
-import {SerializableError} from '@contracts/serializableError';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { isWasmSha256 } from '@contracts/precompiledWasmModule';
+import { isRecord } from '@contracts/runtimeGuards';
+import { SerializableError } from '@contracts/serializableError';
 
 export type TObserveWasmIdentity = (digest: Promise<string> | undefined) => Promise<void>;
 
 export class BrowserWasmIdentityError extends SerializableError<INativeErrorEnvelope> {
     constructor(message = 'The browser worker did not identify its WebAssembly module') {
-        super({code: 'native-failure', message});
+        super({ code: 'native-failure', message });
     }
 }
 

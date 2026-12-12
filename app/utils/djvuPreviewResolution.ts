@@ -1,6 +1,6 @@
-import {DJVU_PREVIEW_MAX_OUTPUT_PIXELS} from '@contracts/djvuResourceLimits';
-import {getPerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
-import {DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions} from '@app/utils/resolveBoundedRasterDimensions';
+import { DJVU_PREVIEW_MAX_OUTPUT_PIXELS } from '@contracts/djvuResourceLimits';
+import { getPerformanceProfile, type IPerformanceProfile } from '@app/utils/performanceProfile';
+import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/utils/resolveBoundedRasterDimensions';
 
 export const DJVU_PREVIEW_HEADROOM = 1.5;
 export const DJVU_PREVIEW_SUBSAMPLE_MAX = 12;

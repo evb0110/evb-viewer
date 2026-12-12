@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const rect = {
     left: 0.1,
@@ -13,7 +13,7 @@ const rect = {
 
 function note(id: string, overrides: Partial<INoteEntity> = {}): INoteEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -61,7 +61,7 @@ describe('AnnotationStore dirty and persistence projection', () => {
             [],
         );
 
-        store.updateNote(annotationId, {contents: 'edited'});
+        store.updateNote(annotationId, { contents: 'edited' });
         const frontier = store.beginSave();
 
         store.markPersisted(frontier);
@@ -69,9 +69,9 @@ describe('AnnotationStore dirty and persistence projection', () => {
         expect(store.get(annotationId)).toMatchObject({
             contents: 'edited',
             persistedRevision: 1,
-            identity: {pdfRef: '11 0 R'},
+            identity: { pdfRef: '11 0 R' },
         });
-        expect(store.resolveExternal({pdfRef: '11 0 R'})).toBe(annotationId);
+        expect(store.resolveExternal({ pdfRef: '11 0 R' })).toBe(annotationId);
     });
 
     it('rejects a binding conflict without partially changing entities', () => {
@@ -120,7 +120,7 @@ describe('AnnotationStore dirty and persistence projection', () => {
         });
         expect(store.dirtyEntities()).toEqual([
             expect.objectContaining({
-                identity: {id: created.identity.id},
+                identity: { id: created.identity.id },
                 deleted: false,
             }),
         ]);
@@ -130,7 +130,7 @@ describe('AnnotationStore dirty and persistence projection', () => {
         const store = new AnnotationStore();
         const created = store.createNote(note('stale'));
         const frontier = store.beginSave();
-        store.updateNote(created.identity.id, {contents: 'changed'});
+        store.updateNote(created.identity.id, { contents: 'changed' });
 
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
         expect(store.get(created.identity.id)?.identity.pdfRef).toBeUndefined();
@@ -138,10 +138,10 @@ describe('AnnotationStore dirty and persistence projection', () => {
     });
     it('acknowledges published revisions while later edits and notes stay dirty', () => {
         const store = new AnnotationStore();
-        const first = store.createNote(note('published', {contents: 'saved text'}));
+        const first = store.createNote(note('published', { contents: 'saved text' }));
         const frontier = store.beginSave();
-        store.updateNote(first.identity.id, {contents: 'later edit'});
-        const later = store.createNote(note('later', {contents: 'later note'}));
+        store.updateNote(first.identity.id, { contents: 'later edit' });
+        const later = store.createNote(note('later', { contents: 'later note' }));
 
         store.markPersisted(frontier, [
             {
@@ -154,7 +154,7 @@ describe('AnnotationStore dirty and persistence projection', () => {
             contents: 'later edit',
             persistedRevision: 0,
             revision: 1,
-            identity: {pdfRef: '41R'},
+            identity: { pdfRef: '41R' },
         });
         expect(store.dirtyEntities().map((entity) => entity.identity.id)).toEqual([first.identity.id, later.identity.id]);
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
@@ -181,7 +181,7 @@ describe('AnnotationStore dirty and persistence projection', () => {
         ]);
         expect(store.get(first.identity.id)).toMatchObject({
             deleted: true,
-            identity: {pdfRef: '43R'},
+            identity: { pdfRef: '43R' },
         });
         expect(store.countDirtyPersistedDeletions()).toBe(1);
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);

@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import {chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {ensureSecurePersistentLocalMcpToken, getLocalMcpTokenStoragePaths} from '@electron/features/agent/localMcpTokenStore';
+import { afterEach, describe, expect, it } from 'vitest';
+import { chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ensureSecurePersistentLocalMcpToken, getLocalMcpTokenStoragePaths } from '@electron/features/agent/localMcpTokenStore';
 
 const temporaryRoots: string[] = [];
 
@@ -27,7 +27,7 @@ describe('local MCP token store', () => {
     it('creates one stable token for concurrent callers in a private directory and file', async () => {
         const userDataPath = await createUserDataPath();
 
-        const tokens = await Promise.all(Array.from({length: 16}, () => ensureSecurePersistentLocalMcpToken(userDataPath)));
+        const tokens = await Promise.all(Array.from({ length: 16 }, () => ensureSecurePersistentLocalMcpToken(userDataPath)));
         const paths = getLocalMcpTokenStoragePaths(userDataPath);
 
         expect(new Set(tokens).size).toBe(1);
@@ -42,9 +42,9 @@ describe('local MCP token store', () => {
     it('rotates an owned token with unsafe permissions instead of accepting it', async () => {
         const userDataPath = await createUserDataPath();
         const paths = getLocalMcpTokenStoragePaths(userDataPath);
-        await mkdir(paths.directoryPath, {mode: 0o700});
+        await mkdir(paths.directoryPath, { mode: 0o700 });
         const unsafeToken = 'a'.repeat(64);
-        await writeFile(paths.tokenPath, `${unsafeToken}\n`, {mode: 0o644});
+        await writeFile(paths.tokenPath, `${unsafeToken}\n`, { mode: 0o644 });
         await chmod(paths.tokenPath, 0o644);
 
         const token = await ensureSecurePersistentLocalMcpToken(userDataPath);
@@ -62,7 +62,7 @@ describe('local MCP token store', () => {
         const paths = getLocalMcpTokenStoragePaths(userDataPath);
         const targetPath = join(userDataPath, 'attacker-controlled');
         const targetContents = `${'b'.repeat(64)}\n`;
-        await mkdir(paths.directoryPath, {mode: 0o700});
+        await mkdir(paths.directoryPath, { mode: 0o700 });
         await writeFile(targetPath, targetContents, 'utf8');
         await symlink(targetPath, paths.tokenPath);
 

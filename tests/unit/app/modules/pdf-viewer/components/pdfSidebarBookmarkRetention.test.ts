@@ -2,11 +2,11 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {SIDEBAR} from '@app/constants/pdfLayout';
-import type {TPdfSidebarTab} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { SIDEBAR } from '@app/constants/pdfLayout';
+import type { TPdfSidebarTab } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
 import PdfSidebar from '@app/modules/pdf-viewer/components/PdfSidebar.vue';
 import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout/WorkspaceSidebarHost.vue';
 
@@ -14,7 +14,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -37,7 +37,7 @@ vi.mock('@app/modules/pdf-viewer/components/PdfOutline.vue', async () => {
             outlineLifecycle.unmounts += 1;
         });
         return () =>
-            vue.h('div', {'data-outline-stub': ''}, [
+            vue.h('div', { 'data-outline-stub': '' }, [
                 vue.h('input', {
                     'data-outline-state': '',
                     value: panelState.value,
@@ -47,14 +47,14 @@ vi.mock('@app/modules/pdf-viewer/components/PdfOutline.vue', async () => {
                 }),
             ]);
     });
-    return {default: component};
+    return { default: component };
 });
 
 function stubPanel(marker: string) {
     const component = defineComponent({
         inheritAttrs: false,
         setup:
-            (_props, {attrs, slots}) =>
+            (_props, { attrs, slots }) =>
             () =>
                 h(
                     'div',
@@ -65,7 +65,7 @@ function stubPanel(marker: string) {
                     [slots.header?.(), slots.default?.(), slots.footer?.()],
                 ),
     });
-    return {default: component};
+    return { default: component };
 }
 
 vi.mock('@app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue', () => stubPanel('data-annotations-stub'));
@@ -96,16 +96,16 @@ vi.mock('@app/components/sidebar/AppSidebarShell.vue', async () => {
             },
             emits: ['update:model-value'],
             setup:
-                (props, {emit, slots}) =>
+                (props, { emit, slots }) =>
                 () =>
                     vue.h(
                         'aside',
                         {
                             'data-shell-stub': '',
-                            style: props.widthPx === undefined ? undefined : {width: `${props.widthPx}px`},
+                            style: props.widthPx === undefined ? undefined : { width: `${props.widthPx}px` },
                         },
                         [
-                            (props.tabs as Array<{value: string}>).map((tab) =>
+                            (props.tabs as Array<{ value: string }>).map((tab) =>
                                 vue.h('button', {
                                     key: tab.value,
                                     type: 'button',
@@ -175,7 +175,7 @@ async function mountSidebar(
             searchResults: [],
             selectedThumbnailPages: [],
             totalPages: 4,
-            ...(overrides.width === undefined ? {} : {width: overrides.width}),
+            ...(overrides.width === undefined ? {} : { width: overrides.width }),
             'onUpdate:activeTab': (value: TPdfSidebarTab) => {
                 state.activeTab = value;
             },
@@ -195,13 +195,13 @@ async function mountSidebar(
                         showSidebar: state.isOpen,
                         sidebarContentWidth: overrides.width ?? SIDEBAR.DEFAULT_WIDTH,
                         sidebarMaxWidth: SIDEBAR.MAX_WIDTH,
-                        sidebarWrapperStyle: {width: `${(overrides.width ?? SIDEBAR.DEFAULT_WIDTH) + SIDEBAR.RESIZER_WIDTH}px`},
+                        sidebarWrapperStyle: { width: `${(overrides.width ?? SIDEBAR.DEFAULT_WIDTH) + SIDEBAR.RESIZER_WIDTH}px` },
                     },
-                    {sidebar: renderSidebar},
+                    { sidebar: renderSidebar },
                 ),
         }),
     );
-    app.component('UButton', {setup: () => () => h('button')});
+    app.component('UButton', { setup: () => () => h('button') });
     app.mount(host);
     await nextTick();
     const unmount = () => {
@@ -232,7 +232,7 @@ function outlinePanel(host: HTMLElement) {
 
 describe('PdfSidebar bookmark panel retention', () => {
     it('keeps panel-local bookmark state across tab switches', async () => {
-        const {host, selectTab} = await mountSidebar();
+        const { host, selectTab } = await mountSidebar();
 
         await selectTab('bookmarks');
         expect(outlineLifecycle.mounts).toBe(1);
@@ -251,7 +251,7 @@ describe('PdfSidebar bookmark panel retention', () => {
         expect(host.querySelector<HTMLInputElement>('[data-outline-state]')?.value).toBe('chapter three');
     });
     it('mounts page selection actions below the thumbnail rail so selecting never shifts thumbnails', async () => {
-        const {host} = await mountSidebar();
+        const { host } = await mountSidebar();
 
         const thumbnails = host.querySelector('[data-thumbnails-stub]')!;
         const selectionActions = host.querySelector('[data-page-selection-stub]')!;

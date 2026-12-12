@@ -1,21 +1,21 @@
-import {pageNumberToPageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { pageNumberToPageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {Ref} from 'vue';
-import type {Merge} from 'type-fest';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import type {TPdfAnnotationSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession';
-import type {IPdfViewerExpose} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
+import type { Ref } from 'vue';
+import type { Merge } from 'type-fest';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import type { TPdfAnnotationSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession';
+import type { IPdfViewerExpose } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
 import {
     type TAnnotationCreationFailureReason,
     projectAnnotationCreationOutcome,
 } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import {buildShapeAnnotation} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { buildShapeAnnotation } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
 const POINT_NOTE_CANCELLED_REASON = 'The document changed before the point note was created.';
 const DOCUMENT_CHANGED_REASON = 'The document changed before the annotation was created.';
@@ -63,11 +63,11 @@ interface IUsePdfViewerPublicApiControllerOptions {
 }
 
 export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiControllerOptions): TPdfViewerPublicApiSource => {
-    const {annotationSession, documentSession} = options;
+    const { annotationSession, documentSession } = options;
     const annotationRuntime = annotationSession;
     const viewportSession = options.viewportSession;
-    const {annotationSettings, commentCrud, shapeTool} = annotationRuntime;
-    const {focusAnnotationComment} = commentCrud;
+    const { annotationSettings, commentCrud, shapeTool } = annotationRuntime;
+    const { focusAnnotationComment } = commentCrud;
     const currentPage = viewportSession.currentPage;
 
     // No page-count bound here. The annotation flows check the page against the
@@ -163,7 +163,7 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
                 ...target,
                 pageNumber,
             };
-            const {isCurrent} = await ensurePublicAnnotationTargetPageReady(pageNumber);
+            const { isCurrent } = await ensurePublicAnnotationTargetPageReady(pageNumber);
             return annotationRuntime.highlightComposable.createTextMarkupFromText(normalizedTarget, isCurrent);
         },
         // The narrow boolean surface predates typed outcomes. It answers the
@@ -188,9 +188,9 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
                 pageNumber,
                 pageX,
                 pageY,
-                ...(reason ? {reason} : {}),
-                ...(failureReason ? {failureReason} : {}),
-                ...(pendingEditor ? {pendingEditor} : {}),
+                ...(reason ? { reason } : {}),
+                ...(failureReason ? { failureReason } : {}),
+                ...(pendingEditor ? { pendingEditor } : {}),
             });
 
             if (documentSession.numPages.value > 0 && pageNumber > documentSession.numPages.value) {
@@ -204,7 +204,7 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
             if (!prepared.ready) {
                 return result(false, `Page ${pageNumber} is not rendered.`);
             }
-            const pointOptions = target.preferTextAnchor === undefined ? {} : {preferTextAnchor: target.preferTextAnchor};
+            const pointOptions = target.preferTextAnchor === undefined ? {} : { preferTextAnchor: target.preferTextAnchor };
             const outcome = annotationRuntime.highlightComposable.commentAtPoint(pageNumber, pageX, pageY, pointOptions);
             const projection = projectAnnotationCreationOutcome(outcome, POINT_NOTE_CANCELLED_REASON);
             return result(projection.created, projection.reason, projection.failureReason, projection.pendingEditor);
@@ -215,7 +215,7 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
                 created,
                 pageNumber,
                 shape,
-                ...(reason ? {reason} : {}),
+                ...(reason ? { reason } : {}),
             });
 
             if (documentSession.numPages.value > 0 && pageNumber > documentSession.numPages.value) {
@@ -308,9 +308,9 @@ export const usePdfViewerPublicApiController = (options: IUsePdfViewerPublicApiC
         deleteSelectedShape: annotationRuntime.annotationEditorSurface.deleteSelection,
         hasShapes: shapeTool.hasShapes,
         startImagePlacement: options.startImagePlacement,
-        ...(options.preparePageMutationRevisionSwap ? {preparePageMutationRevisionSwap: options.preparePageMutationRevisionSwap} : {}),
-        ...(options.beginPageRotationPreview ? {beginPageRotationPreview: options.beginPageRotationPreview} : {}),
-        ...(options.cancelPageRotationPreview ? {cancelPageRotationPreview: options.cancelPageRotationPreview} : {}),
+        ...(options.preparePageMutationRevisionSwap ? { preparePageMutationRevisionSwap: options.preparePageMutationRevisionSwap } : {}),
+        ...(options.beginPageRotationPreview ? { beginPageRotationPreview: options.beginPageRotationPreview } : {}),
+        ...(options.cancelPageRotationPreview ? { cancelPageRotationPreview: options.cancelPageRotationPreview } : {}),
         startCropSelection: options.startCropSelection,
         cancelCropSelection: options.cancelCropSelection,
         isCropSelecting: options.isCropSelecting,

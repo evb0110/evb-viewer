@@ -1,16 +1,16 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {createCanvas} from '@napi-rs/canvas';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
 import esbuild from 'esbuild';
-import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
-import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
+import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -82,9 +82,9 @@ function makeNoisyJpegBuffer(widthPx: number, heightPx: number, seedInit = 0x123
 function makeNoisyScanWithCornerMark(
     widthPx: number,
     heightPx: number,
-    mark: {xFrac: number; yFrac: number; wFrac: number; hFrac: number; color: string},
+    mark: { xFrac: number; yFrac: number; wFrac: number; hFrac: number; color: string },
     seedInit: number,
-    extraStripe?: {xFrac: number; yFrac: number; wFrac: number; hFrac: number; color: string},
+    extraStripe?: { xFrac: number; yFrac: number; wFrac: number; hFrac: number; color: string },
 ) {
     const canvas = createCanvas(widthPx, heightPx);
     const ctx = canvas.getContext('2d');
@@ -128,9 +128,9 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
         const page = pdf.addPage([200, 200]);
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
         const scan = await pdf.embedJpg(
-            makeNoisyScanWithCornerMark(1200, 1200, {xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.25, color: '#dc1414'}, 0x1111),
+            makeNoisyScanWithCornerMark(1200, 1200, { xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.25, color: '#dc1414' }, 0x1111),
         );
-        page.drawImage(scan, {x: 0, y: 0, width: 200, height: 200});
+        page.drawImage(scan, { x: 0, y: 0, width: 200, height: 200 });
         const greenAp = pdf.context.register(
             pdf.context.stream('q 0.05 0.85 0.1 rg 0 0 50 50 re f Q', {
                 Type: PDFName.of('XObject'),
@@ -152,7 +152,7 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
                 Subtype: PDFName.of('Square'),
                 Rect: [130, 15, 180, 65],
                 F: 4,
-                AP: {N: greenAp},
+                AP: { N: greenAp },
                 Contents: PDFString.of('Unbaked green stamp'),
             }),
         );
@@ -169,9 +169,9 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
         // Canvas y=0 is top (raw y=178), canvas y=1 is bottom (raw y=-14).
         // So raw bottom-left (x=-64..-10, y=-14..40) is canvas bottom-left (xFrac=0..0.24, yFrac=0.72..1.0).
         const scan = await pdf.embedJpg(
-            makeNoisyScanWithCornerMark(912, 768, {xFrac: 0.0, yFrac: 0.72, wFrac: 0.25, hFrac: 0.28, color: '#1420dc'}, 0x2222),
+            makeNoisyScanWithCornerMark(912, 768, { xFrac: 0.0, yFrac: 0.72, wFrac: 0.25, hFrac: 0.28, color: '#1420dc' }, 0x2222),
         );
-        page.drawImage(scan, {x: -64, y: -14, width: 228, height: 192});
+        page.drawImage(scan, { x: -64, y: -14, width: 228, height: 192 });
     }
 
     // Page 3: Disjoint CropBox [250,250,400,400] on MediaBox [0,0,200,200] => falls back to MediaBox 200x200 with green center mark.
@@ -179,9 +179,9 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
         const page = pdf.addPage([200, 200]);
         page.setCropBox(250, 250, 150, 150);
         const scan = await pdf.embedJpg(
-            makeNoisyScanWithCornerMark(800, 800, {xFrac: 0.3, yFrac: 0.3, wFrac: 0.4, hFrac: 0.4, color: '#14b41e'}, 0x3333),
+            makeNoisyScanWithCornerMark(800, 800, { xFrac: 0.3, yFrac: 0.3, wFrac: 0.4, hFrac: 0.4, color: '#14b41e' }, 0x3333),
         );
-        page.drawImage(scan, {x: 0, y: 0, width: 200, height: 200});
+        page.drawImage(scan, { x: 0, y: 0, width: 200, height: 200 });
     }
 
     // Page 4: Real /Rotate 90.0 (placeholder 4500 patched in-place) on MediaBox [0,0,200,100] => upright 100x200 portrait.
@@ -190,9 +190,9 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
         const page = pdf.addPage([200, 100]);
         page.node.set(PDFName.of('Rotate'), PDFNumber.of(4500));
         const scan = await pdf.embedJpg(
-            makeNoisyScanWithCornerMark(800, 400, {xFrac: 0.0, yFrac: 0.55, wFrac: 0.25, hFrac: 0.45, color: '#dc1414'}, 0x4444),
+            makeNoisyScanWithCornerMark(800, 400, { xFrac: 0.0, yFrac: 0.55, wFrac: 0.25, hFrac: 0.45, color: '#dc1414' }, 0x4444),
         );
-        page.drawImage(scan, {x: 0, y: 0, width: 200, height: 100});
+        page.drawImage(scan, { x: 0, y: 0, width: 200, height: 100 });
     }
 
     // Page 5: Fractional CropBox [20.5, 30.5, 140.5, 170.5] (120x140) on MediaBox [0,0,200,200].
@@ -204,12 +204,12 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
             makeNoisyScanWithCornerMark(
                 800,
                 800,
-                {xFrac: 0.11, yFrac: 0.15, wFrac: 0.2, hFrac: 0.2, color: '#14b41e'},
+                { xFrac: 0.11, yFrac: 0.15, wFrac: 0.2, hFrac: 0.2, color: '#14b41e' },
                 0x5555,
-                {xFrac: 0.0, yFrac: 0.0, wFrac: 0.095, hFrac: 1.0, color: '#000000'},
+                { xFrac: 0.0, yFrac: 0.0, wFrac: 0.095, hFrac: 1.0, color: '#000000' },
             ),
         );
-        page.drawImage(scan, {x: 0, y: 0, width: 200, height: 200});
+        page.drawImage(scan, { x: 0, y: 0, width: 200, height: 200 });
     }
 
     // Page 6: Cropped page with visible text both inside and outside CropBox + embedded noisy photo.
@@ -219,12 +219,12 @@ async function buildGeometryAndAnnotationFixture(outputPath: string) {
         const page = pdf.addPage([300, 200]);
         page.setCropBox(0, 0, 180, 200);
         const photo = await pdf.embedJpg(makeNoisyJpegBuffer(800, 600, 0x6666));
-        page.drawImage(photo, {x: 10, y: 10, width: 120, height: 90});
-        page.drawText('VISIBLE_CROP_TEXT', {x: 15, y: 150, size: 10, font, color: rgb(0.1, 0.1, 0.1)});
-        page.drawText('CROPPED_OFF_TEXT', {x: 190, y: 150, size: 8, font, color: rgb(0.1, 0.1, 0.1)});
+        page.drawImage(photo, { x: 10, y: 10, width: 120, height: 90 });
+        page.drawText('VISIBLE_CROP_TEXT', { x: 15, y: 150, size: 10, font, color: rgb(0.1, 0.1, 0.1) });
+        page.drawText('CROPPED_OFF_TEXT', { x: 190, y: 150, size: 8, font, color: rgb(0.1, 0.1, 0.1) });
     }
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 4500', 'ascii');
     const replacement = Buffer.from('/Rotate 90.0', 'ascii');
@@ -241,11 +241,11 @@ async function buildInheritedRotateRealZeroFixture(outputPath: string) {
     // Leaf Real /Rotate 0.0 overrides inherited integer 90 => canonical upright 200x100 landscape.
     page.node.set(PDFName.of('Rotate'), PDFNumber.of(450));
     const scan = await pdf.embedJpg(
-        makeNoisyScanWithCornerMark(800, 400, {xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.4, color: '#dc1414'}, 0x7777),
+        makeNoisyScanWithCornerMark(800, 400, { xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.4, color: '#dc1414' }, 0x7777),
     );
-    page.drawImage(scan, {x: 0, y: 0, width: 200, height: 100});
+    page.drawImage(scan, { x: 0, y: 0, width: 200, height: 100 });
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 450', 'ascii');
     const replacement = Buffer.from('/Rotate 0.0', 'ascii');
@@ -267,14 +267,14 @@ async function buildMixedHostAndFallbackFixture(outputPath: string) {
 
     const page1 = pdf.addPage([200, 200]);
     const scan1 = await pdf.embedJpg(
-        makeNoisyScanWithCornerMark(1200, 1200, {xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.25, color: '#dc1414'}, 0x8888),
+        makeNoisyScanWithCornerMark(1200, 1200, { xFrac: 0.05, yFrac: 0.05, wFrac: 0.25, hFrac: 0.25, color: '#dc1414' }, 0x8888),
     );
-    page1.drawImage(scan1, {x: 0, y: 0, width: 200, height: 200});
+    page1.drawImage(scan1, { x: 0, y: 0, width: 200, height: 200 });
 
     const page2 = pdf.addPage([7500, 10]);
     page2.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
     const scan2 = await pdf.embedJpg(makeNoisyJpegBuffer(400, 16, 0x9999));
-    page2.drawImage(scan2, {x: 0, y: 0, width: 7500, height: 10});
+    page2.drawImage(scan2, { x: 0, y: 0, width: 7500, height: 10 });
     const keptAnnot = pdf.context.register(
         pdf.context.obj({
             Type: PDFName.of('Annot'),
@@ -285,7 +285,7 @@ async function buildMixedHostAndFallbackFixture(outputPath: string) {
     );
     page2.node.set(PDFName.of('Annots'), pdf.context.obj([keptAnnot]));
 
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
 interface IPreparedOptimizeHarness {
@@ -319,12 +319,12 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
     }
 
     const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-    await mkdir(devkitTmp, {recursive: true});
+    await mkdir(devkitTmp, { recursive: true });
     workRoot = await mkdtemp(join(devkitTmp, 'w05-opt-cutover-'));
     const fixturesDir = join(workRoot, 'fixtures');
     outputsDir = join(workRoot, 'outputs');
-    await mkdir(fixturesDir, {recursive: true});
-    await mkdir(outputsDir, {recursive: true});
+    await mkdir(fixturesDir, { recursive: true });
+    await mkdir(outputsDir, { recursive: true });
 
     const geometryFixturePath = join(fixturesDir, 'optimize-geometry-annots.pdf');
     const inheritedRealZeroPath = join(fixturesDir, 'optimize-inherited-rot90-real0.pdf');
@@ -351,13 +351,13 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
             {
                 name: 'observe-optimize-pdftoppm',
                 setup(build) {
-                    build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /runNativeToolCommand(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-pdftoppm') {
-                            return {path: runNativeToolCommandPath};
+                            return { path: runNativeToolCommandPath };
                         }
-                        return {path: runNativeToolCommandPath, namespace: 'observe-pdftoppm'};
+                        return { path: runNativeToolCommandPath, namespace: 'observe-pdftoppm' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-pdftoppm'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-pdftoppm' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
                             export * from ${JSON.stringify(runNativeToolCommandPath)};
@@ -391,7 +391,7 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
         command = hidden.executablePath;
         baseArgs = [];
     } else {
-        const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+        const electronBin = buildElectronExecutablePath({ rootDir: REPO_ROOT });
         const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
         if (process.platform === 'linux' && !process.env.DISPLAY) {
             command = 'xvfb-run';
@@ -403,7 +403,7 @@ async function ensureOptimizeHarnessPrepared(): Promise<IPreparedOptimizeHarness
     }
 
     const pageOpsPath = resolveNativePageOpsPath();
-    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({projectRoot: REPO_ROOT});
+    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({ projectRoot: REPO_ROOT });
     if (!hostCombineWasmPath) {
         throw new Error('Missing evb-pdf-image-combine-host.wasm; run node scripts/ensure-wasm-artifacts.mjs first');
     }
@@ -435,14 +435,14 @@ async function runOptimizeHarnessSlice(
             settings?: Record<string, unknown>;
             appendExtents?: 'off' | 'pilot' | 'simulate-clone-miss';
         }>;
-        cancelCase?: {inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite'};
+        cancelCase?: { inputPath: string; outputPath: string; preset: 'balancedScanned' | 'smallScanned' | 'blackAndWhite' };
     },
 ): Promise<IHarnessOutput> {
     const prep = await ensureOptimizeHarnessPrepared();
     const sliceDir = join(prep.workRoot, `slice-${sliceName}`);
     const appStateDir = join(sliceDir, 'app-state');
     const userDataDir = join(sliceDir, 'electron-user-data');
-    await mkdir(appStateDir, {recursive: true});
+    await mkdir(appStateDir, { recursive: true });
 
     const inputJsonPath = join(sliceDir, 'input.json');
     const outputJsonPath = join(sliceDir, 'output.json');
@@ -459,7 +459,7 @@ async function runOptimizeHarnessSlice(
             // Point the retired native combiner binary to a nonexistent path to prove Optimize uses host-I/O WASM.
             EVB_PDF_IMAGE_COMBINE_PATH: join(prep.workRoot, 'nonexistent-evb-pdf-image-combine'),
             EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: prep.hostCombineWasmPath,
-            ...(prep.pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: prep.pageOpsPath} : {}),
+            ...(prep.pageOpsPath ? { EVB_PDF_PAGE_OPS_PATH: prep.pageOpsPath } : {}),
             EVB_W05_OPT_HARNESS_INPUT: inputJsonPath,
             EVB_W05_OPT_HARNESS_OUTPUT: outputJsonPath,
         },
@@ -480,7 +480,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
     if (workRoot) {
-        await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
+        await rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
     }
 });
 
@@ -520,7 +520,7 @@ describe('W05-raster Cutover 1 (Optimize) append-extent parity', () => {
         ]);
         expect(pilot.brokerActiveAfter).toBe(0);
         const pdftotext = resolveExternalPdfOracle('pdftotext');
-        const readText = (name: string) => execFileSync(pdftotext, [join(outputsDir, name), '-'], {encoding: 'utf8'});
+        const readText = (name: string) => execFileSync(pdftotext, [join(outputsDir, name), '-'], { encoding: 'utf8' });
         expect(readText('searchable-ccitt-bw-extents.pdf')).toBe(readText('searchable-ccitt-bw.pdf'));
     });
 });

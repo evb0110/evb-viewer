@@ -1,4 +1,4 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupOptions,
     IScanCleanupPlacementAnchor,
@@ -11,7 +11,7 @@ import type {
     IScanCleanupPlacementAnchorSummary,
     IScanCleanupPlacementAnchorSummaryIdentity,
 } from '@contracts/scan-cleanup/ipc';
-import {SCAN_CLEANUP_OUTPUT_HALVES} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     addScanCleanupInkReferenceSheet,
     collectScanCleanupSheetInkTops,
@@ -33,8 +33,8 @@ import {
     resolveScanCleanupPrintFrames,
     resolveScanCleanupSheetPrintAnchors,
 } from '@evb/scan-cleanup/core/printFrames';
-import {SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS} from '@contracts/scan-cleanup/inputLimits';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import { SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS } from '@contracts/scan-cleanup/inputLimits';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 
 /** Calibration never retains more than this many samples or clusters. */
 export const SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SAMPLE_LIMIT = SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS;
@@ -106,8 +106,8 @@ function mergeScanCleanupPlacementAnchors(
         const x = horizontal[half];
         if (yNormalized !== undefined || x !== undefined) {
             anchors[half] = {
-                ...(yNormalized === undefined ? {} : {yNormalized}),
-                ...(x === undefined ? {} : {x}),
+                ...(yNormalized === undefined ? {} : { yNormalized }),
+                ...(x === undefined ? {} : { x }),
             };
         }
     }
@@ -192,7 +192,7 @@ export async function buildScanCleanupPlacementAnchorSummary({
         });
         pass = passes.next();
     }
-    return {...pass.value, identity};
+    return { ...pass.value, identity };
 }
 
 /**
@@ -211,14 +211,14 @@ function* calibrateScanCleanupPlacementAnchors(
         sampleCount += Object.keys(collectScanCleanupSheetInkTops(options, sheet, 0)).length;
     };
 
-    const {referenceHeightPoints, toleranceNormalized} = resolveScanCleanupInkScale(reference);
+    const { referenceHeightPoints, toleranceNormalized } = resolveScanCleanupInkScale(reference);
     const candidateCount = Math.min(SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SAMPLE_LIMIT, sampleCount);
     const targetOrdinalSet = new Set(
         candidateCount <= 1
             ? candidateCount === 0
                 ? []
                 : [0]
-            : Array.from({length: candidateCount}, (_, index) => Math.floor((index * (sampleCount - 1)) / (candidateCount - 1))),
+            : Array.from({ length: candidateCount }, (_, index) => Math.floor((index * (sampleCount - 1)) / (candidateCount - 1))),
     );
     const candidates: IScanCleanupPlacementAnchorSample[] = [];
     const printFrameSampler = createScanCleanupPrintFrameSampler(census);
@@ -232,7 +232,7 @@ function* calibrateScanCleanupPlacementAnchors(
                 continue;
             }
             if (targetOrdinalSet.has(ordinal)) {
-                candidates.push({pageNumber: requirePageNumber(sheet.pageNumber), half, yNormalized});
+                candidates.push({ pageNumber: requirePageNumber(sheet.pageNumber), half, yNormalized });
             }
             ordinal += 1;
         }

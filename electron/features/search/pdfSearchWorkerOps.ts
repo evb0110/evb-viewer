@@ -1,5 +1,5 @@
-import {randomUUID} from 'node:crypto';
-import {constants as fsConstants, lstat, open, rename, rm, stat, type FileHandle} from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { constants as fsConstants, lstat, open, rename, rm, stat, type FileHandle } from 'node:fs/promises';
 import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
@@ -9,10 +9,10 @@ import {
     type IPdfSearchWasmQueryFields,
     type ISearchIndexCoverage,
 } from '@contracts/searchIndexWire';
-import {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
-import type {createPdfSearchWasmRunner} from '@electron/features/search/pdfSearchWasmRunner';
-import type {IFileIdentity} from '@electron/utils/fileIdentity';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { PdfSearchNativeError } from '@electron/features/search/pdfSearchNativeError';
+import type { createPdfSearchWasmRunner } from '@electron/features/search/pdfSearchWasmRunner';
+import type { IFileIdentity } from '@electron/utils/fileIdentity';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const INDEX_READ_CHUNK_BYTES = 1024 * 1024;
 const INDEX_EOF_PROBE_BYTES = 4096;
@@ -100,10 +100,10 @@ export interface IPdfSearchWorkerIndexCache {
     commitPending(pendingToken: string, indexPath: string, fileStamp?: IWorkerIndexFileStamp): boolean;
     discardPending(pendingToken?: string): void;
     evict(indexPath?: string): void;
-    stats(): {entryCount: number; totalBytes: number};
+    stats(): { entryCount: number; totalBytes: number };
 }
 
-function extractFileStamp(info: {size: number; mtimeMs?: number; ctimeMs?: number; ino?: number}): IWorkerIndexFileStamp {
+function extractFileStamp(info: { size: number; mtimeMs?: number; ctimeMs?: number; ino?: number }): IWorkerIndexFileStamp {
     return {
         size: info.size,
         mtimeMs: typeof info.mtimeMs === 'number' && Number.isFinite(info.mtimeMs) ? info.mtimeMs : 0,
@@ -391,7 +391,7 @@ export type TPdfSearchWorkerDirectCommand =
           responseMaxBytes?: number;
       } & IPdfSearchWasmQueryFields);
 
-function resolveStagedIndexPath(command: Extract<TPdfSearchWorkerDirectCommand, {op: 'index'}>): string | undefined {
+function resolveStagedIndexPath(command: Extract<TPdfSearchWorkerDirectCommand, { op: 'index' }>): string | undefined {
     const candidate: unknown = command.stagedIndexPath;
     if (typeof candidate === 'string' && candidate !== command.indexPath && candidate.startsWith(`${command.indexPath}.tmp-`)) {
         return candidate;
@@ -400,7 +400,7 @@ function resolveStagedIndexPath(command: Extract<TPdfSearchWorkerDirectCommand, 
 }
 
 function isErrnoCode(error: unknown, code: string) {
-    return typeof error === 'object' && error !== null && 'code' in error && (error as {code?: unknown}).code === code;
+    return typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === code;
 }
 
 function resolveMaxIndexBytes(override: number | undefined): number {
@@ -441,7 +441,7 @@ async function readCounted(
 ): Promise<number> {
     let bytesRead = 0;
     try {
-        ({bytesRead} = await handle.read(target, offset, length, position));
+        ({ bytesRead } = await handle.read(target, offset, length, position));
         return bytesRead;
     } finally {
         telemetry?.physicalRead(bytesRead);
@@ -509,7 +509,7 @@ async function readPagesSpoolRange(
 }
 
 async function resolveCommandPagesBytes(
-    command: Extract<TPdfSearchWorkerDirectCommand, {op: 'index' | 'searchPages'}>,
+    command: Extract<TPdfSearchWorkerDirectCommand, { op: 'index' | 'searchPages' }>,
     maxBytes: number,
     telemetry: WasmJobCollector | undefined,
 ): Promise<Uint8Array> {
@@ -523,7 +523,7 @@ async function readIndexFileOrNull(
     indexPath: string,
     maxIndexBytes = PDF_SEARCH_WASM_MAX_INDEX_BYTES,
     telemetry?: WasmJobCollector,
-): Promise<{bytes: Uint8Array; fileStamp: IWorkerIndexFileStamp} | null> {
+): Promise<{ bytes: Uint8Array; fileStamp: IWorkerIndexFileStamp } | null> {
     let handle: FileHandle | null = null;
     let deliveredBytes = 0;
     try {
@@ -544,7 +544,7 @@ async function readIndexFileOrNull(
             const bytesRead = await readCounted(handle, initial, totalBytes, toRead, totalBytes, telemetry);
             if (bytesRead === 0) {
                 deliveredBytes = totalBytes;
-                return {bytes: initial.slice(0, totalBytes), fileStamp};
+                return { bytes: initial.slice(0, totalBytes), fileStamp };
             }
             totalBytes += bytesRead;
         }
@@ -586,12 +586,12 @@ async function readIndexFileOrNull(
 
         deliveredBytes = totalBytes;
         if (growthUsed === 0 || growthBuffer === null) {
-            return {bytes: initial, fileStamp};
+            return { bytes: initial, fileStamp };
         }
         const combined = new Uint8Array(totalBytes);
         combined.set(initial, 0);
         combined.set(growthBuffer.subarray(0, growthUsed), initial.byteLength);
-        return {bytes: combined, fileStamp};
+        return { bytes: combined, fileStamp };
     } catch (error) {
         if (isErrnoCode(error, 'ENOENT')) {
             return null;
@@ -613,7 +613,7 @@ async function writeFileCounted(filePath: string, bytes: Uint8Array, telemetry: 
         while (offset < bytes.byteLength) {
             let bytesWritten = 0;
             try {
-                ({bytesWritten} = await handle.write(bytes, offset, bytes.byteLength - offset, offset));
+                ({ bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, offset));
             } finally {
                 telemetry?.physicalWrite(bytesWritten);
             }
@@ -628,7 +628,7 @@ async function writeFileCounted(filePath: string, bytes: Uint8Array, telemetry: 
 }
 
 async function readStagedFileIdentity(filePath: string): Promise<IFileIdentity> {
-    const fileStat = await lstat(filePath, {bigint: true});
+    const fileStat = await lstat(filePath, { bigint: true });
     return {
         dev: fileStat.dev.toString(),
         ino: fileStat.ino.toString(),
@@ -648,7 +648,7 @@ async function writeStagedIndexFileOnly(
         writtenBytes = bytes.byteLength;
         return await readStagedFileIdentity(stagedPath);
     } catch (error) {
-        await rm(stagedPath, {force: true}).catch(() => undefined);
+        await rm(stagedPath, { force: true }).catch(() => undefined);
         throw new PdfSearchNativeError(
             'io',
             `Search index stage could not be written: ${error instanceof Error ? error.message : String(error)}`,
@@ -671,7 +671,7 @@ async function writeIndexFileAtomic(
         await rename(tempPath, indexPath);
         writtenBytes = bytes.byteLength;
     } catch (error) {
-        await rm(tempPath, {force: true}).catch(() => undefined);
+        await rm(tempPath, { force: true }).catch(() => undefined);
         throw new PdfSearchNativeError(
             'io',
             `Search index could not be written: ${error instanceof Error ? error.message : String(error)}`,
@@ -708,7 +708,7 @@ async function maybeSpillJsonResponse(
             identity,
         };
     } catch (error) {
-        await rm(responsePath, {force: true}).catch(() => undefined);
+        await rm(responsePath, { force: true }).catch(() => undefined);
         if (error instanceof PdfSearchNativeError) {
             throw error;
         }
@@ -725,7 +725,7 @@ export async function executePdfSearchWorkerCommand(
     options: IExecutePdfSearchWorkerCommandOptions = {},
 ): Promise<unknown> {
     const maxIndexBytes = resolveMaxIndexBytes(options.maxIndexBytes);
-    const {indexCache, telemetry} = options;
+    const { indexCache, telemetry } = options;
     // A request served from memory reports zero I/O rather than none observed.
     telemetry?.observeIo();
     const runWithPressureGuard = (request: Uint8Array) => {
@@ -766,7 +766,7 @@ export async function executePdfSearchWorkerCommand(
             }
             const cachedBytes = indexCache.get(indexPath, documentRevision, maxIndexBytes, liveStamp);
             if (cachedBytes !== null) {
-                return {bytes: cachedBytes, fromCache: true, cacheToken: undefined, fileStamp: liveStamp};
+                return { bytes: cachedBytes, fromCache: true, cacheToken: undefined, fileStamp: liveStamp };
             }
         }
         const cacheToken = indexCache?.captureToken(indexPath);
@@ -775,12 +775,12 @@ export async function executePdfSearchWorkerCommand(
             indexCache?.evict(indexPath);
             return null;
         }
-        return {bytes: disk.bytes, fromCache: false, cacheToken, fileStamp: disk.fileStamp};
+        return { bytes: disk.bytes, fromCache: false, cacheToken, fileStamp: disk.fileStamp };
     };
     switch (command.op) {
         case 'evict': {
             indexCache?.evict(command.indexPath);
-            return {evicted: true};
+            return { evicted: true };
         }
         case 'index': {
             // Immediately drop any previous cached revision for this document.
@@ -791,14 +791,14 @@ export async function executePdfSearchWorkerCommand(
                 {
                     op: 'index',
                     documentRevision: command.documentRevision,
-                    ...(command.pageCount === undefined ? {} : {pageCount: command.pageCount}),
+                    ...(command.pageCount === undefined ? {} : { pageCount: command.pageCount }),
                     maxPageTextBytes: command.maxPageTextBytes,
                     maxTotalTextBytes: command.maxTotalTextBytes,
                 },
                 pagesBytes,
             );
             const output = runWithPressureGuard(request);
-            const {coverage, indexBytes} = decodePdfSearchIndexWasmOutput(output);
+            const { coverage, indexBytes } = decodePdfSearchIndexWasmOutput(output);
             if (command.stageOnly === true) {
                 const stagedIndexPath = resolveStagedIndexPath(command);
                 if (stagedIndexPath === undefined) {
@@ -820,7 +820,7 @@ export async function executePdfSearchWorkerCommand(
                     stagedIndexPath,
                     stageBytes: indexBytes.byteLength,
                     stageIdentity,
-                    ...(command.pendingCacheToken !== undefined ? {pendingCacheToken: command.pendingCacheToken} : {}),
+                    ...(command.pendingCacheToken !== undefined ? { pendingCacheToken: command.pendingCacheToken } : {}),
                 };
                 return stagedResult;
             }
@@ -831,7 +831,7 @@ export async function executePdfSearchWorkerCommand(
         case 'stat': {
             const loaded = await loadIndexForCommand(command.indexPath, command.documentRevision);
             if (loaded === null) {
-                return {stale: true};
+                return { stale: true };
             }
             const request = encodePdfSearchWasmRequest(
                 {
@@ -851,9 +851,9 @@ export async function executePdfSearchWorkerCommand(
         case 'search': {
             const loaded = await loadIndexForCommand(command.indexPath, command.documentRevision);
             if (loaded === null) {
-                return {stale: true};
+                return { stale: true };
             }
-            const {op: _op, indexPath: _indexPath, responsePath, responseMaxBytes, ...headerFields} = command;
+            const { op: _op, indexPath: _indexPath, responsePath, responseMaxBytes, ...headerFields } = command;
             const request = encodePdfSearchWasmRequest(
                 {
                     op: 'search',
@@ -883,16 +883,16 @@ export async function executePdfSearchWorkerCommand(
                 {
                     op: 'searchPages',
                     documentRevision: command.documentRevision,
-                    ...(command.pageCount === undefined ? {} : {pageCount: command.pageCount}),
-                    ...(command.allowRegex === undefined ? {} : {allowRegex: command.allowRegex}),
+                    ...(command.pageCount === undefined ? {} : { pageCount: command.pageCount }),
+                    ...(command.allowRegex === undefined ? {} : { allowRegex: command.allowRegex }),
                     query: command.query,
-                    ...(command.limit === undefined ? {} : {limit: command.limit}),
-                    ...(command.contextChars === undefined ? {} : {contextChars: command.contextChars}),
-                    ...(command.resultOffset === undefined ? {} : {resultOffset: command.resultOffset}),
-                    ...(command.matchCase === undefined ? {} : {matchCase: command.matchCase}),
-                    ...(command.wholeWord === undefined ? {} : {wholeWord: command.wholeWord}),
-                    ...(command.useRegex === undefined ? {} : {useRegex: command.useRegex}),
-                    ...(command.pages === undefined ? {} : {pages: command.pages}),
+                    ...(command.limit === undefined ? {} : { limit: command.limit }),
+                    ...(command.contextChars === undefined ? {} : { contextChars: command.contextChars }),
+                    ...(command.resultOffset === undefined ? {} : { resultOffset: command.resultOffset }),
+                    ...(command.matchCase === undefined ? {} : { matchCase: command.matchCase }),
+                    ...(command.wholeWord === undefined ? {} : { wholeWord: command.wholeWord }),
+                    ...(command.useRegex === undefined ? {} : { useRegex: command.useRegex }),
+                    ...(command.pages === undefined ? {} : { pages: command.pages }),
                 },
                 pagesBytes,
             );

@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 
 const mocks = vi.hoisted(() => {
     const allowedPathsByOwner = new Map<number, Set<string>>();
-    const getOwnerId = (owner: number | {id?: number} | undefined) => (typeof owner === 'number' ? owner : (owner?.id ?? 0));
+    const getOwnerId = (owner: number | { id?: number } | undefined) => (typeof owner === 'number' ? owner : (owner?.id ?? 0));
     return {
         allowedPathsByOwner,
         missingPaths: new Set<string>(),
@@ -25,22 +25,22 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
-    app: {getPath: vi.fn(() => '/home/test/Documents')},
-    dialog: {showOpenDialog: (...args: unknown[]) => mocks.showOpenDialog(...args)},
+    app: { getPath: vi.fn(() => '/home/test/Documents') },
+    dialog: { showOpenDialog: (...args: unknown[]) => mocks.showOpenDialog(...args) },
 }));
-vi.mock('@electron/te', () => ({te: (key: string) => key}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
-vi.mock('@electron/image/pdfConversion', () => ({isSupportedOpenPath: () => true}));
-vi.mock('@electron/recentFiles', () => ({getRecentFiles: mocks.getRecentFiles}));
-vi.mock('@electron/features/documents/main/openInputPaths.service', () => ({openInputPaths: mocks.openInputPaths}));
-vi.mock('@electron/features/documents/main/nativePdfMetadata', () => ({handlePdfOpeningGeometry: mocks.handlePdfOpeningGeometry}));
+vi.mock('@electron/te', () => ({ te: (key: string) => key }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
+vi.mock('@electron/image/pdfConversion', () => ({ isSupportedOpenPath: () => true }));
+vi.mock('@electron/recentFiles', () => ({ getRecentFiles: mocks.getRecentFiles }));
+vi.mock('@electron/features/documents/main/openInputPaths.service', () => ({ openInputPaths: mocks.openInputPaths }));
+vi.mock('@electron/features/documents/main/nativePdfMetadata', () => ({ handlePdfOpeningGeometry: mocks.handlePdfOpeningGeometry }));
 vi.mock('@electron/features/documents/main/documentDialogCommon', () => ({
     errorWithDetails: (fallbackMessage: string, details: unknown) =>
         details instanceof Error ? new Error(`${fallbackMessage}: ${details.message}`) : new Error(fallbackMessage),
     showOpenDocumentDialogForContext: mocks.showOpenDocumentDialog,
 }));
 vi.mock('@electron/file-access/openPathCapabilities', () => ({
-    allowOpenPath: (filePath: string, owner?: number | {id?: number}) => {
+    allowOpenPath: (filePath: string, owner?: number | { id?: number }) => {
         if (mocks.missingPaths.has(filePath)) {
             return null;
         }
@@ -51,7 +51,7 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
         return filePath;
     },
     logRejectedOpenPath: mocks.logRejectedOpenPath,
-    requireOpenPath: (filePath: string, owner?: number | {id?: number}) => {
+    requireOpenPath: (filePath: string, owner?: number | { id?: number }) => {
         const ownerId = mocks.getOwnerId(owner);
         if (!mocks.allowedPathsByOwner.get(ownerId)?.has(filePath)) {
             throw new Error(`Path not allowed: ${filePath}`);
@@ -61,7 +61,7 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
 }));
 
 function createOpenContext(ownerId: number) {
-    const sender = {id: ownerId} as Electron.WebContents;
+    const sender = { id: ownerId } as Electron.WebContents;
     return {
         sender,
         senderId: ownerId,
@@ -104,7 +104,7 @@ describe('document direct-open recent authorization', () => {
             originalPath: recentPath,
             workingPath: '/tmp/restart-recent-working.pdf',
         });
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
+        const { handleOpenPdfDirect } = await import('@electron/features/documents/main/documentOpenHandlers');
         const context = createOpenContext(42);
 
         await expect(handleOpenPdfDirect(context, recentPath)).resolves.toEqual({
@@ -121,19 +121,19 @@ describe('document direct-open recent authorization', () => {
         const restoredPath = '/tmp/restored-tab.pdf';
         const context = createOpenContext(42);
         mocks.allowedPathsByOwner.set(42, new Set([restoredPath]));
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
+        const { handleOpenPdfDirect } = await import('@electron/features/documents/main/documentOpenHandlers');
 
-        await handleOpenPdfDirect(context, restoredPath, {recordRecent: false});
-        mocks.openInputPaths.mockImplementationOnce(async (_paths, {passwordBytes}: {passwordBytes: Uint8Array}) => {
+        await handleOpenPdfDirect(context, restoredPath, { recordRecent: false });
+        mocks.openInputPaths.mockImplementationOnce(async (_paths, { passwordBytes }: { passwordBytes: Uint8Array }) => {
             expect(passwordBytes).toEqual(Uint8Array.of(115, 101, 99, 114, 101, 116));
         });
-        await handleOpenPdfDirect(context, restoredPath, {password: 'secret', recordRecent: true});
+        await handleOpenPdfDirect(context, restoredPath, { password: 'secret', recordRecent: true });
         expect(mocks.openInputPaths.mock.calls).toEqual([
-            [[restoredPath], {recordRecent: false}, context.sender],
-            [[restoredPath], {passwordBytes: new Uint8Array(6)}, context.sender],
+            [[restoredPath], { recordRecent: false }, context.sender],
+            [[restoredPath], { passwordBytes: new Uint8Array(6) }, context.sender],
         ]);
 
-        for (const malformed of ['secret', [], {recordRecent: 'no'}, {recordRecent: false, extra: 1}, null]) {
+        for (const malformed of ['secret', [], { recordRecent: 'no' }, { recordRecent: false, extra: 1 }, null]) {
             await expect(handleOpenPdfDirect(context, restoredPath, malformed)).rejects.toThrow('errors.file.invalid');
         }
         expect(mocks.openInputPaths).toHaveBeenCalledTimes(2);
@@ -142,7 +142,7 @@ describe('document direct-open recent authorization', () => {
     it('rejects paths granted only to a different owner', async () => {
         const wronglyGrantedPath = '/tmp/wrong-owner.pdf';
         mocks.allowedPathsByOwner.set(0, new Set([wronglyGrantedPath]));
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
+        const { handleOpenPdfDirect } = await import('@electron/features/documents/main/documentOpenHandlers');
 
         await expect(handleOpenPdfDirect(createOpenContext(42), wronglyGrantedPath)).rejects.toThrow('errors.file.invalid');
 
@@ -152,7 +152,7 @@ describe('document direct-open recent authorization', () => {
 
     it('still rejects a direct-open path that is neither capability-granted nor recent', async () => {
         const unknownPath = '/tmp/not-recent.pdf';
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
+        const { handleOpenPdfDirect } = await import('@electron/features/documents/main/documentOpenHandlers');
 
         await expect(handleOpenPdfDirect(createOpenContext(24), unknownPath)).rejects.toThrow('errors.file.invalid');
 
@@ -169,7 +169,7 @@ describe('document direct-open recent authorization', () => {
             },
         ]);
         mocks.missingPaths.add(gonePath);
-        const {handleOpenPdfDirect} = await import('@electron/features/documents/main/documentOpenHandlers');
+        const { handleOpenPdfDirect } = await import('@electron/features/documents/main/documentOpenHandlers');
 
         const refusal = await handleOpenPdfDirect(createOpenContext(7), gonePath).catch((error: unknown) => error);
 

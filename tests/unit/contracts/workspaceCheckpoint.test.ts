@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {decodeWorkspaceCheckpoint, readWorkspaceRecoveryMetadata} from '@contracts/workspaceCheckpoint';
-import {createTabId} from '@contracts/windowTabs';
+import { describe, expect, it } from 'vitest';
+import { decodeWorkspaceCheckpoint, readWorkspaceRecoveryMetadata } from '@contracts/workspaceCheckpoint';
+import { createTabId } from '@contracts/windowTabs';
 
 function createCheckpoint() {
     return {
@@ -64,7 +64,7 @@ describe('decodeWorkspaceCheckpoint', () => {
                 ],
             },
         };
-        expect(readWorkspaceRecoveryMetadata({metadata})).toEqual(metadata);
+        expect(readWorkspaceRecoveryMetadata({ metadata })).toEqual(metadata);
     });
 
     it('admits explicit metadata deletion and keeps legacy annotation artifacts readable', () => {
@@ -126,7 +126,7 @@ describe('decodeWorkspaceCheckpoint', () => {
     it('preserves the complete live tab list beyond 128 tabs', () => {
         const checkpoint = createCheckpoint();
         const template = checkpoint.tabs[0]!;
-        checkpoint.tabs = Array.from({length: 129}, () => ({
+        checkpoint.tabs = Array.from({ length: 129 }, () => ({
             ...template,
             tabId: createTabId(),
         }));

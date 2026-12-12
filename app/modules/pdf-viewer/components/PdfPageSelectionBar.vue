@@ -127,7 +127,7 @@ const emit = defineEmits<{
     deselect: [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 function onRotateCw() {
     emit('rotate-cw');

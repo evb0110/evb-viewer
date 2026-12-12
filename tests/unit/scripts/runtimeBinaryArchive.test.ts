@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {access, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { createHash } from 'node:crypto';
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {IRuntimeBinaryManifestEntry, IRuntimeBinaryManifest} from '@scripts/runtimeBinaryArchive';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { IRuntimeBinaryManifestEntry, IRuntimeBinaryManifest } from '@scripts/runtimeBinaryArchive';
 import {
     computeRuntimeBinaryManifestSha256,
     fetchVerifiedRuntimeArchive,
@@ -88,7 +88,7 @@ describe('runtime binary manifest and verified archive cache', () => {
             archiveKind: 'rar',
         });
         expect(() => validateRuntimeBinaryManifest(manifest([invalidArchiveKind]))).toThrow('unsupported');
-        expect(() => validateRuntimeBinaryManifest(manifest([entry({executableEntry: '../runtime.exe'})]))).toThrow('safe relative path');
+        expect(() => validateRuntimeBinaryManifest(manifest([entry({ executableEntry: '../runtime.exe' })]))).toThrow('safe relative path');
     });
 
     it('rejects unsafe URLs, duplicate or empty target rows, and target mismatches', () => {
@@ -98,11 +98,11 @@ describe('runtime binary manifest and verified archive cache', () => {
             entries: readonly IRuntimeBinaryManifestEntry[];
         }> = [
             {
-                entries: [entry({archiveUrl: 'http://example.test/runtime.zip'})],
+                entries: [entry({ archiveUrl: 'http://example.test/runtime.zip' })],
                 expected: 'credential-free HTTPS',
             },
             {
-                entries: [entry({archiveUrl: 'https://user:password@example.test/runtime.zip'})],
+                entries: [entry({ archiveUrl: 'https://user:password@example.test/runtime.zip' })],
                 expected: 'credential-free HTTPS',
             },
             {
@@ -141,7 +141,7 @@ describe('runtime binary manifest and verified archive cache', () => {
         const parentDirectory = await createCacheDirectory();
         directories.push(parentDirectory);
         const cacheDirectory = path.join(parentDirectory, 'cache');
-        const invalidEntry = entry({archiveSha256: ''});
+        const invalidEntry = entry({ archiveSha256: '' });
         const transport = async () => {
             throw new Error('transport must not run');
         };
@@ -225,7 +225,7 @@ describe('runtime binary manifest and verified archive cache', () => {
     it('rejects a byte-count mismatch before promoting an otherwise digest-matching stream', async () => {
         const cacheDirectory = await createCacheDirectory();
         directories.push(cacheDirectory);
-        const invalidLengthEntry = entry({archiveBytes: archiveBytes.byteLength + 1});
+        const invalidLengthEntry = entry({ archiveBytes: archiveBytes.byteLength + 1 });
         await expect(
             fetchArchive({
                 cacheDirectory,
@@ -242,7 +242,7 @@ describe('runtime binary manifest and verified archive cache', () => {
     it('rejects a mismatch or unavailable download without creating a cache', async () => {
         const cacheDirectory = await createCacheDirectory();
         directories.push(cacheDirectory);
-        const mismatch = entry({archiveSha256: createHash('sha256').update('different').digest('hex')});
+        const mismatch = entry({ archiveSha256: createHash('sha256').update('different').digest('hex') });
         const mismatchManifest = manifest([mismatch]);
 
         await expect(
@@ -271,7 +271,7 @@ describe('runtime binary manifest and verified archive cache', () => {
     });
 
     it('separates tools that share a native target by family id', async () => {
-        const printEntry = entry({familyId: 'pdf-print-dialog'});
+        const printEntry = entry({ familyId: 'pdf-print-dialog' });
         const launcherEntry = entry({
             archiveUrl: 'https://example.test/launcher.zip',
             familyId: 'windows-job-launcher',
@@ -279,7 +279,7 @@ describe('runtime binary manifest and verified archive cache', () => {
         const value = manifest([printEntry, launcherEntry]);
 
         expect(validateRuntimeBinaryManifest(value)).toBe(value);
-        expect(() => validateRuntimeBinaryManifest(manifest([printEntry, entry({familyId: 'pdf-print-dialog'})]))).toThrow(
+        expect(() => validateRuntimeBinaryManifest(manifest([printEntry, entry({ familyId: 'pdf-print-dialog' })]))).toThrow(
             'duplicate family target',
         );
 

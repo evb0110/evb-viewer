@@ -1,7 +1,7 @@
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     decodeOcrStructuredPageLayer,
     encodeOcrStructuredPageLayer,
@@ -9,10 +9,10 @@ import {
     OCR_STRUCTURED_PAGE_LAYER_SCHEMA,
     type IOcrStructuredPageLayer,
 } from '@contracts/ocrStructuredPageLayer';
-import {readHocrPages} from '@ocr-core/hocrReading';
-import {buildOcrPageLayer, normalizeGreekMicroSign, ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
-import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {tesseractHocr, tesseractHocrLine} from '@tests/helpers/tesseractHocr';
+import { readHocrPages } from '@ocr-core/hocrReading';
+import { buildOcrPageLayer, normalizeGreekMicroSign, ocrPageLayerText, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
+import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { tesseractHocr, tesseractHocrLine } from '@tests/helpers/tesseractHocr';
 
 const FIXTURE = readFileSync(join(process.cwd(), 'native/protocol-fixtures/pdf-page-ops-ocr-structured-layer.json'), 'utf8');
 
@@ -48,7 +48,7 @@ function sharedCaseBytes(sharedCase: ISharedLayerCase) {
         if (sharedCase.omit) {
             delete parent[key];
         } else if (sharedCase.repeat !== undefined) {
-            parent[key] = Array.from({length: sharedCase.repeat}, () => parent[key][0]);
+            parent[key] = Array.from({ length: sharedCase.repeat }, () => parent[key][0]);
         } else {
             edit =
                 sharedCase.valueSource !== undefined
@@ -75,15 +75,15 @@ describe('buildOcrPageLayer', () => {
                     box: [10, 10, 400, 50],
                     geometry: 'baseline 0.012 -6',
                     words: [
-                        {text: 'First', box: [10, 10, 120, 50]},
-                        {text: 'line', box: [140, 12, 230, 50]},
+                        { text: 'First', box: [10, 10, 120, 50] },
+                        { text: 'line', box: [140, 12, 230, 50] },
                     ],
                 },
                 {
                     box: [10, 60, 400, 100],
                     words: [
-                        {text: 'Skipped', box: [10, 60, 10, 100]},
-                        {text: 'kept\u0007', box: [30, 60, 990, 100]},
+                        { text: 'Skipped', box: [10, 60, 10, 100] },
+                        { text: 'kept\u0007', box: [30, 60, 990, 100] },
                     ],
                 },
             ],
@@ -95,17 +95,17 @@ describe('buildOcrPageLayer', () => {
                 {
                     box: [500, 200, 990, 260],
                     words: [
-                        {text: 'שלום', box: [800, 200, 990, 260]},
-                        {text: 'PDF', box: [600, 205, 760, 255], attributes: " dir='ltr' lang='eng'"},
+                        { text: 'שלום', box: [800, 200, 990, 260] },
+                        { text: 'PDF', box: [600, 205, 760, 255], attributes: " dir='ltr' lang='eng'" },
                     ],
                 },
             ],
         },
-        {lines: [{box: [100, 300, 140, 590], geometry: 'textangle 90', words: [{text: 'sideways', box: [100, 300, 140, 590]}]}]},
+        { lines: [{ box: [100, 300, 140, 590], geometry: 'textangle 90', words: [{ text: 'sideways', box: [100, 300, 140, 590] }] }] },
     ]);
 
     it('keeps blocks, lines, words, directions, baselines and text angles in recognition order', () => {
-        const layer = buildOcrPageLayer(readHocrPages(hocr), {width: 1000, height: 600, preprocessInverse: [1, 0, 0, 1, -3, 4]});
+        const layer = buildOcrPageLayer(readHocrPages(hocr), { width: 1000, height: 600, preprocessInverse: [1, 0, 0, 1, -3, 4] });
         expect(v.is(OCR_STRUCTURED_PAGE_LAYER_SCHEMA, layer)).toBe(true);
         expect(layer).toEqual<IOcrStructuredPageLayer>({
             rasterWidthPx: 1000,
@@ -117,17 +117,17 @@ describe('buildOcrPageLayer', () => {
                         {
                             bbox: [10, 10, 400, 50],
                             direction: 'ltr',
-                            baseline: {slope: 0.012, intercept: -6},
+                            baseline: { slope: 0.012, intercept: -6 },
                             words: [
-                                {text: 'First', bbox: [10, 10, 120, 50], direction: 'ltr', spaceAfter: true},
-                                {text: 'line', bbox: [140, 12, 230, 50], direction: 'ltr', spaceAfter: true},
+                                { text: 'First', bbox: [10, 10, 120, 50], direction: 'ltr', spaceAfter: true },
+                                { text: 'line', bbox: [140, 12, 230, 50], direction: 'ltr', spaceAfter: true },
                             ],
                         },
                         {
                             bbox: [10, 60, 400, 100],
                             direction: 'ltr',
                             // A word without extent is left out, as from Tesseract's own PDF; a control character goes.
-                            words: [{text: 'kept', bbox: [30, 60, 990, 100], direction: 'ltr', spaceAfter: true}],
+                            words: [{ text: 'kept', bbox: [30, 60, 990, 100], direction: 'ltr', spaceAfter: true }],
                         },
                     ],
                 },
@@ -137,8 +137,8 @@ describe('buildOcrPageLayer', () => {
                             bbox: [500, 200, 990, 260],
                             direction: 'rtl',
                             words: [
-                                {text: 'שלום', bbox: [800, 200, 990, 260], direction: 'rtl', spaceAfter: true},
-                                {text: 'PDF', bbox: [600, 205, 760, 255], direction: 'ltr', spaceAfter: true},
+                                { text: 'שלום', bbox: [800, 200, 990, 260], direction: 'rtl', spaceAfter: true },
+                                { text: 'PDF', bbox: [600, 205, 760, 255], direction: 'ltr', spaceAfter: true },
                             ],
                         },
                     ],
@@ -150,7 +150,7 @@ describe('buildOcrPageLayer', () => {
                             direction: 'ltr',
                             textAngle: 90,
                             // The page's last word ends the layer's text without a space.
-                            words: [{text: 'sideways', bbox: [100, 300, 140, 590], direction: 'ltr', spaceAfter: false}],
+                            words: [{ text: 'sideways', bbox: [100, 300, 140, 590], direction: 'ltr', spaceAfter: false }],
                         },
                     ],
                 },
@@ -162,7 +162,7 @@ describe('buildOcrPageLayer', () => {
     it('replaces the text of the words early-print reading edited, by their place in hOCR order', () => {
         const layer = buildOcrPageLayer(
             readHocrPages(hocr),
-            {width: 1000, height: 600},
+            { width: 1000, height: 600 },
             new Map([
                 [1, 'lîne'],
                 [3, 'kept here'],
@@ -174,13 +174,13 @@ describe('buildOcrPageLayer', () => {
 
     it('clamps boxes to the raster and drops a page without words', () => {
         const overflowing = tesseractHocr(200, 100, [
-            {lines: [{box: [150, 40, 260, 120], words: [{text: 'edge', box: [150, 40, 260, 120]}]}]},
+            { lines: [{ box: [150, 40, 260, 120], words: [{ text: 'edge', box: [150, 40, 260, 120] }] }] },
         ]);
-        expect(buildOcrPageLayer(readHocrPages(overflowing), {width: 200, height: 100}).blocks[0]!.lines[0]).toMatchObject({
+        expect(buildOcrPageLayer(readHocrPages(overflowing), { width: 200, height: 100 }).blocks[0]!.lines[0]).toMatchObject({
             bbox: [150, 40, 200, 100],
-            words: [{bbox: [150, 40, 200, 100]}],
+            words: [{ bbox: [150, 40, 200, 100] }],
         });
-        expect(buildOcrPageLayer(readHocrPages(tesseractHocr(200, 100, [])), {width: 200, height: 100})).toEqual({
+        expect(buildOcrPageLayer(readHocrPages(tesseractHocr(200, 100, [])), { width: 200, height: 100 })).toEqual({
             rasterWidthPx: 200,
             rasterHeightPx: 100,
             blocks: [],
@@ -200,7 +200,7 @@ describe('buildOcrPageLayer', () => {
             `<div class='ocr_carea' title='bbox 100 450 900 500'><p class='ocr_par' dir='ltr'>` +
             `<span class='ocr_caption' id='line_4' title='bbox 100 450 900 500'><span class='ocrx_word' title='bbox 100 450 280 500; x_wconf 95'>Figure</span></span>` +
             `</p></div></div></body></html>`;
-        const layer = buildOcrPageLayer(readHocrPages(multiParHocr), {width: 1000, height: 1000});
+        const layer = buildOcrPageLayer(readHocrPages(multiParHocr), { width: 1000, height: 1000 });
         expect(v.is(OCR_STRUCTURED_PAGE_LAYER_SCHEMA, layer)).toBe(true);
         expect(layer.blocks[0]?.role).toBe('heading');
         expect(layer.blocks[1]?.role).toBeUndefined();
@@ -212,19 +212,19 @@ describe('buildOcrPageLayer', () => {
 
 describe('normalizeGreekMicroSign', () => {
     it.each([
-        ['a Greek word', {text: 'µέτρα', lang: 'ell'}, 'μέτρα'],
-        ['a Greek word a Greek model read', {text: 'µέτρο', lang: 'ell'}, 'μέτρο'],
-        ['a Greek word another model read', {text: 'αµ', lang: 'eng'}, 'αμ'],
-        ['a lone sign a Greek model read', {text: 'µ.', lang: 'grc'}, 'μ.'],
-        ['a unit an English model read', {text: 'µm', lang: 'eng'}, 'µm'],
-        ['a unit a Greek model read beside Latin letters', {text: 'µm', lang: 'ell'}, 'µm'],
-        ['a unit beside a Greek symbol an English model read', {text: '3Ω/µm', lang: 'eng'}, '3Ω/µm'],
-        ['a sign beside a Cyrillic letter a Greek model read', {text: 'мµ', lang: 'ell'}, 'мµ'],
-        ['a sign beside a Latin letter in a word with Greek', {text: 'αβ-µm', lang: 'ell'}, 'αβ-µm'],
-        ['a sign within decomposed Greek letters', {text: 'µε\u0301τρο', lang: 'eng'}, 'με\u0301τρο'],
-        ['a lone sign an English model read', {text: 'µ', lang: 'eng'}, 'µ'],
-        ['a lone sign a Greek model read', {text: 'µ', lang: 'ell'}, 'μ'],
-        ['a lone sign without a language', {text: 'µ'}, 'µ'],
+        ['a Greek word', { text: 'µέτρα', lang: 'ell' }, 'μέτρα'],
+        ['a Greek word a Greek model read', { text: 'µέτρο', lang: 'ell' }, 'μέτρο'],
+        ['a Greek word another model read', { text: 'αµ', lang: 'eng' }, 'αμ'],
+        ['a lone sign a Greek model read', { text: 'µ.', lang: 'grc' }, 'μ.'],
+        ['a unit an English model read', { text: 'µm', lang: 'eng' }, 'µm'],
+        ['a unit a Greek model read beside Latin letters', { text: 'µm', lang: 'ell' }, 'µm'],
+        ['a unit beside a Greek symbol an English model read', { text: '3Ω/µm', lang: 'eng' }, '3Ω/µm'],
+        ['a sign beside a Cyrillic letter a Greek model read', { text: 'мµ', lang: 'ell' }, 'мµ'],
+        ['a sign beside a Latin letter in a word with Greek', { text: 'αβ-µm', lang: 'ell' }, 'αβ-µm'],
+        ['a sign within decomposed Greek letters', { text: 'µε\u0301τρο', lang: 'eng' }, 'με\u0301τρο'],
+        ['a lone sign an English model read', { text: 'µ', lang: 'eng' }, 'µ'],
+        ['a lone sign a Greek model read', { text: 'µ', lang: 'ell' }, 'μ'],
+        ['a lone sign without a language', { text: 'µ' }, 'µ'],
     ])('%s', (_label, word, expected) => {
         expect(normalizeGreekMicroSign(word)).toBe(expected);
     });
@@ -237,15 +237,15 @@ describe('normalizeGreekMicroSign', () => {
                     {
                         box: [10, 10, 590, 50],
                         words: [
-                            {text: '10', box: [10, 10, 60, 50], attributes: " lang='eng'"},
-                            {text: 'µm', box: [70, 10, 150, 50], attributes: " lang='eng'"},
-                            {text: 'µέτρα', box: [160, 10, 300, 50]},
+                            { text: '10', box: [10, 10, 60, 50], attributes: " lang='eng'" },
+                            { text: 'µm', box: [70, 10, 150, 50], attributes: " lang='eng'" },
+                            { text: 'µέτρα', box: [160, 10, 300, 50] },
                         ],
                     },
                 ],
             },
         ]);
-        expect(ocrPageLayerText(buildOcrPageLayer(readHocrPages(hocr), {width: 600, height: 100}))).toBe('10 µm μέτρα');
+        expect(ocrPageLayerText(buildOcrPageLayer(readHocrPages(hocr), { width: 600, height: 100 }))).toBe('10 µm μέτρα');
     });
 });
 
@@ -308,7 +308,7 @@ describe('the structured page layer contract', () => {
                     lines: [
                         {
                             box: [10, 10, 420, 60],
-                            words: Array.from({length: 10}, (_, index) => ({
+                            words: Array.from({ length: 10 }, (_, index) => ({
                                 text: 'אבג',
                                 box: [10 + index * 40, 10, 45 + index * 40, 60] as const,
                                 direction: 'rtl' as const,
@@ -323,8 +323,8 @@ describe('the structured page layer contract', () => {
 
         const result = await recognizeOcrPages({
             pages: [
-                {pageNumber: 1, languages: ['eng', 'heb']},
-                {pageNumber: 2, languages: ['eng', 'heb']},
+                { pageNumber: 1, languages: ['eng', 'heb'] },
+                { pageNumber: 2, languages: ['eng', 'heb'] },
             ],
             extractionDpi: 300,
             sourceDpiByPage: new Map([
@@ -336,14 +336,14 @@ describe('the structured page layer contract', () => {
             signal: new AbortController().signal,
             renderPage: async (pageNumber, dpi) => {
                 renderedDpis.push([pageNumber, dpi]);
-                return {image: {pageNumber, dpi}, width: dpi === 72 ? 480 : 1334, height: dpi === 72 ? 140 : 389};
+                return { image: { pageNumber, dpi }, width: dpi === 72 ? 480 : 1334, height: dpi === 72 ? 140 : 389 };
             },
             runEngine: async (request) => {
                 const pass = request.passes[0]!;
                 const isPrimary = pass.models.includes('eng');
                 if (request.image.dpi === 72) {
                     return {
-                        passes: [{stderr: '', outputs: [isPrimary ? smallTextHocr(lowDpiPrimaryText) : tallGarbageHocr]}],
+                        passes: [{ stderr: '', outputs: [isPrimary ? smallTextHocr(lowDpiPrimaryText) : tallGarbageHocr] }],
                     };
                 }
                 return {
@@ -379,27 +379,27 @@ describe('the structured page layer contract', () => {
 
         await expect(
             recognizeOcrPages({
-                pages: [{pageNumber: 1, languages: ['eng']}],
+                pages: [{ pageNumber: 1, languages: ['eng'] }],
                 extractionDpi: 300,
                 sourceDpiByPage: new Map(),
                 options: {},
                 lanes: 1,
                 signal: controller.signal,
-                renderPage: async () => ({image: 1, width: 480, height: 140}),
+                renderPage: async () => ({ image: 1, width: 480, height: 140 }),
                 releaseRaster: () => controller.abort(),
-                runEngine: async () => ({passes: [{stderr: '', outputs: [hocr]}]}),
+                runEngine: async () => ({ passes: [{ stderr: '', outputs: [hocr] }] }),
                 prepareEarlyPrintModels: async () => {},
                 readModel: async () => new Uint8Array(),
                 acceptPage,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(acceptPage).not.toHaveBeenCalled();
     });
 
     it('waits for all early-print model preparations and gives a fatal storage-quota error precedence over an earlier non-fatal failure', async () => {
-        const {OcrFatalJobError} = await import('@ocr-core/recognizeOcrPages');
+        const { OcrFatalJobError } = await import('@ocr-core/recognizeOcrPages');
         const encoder = new TextEncoder();
-        const repeatedWords = Array.from({length: 20}, (_, index) => ({
+        const repeatedWords = Array.from({ length: 20 }, (_, index) => ({
             text: 'feftum',
             box: [10 + index * 18, 10, 26 + index * 18, 40] as const,
         }));
@@ -440,15 +440,15 @@ describe('the structured page layer contract', () => {
         const accepted: number[] = [];
 
         const job = recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['lat']}],
+            pages: [{ pageNumber: 1, languages: ['lat'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: 1, width: 400, height: 120}),
+            renderPage: async () => ({ image: 1, width: 400, height: 120 }),
             runEngine: async (request) => ({
-                passes: [{stderr: '', outputs: [request.passes[0]!.models.includes('ita_old') ? longSHocr : baseHocr]}],
+                passes: [{ stderr: '', outputs: [request.passes[0]!.models.includes('ita_old') ? longSHocr : baseHocr] }],
             }),
             prepareEarlyPrintModels: async (codes) => {
                 if (codes[0] === 'fra') {
@@ -458,7 +458,7 @@ describe('the structured page layer contract', () => {
                     dictionaryStarted.resolve();
                     await dictionaryGate.promise;
                     dictionarySettled = true;
-                    throw new OcrFatalJobError('storage full', {code: 'OCR_STORAGE_QUOTA_EXCEEDED'});
+                    throw new OcrFatalJobError('storage full', { code: 'OCR_STORAGE_QUOTA_EXCEEDED' });
                 }
             },
             readModel: async () => new Uint8Array([1]),

@@ -1,16 +1,16 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {openBrowserPdfRevision, type TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {extractBrowserSearchPageData, type IBrowserSearchPageData} from '@app/platform/browser-api/extractBrowserSearchPageText';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES} from '@contracts/search';
-import type {TPdfPageCropStatus} from '@pdf-core/pdfPageText';
-import {createEvbLayerTextReader, EVB_LAYER_WINDOW_PAGES} from '@app/platform/browser-api/browserOcrTextCatalog';
-import {range} from 'es-toolkit/math';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { openBrowserPdfRevision, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { extractBrowserSearchPageData, type IBrowserSearchPageData } from '@app/platform/browser-api/extractBrowserSearchPageText';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { SEARCH_MAX_NORMALIZED_PAGE_TEXT_BYTES } from '@contracts/search';
+import type { TPdfPageCropStatus } from '@pdf-core/pdfPageText';
+import { createEvbLayerTextReader, EVB_LAYER_WINDOW_PAGES } from '@app/platform/browser-api/browserOcrTextCatalog';
+import { range } from 'es-toolkit/math';
 
 export const RECENT_WORD_GEOMETRY_MAX_PAGES = 32;
 export const RECENT_WORD_GEOMETRY_MAX_WORDS = 32_768;
@@ -131,7 +131,7 @@ interface IBrowserPageCropStatusReaderOptions {
  * page has a crop or the crop is unknown, extract visible text from the page.
  */
 function createBrowserPageCropStatusReader(pageCount: number, options: IBrowserPageCropStatusReaderOptions) {
-    const {pinnedRevision, assertRevisionCurrent, stopSignal} = options;
+    const { pinnedRevision, assertRevisionCurrent, stopSignal } = options;
     let cached:
         | {
               firstPage: number;
@@ -156,7 +156,7 @@ function createBrowserPageCropStatusReader(pageCount: number, options: IBrowserP
                             source,
                             pages,
                         },
-                        signal === undefined ? {} : {signal},
+                        signal === undefined ? {} : { signal },
                     ),
                     stopSignal,
                 );
@@ -178,7 +178,7 @@ function createBrowserPageCropStatusReader(pageCount: number, options: IBrowserP
                     await assertRevisionCurrent(signal);
                 }
             })();
-            cached = {firstPage, signal, statuses};
+            cached = { firstPage, signal, statuses };
         }
         const entry = cached;
         let statuses: Map<number, TPdfPageCropStatus>;
@@ -223,7 +223,7 @@ interface IRecentWordGeometryEntry {
 async function openBrowserSearchDocument(
     pdfPath: string,
     loadOptions: ILoadBrowserSearchDocumentOptions,
-    {retainWordGeometry}: {retainWordGeometry: boolean},
+    { retainWordGeometry }: { retainWordGeometry: boolean },
 ) {
     await throwIfBrowserSearchCanceled(undefined, loadOptions.signal);
     const pinnedRevision = await openPinnedSearchRevision(pdfPath, loadOptions.signal);
@@ -286,7 +286,7 @@ async function openBrowserSearchDocument(
     };
 
     const opened = await loadBrowserPdfDocument(pinnedRevision, {
-        ...(loadOptions.signal === undefined ? {} : {signal: loadOptions.signal}),
+        ...(loadOptions.signal === undefined ? {} : { signal: loadOptions.signal }),
         onRangeReadFailure: (error) => {
             recordFatalFailure(error);
         },
@@ -385,7 +385,7 @@ async function openBrowserSearchDocument(
             }
             evictCachedWordGeometry(oldestPage);
         }
-        recentWordGeometry.set(page.pageNumber, {page, wordCount, byteLength});
+        recentWordGeometry.set(page.pageNumber, { page, wordCount, byteLength });
         cachedWordCount += wordCount;
         cachedGeometryBytes += byteLength;
     };
@@ -525,9 +525,9 @@ async function openBrowserSearchDocument(
             await throwIfBrowserSearchCanceled(options.shouldContinue, options.signal, loadOptions.signal);
             extractedWithPageCleanup = true;
             const pageData = await extractBrowserSearchPageData(page, {
-                ...(wantWordBoxes || retainWordGeometry ? {includeWordBoxes: true} : {}),
-                ...(options.shouldContinue ? {shouldContinue: options.shouldContinue} : {}),
-                ...(effectiveCancelSignal === undefined ? {} : {signal: effectiveCancelSignal}),
+                ...(wantWordBoxes || retainWordGeometry ? { includeWordBoxes: true } : {}),
+                ...(options.shouldContinue ? { shouldContinue: options.shouldContinue } : {}),
+                ...(effectiveCancelSignal === undefined ? {} : { signal: effectiveCancelSignal }),
                 failureSignal: stopSignal,
                 maxOutputBytes,
             });
@@ -536,7 +536,7 @@ async function openBrowserSearchDocument(
             await assertRevisionCurrent(options.signal, options.shouldContinue);
             if (pageData.textUnavailable === true) {
                 wordBoxSupport.set(pageNumber, false);
-                return {pageNumber, text: '', textUnavailable: true};
+                return { pageNumber, text: '', textUnavailable: true };
             }
             if (pageData.overBudget === true) {
                 wordBoxSupport.set(pageNumber, false);
@@ -567,8 +567,8 @@ async function openBrowserSearchDocument(
             return {
                 pageNumber,
                 text: pageData.text,
-                ...(pageData.incompleteText ? {incompleteText: true} : {}),
-                ...(pageData.croppedText === undefined ? {} : {croppedText: pageData.croppedText}),
+                ...(pageData.incompleteText ? { incompleteText: true } : {}),
+                ...(pageData.croppedText === undefined ? {} : { croppedText: pageData.croppedText }),
             };
         } finally {
             if (!extractedWithPageCleanup) {
@@ -601,7 +601,7 @@ async function openBrowserSearchDocument(
 }
 
 export async function loadBrowserSearchDocument(pdfPath: string, loadOptions: ILoadBrowserSearchDocumentOptions = {}) {
-    return openBrowserSearchDocument(pdfPath, loadOptions, {retainWordGeometry: true});
+    return openBrowserSearchDocument(pdfPath, loadOptions, { retainWordGeometry: true });
 }
 
 /**
@@ -614,7 +614,7 @@ export async function* streamBrowserSearchDocumentPages(
     options: IExtractBrowserSearchDocumentTextOptions = {},
 ): AsyncGenerator<IBrowserSearchDocumentPageRecord, void, void> {
     await throwIfBrowserSearchCanceled(options.shouldContinue, options.signal);
-    const document = await openBrowserSearchDocument(pdfPath, options.signal === undefined ? {} : {signal: options.signal}, {
+    const document = await openBrowserSearchDocument(pdfPath, options.signal === undefined ? {} : { signal: options.signal }, {
         retainWordGeometry: false,
     });
     try {

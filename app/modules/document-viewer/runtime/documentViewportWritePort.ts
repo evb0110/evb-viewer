@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {TDocumentWheelIntent} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import type { Ref } from 'vue';
+import type { TDocumentWheelIntent } from '@app/modules/document-viewer/input/documentWheelInteraction';
 import {
     createWheelGestureStream,
     WHEEL_GESTURE_IDLE_MS,
@@ -477,7 +477,7 @@ export function createDocumentViewportWritePort(options: IDocumentViewportWriteP
             }
             const nativeScrollUnavailable = userScrollSuppressed.value || scrollRestoreSettling;
             const previousGestureId = wheelGestures.getGestureId();
-            const {gestureId, sequenceId, startsSequence, joinedByTiming} = wheelGestures.observe(packet);
+            const { gestureId, sequenceId, startsSequence, joinedByTiming } = wheelGestures.observe(packet);
             lastWheelActivityAtMs = performance.now();
             currentSequenceJoinedByTiming ||= joinedByTiming;
             if (startsSequence) {
@@ -572,7 +572,7 @@ export function observeDocumentViewportWheelInteraction(
     interaction: {
         readonly intent: TDocumentWheelIntent;
         readonly deltaPx: number;
-        readonly event: IWheelGesturePacket & {preventDefault(): void};
+        readonly event: IWheelGesturePacket & { preventDefault(): void };
     },
     container?: HTMLElement,
 ): TDocumentWheelPacketOwner {

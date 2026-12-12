@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {readFile, stat} from 'node:fs/promises';
-import {promisify} from 'node:util';
-import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
-import {PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, PDFHexString} from 'pdf-lib';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, PDFString, PDFHexString } from 'pdf-lib';
 
 const execFileAsync = promisify(execFile);
 
@@ -269,7 +269,7 @@ export async function inspectPdf(filePath) {
 
 export async function checkQpdf(filePath) {
     try {
-        const result = await execFileAsync('qpdf', ['--check', filePath], {maxBuffer: 1024 * 1024});
+        const result = await execFileAsync('qpdf', ['--check', filePath], { maxBuffer: 1024 * 1024 });
         return {
             exitCode: 0,
             warnings: result.stderr.trim() ? result.stderr.trim().split('\n') : [],
@@ -288,7 +288,7 @@ export async function checkQpdf(filePath) {
     }
 }
 
-export async function validateManifest({corpusDirectory, manifest, runQpdf = true}) {
+export async function validateManifest({ corpusDirectory, manifest, runQpdf = true }) {
     if (!manifest || !Array.isArray(manifest.entries)) {
         throw error('manifest must contain an entries array');
     }
@@ -428,7 +428,7 @@ export async function validateManifest({corpusDirectory, manifest, runQpdf = tru
     };
 }
 
-export async function validateCorpus({corpusDirectory, runQpdf = true}) {
+export async function validateCorpus({ corpusDirectory, runQpdf = true }) {
     const manifestPath = join(corpusDirectory, 'corpus-manifest.json');
     let manifest;
     try {
@@ -446,7 +446,7 @@ export async function validateCorpus({corpusDirectory, runQpdf = true}) {
 if (import.meta.url === `file://${process.argv[1]}`) {
     const corpusDirectory = resolve(process.argv[2] ?? join(dirname(import.meta.dirname), 'tests/fixtures/electron/interop'));
     try {
-        const result = await validateCorpus({corpusDirectory});
+        const result = await validateCorpus({ corpusDirectory });
         process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     } catch (caught) {
         process.stderr.write(`${caught.stack ?? caught}\n`);

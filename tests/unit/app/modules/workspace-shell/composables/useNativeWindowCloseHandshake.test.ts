@@ -1,31 +1,31 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref, shallowRef, type ShallowRef} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IWindowCloseRequest, TWindowCloseDecision, TWindowCloseRequestHandler} from '@contracts/systemPlatformFeature';
-import type {TPdfSource} from '@app/types/pdfUi';
+import { describe, expect, it, vi } from 'vitest';
+import { ref, shallowRef, type ShallowRef } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IWindowCloseRequest, TWindowCloseDecision, TWindowCloseRequestHandler } from '@contracts/systemPlatformFeature';
+import type { TPdfSource } from '@app/types/pdfUi';
 import type * as TRecentReadingViewModule from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {createPdfDocumentSessionSlot, type IPdfSourceJob, type TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
-import {settlePdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createPdfDocumentSessionSlot, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import { settlePdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 import {
     createWorkspaceDocumentController,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
-import {useNativeWindowCloseHandshake} from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
-import type {IDocumentActivity, IDocumentActivityHolder} from '@app/modules/workspace-shell/documentActivity';
+import { createDocumentJobReleaser } from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
+import { useNativeWindowCloseHandshake } from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
+import type { IDocumentActivity, IDocumentActivityHolder } from '@app/modules/workspace-shell/documentActivity';
 import {
     bindTestDocumentFrontier,
     createWorkspaceExposeFixture,
     setTestDocumentDirty,
 } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {cast} from '@tests/helpers/cast';
+import { cast } from '@tests/helpers/cast';
 
-vi.mock('@app/composables/useRuntimeErrorReports', () => ({useRuntimeErrorReports: () => ({reportRuntimeError: vi.fn()})}));
+vi.mock('@app/composables/useRuntimeErrorReports', () => ({ useRuntimeErrorReports: () => ({ reportRuntimeError: vi.fn() }) }));
 vi.mock('@app/modules/workspace-shell/document-sessions/recentReadingView', async (importOriginal) => ({
     ...(await importOriginal<typeof TRecentReadingViewModule>()),
     rememberReadingView: vi.fn(async () => undefined),
 }));
-const toastAdd = vi.hoisted(() => vi.fn((_options?: Record<string, unknown>) => ({id: 'toast'})));
+const toastAdd = vi.hoisted(() => vi.fn((_options?: Record<string, unknown>) => ({ id: 'toast' })));
 const toastRemove = vi.hoisted(() => vi.fn());
 const toastUpdate = vi.hoisted(() => vi.fn());
 vi.stubGlobal('useToast', () => ({
@@ -66,7 +66,7 @@ function createDocument(
     });
     const workingCopyPath = shallowRef<unknown>(null);
     const pdfSrc: ShallowRef<TPdfSource | null> = shallowRef(null);
-    const slot = createPdfDocumentSessionSlot({src: pdfSrc});
+    const slot = createPdfDocumentSessionSlot({ src: pdfSrc });
     const jobs: Array<{
         job: IPdfSourceJob;
         source: TPdfSource | null;
@@ -88,7 +88,7 @@ function createDocument(
         if (!holdsRead(job)) {
             setTimeout(() => {
                 if (!job.abort.signal.aborted) {
-                    settlePdfSourceJob(job, {status: 'presented'});
+                    settlePdfSourceJob(job, { status: 'presented' });
                     loaded = {
                         job,
                         source,
@@ -106,7 +106,7 @@ function createDocument(
         running: slot.running,
         release: slot.release,
     });
-    bindTestDocumentFrontier(controller, {release: jobReleaser.begin});
+    bindTestDocumentFrontier(controller, { release: jobReleaser.begin });
     setTestDocumentDirty(controller, false);
     workingCopyPath.value = controller.file.value.workingCopyPath;
 
@@ -183,7 +183,7 @@ function listenForWindowClose(
             },
         },
     });
-    return (requestId = 'close-1') => handler!(cast<IWindowCloseRequest>({requestId}));
+    return (requestId = 'close-1') => handler!(cast<IWindowCloseRequest>({ requestId }));
 }
 
 describe('native window close', () => {
@@ -203,7 +203,7 @@ describe('native window close', () => {
 
         const decision = await listenForWindowClose(document)();
 
-        expect(await ocrReload.finished).toEqual({status: 'released'});
+        expect(await ocrReload.finished).toEqual({ status: 'released' });
         expect(document.saves).toEqual([
             {
                 ok: true,
@@ -212,7 +212,7 @@ describe('native window close', () => {
         ]);
         expect(decision).toBe('save');
         const adoption = document.jobs.find((entry) => entry.job.intent === 'adopt');
-        expect(await adoption?.job.finished).toEqual({status: 'released'});
+        expect(await adoption?.job.finished).toEqual({ status: 'released' });
         expect(document.controller.snapshot.value.dirty).toBe(false);
 
         // The close ended its release: a read the document starts afterwards is not ended.
@@ -224,7 +224,7 @@ describe('native window close', () => {
 
     // A Save that fails keeps the window: the revision it showed again stays on screen, published once.
     it('keeps the window after a failed Save with its released revision published once', async () => {
-        const document = createDocument({saveFails: true});
+        const document = createDocument({ saveFails: true });
         document.publish(new Blob(['opened']), 'open');
         await flush();
         document.holdReads((job) => job.intent === 'reload');
@@ -288,7 +288,7 @@ describe('native window close', () => {
         const decision = await decisionPromise;
 
         expect(decision).toBe('save');
-        expect(await ocrJob!.finished).toEqual({status: 'released'});
+        expect(await ocrJob!.finished).toEqual({ status: 'released' });
         expect(document.saves).toEqual([
             {
                 ok: true,
@@ -296,7 +296,7 @@ describe('native window close', () => {
             },
         ]);
         const adoption = document.jobs.find((entry) => entry.job.intent === 'adopt');
-        expect(await adoption?.job.finished).toEqual({status: 'released'});
+        expect(await adoption?.job.finished).toEqual({ status: 'released' });
     });
 
     it.each<TWindowCloseDecision>(['cancel', 'discard'])(
@@ -314,7 +314,7 @@ describe('native window close', () => {
             await flush();
 
             expect(decision).toBe(choice);
-            expect(await ocrReload.finished).toEqual({status: 'released'});
+            expect(await ocrReload.finished).toEqual({ status: 'released' });
             expect(document.saves).toEqual([]);
             expect(document.jobs.map((entry) => entry.job.intent)).toEqual(['open', 'reload', 'reload']);
             expect(document.isLoaded()).toBe(true);
@@ -389,7 +389,7 @@ describe('native window close', () => {
                 surface: 'chip',
             },
         ]);
-        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+        const documentContexts = new Map([[document.controller, { documentActivity: activity }]]);
 
         let resolved: TWindowCloseDecision | null = null;
         const closePromise = Promise.resolve(listenForWindowClose(document, async () => 'save', documentContexts)()).then((decision) => {
@@ -404,7 +404,7 @@ describe('native window close', () => {
         const toastOptions = toastAdd.mock.calls[0]?.[0] as {
             title?: string;
             description?: string;
-            actions?: Array<{label: string; onClick: () => void}>;
+            actions?: Array<{ label: string; onClick: () => void }>;
         };
         expect(toastOptions.title).toBe('Exporting images...');
         expect(toastOptions.description).toBe('notifications.closingWhenFinished');
@@ -431,7 +431,7 @@ describe('native window close', () => {
             releasePageOp.resolve(undefined);
         });
         const activity = ref<readonly IDocumentActivity[]>([]);
-        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+        const documentContexts = new Map([[document.controller, { documentActivity: activity }]]);
         let runningOp: Promise<void> | null = null;
 
         let resolved: TWindowCloseDecision | null = null;
@@ -468,7 +468,7 @@ describe('native window close', () => {
         expect(toastAdd).toHaveBeenCalledOnce();
         const toastOptions = toastAdd.mock.calls[0]?.[0] as {
             title?: string;
-            actions?: Array<{label: string; onClick: () => void}>;
+            actions?: Array<{ label: string; onClick: () => void }>;
         };
         expect(toastOptions.title).toBe('Delete Pages · 5 pages');
         expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"Delete Pages · 5 pages"}');
@@ -495,7 +495,7 @@ describe('native window close', () => {
                 settled: 'success',
             },
         ]);
-        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+        const documentContexts = new Map([[document.controller, { documentActivity: activity }]]);
 
         const decision = await listenForWindowClose(document, async () => 'save', documentContexts)();
 
@@ -528,7 +528,7 @@ describe('native window close', () => {
                 surface: 'chip',
             },
         ]);
-        const documentContexts = new Map([[document.controller, {documentActivity: activity}]]);
+        const documentContexts = new Map([[document.controller, { documentActivity: activity }]]);
 
         let resolved: TWindowCloseDecision | null = null;
         const closePromise = Promise.resolve(listenForWindowClose(document, async () => 'save', documentContexts)()).then((decision) => {
@@ -541,7 +541,7 @@ describe('native window close', () => {
         expect(toastAdd).toHaveBeenCalledOnce();
         const toastOptions = toastAdd.mock.calls[0]?.[0] as {
             title?: string;
-            actions?: Array<{label: string; onClick: () => void}>;
+            actions?: Array<{ label: string; onClick: () => void }>;
         };
         expect(toastOptions.title).toBe('Exporting images...');
         expect(toastOptions.actions?.[0]?.label).toBe('notifications.cancelBlockingActivity:{"activity":"Exporting images..."}');

@@ -1,7 +1,7 @@
-import type {Page} from 'puppeteer-core';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import type { Page } from 'puppeteer-core';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 
 export interface IDocumentOpenLoaderAffordanceSnapshot {
     committedCanvasVisible: boolean;
@@ -104,6 +104,6 @@ export async function collectDocumentOpenDiagnostics(page: Page) {
             };
         });
     } catch (error) {
-        return {diagnosticError: getErrorMessage(error)};
+        return { diagnosticError: getErrorMessage(error) };
     }
 }

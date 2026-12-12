@@ -1,4 +1,4 @@
-import {inspectAllowedExternalUrl} from '@contracts/externalUrl';
+import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
 import * as v from 'valibot';
 
 const finite = v.pipe(v.number(), v.finite());
@@ -16,7 +16,10 @@ const reference = v.strictObject({
 });
 
 const explicitDestination = v.tupleWithRest(
-    [v.union([reference, pageIndex]), v.strictObject({name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV'])})],
+    [
+        v.union([reference, pageIndex]),
+        v.strictObject({ name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV']) }),
+    ],
     v.nullable(finite),
 );
 

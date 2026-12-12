@@ -1,14 +1,14 @@
-import {writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {GlobalFonts, createCanvas} from '@napi-rs/canvas';
-import {PDFDocument} from 'pdf-lib';
-import type {ElementHandle, Page} from 'puppeteer-core';
-import {describe, expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createFixturePath} from '@tests/e2e/electron/helpers/fixtures';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openPdfInApp, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { GlobalFonts, createCanvas } from '@napi-rs/canvas';
+import { PDFDocument } from 'pdf-lib';
+import type { ElementHandle, Page } from 'puppeteer-core';
+import { describe, expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createFixturePath } from '@tests/e2e/electron/helpers/fixtures';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf'), 'EvbOcrGeometrySans');
 
@@ -51,8 +51,8 @@ async function createOcrSelectionGeometryFixturePdf(filename: string) {
     context.font = '56px EvbOcrGeometrySans';
 
     const lines = [
-        {prefix: 'Harbor ', target: 'lantern', suffix: ' signal', baselineY: 240},
-        {prefix: 'Copper ', target: 'compass', suffix: ' voyage', baselineY: 460},
+        { prefix: 'Harbor ', target: 'lantern', suffix: ' signal', baselineY: 240 },
+        { prefix: 'Copper ', target: 'compass', suffix: ' voyage', baselineY: 460 },
     ] as const;
 
     const words: IWordFixtureBox[] = [];
@@ -122,7 +122,7 @@ async function createOcrSelectionGeometryFixturePdf(filename: string) {
 
     const filePath = createFixturePath(filename);
     await writeFile(filePath, await doc.save());
-    return {filePath, words};
+    return { filePath, words };
 }
 
 async function clickVisibleButton(page: Page, scope: string, label: string, timeoutMs = 30_000) {
@@ -134,7 +134,7 @@ async function clickVisibleButton(page: Page, scope: string, label: string, time
                     !button.disabled &&
                     button.checkVisibility(),
             ),
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         scope,
         label,
     );
@@ -164,24 +164,24 @@ async function runOcrOnCurrentDocument(page: Page) {
                         item.getAttribute('aria-disabled') !== 'true' &&
                         item.checkVisibility(),
                 ),
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         await clickAsUser(page, ocrItem.asElement() as ElementHandle<HTMLElement>);
     }
-    await page.waitForSelector('[role="dialog"]', {visible: true, timeout: 15_000});
+    await page.waitForSelector('[role="dialog"]', { visible: true, timeout: 15_000 });
     await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-    await page.waitForSelector('[role="dialog"]', {hidden: true, timeout: 15_000});
+    await page.waitForSelector('[role="dialog"]', { hidden: true, timeout: 15_000 });
     await waitForFunctionInPage(
         page,
         () =>
             document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
             document.body.innerText.includes('OCR complete - PDF is now searchable'),
-        {timeout: OCR_TIMEOUT_MS},
+        { timeout: OCR_TIMEOUT_MS },
     );
     await waitForViewerInteractive(page, 90_000);
 }
 
-async function dragSelectWithMouse(page: Page, start: {x: number; y: number}, end: {x: number; y: number}) {
+async function dragSelectWithMouse(page: Page, start: { x: number; y: number }, end: { x: number; y: number }) {
     const cdp = await page.createCDPSession();
     try {
         await cdp.send('Input.dispatchMouseEvent', {
@@ -250,10 +250,10 @@ describe('Electron E2E - OCR selection geometry (AP-17c)', () => {
 
     it('drag-selects OCR words with real mouse input and aligns the DOM selection rect with rendered glyph ink', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         await session.command('windowResize', [1280, 900]);
 
-        const {filePath, words} = await createOcrSelectionGeometryFixturePdf('ocr-selection-geometry-witness.pdf');
+        const { filePath, words } = await createOcrSelectionGeometryFixturePdf('ocr-selection-geometry-witness.pdf');
         await openPdfInApp(page, filePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await runOcrOnCurrentDocument(page);
@@ -267,7 +267,7 @@ describe('Electron E2E - OCR selection geometry (AP-17c)', () => {
                         ?.textContent?.toLocaleLowerCase() ?? '';
                 return expectedWords.every((word) => text.includes(word));
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
             ACTIVE_HOST,
             words.map((entry) => entry.word),
         );
@@ -308,7 +308,7 @@ describe('Electron E2E - OCR selection geometry (AP-17c)', () => {
 
             const midY = (inkRect.top + inkRect.bottom) / 2;
             const leadInPx = Math.max(4, Math.min(8, inkRect.height * 0.2));
-            await dragSelectWithMouse(page, {x: inkRect.left - leadInPx, y: midY}, {x: inkRect.right + leadInPx, y: midY});
+            await dragSelectWithMouse(page, { x: inkRect.left - leadInPx, y: midY }, { x: inkRect.right + leadInPx, y: midY });
 
             const selectionResult = await evaluateInPage(page, () => {
                 const selection = window.getSelection();

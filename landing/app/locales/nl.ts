@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offlinegereedschap om ruwe scans en DjVu-bestanden op te schonen, OCR uit te voeren, annotaties toe te voegen en PDF-bestanden te exporteren op macOS, Windows en Linux. Gratis en onder de MIT-licentie.',
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

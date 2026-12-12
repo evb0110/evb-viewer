@@ -1,13 +1,13 @@
-import {isAbortError} from '@contracts/isAbortError';
+import { isAbortError } from '@contracts/isAbortError';
 import type {
     IScanCleanupPreviewPageMetadata,
     IScanCleanupPreviewResult,
     TScanCleanupPageRotation,
     TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {Ref} from 'vue';
-import type {IDocumentPageMetrics, IDocumentPageSource} from '@app/modules/document-viewer/public';
-import {resolvePreviewPlaceholderViewportFrame, resolvePreviewViewportFrame} from '@app/modules/scan-cleanup/geometry/viewport';
+import type { Ref } from 'vue';
+import type { IDocumentPageMetrics, IDocumentPageSource } from '@app/modules/document-viewer/public';
+import { resolvePreviewPlaceholderViewportFrame, resolvePreviewViewportFrame } from '@app/modules/scan-cleanup/geometry/viewport';
 
 interface IUseScanCleanupViewportFrameOptions {
     activeDrag: Readonly<Ref<boolean>>;
@@ -87,7 +87,7 @@ export const useScanCleanupViewportFrame = (options: IUseScanCleanupViewportFram
                 }
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     const placeholderHalves = computed<TScanCleanupOutputHalf[]>(() =>

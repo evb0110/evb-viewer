@@ -1,14 +1,14 @@
-import type {IPdfValidationResult, TPdfSaveMode} from '@contracts/pdfConformance';
-import type {IPdfSearchExcerpt, IPdfSearchResult, ISearchMatchOptions} from '@contracts/search';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IOcrWord} from '@contracts/shared';
-import type {TNativeAnnotationDeleteEffects} from '@contracts/nativePdfSaveReport';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentSaveFailureReason, IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import {pageNumberToPageIndex, type TPageIndex} from '@contracts/pageNumbers';
-import type {IDocumentPageRange} from '@app/modules/document-viewer/public';
+import type { IPdfValidationResult, TPdfSaveMode } from '@contracts/pdfConformance';
+import type { IPdfSearchExcerpt, IPdfSearchResult, ISearchMatchOptions } from '@contracts/search';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IOcrWord } from '@contracts/shared';
+import type { TNativeAnnotationDeleteEffects } from '@contracts/nativePdfSaveReport';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentSaveFailureReason, IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import type { TOcrIndexRotation } from '@contracts/ocrIndex';
+import { pageNumberToPageIndex, type TPageIndex } from '@contracts/pageNumbers';
+import type { IDocumentPageRange } from '@app/modules/document-viewer/public';
 
 export type TPdfBookmarkChangeHistoryMode = 'record' | 'reset';
 
@@ -142,7 +142,7 @@ export interface IPdfPersistResult {
 }
 
 /** How a published PDF source ended: its views presented it or failed, or a later source or a close took its place. */
-export type TPdfSourceJobOutcome = {status: 'presented'} | {status: 'failed'; error: unknown} | {status: 'superseded' | 'released'};
+export type TPdfSourceJobOutcome = { status: 'presented' } | { status: 'failed'; error: unknown } | { status: 'superseded' | 'released' };
 
 export function mapPdfSearchResultToUiMatch(result: IPdfSearchResult): IPdfUiSearchMatch {
     return {
@@ -152,10 +152,10 @@ export function mapPdfSearchResultToUiMatch(result: IPdfSearchResult): IPdfUiSea
         startOffset: result.startOffset,
         endOffset: result.endOffset,
         excerpt: result.excerpt,
-        ...(result.words !== undefined ? {words: result.words} : {}),
-        ...(result.pageWidth !== undefined ? {pageWidth: result.pageWidth} : {}),
-        ...(result.pageHeight !== undefined ? {pageHeight: result.pageHeight} : {}),
-        ...(result.rotation !== undefined ? {rotation: result.rotation} : {}),
+        ...(result.words !== undefined ? { words: result.words } : {}),
+        ...(result.pageWidth !== undefined ? { pageWidth: result.pageWidth } : {}),
+        ...(result.pageHeight !== undefined ? { pageHeight: result.pageHeight } : {}),
+        ...(result.rotation !== undefined ? { rotation: result.rotation } : {}),
     };
 }
 
@@ -165,9 +165,9 @@ export function mapPdfSearchResultToUiPageMatchEntry(result: IPdfSearchResult): 
         matchIndex: result.matchIndex,
         start: result.startOffset,
         end: result.endOffset,
-        ...(result.words !== undefined ? {words: result.words} : {}),
-        ...(result.pageWidth !== undefined ? {pageWidth: result.pageWidth} : {}),
-        ...(result.pageHeight !== undefined ? {pageHeight: result.pageHeight} : {}),
-        ...(result.rotation !== undefined ? {rotation: result.rotation} : {}),
+        ...(result.words !== undefined ? { words: result.words } : {}),
+        ...(result.pageWidth !== undefined ? { pageWidth: result.pageWidth } : {}),
+        ...(result.pageHeight !== undefined ? { pageHeight: result.pageHeight } : {}),
+        ...(result.rotation !== undefined ? { rotation: result.rotation } : {}),
     };
 }

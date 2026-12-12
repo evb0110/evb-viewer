@@ -1,14 +1,14 @@
-import {describe, expect, it, vi} from 'vitest';
-import {configureProcessSafeMode, createProcessDeathRecovery, PROCESS_SAFE_MODE_ARGUMENT} from '@electron/processDeathRecovery';
-import {DESKTOP_ENGINE_HOST_SERVICE_NAMES, DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST} from '@electron/utils/desktopEngineHostProtocol';
-import {createShutdownCoordinator, type IShutdownContext} from '@electron/bootstrap/shutdown';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IMainFailureInput} from '@electron/features/diagnostics/public';
+import { describe, expect, it, vi } from 'vitest';
+import { configureProcessSafeMode, createProcessDeathRecovery, PROCESS_SAFE_MODE_ARGUMENT } from '@electron/processDeathRecovery';
+import { DESKTOP_ENGINE_HOST_SERVICE_NAMES, DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST } from '@electron/utils/desktopEngineHostProtocol';
+import { createShutdownCoordinator, type IShutdownContext } from '@electron/bootstrap/shutdown';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IMainFailureInput } from '@electron/features/diagnostics/public';
 
 type TFailureCapture = (input: IMainFailureInput) => FailureReceipt | undefined;
 
-function createFixture(argv = ['/app/evb-viewer'], options: {captureFailure?: TFailureCapture} = {}) {
-    const app = {commandLine: {appendSwitch: vi.fn()}};
+function createFixture(argv = ['/app/evb-viewer'], options: { captureFailure?: TFailureCapture } = {}) {
+    const app = { commandLine: { appendSwitch: vi.fn() } };
     const logger = {
         debug: vi.fn(),
         error: vi.fn(),
@@ -37,7 +37,7 @@ function createReportingFixture(argv = ['/app/evb-viewer']) {
         severity: 'error',
     });
     return {
-        ...createFixture(argv, {captureFailure}),
+        ...createFixture(argv, { captureFailure }),
         captureFailure,
     };
 }
@@ -99,7 +99,7 @@ describe('processDeathRecovery', () => {
 
         expect(fixture.logger.error).toHaveBeenCalledWith(
             '[process-death] Utility process gone (Audio Service, reason=killed, exitCode=9)',
-            {code: 'MAIN_PROCESS_RECOVERY_FAILED'},
+            { code: 'MAIN_PROCESS_RECOVERY_FAILED' },
         );
         expect(fixture.logger.warn).not.toHaveBeenCalled();
     });
@@ -185,7 +185,7 @@ describe('processDeathRecovery', () => {
     it('orders the safe-mode relaunch after coordinated cleanup', async () => {
         const cleanup = createDeferred();
         const app = {
-            commandLine: {appendSwitch: vi.fn()},
+            commandLine: { appendSwitch: vi.fn() },
             exit: vi.fn(),
             quit: vi.fn(),
             relaunch: vi.fn(),
@@ -212,7 +212,7 @@ describe('processDeathRecovery', () => {
             requestSafeModeRelaunch: (args) =>
                 coordinator.requestGracefulQuit({
                     afterCleanup: () => {
-                        app.relaunch({args});
+                        app.relaunch({ args });
                         app.quit();
                     },
                     preserveRecoveryState: true,
@@ -239,7 +239,7 @@ describe('processDeathRecovery', () => {
 
         cleanup.resolve();
         await vi.waitFor(() => {
-            expect(app.relaunch).toHaveBeenCalledWith({args: [PROCESS_SAFE_MODE_ARGUMENT]});
+            expect(app.relaunch).toHaveBeenCalledWith({ args: [PROCESS_SAFE_MODE_ARGUMENT] });
             expect(app.quit).toHaveBeenCalledOnce();
         });
         expect(app.exit).not.toHaveBeenCalled();

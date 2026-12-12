@@ -1,10 +1,10 @@
-import {spawn, type ChildProcess} from 'node:child_process';
-import {mkdtemp, readFile, readlink, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {randomUUID} from 'node:crypto';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
 
 type TProject8ProcessProofRole = 'worker' | 'native-parent' | 'native-descendant';
 
@@ -21,7 +21,7 @@ interface IProject8ProcessIdentity {
 }
 
 interface IProject8NativeReadyMarker {
-    descendant: {identity: IProject8ProcessIdentity};
+    descendant: { identity: IProject8ProcessIdentity };
     identity: IProject8ProcessIdentity;
     schemaVersion: 1;
     token: string;
@@ -114,11 +114,11 @@ async function waitForJsonMarker<T>(root: string, name: string): Promise<T> {
     const path = join(root, name);
     const deadline = Date.now() + markerTimeoutMs;
     while (Date.now() < deadline) {
-        const fixtureError = await readJsonIfPresent<{error?: unknown}>(join(root, 'fixture-error.json'));
+        const fixtureError = await readJsonIfPresent<{ error?: unknown }>(join(root, 'fixture-error.json'));
         if (fixtureError) {
             throw new Error(`fixture reported an error: ${formatMarkerValue(fixtureError.error ?? 'unknown error')}`);
         }
-        const fixtureTimeout = await readJsonIfPresent<{role?: unknown}>(join(root, 'fixture-timeout.json'));
+        const fixtureTimeout = await readJsonIfPresent<{ role?: unknown }>(join(root, 'fixture-timeout.json'));
         if (fixtureTimeout) {
             throw new Error(`fixture role timed out: ${formatMarkerValue(fixtureTimeout.role ?? 'unknown')}`);
         }
@@ -454,7 +454,7 @@ export default async function runProject8ProcessProof(): Promise<IProject8Proces
     let cleanupFailed = false;
     try {
         const started = await readJsonIfPresent<IProject8StartedMarker>(join(root, 'native-parent-started.json'));
-        const descendantReady = await readJsonIfPresent<{identity: IProject8ProcessIdentity}>(join(root, 'descendant-ready.json'));
+        const descendantReady = await readJsonIfPresent<{ identity: IProject8ProcessIdentity }>(join(root, 'descendant-ready.json'));
         await cleanupFixture(
             root,
             token,

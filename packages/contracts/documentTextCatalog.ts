@@ -1,11 +1,11 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {parsePageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { parsePageNumber } from '@contracts/pageNumbers';
 
-import type {IOcrWord} from '@contracts/shared';
-import {isOcrWord} from '@contracts/shared';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {OCR_MAX_TABLE_COLS, OCR_MAX_TABLE_ROWS, type TOcrHeadingLevel} from '@contracts/ocrStructuredPageLayer';
-import {isOneOf, isRecord, isStringArray} from '@contracts/runtimeGuards';
+import type { IOcrWord } from '@contracts/shared';
+import { isOcrWord } from '@contracts/shared';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { OCR_MAX_TABLE_COLS, OCR_MAX_TABLE_ROWS, type TOcrHeadingLevel } from '@contracts/ocrStructuredPageLayer';
+import { isOneOf, isRecord, isStringArray } from '@contracts/runtimeGuards';
 
 export type TDocumentTextSource = 'pdf-native' | 'foreign-ocr' | 'evb-ocr';
 
@@ -130,7 +130,7 @@ function isSafeIntInRange(value: unknown, min: number, max: number): value is nu
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 
-function decodeDocumentTextTable(candidate: unknown): {table: IDocumentTextTable; textLength: number} | null {
+function decodeDocumentTextTable(candidate: unknown): { table: IDocumentTextTable; textLength: number } | null {
     if (
         !isRecord(candidate) ||
         !isSafeIntInRange(candidate.rows, 1, OCR_MAX_TABLE_ROWS) ||
@@ -159,10 +159,10 @@ function decodeDocumentTextTable(candidate: unknown): {table: IDocumentTextTable
         cells.push({
             row: entry.row,
             col: entry.col,
-            ...(entry.rowSpan === undefined ? {} : {rowSpan: entry.rowSpan}),
-            ...(entry.colSpan === undefined ? {} : {colSpan: entry.colSpan}),
+            ...(entry.rowSpan === undefined ? {} : { rowSpan: entry.rowSpan }),
+            ...(entry.colSpan === undefined ? {} : { colSpan: entry.colSpan }),
             paragraphs,
-            ...(entry.direction === undefined ? {} : {direction: entry.direction}),
+            ...(entry.direction === undefined ? {} : { direction: entry.direction }),
         });
     }
     return {
@@ -217,12 +217,12 @@ function decodeDocumentTextPageLayout(candidate: unknown): IDocumentTextPageLayo
         regions.push({
             columns,
             direction: region.direction,
-            ...(region.kind === undefined ? {} : {kind: region.kind}),
-            ...(headingLevel === undefined ? {} : {headingLevel}),
-            ...(decodedTable === undefined ? {} : {table: decodedTable}),
+            ...(region.kind === undefined ? {} : { kind: region.kind }),
+            ...(headingLevel === undefined ? {} : { headingLevel }),
+            ...(decodedTable === undefined ? {} : { table: decodedTable }),
         });
     }
-    return {regions};
+    return { regions };
 }
 
 const DOCUMENT_TEXT_SOURCES = ['pdf-native', 'foreign-ocr', 'evb-ocr'] as const satisfies readonly TDocumentTextSource[];
@@ -289,14 +289,14 @@ function decodeDocumentTextCatalogPage(
     return {
         pageNumber,
         text: candidate.text,
-        ...(candidate.textUnavailable === true ? {textUnavailable: true} : {}),
+        ...(candidate.textUnavailable === true ? { textUnavailable: true } : {}),
         source: candidate.source,
         contentDigest: candidate.contentDigest,
-        ...(candidate.words === undefined ? {} : {words: candidate.words}),
-        ...(candidate.generation === undefined ? {} : {generation: candidate.generation}),
-        ...(candidate.languages === undefined ? {} : {languages: [...candidate.languages]}),
-        ...(render === undefined ? {} : {render}),
-        ...(layout === undefined ? {} : {layout}),
+        ...(candidate.words === undefined ? {} : { words: candidate.words }),
+        ...(candidate.generation === undefined ? {} : { generation: candidate.generation }),
+        ...(candidate.languages === undefined ? {} : { languages: [...candidate.languages] }),
+        ...(render === undefined ? {} : { render }),
+        ...(layout === undefined ? {} : { layout }),
     };
 }
 

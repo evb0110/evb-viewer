@@ -1,10 +1,10 @@
-import {stat} from 'node:fs/promises';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {resolveTypedStagedArtifact} from '@electron/features/documents/main/managedTempFileHandles';
-import {validateDocumentSaveStagingFile} from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
+import { stat } from 'node:fs/promises';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { resolveDesktopQpdfPath } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { resolveTypedStagedArtifact } from '@electron/features/documents/main/managedTempFileHandles';
+import { validateDocumentSaveStagingFile } from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
 
 const SAVE_UTILITY_THRESHOLD = 64 * 1024 * 1024;
 
@@ -54,7 +54,7 @@ export async function verifyPdfTempFile(
                 nativeProcesses: 1,
                 ioWeight: 4,
             },
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
         (brokerRun) =>
             validateDocumentSaveStagingFile(
@@ -63,12 +63,12 @@ export async function verifyPdfTempFile(
                     sourcePath,
                     expectedBytes,
                     validationBinary: resolveDesktopQpdfPath(),
-                    ...(options.changedObjectRefs?.length ? {changedObjectRefs: options.changedObjectRefs} : {}),
-                    ...(stagedArtifact === undefined ? {} : {stagedArtifact}),
+                    ...(options.changedObjectRefs?.length ? { changedObjectRefs: options.changedObjectRefs } : {}),
+                    ...(stagedArtifact === undefined ? {} : { stagedArtifact }),
                 },
                 {
                     timeoutMs: 10 * 60_000,
-                    ...(signal ? {signal} : {}),
+                    ...(signal ? { signal } : {}),
                     brokerRun,
                 },
             ),

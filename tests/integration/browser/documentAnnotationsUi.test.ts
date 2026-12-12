@@ -1,7 +1,7 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -14,7 +14,7 @@ describe('browser document lifecycle UI', () => {
     it('retains an editable text draft when native appearance fails after a pointer move', async () => {
         const canvasFailure = '[pdf-renderer] Failed to render PDF page stage {pageNumber: 1, stage: canvas,';
         const evidenceDir = resolve(process.cwd(), `.devkit/browser-refused-text-pointer-${process.pid}`);
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         const fixture = resolve(process.cwd(), 'tests/fixtures/electron/semtext/unfilled-black-c.pdf');
         const originalText = 'Foreign bordered label';
         const draft = 'Recoverable refused move café';
@@ -95,11 +95,11 @@ describe('browser document lifecycle UI', () => {
             }, refusal);
             await openPdfFromChooser(page, fixture);
             const box = page.locator('.editor-pane.is-active .pdf-annotation-editor-text-box');
-            await box.waitFor({state: 'visible'});
+            await box.waitFor({ state: 'visible' });
             expect(await box.getAttribute('aria-label')).toBe(originalText);
             await box.dblclick();
             const editor = box.locator('[contenteditable="true"]');
-            await editor.waitFor({state: 'visible'});
+            await editor.waitFor({ state: 'visible' });
             // Control+A selects all only off macOS; on a Mac it moves to the line start.
             await editor.press('ControlOrMeta+A');
             await page.keyboard.type(draft);
@@ -112,7 +112,7 @@ describe('browser document lifecycle UI', () => {
                 const state = Reflect.get(window, '__refusedTextPointerAppearance');
                 return (
                     state.appearances ===
-                    state.responses.filter((response: {type: unknown}) => response.type === 'textBoxAppearance').length
+                    state.responses.filter((response: { type: unknown }) => response.type === 'textBoxAppearance').length
                 );
             });
             await page.evaluate(() => {
@@ -139,25 +139,25 @@ describe('browser document lifecycle UI', () => {
             });
             await page.mouse.move(start.x, start.y);
             await page.mouse.down();
-            await page.mouse.move(start.x + 34, start.y + 22, {steps: 6});
+            await page.mouse.move(start.x + 34, start.y + 22, { steps: 6 });
             const preview = await box.boundingBox();
             expect(preview!.x - before.x).toBeCloseTo(34, 1);
             expect(preview!.y - before.y).toBeCloseTo(22, 1);
             await page.mouse.up();
             expect(await box.getAttribute('aria-label')).toBe(originalText);
-            await page.screenshot({path: resolve(evidenceDir, 'pointerup-held.png')});
+            await page.screenshot({ path: resolve(evidenceDir, 'pointerup-held.png') });
             await page.evaluate(() => {
                 Reflect.get(window, '__refusedTextPointerAppearance')
                     .held.splice(0)
                     .forEach((fail: () => void) => fail());
             });
             await page.waitForFunction(() =>
-                Reflect.get(window, '__refusedTextPointerAppearance').responses.some((response: {ok: unknown}) => response.ok === false),
+                Reflect.get(window, '__refusedTextPointerAppearance').responses.some((response: { ok: unknown }) => response.ok === false),
             );
             await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-            await page.screenshot({path: resolve(evidenceDir, 'appearance-refused.png')});
+            await page.screenshot({ path: resolve(evidenceDir, 'appearance-refused.png') });
             expect(
-                await page.getByRole('alert').filter({hasText: 'Unable to load the document workspace'}).count(),
+                await page.getByRole('alert').filter({ hasText: 'Unable to load the document workspace' }).count(),
                 'Native appearance refusal must not escape into the workspace crash boundary',
             ).toBe(0);
             expect(await editor.textContent()).toBe(draft);
@@ -207,9 +207,9 @@ describe('browser document lifecycle UI', () => {
             const reopenedProblems = collectConsoleProblems(reopened);
             await openPdfFromChooser(reopened, savedPath);
             const reopenedBox = reopened.locator('.pdf-annotation-editor-text-box');
-            await reopenedBox.waitFor({state: 'visible'});
+            await reopenedBox.waitFor({ state: 'visible' });
             expect(await reopenedBox.getAttribute('aria-label')).toBe(`${draft}!`);
-            await reopened.screenshot({path: resolve(evidenceDir, 'reopened.png')});
+            await reopened.screenshot({ path: resolve(evidenceDir, 'reopened.png') });
             expect(reopenedProblems).toEqual([]);
             expect(problems.filter((problem) => !problem.includes(canvasFailure))).toEqual([]);
         } finally {
@@ -229,7 +229,7 @@ describe('browser document lifecycle UI', () => {
             pdfPage.node.set(
                 PDFName.of('Annots'),
                 pdf.context.obj(
-                    Array.from({length: noteCount / 10}, (_, index) => {
+                    Array.from({ length: noteCount / 10 }, (_, index) => {
                         const x = 20 + (index % 25) * 22;
                         const y = 20 + Math.floor(index / 25) * 70;
                         return pdf.context.register(
@@ -260,7 +260,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
 
@@ -277,7 +277,7 @@ describe('browser document lifecycle UI', () => {
             ).setFiles({
                 name: 'many-long-notes.pdf',
                 mimeType: 'application/pdf',
-                buffer: Buffer.from(await pdf.save({useObjectStreams: true})),
+                buffer: Buffer.from(await pdf.save({ useObjectStreams: true })),
             });
             await page.locator('.page_container--rendered canvas').first().waitFor({
                 state: 'visible',
@@ -296,7 +296,7 @@ describe('browser document lifecycle UI', () => {
                 })
                 .click();
             await expect
-                .poll(() => page.locator('.notes-list-header .notes-count:visible').first().textContent(), {timeout: 120_000})
+                .poll(() => page.locator('.notes-list-header .notes-count:visible').first().textContent(), { timeout: 120_000 })
                 .toBe(`(${noteCount})`);
         } finally {
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));

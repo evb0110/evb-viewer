@@ -1,7 +1,7 @@
-import type {IScanCleanupOptions, TScanCleanupOutputModeSetting} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity} from '@electron/pdf/pdfRasterHost';
+import type { IScanCleanupOptions, TScanCleanupOutputModeSetting } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@contracts/scan-cleanup/inputLimits';
+import { estimatePdfRasterPageResources, resolvePdfRasterOpenLimits, type IPdfRasterPageComplexity } from '@electron/pdf/pdfRasterHost';
 import {
     mainJobBroker,
     resolveBatchLeaseCeiling,
@@ -12,8 +12,8 @@ import {
     SCAN_CLEANUP_MAX_CONTINUOUS_TONE_PIXELS,
     resolveScanCleanupMatchedCanvasMaxPixels,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {partitionScanCleanupCpuBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { SCAN_CLEANUP_RASTER_MAX_PIXELS } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { partitionScanCleanupCpuBudget } from '@evb/scan-cleanup/core/resolveRasterHandoff';
 
 const MIB = 1024 * 1024;
 const SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL = 4;
@@ -111,7 +111,7 @@ export function resolveScanCleanupRasterAdmissionPolicy(
     capacity: IJobResourceVector = mainJobBroker.getSnapshot().capacity,
     options?: TScanCleanupRasterBudgetOptions,
     logicalCpus?: number,
-    admissionOptions?: {overlapSidecarProcess?: boolean; preferComputeLanes?: boolean},
+    admissionOptions?: { overlapSidecarProcess?: boolean; preferComputeLanes?: boolean },
 ): IScanCleanupRasterAdmissionPolicy {
     const configuredRasterMaxPixels = resolveScanCleanupRasterMaxPixels(options);
     const capacityRasterMaxPixels = Math.floor(capacity.estimatedResidentBytes / SCAN_CLEANUP_RASTER_BYTES_PER_PIXEL);
@@ -191,7 +191,7 @@ export function resolveScanCleanupHostLeaseResidentBytes(input: {
     const effectiveRasterMaxPixels =
         input.rasterMaxPixels ??
         resolveScanCleanupRasterAdmissionPolicy(
-            {...mainJobBroker.getSnapshot().capacity, estimatedResidentBytes: input.capacityBytes},
+            { ...mainJobBroker.getSnapshot().capacity, estimatedResidentBytes: input.capacityBytes },
             input.options,
         ).rasterMaxPixels ??
         resolveScanCleanupRasterMaxPixels(input.options);
@@ -287,7 +287,7 @@ export function resolveScanCleanupHostRasterAdmissionPolicy(
             ...base,
             nativeProcesses: effectiveProcesses,
             serializeStages: base.serializeStages === true || effectiveProcesses < 2,
-            ...(totalRamBytes === undefined ? {} : {totalRamBytes}),
+            ...(totalRamBytes === undefined ? {} : { totalRamBytes }),
         };
     }
     const cpuBudget = Math.max(1, base.cpuTokens ?? base.rasterConcurrency);
@@ -301,6 +301,6 @@ export function resolveScanCleanupHostRasterAdmissionPolicy(
         cpuTokens: Math.min(capacity.cpuTokens, partition.totalCpuTokens),
         nativeProcesses: effectiveProcesses,
         serializeStages: base.serializeStages === true || effectiveProcesses < 2,
-        ...(totalRamBytes === undefined ? {} : {totalRamBytes}),
+        ...(totalRamBytes === undefined ? {} : { totalRamBytes }),
     };
 }

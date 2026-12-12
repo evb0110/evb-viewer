@@ -1,6 +1,6 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentDirectOpenRequest, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {SerializableError} from '@contracts/serializableError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentDirectOpenRequest, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { SerializableError } from '@contracts/serializableError';
 import {
     isIndirectDjvuHeader,
     parseDjvuPageHead,
@@ -14,13 +14,13 @@ import {
     type IDjvuComponentRequest,
     type IDjvuWorker,
 } from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {getExtension} from '@app/platform/browser-api/browserFileName';
-import type {IPickedBrowserFile} from '@app/platform/browser-api/browserFilePickerAdapter';
-import {isSupportedOpenExtension} from '@pdf-core/documentOpenFileTypes';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserDocumentRef, tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
-import {emitBrowserDocumentPersistenceWarning} from '@app/platform/browser/browserDocumentPersistenceWarnings';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
+import { getExtension } from '@app/platform/browser-api/browserFileName';
+import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
+import { isSupportedOpenExtension } from '@pdf-core/documentOpenFileTypes';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createBrowserDocumentRef, tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { emitBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import {
     acquireBrowserDjvuGroupReadLock,
     computeDjvuIndexDigest,
@@ -33,7 +33,7 @@ import {
     type IBrowserDjvuGroupReadLease,
     type IStoredDjvuComponentGroup,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import {forgetBrowserDjvuComponentGroupForRef, releaseRestoredBrowserDjvuSourcePin} from '@app/platform/browser/browserRecentSourceRoots';
+import { forgetBrowserDjvuComponentGroupForRef, releaseRestoredBrowserDjvuSourcePin } from '@app/platform/browser/browserRecentSourceRoots';
 
 interface IComponentGroupSnapshot {
     indexDigest: string | null;
@@ -145,11 +145,11 @@ function buildComponentLookup(files: readonly File[]) {
             filesByBaseName.set(base, file);
         }
     }
-    return {deduped, filesByName, filesByBaseName};
+    return { deduped, filesByName, filesByBaseName };
 }
 
 function createComponentFiles(files: readonly File[]): IDjvuComponentFiles {
-    const {filesByName, filesByBaseName} = buildComponentLookup(files);
+    const { filesByName, filesByBaseName } = buildComponentLookup(files);
     return {
         async readComponent(name, length) {
             if (hasDjvuComponentPathSeparator(name)) {
@@ -306,7 +306,7 @@ async function readIndirectComponentDirectory(layout: IBrowserDjvuSourceLayout) 
         const index = componentIndexes?.get(name);
         return index === undefined
             ? Promise.reject(new Error(`DjVu component ${name} is not in the document directory`))
-            : layout.readComponent({index, name});
+            : layout.readComponent({ index, name });
     };
     const worker = createBrowserDjvuWorker(readComponent);
     try {
@@ -326,8 +326,8 @@ async function readIndirectComponentDirectory(layout: IBrowserDjvuSourceLayout) 
 }
 
 async function resolveSelectedIndirectComponents(indexRef: TDocumentRef, pickedComponents: readonly File[]) {
-    const {deduped, filesByName, filesByBaseName} = buildComponentLookup(pickedComponents);
-    const {size} = await browserDocumentStore.stat(indexRef);
+    const { deduped, filesByName, filesByBaseName } = buildComponentLookup(pickedComponents);
+    const { size } = await browserDocumentStore.stat(indexRef);
     const layout = await readBrowserDjvuSourceLayout({
         fileSize: size,
         readRange: async (offset, length) => {
@@ -358,7 +358,7 @@ async function resolveSelectedIndirectComponents(indexRef: TDocumentRef, pickedC
         }
         matchedFiles.add(matched);
         if (((directory.flags[index] ?? 0) & DJVU_DIRM_TYPE_MASK) === DJVU_DIRM_PAGE_FLAG) {
-            pageRequests.push({index, name: componentName});
+            pageRequests.push({ index, name: componentName });
         }
     }
     if (pageRequests.length === 0) {
@@ -404,7 +404,7 @@ export async function openPickedIndirectDjvu(
             saveHandle: pickedIndex.handle ?? null,
         });
     } catch (error) {
-        preLease?.release({skipCleanup: true});
+        preLease?.release({ skipCleanup: true });
         throw error;
     }
 
@@ -413,7 +413,7 @@ export async function openPickedIndirectDjvu(
     if (registered.ref === freshRef) {
         openingLease = preLease;
     } else {
-        preLease?.release({skipCleanup: true});
+        preLease?.release({ skipCleanup: true });
     }
     let wroteIdbForNewRef = false;
     let pendingEntry: IPendingOpeningLease | null = null;
@@ -659,7 +659,7 @@ export function createDjvuComponentReader(layout: IBrowserDjvuSourceLayout) {
             const index = componentIndexes?.get(name);
             return index === undefined
                 ? Promise.reject(new Error(`DjVu component ${name} is not in the document directory`))
-                : layout.readComponent({index, name});
+                : layout.readComponent({ index, name });
         },
         setDirectory(directory: IDjvuComponentDirectory | null) {
             componentIndexes = directory ? new Map(directory.names.map((name, index) => [name, index] as const).toReversed()) : null;
@@ -686,7 +686,7 @@ function isOtherOpenDocument(file: File) {
  * the index is the document, every other selected file is a component it may
  * name. A selection that also holds a PDF or image is a batch of documents.
  */
-export async function findIndirectDjvuSelection<T extends {file: File}>(picked: readonly T[]) {
+export async function findIndirectDjvuSelection<T extends { file: File }>(picked: readonly T[]) {
     if (picked.length < 2 || picked.some((entry) => isOtherOpenDocument(entry.file))) {
         return null;
     }

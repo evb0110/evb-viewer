@@ -1,6 +1,6 @@
-import {EventEmitter} from 'node:events';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
 
 const mocks = vi.hoisted(() => ({
     appended: [] as string[],
@@ -23,7 +23,7 @@ vi.mock('electron', () => ({
         getAllWindows: () => [
             {
                 isDestroyed: () => false,
-                webContents: {send: (...args: unknown[]) => mocks.broadcasts.push(args)},
+                webContents: { send: (...args: unknown[]) => mocks.broadcasts.push(args) },
             },
         ],
     },
@@ -106,8 +106,8 @@ describe('file logger write buffering', () => {
     });
 
     it('flushes buffered lines on shutdown', async () => {
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        const logger = createLogger('buffer-flush-test', {broadcastToRenderers: false});
+        const { createLogger, flushPendingLogWrites } = await import('@electron/utils/createLogger');
+        const logger = createLogger('buffer-flush-test', { broadcastToRenderers: false });
 
         logger.info('pending on quit');
         expect(mocks.appended).toHaveLength(0);
@@ -118,7 +118,7 @@ describe('file logger write buffering', () => {
     });
 
     it('redacts once before file writes and renderer broadcasts', async () => {
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
+        const { createLogger, flushPendingLogWrites } = await import('@electron/utils/createLogger');
         const logger = createLogger('redaction-test');
         logger.info('GET https://user:pass@updates.example.test:8443/latest?channel=stable&token=secret#private');
 
@@ -128,14 +128,14 @@ describe('file logger write buffering', () => {
         const expectedUrl = 'https://[redacted]@updates.example.test:8443/latest?channel=[redacted]&token=[redacted]#[redacted]';
         expect(mocks.appended.join('')).toContain(expectedUrl);
         expect(mocks.broadcasts.at(-1)?.[0]).toBe('debug:log');
-        expect(mocks.broadcasts.at(-1)?.[1]).toMatchObject({message: `[INFO] GET ${expectedUrl}`});
+        expect(mocks.broadcasts.at(-1)?.[1]).toMatchObject({ message: `[INFO] GET ${expectedUrl}` });
         expect(JSON.stringify(mocks.broadcasts)).not.toContain('user:pass');
         expect(mocks.appended.join('')).not.toContain('token=secret');
     });
 
     it('redacts composite JSON credentials without deleting sibling log fields', async () => {
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        const logger = createLogger('composite-redaction-test', {broadcastToRenderers: false});
+        const { createLogger, flushPendingLogWrites } = await import('@electron/utils/createLogger');
+        const logger = createLogger('composite-redaction-test', { broadcastToRenderers: false });
         logger.warn('event={"authorization":{"scheme":"Basic","credentials":"abc def"},"next":"useful"}');
 
         await flushPendingLogWrites();
@@ -145,8 +145,8 @@ describe('file logger write buffering', () => {
     });
 
     it('writes renderer bridge records with the bridge bounds and no unredacted value', async () => {
-        const {flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        const {registerRendererLogBridge} = await import('@electron/platform-ipc/rendererLogBridge');
+        const { flushPendingLogWrites } = await import('@electron/utils/createLogger');
+        const { registerRendererLogBridge } = await import('@electron/platform-ipc/rendererLogBridge');
         let handleRendererLog: TRegisteredHandler | undefined;
         registerRendererLogBridge({
             isTrustedSender: () => true,
@@ -155,10 +155,10 @@ describe('file logger write buffering', () => {
             },
         });
         const event = {
-            sender: Object.assign(new EventEmitter(), {id: 7}),
+            sender: Object.assign(new EventEmitter(), { id: 7 }),
             senderFrame: null,
         };
-        const words = (count: number) => Array.from({length: count}, (_, index) => `word${index % 97}`).join(' ');
+        const words = (count: number) => Array.from({ length: count }, (_, index) => `word${index % 97}`).join(' ');
 
         handleRendererLog?.(event, {
             level: 'warn',
@@ -174,7 +174,7 @@ describe('file logger write buffering', () => {
             section: 'ocr',
             message: 'OCR page diagnostics',
             data: Object.fromEntries(
-                Array.from({length: 16}, (_, index) => [
+                Array.from({ length: 16 }, (_, index) => [
                     `page${index}`,
                     {
                         words: words(150),
@@ -219,8 +219,8 @@ describe('file logger write buffering', () => {
             isFile: () => true,
             mtimeMs: 0,
         }));
-        const {createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
-        const logger = createLogger('rotation-test', {broadcastToRenderers: false});
+        const { createLogger, flushPendingLogWrites } = await import('@electron/utils/createLogger');
+        const logger = createLogger('rotation-test', { broadcastToRenderers: false });
 
         logger.info('triggers rotation past 16 MiB');
         await flushPendingLogWrites();
@@ -247,14 +247,14 @@ describe('file logger write buffering', () => {
         delete process.env.EVB_FILE_LOG_DIR;
         process.argv = [...originalArgv, '--evb-file-log-dir=/translocated/logs'];
         try {
-            const {runtimeConfig} = await import('@electron/runtimeConfig');
+            const { runtimeConfig } = await import('@electron/runtimeConfig');
             expect(runtimeConfig.fileLogDir).toBe('/translocated/logs');
 
-            const {configureLogDirectory, createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
+            const { configureLogDirectory, createLogger, flushPendingLogWrites } = await import('@electron/utils/createLogger');
             configureLogDirectory('/default/logs');
             expect(process.env.EVB_FILE_LOG_DIR).toBe('/translocated/logs');
 
-            const logger = createLogger('cli-log-dir-test', {broadcastToRenderers: false});
+            const logger = createLogger('cli-log-dir-test', { broadcastToRenderers: false });
             logger.info('translocated startup ready');
             await flushPendingLogWrites();
 

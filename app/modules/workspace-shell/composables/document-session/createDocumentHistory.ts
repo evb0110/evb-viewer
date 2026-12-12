@@ -4,15 +4,15 @@ import {
     mapPageNumberThroughPageIdentityDelta,
     type IPageIdentityDelta,
 } from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability} from '@contracts/electronApiDocuments';
-import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IWorkspaceCommandSink} from '@app/types/workspaceCommand';
-import type {TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability } from '@contracts/electronApiDocuments';
+import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
+import type { TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
 
 export interface IPdfLoadedState {
     pdfData: Uint8Array | null;
@@ -101,7 +101,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
         deps.documentWorkingCopy()
             .retainDocumentRevisions(path, [...revisions])
             .catch((error: unknown) => {
-                BrowserLogger.warn('pdf-file', 'Failed to retain the undo revisions', {path, error});
+                BrowserLogger.warn('pdf-file', 'Failed to retain the undo revisions', { path, error });
             });
     }
 
@@ -113,7 +113,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
     }
 
     /** History starts over at the revision the document has now. */
-    function resetHistory(options?: {isCurrent?: (() => boolean) | undefined}) {
+    function resetHistory(options?: { isCurrent?: (() => boolean) | undefined }) {
         if (options?.isCurrent?.() === false) {
             return Promise.resolve(false);
         }
@@ -168,7 +168,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
             return false;
         }
         const session = deps.readDocumentSessionKey();
-        const {token} = await deps.documentFiles().getDocumentRevision(path);
+        const { token } = await deps.documentFiles().getDocumentRevision(path);
         if (
             !state.isActiveWorkingCopy(path) ||
             session !== deps.readDocumentSessionKey() ||
@@ -256,7 +256,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
             after,
             beforeState: currentFileState.value,
             afterState: {},
-            ...(pageIdentityDelta ? {pageIdentityDelta} : {}),
+            ...(pageIdentityDelta ? { pageIdentityDelta } : {}),
         };
         currentCheckpoint = after;
         stagedBaseline = null;
@@ -322,7 +322,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
         const expected = state.documentRevisionToken.value;
         await deps
             .documentWorkingCopy()
-            .restoreDocumentRevision(path, revision, expected ? {expectedDocumentRevisionToken: expected} : undefined);
+            .restoreDocumentRevision(path, revision, expected ? { expectedDocumentRevisionToken: expected } : undefined);
         if (!canApplyRestore()) {
             return false;
         }

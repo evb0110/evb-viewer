@@ -1,23 +1,23 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TPdfSource} from '@app/types/pdfUi';
-import {usePageStatusBar} from '@app/modules/workspace-shell/composables/usePageStatusBar';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TPdfSource } from '@app/types/pdfUi';
+import { usePageStatusBar } from '@app/modules/workspace-shell/composables/usePageStatusBar';
 
-const {showItemInFolderMock, statFileMock} = vi.hoisted(() => ({
+const { showItemInFolderMock, statFileMock } = vi.hoisted(() => ({
     showItemInFolderMock: vi.fn(async () => true),
-    statFileMock: vi.fn(async () => ({size: 0})),
+    statFileMock: vi.fn(async () => ({ size: 0 })),
 }));
 
 const platformApi = createElectronPlatformApiFixture({
-    documentWindow: {showItemInFolder: showItemInFolderMock},
+    documentWindow: { showItemInFolder: showItemInFolderMock },
     documentFiles: {
         statFile: statFileMock,
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 function documentPathRef(path: string) {
     return ref<TDocumentRef | null>(requireDocumentRef(path));
@@ -52,12 +52,12 @@ describe('usePageStatusBar', () => {
     beforeEach(() => {
         showItemInFolderMock.mockClear();
         statFileMock.mockClear();
-        statFileMock.mockResolvedValue({size: 0});
+        statFileMock.mockResolvedValue({ size: 0 });
     });
 
     it('presents a failed save instead of a clean document', () => {
         vi.stubGlobal('useTypedI18n', () => ({
-            locale: {value: 'en'},
+            locale: { value: 'en' },
             t: (key: string) => key,
         }));
         const hasSaveFailure = ref(true);
@@ -82,7 +82,7 @@ describe('usePageStatusBar', () => {
 
     it('holds size, zoom, and save state quiet until initial visual paint settles', async () => {
         vi.stubGlobal('useTypedI18n', () => ({
-            locale: {value: 'en'},
+            locale: { value: 'en' },
             t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
         }));
         const isDocumentVisualPending = ref(true);
@@ -117,18 +117,18 @@ describe('usePageStatusBar', () => {
 it.each(['reject', 'false'])('#1608 reports a failed status-bar show-in-folder action (%s)', async (outcome) => {
     const messages: string[] = [];
     vi.stubGlobal('useToast', () => ({
-        add: (notice: {title: string; description?: string}) => {
+        add: (notice: { title: string; description?: string }) => {
             messages.push([notice.title, notice.description].filter(Boolean).join(' '));
         },
     }));
-    vi.stubGlobal('useTypedI18n', () => ({locale: ref('en'), t: (key: string) => key}));
+    vi.stubGlobal('useTypedI18n', () => ({ locale: ref('en'), t: (key: string) => key }));
     if (outcome === 'false') {
         showItemInFolderMock.mockResolvedValueOnce(false);
     } else {
         showItemInFolderMock.mockRejectedValueOnce(new Error('File manager unavailable'));
     }
     try {
-        await usePageStatusBar(createDeps({originalPath: documentPathRef('/docs/a.pdf')})).handleStatusShowInFolderClick();
+        await usePageStatusBar(createDeps({ originalPath: documentPathRef('/docs/a.pdf') })).handleStatusShowInFolderClick();
         expect(messages.join(' ')).toMatch(/folder|reveal/i);
     } finally {
         vi.unstubAllGlobals();
@@ -136,5 +136,5 @@ it.each(['reject', 'false'])('#1608 reports a failed status-bar show-in-folder a
 });
 
 beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

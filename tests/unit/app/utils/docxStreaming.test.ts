@@ -1,23 +1,23 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {crc32 as zlibCrc32, inflateRawSync} from 'node:zlib';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     createDocxFromTextChunks,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
     type TDocxTextPage,
 } from '@app/utils/docxStreaming';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IDocumentTextCatalogWindow} from '@contracts/documentTextCatalog';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IDocumentTextCatalogWindow } from '@contracts/documentTextCatalog';
 import {
     PDF_OCR_TEXT_VISIBILITY_FORMAT,
     PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
     type IPdfOcrLayerLine,
 } from '@contracts/pdfOcrTextVisibility';
-import {RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
+import { RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS } from '@tests/helpers/rtlOcrLayerLines';
 
 // Each platform's text catalog reads a page's EVB OCR layer lines from the
 // page-ops engine, the WASM worker in the browser and the native inspection on
@@ -51,10 +51,10 @@ function layerPage(pageNumber: number) {
 }
 
 vi.mock('@app/utils/getOcrCapability', () => ({
-    getOcrCapability: () => ({resolveDocumentTextCatalogWindow: engine.resolveWindow}),
+    getOcrCapability: () => ({ resolveDocumentTextCatalogWindow: engine.resolveWindow }),
 }));
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-    runBrowserPageOpsWorkerRequest: async (_type: string, payload: {pages: number[]}) => ({
+    runBrowserPageOpsWorkerRequest: async (_type: string, payload: { pages: number[] }) => ({
         format: PDF_OCR_TEXT_VISIBILITY_FORMAT,
         schemaVersion: PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
         pages: payload.pages.map(layerPage),
@@ -64,16 +64,16 @@ vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
     loadBrowserPdfDocument: async () => ({
         numPages: 1,
         getPage: async () => ({
-            getTextContent: async () => ({items: engine.lines.map((line) => ({str: line.text, hasEOL: true}))}),
+            getTextContent: async () => ({ items: engine.lines.map((line) => ({ str: line.text, hasEOL: true })) }),
             cleanup: () => undefined,
         }),
-        loadingTask: {destroy: async () => undefined},
+        loadingTask: { destroy: async () => undefined },
     }),
 }));
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
         assertDocumentRevisionCurrent: async () => undefined,
-        readableRevision: async (_ref: string, {token}: {token: string}) => ({blob: new Blob(), token, instance: 1, byteRevision: 1}),
+        readableRevision: async (_ref: string, { token }: { token: string }) => ({ blob: new Blob(), token, instance: 1, byteRevision: 1 }),
     },
 }));
 vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
@@ -85,7 +85,7 @@ vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
         close: async () => undefined,
     }),
 }));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => null}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => null }));
 vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     getAppTempDir: () => tmpdir(),
@@ -95,9 +95,9 @@ vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
     assertWorkingCopyRevisionCurrent: async () => undefined,
 }));
 
-const {prepareDocumentTextCatalogTextPages} = await import('@app/utils/ocr/loadOcrText');
-const {readBrowserDocumentTextWindow} = await import('@app/platform/browser-api/browserOcrTextCatalog');
-const {readDocumentTextWindow} = await import('@electron/features/ocr/main/documentText');
+const { prepareDocumentTextCatalogTextPages } = await import('@app/utils/ocr/loadOcrText');
+const { readBrowserDocumentTextWindow } = await import('@app/platform/browser-api/browserOcrTextCatalog');
+const { readDocumentTextWindow } = await import('@electron/features/ocr/main/documentText');
 
 async function collectDocxBytes(pages: Parameters<typeof createDocxFromTextChunks>[0]) {
     const chunks: Uint8Array[] = [];
@@ -199,7 +199,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-    await rm(desktopScanDir, {recursive: true, force: true});
+    await rm(desktopScanDir, { recursive: true, force: true });
 });
 
 /** The pages DOCX export reads from a platform's text catalog. */
@@ -219,13 +219,13 @@ const LAYOUT_PATHS: Record<string, (lines: IPdfOcrLayerLine[]) => Promise<AsyncI
     browser: (lines) => {
         engine.lines = lines;
         return readCatalogPages((path, revision, firstPage, lastPage, pageCount = lastPage) =>
-            readBrowserDocumentTextWindow(requireDocumentRef(path), revision, {firstPage, lastPage, pageCount}),
+            readBrowserDocumentTextWindow(requireDocumentRef(path), revision, { firstPage, lastPage, pageCount }),
         );
     },
     desktop: (lines) => {
         engine.lines = lines;
         return readCatalogPages(async (path, revision, firstPage, lastPage, pageCount) =>
-            structuredClone(await readDocumentTextWindow(path, desktopScanPath, revision, {firstPage, lastPage, pageCount})),
+            structuredClone(await readDocumentTextWindow(path, desktopScanPath, revision, { firstPage, lastPage, pageCount })),
         );
     },
 };
@@ -249,7 +249,7 @@ describe('createDocxFromTextChunks', () => {
     });
 
     it('records sizes and CRC of a document that streams in several compressed chunks', async () => {
-        const lines = Array.from({length: 6000}, (_, index) => `Recognized line ${index} of the scanned page`);
+        const lines = Array.from({ length: 6000 }, (_, index) => `Recognized line ${index} of the scanned page`);
         const zip = await collectDocxBytes([lines.join('\n')]);
         const entry = documentEntry(zip);
         const xml = inflateRawSync(entry.compressed);
@@ -290,8 +290,8 @@ describe('createDocxFromTextChunks', () => {
                 text: 'Title\nleft one\nright one',
                 layout: {
                     regions: [
-                        {columns: [['Title']], direction: 'ltr'},
-                        {columns: [['left one', 'left two'], ['right one']], direction: 'ltr'},
+                        { columns: [['Title']], direction: 'ltr' },
+                        { columns: [['left one', 'left two'], ['right one']], direction: 'ltr' },
                     ],
                 },
             },
@@ -328,7 +328,7 @@ describe('createDocxFromTextChunks', () => {
         const xml = await collectDocumentXml([
             {
                 text: 'ימין\nשמאל',
-                layout: {regions: [{columns: [['ימין'], ['שמאל']], direction: 'rtl'}]},
+                layout: { regions: [{ columns: [['ימין'], ['שמאל']], direction: 'rtl' }] },
             },
         ]);
         expect(xml).toContain('<w:tblPr><w:bidiVisual/>');
@@ -431,10 +431,10 @@ describe('createDocxFromTextChunks', () => {
         const controller = new AbortController();
         const stream = createDocxFromTextChunks(['text'], false, controller.signal);
 
-        await expect(stream.next()).resolves.toMatchObject({done: false});
+        await expect(stream.next()).resolves.toMatchObject({ done: false });
         controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
 
-        await expect(stream.next()).rejects.toMatchObject({name: 'AbortError'});
+        await expect(stream.next()).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('emits word/styles.xml, styled headings/notes/captions, real bordered tables with spans, running-header suppression, and cross-page paragraph joining', async () => {
@@ -443,9 +443,9 @@ describe('createDocxFromTextChunks', () => {
                 text: 'Running Head 1\nChapter One\nThis paragraph begins on the first page and splits a hyphen-',
                 layout: {
                     regions: [
-                        {kind: 'header', columns: [['Running Head 1']], direction: 'ltr'},
-                        {kind: 'heading', headingLevel: 1, columns: [['Chapter One']], direction: 'ltr'},
-                        {kind: 'prose', columns: [['This paragraph begins on the first page and splits a hyphen-']], direction: 'ltr'},
+                        { kind: 'header', columns: [['Running Head 1']], direction: 'ltr' },
+                        { kind: 'heading', headingLevel: 1, columns: [['Chapter One']], direction: 'ltr' },
+                        { kind: 'prose', columns: [['This paragraph begins on the first page and splits a hyphen-']], direction: 'ltr' },
                     ],
                 },
             },
@@ -453,9 +453,9 @@ describe('createDocxFromTextChunks', () => {
                 text: 'Running Head 2\nated word across the page turn.\n1. Apparatus note.\nTable',
                 layout: {
                     regions: [
-                        {kind: 'header', columns: [['Running Head 2']], direction: 'ltr'},
-                        {kind: 'footer', columns: [['2']], direction: 'ltr'},
-                        {kind: 'prose', columns: [['ated word across the page turn.']], direction: 'ltr'},
+                        { kind: 'header', columns: [['Running Head 2']], direction: 'ltr' },
+                        { kind: 'footer', columns: [['2']], direction: 'ltr' },
+                        { kind: 'prose', columns: [['ated word across the page turn.']], direction: 'ltr' },
                         {
                             kind: 'table',
                             direction: 'rtl',
@@ -464,15 +464,15 @@ describe('createDocxFromTextChunks', () => {
                                 rows: 2,
                                 cols: 3,
                                 cells: [
-                                    {row: 0, col: 0, colSpan: 2, paragraphs: ['فعل']},
-                                    {row: 0, col: 2, rowSpan: 2, paragraphs: ['معنى']},
-                                    {row: 1, col: 0, paragraphs: ['كتب']},
-                                    {row: 1, col: 1, paragraphs: ['يكتب']},
+                                    { row: 0, col: 0, colSpan: 2, paragraphs: ['فعل'] },
+                                    { row: 0, col: 2, rowSpan: 2, paragraphs: ['معنى'] },
+                                    { row: 1, col: 0, paragraphs: ['كتب'] },
+                                    { row: 1, col: 1, paragraphs: ['يكتب'] },
                                 ],
                             },
                         },
-                        {kind: 'note', columns: [['1. Apparatus note.']], direction: 'ltr'},
-                        {kind: 'caption', columns: [['Fig. 1. Manuscript plate']], direction: 'ltr'},
+                        { kind: 'note', columns: [['1. Apparatus note.']], direction: 'ltr' },
+                        { kind: 'caption', columns: [['Fig. 1. Manuscript plate']], direction: 'ltr' },
                     ],
                 },
             },

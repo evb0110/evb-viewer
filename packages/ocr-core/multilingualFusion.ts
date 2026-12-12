@@ -1,4 +1,4 @@
-import {uniq} from 'es-toolkit/array';
+import { uniq } from 'es-toolkit/array';
 import {
     findOcrLanguage,
     withOcrModelSublanguages,
@@ -7,9 +7,9 @@ import {
     type TOcrLanguageScript,
     type TOcrModelCode,
 } from '@contracts/ocrLanguages';
-import {canReadEarlyPrint} from '@ocr-core/earlyPrintReading';
-import type {IHocrPage, IHocrParagraph, IHocrTextBlock, IHocrTextWord, THocrBox, THocrTextLine} from '@ocr-core/hocrReading';
-import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguageConfig';
+import { canReadEarlyPrint } from '@ocr-core/earlyPrintReading';
+import type { IHocrPage, IHocrParagraph, IHocrTextBlock, IHocrTextWord, THocrBox, THocrTextLine } from '@ocr-core/hocrReading';
+import { resolveTesseractLanguageConfig } from '@ocr-core/resolveTesseractLanguageConfig';
 
 /**
  * Multi-language OCR reads a page once per selected script and fuses the
@@ -70,9 +70,9 @@ export function planMultilingualScriptPasses(selectedLanguages: readonly TOcrLan
             languages.push(code);
             closure.forEach((model) => mounted.add(model));
         }
-        return {script, languages, models: withOcrModelSublanguages(languages)};
+        return { script, languages, models: withOcrModelSublanguages(languages) };
     });
-    return {primaryLanguage, primaryDirection: requireOcrLanguage(primaryLanguage).direction, passes};
+    return { primaryLanguage, primaryDirection: requireOcrLanguage(primaryLanguage).direction, passes };
 }
 
 /**
@@ -166,17 +166,17 @@ interface IExtent {
     far: number;
 }
 
-const UPRIGHT: IAxis = {x: 1, y: 0};
+const UPRIGHT: IAxis = { x: 1, y: 0 };
 
 function readLineAxis(line: THocrTextLine): IAxis {
     if (line.textAngle !== undefined) {
         // `textangle` turns the text counter-clockwise, and page y runs down: 90 reads up the page.
         const radians = (line.textAngle * Math.PI) / 180;
-        return {x: roundUnit(Math.cos(radians)), y: roundUnit(-Math.sin(radians))};
+        return { x: roundUnit(Math.cos(radians)), y: roundUnit(-Math.sin(radians)) };
     }
     if (line.baseline) {
         const length = Math.hypot(1, line.baseline.slope);
-        return {x: 1 / length, y: line.baseline.slope / length};
+        return { x: 1 / length, y: line.baseline.slope / length };
     }
     return UPRIGHT;
 }
@@ -290,7 +290,7 @@ function containsPoint(box: THocrBox, x: number, y: number) {
 }
 
 function createWorkLine(line: THocrTextLine, anchor: number, axis: IAxis, pieces: IPiece[], box: THocrBox = line.box): IWorkLine {
-    return {line, anchor, axis, box, extent: measure(box, axis), pieces};
+    return { line, anchor, axis, box, extent: measure(box, axis), pieces };
 }
 
 /**
@@ -304,20 +304,20 @@ function createWorkLine(line: THocrTextLine, anchor: number, axis: IAxis, pieces
  */
 function splitWord(word: IHocrTextWord, pass: number, axis: IAxis, fusion: IFusion): IPiece[] {
     const chars = [...word.text];
-    const runs: {start: number; end: number; owner: number}[] = [];
+    const runs: { start: number; end: number; owner: number }[] = [];
     chars.forEach((char, index) => {
         const script = readCharScript(char);
         const owner = script === undefined ? -1 : (fusion.owners.get(script) ?? -1);
         const run = runs.at(-1);
         if (!run) {
-            runs.push({start: index, end: index + 1, owner});
+            runs.push({ start: index, end: index + 1, owner });
         } else if (owner === -1 || owner === run.owner) {
             run.end = index + 1;
         } else if (run.owner === -1) {
             run.owner = owner;
             run.end = index + 1;
         } else {
-            runs.push({start: index, end: index + 1, owner});
+            runs.push({ start: index, end: index + 1, owner });
         }
     });
     const nextOrder = () => {
@@ -325,7 +325,7 @@ function splitWord(word: IHocrTextWord, pass: number, axis: IAxis, fusion: IFusi
         return fusion.orders[pass];
     };
     if (runs.length <= 1) {
-        return [{pass, owner: runs[0]?.owner ?? -1, order: nextOrder(), word}];
+        return [{ pass, owner: runs[0]?.owner ?? -1, order: nextOrder(), word }];
     }
     const spacingBefore = [0];
     for (const char of chars) {
@@ -351,9 +351,9 @@ function splitWord(word: IHocrTextWord, pass: number, axis: IAxis, fusion: IFusi
             pass,
             owner: run.owner,
             order: nextOrder(),
-            word: {...word, text: chars.slice(run.start, run.end).join(''), box: boxes[index]!},
-            ...(previous === undefined ? {} : {previous}),
-            ...(next === undefined ? {} : {next}),
+            word: { ...word, text: chars.slice(run.start, run.end).join(''), box: boxes[index]! },
+            ...(previous === undefined ? {} : { previous }),
+            ...(next === undefined ? {} : { next }),
         };
     });
 }
@@ -366,12 +366,12 @@ function splitWord(word: IHocrTextWord, pass: number, axis: IAxis, fusion: IFusi
  * line.
  */
 function findSkeletonLine(blocks: readonly IWorkBlock[], box: THocrBox) {
-    let best: {line: IWorkLine; inside: boolean; gap: number; overlap: number} | null = null;
+    let best: { line: IWorkLine; inside: boolean; gap: number; overlap: number } | null = null;
     for (const block of blocks) {
         for (const paragraph of block.paragraphs) {
             for (const line of paragraph.lines) {
                 const word = measure(box, line.axis);
-                const {extent} = line;
+                const { extent } = line;
                 if (!sharesExtent(word.near, word.far, extent.near, extent.far)) {
                     continue;
                 }
@@ -390,7 +390,7 @@ function findSkeletonLine(blocks: readonly IWorkBlock[], box: THocrBox) {
                     (inside && !best.inside) ||
                     (inside === best.inside && (gap < best.gap || (gap === best.gap && overlap > best.overlap)));
                 if (isBetter) {
-                    best = {line, inside, gap, overlap};
+                    best = { line, inside, gap, overlap };
                 }
             }
         }
@@ -401,9 +401,9 @@ function findSkeletonLine(blocks: readonly IWorkBlock[], box: THocrBox) {
 /** Snaps a line's axis to the nearest cardinal direction so block-level column checks do not drift with small baseline slopes. */
 function columnAxis(axis: IAxis): IAxis {
     if (Math.abs(axis.y) > Math.abs(axis.x)) {
-        return {x: 0, y: axis.y > 0 ? 1 : -1};
+        return { x: 0, y: axis.y > 0 ? 1 : -1 };
     }
-    return {x: axis.x < 0 ? -1 : 1, y: 0};
+    return { x: axis.x < 0 ? -1 : 1, y: 0 };
 }
 
 function blockColumnAxis(block: IWorkBlock): IAxis {
@@ -432,12 +432,12 @@ function splitAtColumns(pieces: IPiece[], axis: IAxis, blocks: readonly IWorkBlo
     if (gutters.length === 0) {
         return [pieces];
     }
-    const entries = pieces.map((piece) => ({piece, extent: measure(piece.word.box, layoutAxis)}));
+    const entries = pieces.map((piece) => ({ piece, extent: measure(piece.word.box, layoutAxis) }));
     entries.sort((a, b) => a.extent.start - b.extent.start || a.extent.end - b.extent.end);
     const parts: IPiece[][] = [];
     let part: IPiece[] = [];
     let lastColumns: boolean[] | null = null;
-    for (const {piece, extent} of entries) {
+    for (const { piece, extent } of entries) {
         const inColumns = columns.map((column) => sharesExtent(extent.start, extent.end, column.start, column.end));
         if (gutters.some(([a, b]) => inColumns[a] && inColumns[b])) {
             continue;
@@ -487,16 +487,16 @@ interface IUnmatchedLine {
 function placeUnmatchedLines(blocks: IWorkBlock[], lines: readonly IUnmatchedLine[], fusion: IFusion) {
     const created: IWorkBlock[] = [];
     const newParagraphs = new Map<IWorkBlock, Map<IHocrParagraph, IWorkParagraph>>();
-    for (const {paragraph, line} of lines) {
-        const {box, axis} = line;
+    for (const { paragraph, line } of lines) {
+        const { box, axis } = line;
         const layoutAxis = columnAxis(axis);
         const x = (box[0] + box[2]) / 2;
         const y = (box[1] + box[3]) / 2;
         // Lines follow one another across their direction, top to bottom on an upright page.
         const position = (entryBox: THocrBox) => measure(entryBox, layoutAxis).near;
         const existing = blocks
-            .flatMap((block) => block.paragraphs.map((entry) => ({block, entry})))
-            .find(({entry}) => containsPoint(entry.box, x, y));
+            .flatMap((block) => block.paragraphs.map((entry) => ({ block, entry })))
+            .find(({ entry }) => containsPoint(entry.box, x, y));
         if (existing) {
             insertInOrder(existing.entry.lines, line, (entry) => position(entry.box));
             existing.entry.box = unionBoxes([existing.entry.box, box])!;
@@ -512,14 +512,14 @@ function placeUnmatchedLines(blocks: IWorkBlock[], lines: readonly IUnmatchedLin
             });
         }
         if (!holder) {
-            holder = {box, paragraphs: []};
+            holder = { box, paragraphs: [] };
             created.push(holder);
         }
         const byParagraph = newParagraphs.get(holder) ?? new Map<IHocrParagraph, IWorkParagraph>();
         newParagraphs.set(holder, byParagraph);
         let target = byParagraph.get(paragraph);
         if (!target) {
-            target = {paragraph, anchor: line.anchor, box, lines: []};
+            target = { paragraph, anchor: line.anchor, box, lines: [] };
             byParagraph.set(paragraph, target);
             insertInOrder(holder.paragraphs, target, (entry) => position(entry.box));
         }
@@ -580,7 +580,7 @@ function groupSpans(entries: readonly ISpanEntry[]): ISpan[] {
     entries.forEach((entry, index) => {
         reaching = reaching.filter((other) => entries[other]!.extent.end > entry.extent.start);
         for (const other of reaching) {
-            const {start, end} = entries[other]!.extent;
+            const { start, end } = entries[other]!.extent;
             if (sharesExtent(start, end, entry.extent.start, entry.extent.end)) {
                 parents[root(index)] = root(other);
             }
@@ -593,7 +593,7 @@ function groupSpans(entries: readonly ISpanEntry[]): ISpan[] {
         const key = root(index);
         let span = byRoot.get(key);
         if (!span) {
-            span = {entries: [], start: entry.extent.start, end: entry.extent.end, winner: -1, scores: new Map()};
+            span = { entries: [], start: entry.extent.start, end: entry.extent.end, winner: -1, scores: new Map() };
             byRoot.set(key, span);
             spans.push(span);
         }
@@ -663,7 +663,7 @@ function findConfusableHomoglyphPasses(span: ISpan): ReadonlySet<number> | null 
         return null;
     }
     const byPass = new Map<number, IPiece[]>();
-    for (const {piece} of span.entries) {
+    for (const { piece } of span.entries) {
         const list = byPass.get(piece.pass);
         if (list) {
             list.push(piece);
@@ -734,8 +734,8 @@ const LINE_SCRIPT_SWITCH_PENALTY = 20;
  * or -1 if no pass reads its own script in the span.
  */
 function scoreSpanByScript(span: ISpan) {
-    const totals = new Map<number, {weight: number; confidence: number}>();
-    for (const {piece} of span.entries) {
+    const totals = new Map<number, { weight: number; confidence: number }>();
+    for (const { piece } of span.entries) {
         if (piece.owner !== piece.pass) {
             continue;
         }
@@ -743,7 +743,7 @@ function scoreSpanByScript(span: ISpan) {
         if (weight <= 0) {
             continue;
         }
-        const total = totals.get(piece.pass) ?? {weight: 0, confidence: 0};
+        const total = totals.get(piece.pass) ?? { weight: 0, confidence: 0 };
         totals.set(piece.pass, {
             weight: total.weight + weight,
             confidence: total.confidence + piece.word.confidence * weight,
@@ -785,10 +785,10 @@ function dropUncontestedEdgeSlivers(spans: readonly ISpan[]) {
                 span.entries.every((entry) => entry.piece.pass === span.winner) &&
                 span.scores.get(span.winner)! < HIGH_CONFIDENCE_SWITCH_THRESHOLD,
         )
-        .map((span) => ({span, ownScore: span.scores.get(span.winner)!}))
+        .map((span) => ({ span, ownScore: span.scores.get(span.winner)! }))
         .toSorted((a, b) => b.ownScore - a.ownScore);
     const dropped = new Set<ISpan>();
-    for (const {span, ownScore} of candidates) {
+    for (const { span, ownScore } of candidates) {
         const spanWidth = span.end - span.start;
         for (const other of spans) {
             if (other === span || dropped.has(other) || other.winner < 0 || other.winner === span.winner) {
@@ -847,12 +847,12 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
     const transitionPenalty = (fromPass: number, toPass: number) =>
         fromPass !== toPass && (!strongPasses.has(fromPass) || !strongPasses.has(toPass)) ? LINE_SCRIPT_SWITCH_PENALTY : 0;
 
-    const dp: Map<number, {value: number; prev: number}>[] = [
-        new Map(candidatesBySpan[0]!.map(([pass, score]) => [pass, {value: score - boundaryPenalty(pass), prev: -1}])),
+    const dp: Map<number, { value: number; prev: number }>[] = [
+        new Map(candidatesBySpan[0]!.map(([pass, score]) => [pass, { value: score - boundaryPenalty(pass), prev: -1 }])),
     ];
 
     for (let index = 1; index < surviving.length; index += 1) {
-        const nextStates = new Map<number, {value: number; prev: number}>();
+        const nextStates = new Map<number, { value: number; prev: number }>();
         for (const [pass, score] of candidatesBySpan[index]!) {
             let bestValue = Number.NEGATIVE_INFINITY;
             let bestPrev = -1;
@@ -868,7 +868,7 @@ function resolveLineScriptCoherence(spans: readonly ISpan[]) {
                     bestPrev = prevPass;
                 }
             }
-            nextStates.set(pass, {value: bestValue, prev: bestPrev});
+            nextStates.set(pass, { value: bestValue, prev: bestPrev });
         }
         dp.push(nextStates);
     }
@@ -916,7 +916,7 @@ function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
     let words = 0;
     let letters = 0;
     let latinLetters = 0;
-    for (const {pass, owner, word} of pieces) {
+    for (const { pass, owner, word } of pieces) {
         if (pass !== owner || word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             continue;
         }
@@ -939,7 +939,7 @@ function separateMarginalCapital(entries: ISpanEntry[], syr: number, axis: IAxis
     if (axis.x < 0.99) {
         return;
     }
-    const latin = entries.filter(({piece}) => piece.pass !== syr);
+    const latin = entries.filter(({ piece }) => piece.pass !== syr);
     const marker = latin.at(-1)?.piece;
     const neighbor = latin.at(-2)?.piece;
     if (!marker || !neighbor || marker.word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD || !/^\p{Lu}$/u.test(marker.word.text)) {
@@ -947,7 +947,7 @@ function separateMarginalCapital(entries: ISpanEntry[], syr: number, axis: IAxis
     }
     const [left, top, right, bottom] = marker.word.box;
     const gap = left - neighbor.word.box[2];
-    const edge = entries.findLast(({piece}) => piece.pass === syr);
+    const edge = entries.findLast(({ piece }) => piece.pass === syr);
     if (!edge || edge.piece.owner !== syr || gap < (bottom - top) / 3) {
         return;
     }
@@ -956,7 +956,7 @@ function separateMarginalCapital(entries: ISpanEntry[], syr: number, axis: IAxis
         return;
     }
     const box: THocrBox = [x, y, neighbor.word.box[2], base];
-    edge.piece = {...edge.piece, word: {...edge.piece.word, box}};
+    edge.piece = { ...edge.piece, word: { ...edge.piece.word, box } };
     edge.extent = measure(box, axis);
 }
 
@@ -968,7 +968,7 @@ function resolveSyriacBodySpans(spans: readonly ISpan[], syr: number, latin: num
             span.winner !== latin ||
             !span.scores.has(syr) ||
             latinConfidence(span) >= 90 ||
-            (index === spans.length - 1 && span.entries.some(({piece}) => piece.pass === latin && /^\p{Lu}$/u.test(piece.word.text)))
+            (index === spans.length - 1 && span.entries.some(({ piece }) => piece.pass === latin && /^\p{Lu}$/u.test(piece.word.text)))
         ) {
             return;
         }
@@ -994,7 +994,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
     const entries: ISpanEntry[] = [];
     for (const piece of work.pieces) {
         if (piece.owner === -1 || piece.owner === piece.pass) {
-            entries.push({piece, extent: measure(piece.word.box, work.axis)});
+            entries.push({ piece, extent: measure(piece.word.box, work.axis) });
         }
     }
     entries.sort(
@@ -1041,7 +1041,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
         const letterPasses = new Set<number>();
         let earliest = Infinity;
         let earliestLetterPass = Infinity;
-        for (const {piece} of span.entries) {
+        for (const { piece } of span.entries) {
             present.add(piece.pass);
             earliest = Math.min(earliest, piece.pass);
             if (LETTER.test(piece.word.text)) {
@@ -1075,7 +1075,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
         if (span.winner < 0) {
             continue;
         }
-        for (const {piece} of span.entries) {
+        for (const { piece } of span.entries) {
             if (piece.pass === span.winner) {
                 kept.push(piece);
             }
@@ -1094,7 +1094,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
             runPass = span.winner;
         }
         const run = runs.at(-1)!;
-        for (const {piece} of span.entries) {
+        for (const { piece } of span.entries) {
             if (piece.pass === span.winner) {
                 run.push(piece);
             }
@@ -1106,7 +1106,7 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
             ordered.push(piece);
         }
     }
-    return {words: joinTokenParts(ordered, labels, work.axis), pieces: ordered, label};
+    return { words: joinTokenParts(ordered, labels, work.axis), pieces: ordered, label };
 }
 
 type TContainerLabel = Pick<IHocrParagraph, 'direction' | 'lang'>;
@@ -1124,7 +1124,7 @@ function readPassLanguage(word: IHocrTextWord, pass: number, fusion: IFusion) {
 
 function ownLabel(piece: IPiece, fusion: IFusion): TContainerLabel {
     const lang = readPassLanguage(piece.word, piece.pass, fusion);
-    return {direction: fusion.directions[piece.pass]!, ...(lang === undefined ? {} : {lang})};
+    return { direction: fusion.directions[piece.pass]!, ...(lang === undefined ? {} : { lang }) };
 }
 
 /**
@@ -1155,18 +1155,18 @@ function labelPieces(spans: readonly ISpan[], fusion: IFusion) {
         }
         const nearest = span.run === span ? findNearestLetters(kept, isOwned) : [];
         kept.forEach((entry, index) => {
-            const {piece} = entry;
+            const { piece } = entry;
             if (piece.owner >= 0) {
                 labels.set(piece, ownLabel(piece, fusion));
             } else if (LETTER.test(piece.word.text)) {
-                labels.set(piece, {direction: piece.word.direction, ...(piece.word.lang === undefined ? {} : {lang: piece.word.lang})});
+                labels.set(piece, { direction: piece.word.direction, ...(piece.word.lang === undefined ? {} : { lang: piece.word.lang }) });
             } else if (outside) {
                 labels.set(piece, outside);
             } else if (nearest[index]) {
                 labels.set(piece, ownLabel(nearest[index].piece, fusion));
             } else {
                 const lang = readPassLanguage(piece.word, piece.pass, fusion);
-                labels.set(piece, {direction: piece.word.direction, ...(lang === undefined ? {} : {lang})});
+                labels.set(piece, { direction: piece.word.direction, ...(lang === undefined ? {} : { lang }) });
             }
         });
     }
@@ -1206,12 +1206,12 @@ function joinTokenParts(ordered: readonly IPiece[], labels: ReadonlyMap<IPiece, 
     let langLetters = 0;
     for (const piece of ordered) {
         const label = labels.get(piece)!;
-        const {lang: _lang, ...rest} = piece.word;
-        const word: IHocrTextWord = {...rest, direction: label.direction, ...(label.lang === undefined ? {} : {lang: label.lang})};
+        const { lang: _lang, ...rest } = piece.word;
+        const word: IHocrTextWord = { ...rest, direction: label.direction, ...(label.lang === undefined ? {} : { lang: label.lang }) };
         const letters = countLetters(word.text);
         const previous = words.at(-1);
         if (previous && tail && previous.direction === word.direction && continuesToken(tail, piece, axis)) {
-            const {lang: previousLang, ...joined} = previous;
+            const { lang: previousLang, ...joined } = previous;
             const lang = letters > langLetters ? word.lang : previousLang;
             langLetters = Math.max(langLetters, letters);
             words[words.length - 1] = {
@@ -1219,7 +1219,7 @@ function joinTokenParts(ordered: readonly IPiece[], labels: ReadonlyMap<IPiece, 
                 text: previous.text + word.text,
                 box: unionBoxes([previous.box, word.box])!,
                 confidence: Math.min(previous.confidence, word.confidence),
-                ...(lang === undefined ? {} : {lang}),
+                ...(lang === undefined ? {} : { lang }),
             };
         } else {
             words.push(word);
@@ -1247,12 +1247,12 @@ function continuesToken(a: IPiece, b: IPiece, axis: IAxis) {
  * fragments, a short opposite-direction token or a Latin aside in Syriac text.
  */
 function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContainerLabel, fusion: IFusion): TContainerLabel {
-    const stats = new Map<number, {letters: number; strong: boolean}>();
+    const stats = new Map<number, { letters: number; strong: boolean }>();
     for (const piece of pieces) {
         if (piece.owner < 0) {
             continue;
         }
-        const entry = stats.get(piece.pass) ?? {letters: 0, strong: false};
+        const entry = stats.get(piece.pass) ?? { letters: 0, strong: false };
         entry.letters += countLetters(piece.word.text);
         if (piece.owner === piece.pass && piece.word.confidence >= HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             entry.strong = true;
@@ -1261,7 +1261,7 @@ function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContain
     }
     let main = anchor;
     let most = 0;
-    for (const [pass, {letters}] of stats) {
+    for (const [pass, { letters }] of stats) {
         if (letters > most || (letters === most && pass < main)) {
             main = pass;
             most = letters;
@@ -1279,15 +1279,15 @@ function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContain
             ? anchor
             : main;
     if (reader === anchor) {
-        return own.lang === undefined ? {direction: own.direction} : {direction: own.direction, lang: own.lang};
+        return own.lang === undefined ? { direction: own.direction } : { direction: own.direction, lang: own.lang };
     }
     const lang = fusion.passes[reader]!.languages[0];
-    return {direction: fusion.directions[reader]!, ...(lang === undefined ? {} : {lang})};
+    return { direction: fusion.directions[reader]!, ...(lang === undefined ? {} : { lang }) };
 }
 
 /** The line around its kept words, its baseline moved so it still runs through the same pixels. */
 function rebuildLine(
-    {lang: _lang, ...line}: THocrTextLine,
+    { lang: _lang, ...line }: THocrTextLine,
     words: IHocrTextWord[],
     label: TContainerLabel,
     axis: IAxis,
@@ -1302,11 +1302,11 @@ function rebuildLine(
             ? [Math.min(wordBox[0], line.box[0]), wordBox[1], Math.max(wordBox[2], line.box[2]), wordBox[3]]
             : [wordBox[0], Math.min(wordBox[1], line.box[1]), wordBox[2], Math.max(wordBox[3], line.box[3])];
     if (line.baseline) {
-        const {slope, intercept} = line.baseline;
+        const { slope, intercept } = line.baseline;
         const y = line.box[3] + intercept + slope * (box[0] - line.box[0]);
-        return {...line, ...label, box, words, baseline: {slope, intercept: y - box[3]}};
+        return { ...line, ...label, box, words, baseline: { slope, intercept: y - box[3] } };
     }
-    return {...line, ...label, box, words};
+    return { ...line, ...label, box, words };
 }
 
 function hasForeignLetters(page: IHocrPage, pass: number, fusion: IFusion) {
@@ -1378,7 +1378,7 @@ function fusePage(pages: readonly (IHocrPage | undefined)[], fusion: IFusion): I
                     for (const part of splitAtColumns(left, axis, blocks)) {
                         const kept = part.filter((piece) => piece.owner === -1 || piece.owner === pass);
                         if (kept.some((piece) => piece.owner === pass) || (kept.length > 0 && kept.length === part.length)) {
-                            blockLines.push({paragraph, line: createWorkLine(line, pass, axis, kept, unionBoxes(pieceBoxes(kept))!)});
+                            blockLines.push({ paragraph, line: createWorkLine(line, pass, axis, kept, unionBoxes(pieceBoxes(kept))!) });
                         }
                     }
                 }
@@ -1394,26 +1394,26 @@ function fusePage(pages: readonly (IHocrPage | undefined)[], fusion: IFusion): I
 
     const fusedBlocks = blocks.flatMap((block): IHocrTextBlock[] => {
         const paragraphs = block.paragraphs.flatMap((entry): IHocrParagraph[] => {
-            const fused = entry.lines.map((work) => ({work, ...fuseLineWords(work, fusion)}));
-            const lines = fused.flatMap(({work, words, label}) => rebuildLine(work.line, words, label, work.axis) ?? []);
+            const fused = entry.lines.map((work) => ({ work, ...fuseLineWords(work, fusion) }));
+            const lines = fused.flatMap(({ work, words, label }) => rebuildLine(work.line, words, label, work.axis) ?? []);
             const box = unionBoxes(lines.map((line) => line.box));
             if (!box) {
                 return [];
             }
-            const {lang: _lang, ...paragraph} = entry.paragraph;
+            const { lang: _lang, ...paragraph } = entry.paragraph;
             const label = labelContainer(
                 fused.flatMap((line) => line.pieces),
                 entry.anchor,
                 entry.paragraph,
                 fusion,
             );
-            return [{...paragraph, ...label, box, lines}];
+            return [{ ...paragraph, ...label, box, lines }];
         });
         const box = unionBoxes(paragraphs.map((paragraph) => paragraph.box));
-        return box ? [{box, paragraphs}] : [];
+        return box ? [{ box, paragraphs }] : [];
     });
     const base = pages[0] ?? frame;
-    return {box: base.box, width: base.width, height: base.height, blocks: fusedBlocks};
+    return { box: base.box, width: base.width, height: base.height, blocks: fusedBlocks };
 }
 
 /**

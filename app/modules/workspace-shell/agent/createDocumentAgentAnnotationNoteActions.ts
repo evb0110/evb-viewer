@@ -1,11 +1,11 @@
-import type {Ref} from 'vue';
-import {parseAgentAnnotationRef} from '@contracts/agent';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import {isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
-import type {IWorkspacePdfViewerAgentAnnotationNotePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {getAgentRawStringInput, getAgentStringInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import type { Ref } from 'vue';
+import { parseAgentAnnotationRef } from '@contracts/agent';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
+import { isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import type { IWorkspacePdfViewerAgentAnnotationNotePort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { getAgentRawStringInput, getAgentStringInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
     defineAgentActionHandler,
     type IAgentActionHandlerDefinition,
@@ -118,7 +118,7 @@ export function createDocumentAgentAnnotationNoteActions(
     return [
         defineAgentActionHandler({
             ids: ['annotation.update_note'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentUpdateNoteInput,
             async run(parsedInput: IAgentUpdateNoteInput, _actionId, context?: IWorkspaceAgentCommandContext) {
                 const comment = options.findAgentAnnotationComment(parsedInput.input);
@@ -131,7 +131,7 @@ export function createDocumentAgentAnnotationNoteActions(
                     ? {
                           ...comment,
                           markerRect: parsedInput.markerRect,
-                          ...(supportsPopUpNote ? {hasNote: true} : {}),
+                          ...(supportsPopUpNote ? { hasNote: true } : {}),
                       }
                     : comment;
                 if (supportsPopUpNote) {
@@ -171,7 +171,7 @@ export function createDocumentAgentAnnotationNoteActions(
         }),
         defineAgentActionHandler({
             ids: ['annotation.update_text_markup_color'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentAnnotationColorInput,
             async run(parsedInput: ReturnType<typeof parseAgentAnnotationColorInput>, _actionId, context?: IWorkspaceAgentCommandContext) {
                 const comment = options.findAgentAnnotationComment(parsedInput.input);

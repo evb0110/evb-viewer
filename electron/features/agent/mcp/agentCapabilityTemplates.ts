@@ -1,4 +1,4 @@
-import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import type { IAgentCapabilityTemplate } from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import {
     ALLOW_INTERNAL_AND_EXTERNAL,
     ANNOTATION_COLOR_INPUT_SCHEMA,

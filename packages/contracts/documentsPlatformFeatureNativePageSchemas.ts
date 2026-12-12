@@ -1,13 +1,13 @@
-import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
-import {PDF_PAGE_IMAGE_REQUEST_SCHEMA} from '@contracts/pdfPageImage';
-import {PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
-import {parseEpochMs, type TEpochMs} from '@contracts/timestamps';
+import { MAX_U32 } from '@contracts/browserPageOpsWasm.generated';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
+import { PDF_PAGE_IMAGE_REQUEST_SCHEMA } from '@contracts/pdfPageImage';
+import { PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
+import { parseEpochMs, type TEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
-import {RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
+import { RECENT_READING_VIEW_SCHEMA } from '@contracts/recentReadingView';
 
 const safeInteger = v.pipe(v.number(), v.safeInteger());
 const nonNegativeSafeInteger = v.pipe(safeInteger, v.minValue(0));
@@ -83,7 +83,7 @@ const pdfOpeningGeometryDataSchema = v.pipe(
 export const PDF_OPENING_GEOMETRY_SCHEMA = v.pipe(
     v.unknown(),
     v.transform((value) => {
-        const result = v.safeParse(pdfOpeningGeometryDataSchema, value, {abortEarly: true});
+        const result = v.safeParse(pdfOpeningGeometryDataSchema, value, { abortEarly: true });
         if (!result.success) {
             throw new Error('invalid PDF opening geometry result');
         }
@@ -147,14 +147,14 @@ export type IPdfNativePageSizesExactOptions = v.InferOutput<typeof PDF_NATIVE_PA
 export type IPdfNativePageGeometryPage = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA>;
 export type IPdfNativePageGeometry = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_SCHEMA>;
 export type IPdfPageDisplayListOptionsWire = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA>;
-export type IPdfPageDisplayListOptions = IPdfPageDisplayListOptionsWire & {signal?: AbortSignal};
+export type IPdfPageDisplayListOptions = IPdfPageDisplayListOptionsWire & { signal?: AbortSignal };
 export type IPdfPageDisplayListResult = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA>;
 export type IPdfPageImageOptionsWire = v.InferOutput<typeof PDF_PAGE_IMAGE_OPTIONS_SCHEMA>;
-export type IPdfPageImageOptions = IPdfPageImageOptionsWire & {signal?: AbortSignal};
+export type IPdfPageImageOptions = IPdfPageImageOptionsWire & { signal?: AbortSignal };
 
 export const PDF_VIEWER_DATA_OPTIONS_SCHEMA = v.object({
     expectedDocumentRevisionToken: documentRevisionTokenSchema,
     query: PDF_VIEWER_QUERY_SCHEMA,
 });
 export type IPdfViewerDataOptionsWire = v.InferOutput<typeof PDF_VIEWER_DATA_OPTIONS_SCHEMA>;
-export type IPdfViewerDataOptions = IPdfViewerDataOptionsWire & {signal?: AbortSignal};
+export type IPdfViewerDataOptions = IPdfViewerDataOptionsWire & { signal?: AbortSignal };

@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
-import {chmod, lstat, mkdtemp, readdir, rename, rm, stat} from 'node:fs/promises';
-import {basename, dirname, join, resolve as resolvePath} from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { chmod, lstat, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import type {
     IPdfMrcLayers,
     TScanCleanupCombineImagesToPdf,
@@ -8,13 +8,13 @@ import type {
     TScanCleanupRunCommand,
     TScanCleanupRunPageOps,
 } from '@evb/scan-cleanup/core/types';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {isRecord} from '@contracts/runtimeGuards';
-import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
-import {resolveDefaultPdfPageOpsWasmPath} from '@evb/scan-cleanup/core/sourceDpiDetection';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isAbortError } from '@contracts/isAbortError';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
+import { readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { mapScanCleanupRasterPages } from '@evb/scan-cleanup/core/pageBatches';
+import { resolveDefaultPdfPageOpsWasmPath } from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {
     buildPdfMrcLayerRequests,
     decodeInspectedScanCleanupDocument,
@@ -102,7 +102,7 @@ export async function extractPdfMrcLayersBatch(input: {
     }
     const commandOptions = {
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
-        ...(input.signal === undefined ? {} : {signal: input.signal}),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
     };
     let completedPages = 0;
     const failures: Array<{
@@ -138,7 +138,7 @@ export async function extractPdfMrcLayersBatch(input: {
                 outputPath: backgroundPdfPath,
                 dpi: 72,
                 timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
                 commandLabel: wrapLabel,
             });
         } else {
@@ -168,7 +168,7 @@ export async function extractPdfMrcLayersBatch(input: {
             const decodedPath = `${decodedPrefix}-${String(wrapperPageNumber)}.ppm`;
             let exactMatch = false;
             try {
-                const {report: parsed} = await input.runPageOps(
+                const { report: parsed } = await input.runPageOps(
                     pageOpsBinary,
                     {
                         kind: 'renderScanCleanupRaster',
@@ -212,12 +212,12 @@ export async function extractPdfMrcLayersBatch(input: {
                 );
             }
             if (exactMatch) {
-                admitted.push({candidate, decodedBackgroundPath: decodedPath});
+                admitted.push({ candidate, decodedBackgroundPath: decodedPath });
             } else {
                 await Promise.all([
-                    rm(decodedPath, {force: true}).catch(() => undefined),
-                    rm(candidate.foregroundPath, {force: true}).catch(() => undefined),
-                    rm(candidate.selectionPath, {force: true}).catch(() => undefined),
+                    rm(decodedPath, { force: true }).catch(() => undefined),
+                    rm(candidate.foregroundPath, { force: true }).catch(() => undefined),
+                    rm(candidate.selectionPath, { force: true }).catch(() => undefined),
                 ]);
                 input.log(
                     'debug',
@@ -226,7 +226,7 @@ export async function extractPdfMrcLayersBatch(input: {
                 );
             }
         }
-        for (const {candidate, decodedBackgroundPath} of admitted) {
+        for (const { candidate, decodedBackgroundPath } of admitted) {
             await Promise.all([
                 rename(decodedBackgroundPath, candidate.target.backgroundOutputPath),
                 // The high-resolution JPX foreground is already the source's
@@ -276,7 +276,7 @@ export async function extractPdfMrcLayersBatch(input: {
                     {
                         kind: 'inspectScanCleanupPdf',
                         inputPath: input.pdfPath,
-                        selector: {kind: 'pages', pages: targets.map((target) => target.pageNumber)},
+                        selector: { kind: 'pages', pages: targets.map((target) => target.pageNumber) },
                     },
                     {
                         ...commandOptions,
@@ -305,10 +305,10 @@ export async function extractPdfMrcLayersBatch(input: {
                     const extractLayer = async (
                         outputPath: string,
                         descriptor: IPdfMrcLayerRequest,
-                    ): Promise<{supported: true} | {supported: false; reason: string}> => {
-                        const {report: parsed} = await input.runPageOps(
+                    ): Promise<{ supported: true } | { supported: false; reason: string }> => {
+                        const { report: parsed } = await input.runPageOps(
                             pageOpsBinary,
-                            {kind: 'extractMrcLayer', inputPath: input.pdfPath, outputPath, instructions: descriptor},
+                            { kind: 'extractMrcLayer', inputPath: input.pdfPath, outputPath, instructions: descriptor },
                             {
                                 ...commandOptions,
                                 commandLabel: `evb-pdf-page-ops(MRC-extract-${descriptor.role},page=${String(target.pageNumber)})`,
@@ -321,14 +321,14 @@ export async function extractPdfMrcLayersBatch(input: {
                                 reason: typeof parsed.reason === 'string' ? parsed.reason : 'unsupported',
                             };
                         }
-                        return {supported: true};
+                        return { supported: true };
                     };
                     try {
                         // Extract selectionMask first so D24 (`unsupported: jbig2-globals`)
                         // discards the page before any `.jb2e` or sibling candidate is written.
                         const maskOutcome = await extractLayer(maskPath, maskRequest);
                         if (!maskOutcome.supported) {
-                            await rm(maskPath, {force: true}).catch(() => undefined);
+                            await rm(maskPath, { force: true }).catch(() => undefined);
                             input.log(
                                 'debug',
                                 `I2 MRC extraction declined page ${String(target.pageNumber)} (${maskOutcome.reason}); ` +
@@ -338,7 +338,7 @@ export async function extractPdfMrcLayersBatch(input: {
                         }
                         const bgOutcome = await extractLayer(bgPath, backgroundRequest);
                         if (!bgOutcome.supported) {
-                            await Promise.all([rm(bgPath, {force: true}), rm(maskPath, {force: true})]);
+                            await Promise.all([rm(bgPath, { force: true }), rm(maskPath, { force: true })]);
                             input.log(
                                 'debug',
                                 `I2 MRC extraction declined page ${String(target.pageNumber)} (${bgOutcome.reason}); ` +
@@ -348,7 +348,7 @@ export async function extractPdfMrcLayersBatch(input: {
                         }
                         const fgOutcome = await extractLayer(fgPath, foregroundRequest);
                         if (!fgOutcome.supported) {
-                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                            await Promise.all([rm(bgPath, { force: true }), rm(fgPath, { force: true }), rm(maskPath, { force: true })]);
                             input.log(
                                 'debug',
                                 `I2 MRC extraction declined page ${String(target.pageNumber)} (${fgOutcome.reason}); ` +
@@ -370,12 +370,12 @@ export async function extractPdfMrcLayersBatch(input: {
                                 selectionPath: maskPath,
                             });
                         } else {
-                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                            await Promise.all([rm(bgPath, { force: true }), rm(fgPath, { force: true }), rm(maskPath, { force: true })]);
                         }
                     } catch (extractError) {
                         const extractTerminationUnproven = getUnprovenNativeTerminationDetail(extractError) !== undefined;
                         if (!extractTerminationUnproven) {
-                            await Promise.all([rm(bgPath, {force: true}), rm(fgPath, {force: true}), rm(maskPath, {force: true})]);
+                            await Promise.all([rm(bgPath, { force: true }), rm(fgPath, { force: true }), rm(maskPath, { force: true })]);
                         }
                         if (extractTerminationUnproven || input.signal?.aborted || isAbortError(extractError)) {
                             throw extractError;
@@ -398,10 +398,10 @@ export async function extractPdfMrcLayersBatch(input: {
                 if (!terminationUnproven) {
                     const siblings = await readdir(outputDirectory).catch(() => []);
                     await Promise.all([
-                        rm(backgroundPdfPath, {force: true}),
+                        rm(backgroundPdfPath, { force: true }),
                         ...siblings
                             .filter((name) => name.startsWith(i2PrefixName) || name.startsWith(`${decodedPrefixName}-`))
-                            .map((name) => rm(join(outputDirectory, name), {force: true})),
+                            .map((name) => rm(join(outputDirectory, name), { force: true })),
                     ]);
                 }
             }
@@ -470,7 +470,7 @@ function parseDecodedMrcLayerReceipt(raw: unknown, label: string): IValidatedDec
         dpi,
         heightPx,
         partialPath,
-        ...(typeof raw.sampleCompatibility === 'string' ? {sampleCompatibility: raw.sampleCompatibility} : {}),
+        ...(typeof raw.sampleCompatibility === 'string' ? { sampleCompatibility: raw.sampleCompatibility } : {}),
         widthPx,
     };
 }
@@ -512,7 +512,7 @@ export async function extractPdfMrcLayers(input: {
     const backgroundFormat = input.backgroundOutputPath.toLowerCase().endsWith('.ppm') ? 'ppm' : 'png';
     const commandOptions = {
         timeoutMs: MRC_EXTRACTION_TIMEOUT_MS,
-        ...(input.signal === undefined ? {} : {signal: input.signal}),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
     };
 
     const bgName = basename(input.backgroundOutputPath);
@@ -534,15 +534,15 @@ export async function extractPdfMrcLayers(input: {
         input.maxPixels === undefined && input.maxMemoryBytes === undefined
             ? undefined
             : {
-                  ...(input.maxPixels === undefined ? {} : {maxPixels: input.maxPixels}),
-                  ...(input.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: input.maxMemoryBytes}),
+                  ...(input.maxPixels === undefined ? {} : { maxPixels: input.maxPixels }),
+                  ...(input.maxMemoryBytes === undefined ? {} : { maxMemoryBytes: input.maxMemoryBytes }),
               };
 
     let promoted = false;
     let terminationUnproven = false;
     try {
         input.signal?.throwIfAborted();
-        const {report: parsed} = await input.runPageOps(
+        const { report: parsed } = await input.runPageOps(
             pageOpsBinary,
             {
                 kind: 'extractMrcDecodedTuple',
@@ -552,7 +552,7 @@ export async function extractPdfMrcLayers(input: {
                 foregroundOutputPath: stageFgTarget,
                 selectionMaskOutputPath: stageMaskTarget,
                 backgroundFormat,
-                ...(tupleInstructions === undefined ? {} : {instructions: tupleInstructions}),
+                ...(tupleInstructions === undefined ? {} : { instructions: tupleInstructions }),
             },
             {
                 ...commandOptions,
@@ -627,9 +627,9 @@ export async function extractPdfMrcLayers(input: {
             receipt: IValidatedDecodedMrcLayerReceipt;
             targetPath: string;
         }> = [
-            {label: 'background', receipt: background, targetPath: stageBgTarget},
-            {label: 'foreground', receipt: foreground, targetPath: stageFgTarget},
-            {label: 'selectionMask', receipt: selectionMask, targetPath: stageMaskTarget},
+            { label: 'background', receipt: background, targetPath: stageBgTarget },
+            { label: 'foreground', receipt: foreground, targetPath: stageFgTarget },
+            { label: 'selectionMask', receipt: selectionMask, targetPath: stageMaskTarget },
         ];
 
         for (const entry of stagedEntries) {
@@ -677,7 +677,7 @@ export async function extractPdfMrcLayers(input: {
         throw error;
     } finally {
         if (!promoted && !terminationUnproven) {
-            await rm(stagingDir, {recursive: true, force: true}).catch(() => undefined);
+            await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
         }
     }
 }

@@ -1,8 +1,8 @@
-import {EventEmitter} from 'node:events';
-import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     cleanupWorkingCopy,
     commitDocumentMutation,
@@ -11,9 +11,9 @@ import {
     rewriteOpenDocument,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {readingViewSourceOf} from '@electron/recentReadingViews';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { readingViewSourceOf } from '@electron/recentReadingViews';
+import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 import type * as TRecentReadingViews from '@electron/recentReadingViews';
 
@@ -21,13 +21,13 @@ const mocks = vi.hoisted(() => ({
     appTempDir: '',
     readPdfNativePageGeometry: vi.fn(),
     validatePdfFileForOpening: vi.fn(),
-    recentFiles: [] as Array<{originalPath: string; fileName: string; timestamp: number; fileSize: number}>,
+    recentFiles: [] as Array<{ originalPath: string; fileName: string; timestamp: number; fileSize: number }>,
     recentReadingView: null as unknown,
 }));
 
 vi.mock('electron', () => ({
-    app: {getPath: () => mocks.appTempDir},
-    webContents: {fromId: () => undefined},
+    app: { getPath: () => mocks.appTempDir },
+    webContents: { fromId: () => undefined },
 }));
 vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     ...(await importOriginal<typeof TAppTempDir>()),
@@ -67,8 +67,8 @@ const {
     startOpeningPageGeometry,
     waitForOpeningPageGeometrySettledForTests,
 } = await import('@electron/features/documents/main/openingPageGeometryOwner');
-const {handlePdfNativePageSizes, handlePdfOpeningGeometry} = await import('@electron/features/documents/main/nativePdfMetadata');
-const {handleValidatePdfPath} = await import('@electron/features/documents/main/documentPdfValidationHandlers');
+const { handlePdfNativePageSizes, handlePdfOpeningGeometry } = await import('@electron/features/documents/main/nativePdfMetadata');
+const { handleValidatePdfPath } = await import('@electron/features/documents/main/documentPdfValidationHandlers');
 
 const SAMPLE_PAGES = [
     {
@@ -133,14 +133,14 @@ describe('single revision-bound opening geometry owner', () => {
     afterEach(async () => {
         await resetOpeningPageGeometryOwnerForTests();
         await setDocumentStoreRootForTests(null);
-        await rm(directory, {recursive: true, force: true});
+        await rm(directory, { recursive: true, force: true });
     });
 
     it('shares one geometry walk across Recent reopen preflight, opening validation, and getPdfNativePageSizes with zero qpdf page-count walks', async () => {
         const sender = createMockSender(7);
-        const fileStat = await stat(originalPath, {bigint: true});
+        const fileStat = await stat(originalPath, { bigint: true });
         const source = readingViewSourceOf(fileStat);
-        mocks.recentFiles = [{originalPath, fileName: 'book.pdf', timestamp: 1, fileSize: source.sourceSize}];
+        mocks.recentFiles = [{ originalPath, fileName: 'book.pdf', timestamp: 1, fileSize: source.sourceSize }];
         mocks.recentReadingView = {
             version: 1,
             originalPath,
@@ -155,7 +155,7 @@ describe('single revision-bound opening geometry owner', () => {
             anchor: null,
         };
 
-        const context = {senderId: 7, sender: sender as unknown as Electron.WebContents};
+        const context = { senderId: 7, sender: sender as unknown as Electron.WebContents };
         const openingShape = await handlePdfOpeningGeometry(context, originalPath);
         expect(openingShape).toMatchObject({
             pageCount: 2,
@@ -164,11 +164,11 @@ describe('single revision-bound opening geometry owner', () => {
         });
         expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1);
 
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         expect(await adoptPreflightOpeningGeometry(entry, originalPath, 7)).toBe(true);
 
-        const validation = await handleValidatePdfPath(context, entry.ref, {purpose: 'opening'});
-        expect(validation).toEqual({isValid: true, tool: 'qpdf', errors: [], warnings: []});
+        const validation = await handleValidatePdfPath(context, entry.ref, { purpose: 'opening' });
+        expect(validation).toEqual({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
 
         const exact = await handlePdfNativePageSizes(context, entry.ref, {
@@ -179,28 +179,28 @@ describe('single revision-bound opening geometry owner', () => {
         expect(exact.pages[1]?.rotation).toBe(90);
         // Only the initial preflight read ran; validation and getPdfNativePageSizes both reused it.
         expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1);
-        expect(mainJobBroker.getSnapshot()).toMatchObject({active: 0, queued: 0});
+        expect(mainJobBroker.getSnapshot()).toMatchObject({ active: 0, queued: 0 });
     });
 
     it('shares one in-flight job and one covering broker lease across non-blocking >512 MiB start, opening validation, and getPdfNativePageSizes', async () => {
         const sender = createMockSender(9);
-        const context = {senderId: 9, sender: sender as unknown as Electron.WebContents};
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 9});
+        const context = { senderId: 9, sender: sender as unknown as Electron.WebContents };
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 9 });
         const pending = Promise.withResolvers<typeof SAMPLE_PAGES>();
         let observedActiveLeases = 0;
         let observedBrokerRun: unknown;
-        mocks.readPdfNativePageGeometry.mockImplementationOnce((_path: string, opts: {brokerRun?: unknown}) => {
+        mocks.readPdfNativePageGeometry.mockImplementationOnce((_path: string, opts: { brokerRun?: unknown }) => {
             observedActiveLeases = mainJobBroker.getSnapshot().active;
             observedBrokerRun = opts.brokerRun;
             return pending.promise;
         });
 
-        startOpeningPageGeometry(entry, {sender: context.sender, senderId: 9});
+        startOpeningPageGeometry(entry, { sender: context.sender, senderId: 9 });
         await vi.waitFor(() => expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1));
         expect(observedActiveLeases).toBe(1);
         expect(observedBrokerRun).toBeDefined();
 
-        const validationPromise = handleValidatePdfPath(context, entry.ref, {purpose: 'opening'});
+        const validationPromise = handleValidatePdfPath(context, entry.ref, { purpose: 'opening' });
         const sizesPromise = handlePdfNativePageSizes(context, entry.ref, {
             mode: 'exact',
             expectedDocumentRevisionToken: documentRevisionToken(entry),
@@ -211,23 +211,23 @@ describe('single revision-bound opening geometry owner', () => {
         pending.resolve(SAMPLE_PAGES);
 
         const [validation, sizes] = await Promise.all([validationPromise, sizesPromise]);
-        expect(validation).toEqual({isValid: true, tool: 'qpdf', errors: [], warnings: []});
+        expect(validation).toEqual({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
         expect(sizes.pageCount).toBe(2);
         expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1);
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
         expect(entry.openingPageGeometry).toBeUndefined();
-        expect(mainJobBroker.getSnapshot()).toMatchObject({active: 0, queued: 0});
+        expect(mainJobBroker.getSnapshot()).toMatchObject({ active: 0, queued: 0 });
     });
 
     it('invalidates cached and in-flight geometry on mutation, repair rewrite, working-copy close, and sender navigation', async () => {
         const sender = createMockSender(12);
-        const context = {senderId: 12, sender: sender as unknown as Electron.WebContents};
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 12});
+        const context = { senderId: 12, sender: sender as unknown as Electron.WebContents };
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 12 });
 
         // 1) In-flight job is canceled when a mutation bumps the document revision.
         let mutationAborted = false;
         mocks.readPdfNativePageGeometry.mockImplementationOnce(
-            (_path: string, opts: {signal?: AbortSignal}) =>
+            (_path: string, opts: { signal?: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     opts.signal?.addEventListener(
                         'abort',
@@ -235,26 +235,26 @@ describe('single revision-bound opening geometry owner', () => {
                             mutationAborted = true;
                             reject(opts.signal?.reason ?? new Error('aborted'));
                         },
-                        {once: true},
+                        { once: true },
                     );
                 }),
         );
-        startOpeningPageGeometry(entry, {sender: context.sender, senderId: 12});
+        startOpeningPageGeometry(entry, { sender: context.sender, senderId: 12 });
         await vi.waitFor(() => expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(1));
 
-        await commitDocumentMutation(entry, null, {kind: 'rewrite', source: originalPath}, 'native-mutation');
+        await commitDocumentMutation(entry, null, { kind: 'rewrite', source: originalPath }, 'native-mutation');
         await waitForOpeningPageGeometrySettledForTests(entry);
         expect(mutationAborted).toBe(true);
 
         // 2) Preflight geometry is never adopted onto a repaired/decrypted working copy (current !== null).
-        const repairedEntry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 12});
+        const repairedEntry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 12 });
         await rewriteOpenDocument(repairedEntry, async () => undefined, 'open');
         expect(await adoptPreflightOpeningGeometry(repairedEntry, originalPath, 12)).toBe(false);
 
         // 3) Sender main-frame navigation cancels an in-flight opening geometry job cleanly.
         let navigationAborted = false;
         mocks.readPdfNativePageGeometry.mockImplementationOnce(
-            (_path: string, opts: {signal?: AbortSignal}) =>
+            (_path: string, opts: { signal?: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     opts.signal?.addEventListener(
                         'abort',
@@ -262,11 +262,11 @@ describe('single revision-bound opening geometry owner', () => {
                             navigationAborted = true;
                             reject(opts.signal?.reason ?? new Error('aborted'));
                         },
-                        {once: true},
+                        { once: true },
                     );
                 }),
         );
-        startOpeningPageGeometry(repairedEntry, {sender: context.sender, senderId: 12});
+        startOpeningPageGeometry(repairedEntry, { sender: context.sender, senderId: 12 });
         await vi.waitFor(() => expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(2));
         sender.navigateMainFrame();
         await waitForOpeningPageGeometrySettledForTests(repairedEntry);
@@ -275,7 +275,7 @@ describe('single revision-bound opening geometry owner', () => {
         // 4) Closing a working copy cancels its in-flight opening geometry job before cleanup finishes.
         let closeAborted = false;
         mocks.readPdfNativePageGeometry.mockImplementationOnce(
-            (_path: string, opts: {signal?: AbortSignal}) =>
+            (_path: string, opts: { signal?: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     opts.signal?.addEventListener(
                         'abort',
@@ -283,24 +283,24 @@ describe('single revision-bound opening geometry owner', () => {
                             closeAborted = true;
                             reject(opts.signal?.reason ?? new Error('aborted'));
                         },
-                        {once: true},
+                        { once: true },
                     );
                 }),
         );
-        const closingEntry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 12});
-        startOpeningPageGeometry(closingEntry, {senderId: 12});
+        const closingEntry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 12 });
+        startOpeningPageGeometry(closingEntry, { senderId: 12 });
         await vi.waitFor(() => expect(mocks.readPdfNativePageGeometry).toHaveBeenCalledTimes(3));
         await expect(cleanupWorkingCopy(closingEntry.ref, 12)).resolves.toBe(true);
         expect(closeAborted).toBe(true);
-        expect(mainJobBroker.getSnapshot()).toMatchObject({active: 0, queued: 0});
+        expect(mainJobBroker.getSnapshot()).toMatchObject({ active: 0, queued: 0 });
     });
 
     it('preserves typed no-pages refusal and falls back to qpdf when native opening geometry reports corrupt-xref', async () => {
-        const context = {senderId: 15};
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 15});
+        const context = { senderId: 15 };
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 15 });
 
         mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new PdfPageOpsNativeError('no-pages', 'PDF has no pages'));
-        await expect(handleValidatePdfPath(context, entry.ref, {purpose: 'opening'})).rejects.toMatchObject({
+        await expect(handleValidatePdfPath(context, entry.ref, { purpose: 'opening' })).rejects.toMatchObject({
             code: 'no-pages',
         });
         expect(mocks.validatePdfFileForOpening).not.toHaveBeenCalled();
@@ -312,7 +312,7 @@ describe('single revision-bound opening geometry owner', () => {
             errors: ['damaged xref'],
             warnings: [],
         });
-        await expect(handleValidatePdfPath(context, entry.ref, {purpose: 'opening'})).resolves.toMatchObject({
+        await expect(handleValidatePdfPath(context, entry.ref, { purpose: 'opening' })).resolves.toMatchObject({
             isValid: false,
             errors: ['damaged xref'],
         });
@@ -320,12 +320,12 @@ describe('single revision-bound opening geometry owner', () => {
     });
 
     it('prevents a stale consumer backing check from canceling a newer revision job', async () => {
-        const context = {senderId: 21};
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 21});
+        const context = { senderId: 21 };
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 21 });
         const firstToken = documentRevisionToken(entry);
 
         // Prime and resolve revision 1 geometry without consuming it.
-        await expect(handleValidatePdfPath(context, entry.ref, {purpose: 'opening'})).resolves.toMatchObject({isValid: true});
+        await expect(handleValidatePdfPath(context, entry.ref, { purpose: 'opening' })).resolves.toMatchObject({ isValid: true });
 
         // Start a stale consumer whose backing check pauses before revision advances.
         const backingGate = Promise.withResolvers<void>();
@@ -336,7 +336,7 @@ describe('single revision-bound opening geometry owner', () => {
             senderId: 21,
             consume: false,
             originalBackedRead: {
-                identity: {size: 0, modifiedAt: 0},
+                identity: { size: 0, modifiedAt: 0 },
                 read: async () => {
                     backingStarted.resolve();
                     await backingGate.promise;
@@ -362,17 +362,17 @@ describe('single revision-bound opening geometry owner', () => {
         // Resuming the stale consumer throws STALE_REVISION without aborting the revision-2 job.
         try {
             backingGate.resolve();
-            await expect(staleConsumer).rejects.toMatchObject({code: 'STALE_REVISION'});
+            await expect(staleConsumer).rejects.toMatchObject({ code: 'STALE_REVISION' });
         } finally {
             secondGate.resolve(SAMPLE_PAGES);
         }
-        await expect(newConsumer).resolves.toMatchObject({documentRevisionToken: secondToken, pageCount: 2});
+        await expect(newConsumer).resolves.toMatchObject({ documentRevisionToken: secondToken, pageCount: 2 });
     });
 
     it('does not let a retained unproven worker exit permanently block a later same-window opening geometry job', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
-        const entryA = await openDocumentFromFile(originalPath, {ownerWebContentsId: 31});
-        const entryB = await openDocumentFromFile(originalPath, {ownerWebContentsId: 31});
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
+        const entryA = await openDocumentFromFile(originalPath, { ownerWebContentsId: 31 });
+        const entryB = await openDocumentFromFile(originalPath, { ownerWebContentsId: 31 });
         const delayedProof = Promise.withResolvers<boolean>();
         const previousCapacity = mainJobBroker.getSnapshot().capacity;
         mainJobBroker.reconfigureCapacity({
@@ -406,16 +406,16 @@ describe('single revision-bound opening geometry owner', () => {
                     senderId: 31,
                     consume: true,
                 }),
-            ).resolves.toMatchObject({pageCount: 2});
+            ).resolves.toMatchObject({ pageCount: 2 });
         } finally {
             delayedProof.resolve(true);
-            await vi.waitFor(() => expect(mainJobBroker.getSnapshot()).toMatchObject({active: 0, queued: 0}));
+            await vi.waitFor(() => expect(mainJobBroker.getSnapshot()).toMatchObject({ active: 0, queued: 0 }));
             mainJobBroker.reconfigureCapacity(previousCapacity);
         }
     });
 
     it('rejects Recent preflight geometry when the file is replaced with same size and mtime, and emits no unhandled rejection on preflight failure', async () => {
-        const {rename, utimes} = await import('node:fs/promises');
+        const { rename, utimes } = await import('node:fs/promises');
         const targetPath = join(directory, 'recent-replaced.pdf');
         const replacementPath = join(directory, 'recent-replacement.pdf');
         const originalBytes = Buffer.from('%PDF-1.7\n% AAA\n%%EOF\n');
@@ -425,7 +425,9 @@ describe('single revision-bound opening geometry owner', () => {
         await writeFile(replacementPath, replacementBytes);
         await utimes(targetPath, fixedTime, fixedTime);
         await utimes(replacementPath, fixedTime, fixedTime);
-        mocks.recentFiles = [{originalPath: targetPath, fileName: 'recent-replaced.pdf', timestamp: 1, fileSize: originalBytes.byteLength}];
+        mocks.recentFiles = [
+            { originalPath: targetPath, fileName: 'recent-replaced.pdf', timestamp: 1, fileSize: originalBytes.byteLength },
+        ];
         mocks.recentReadingView = {
             pageCount: 2,
             currentPage: 2,
@@ -443,7 +445,7 @@ describe('single revision-bound opening geometry owner', () => {
             return SAMPLE_PAGES;
         });
         const sender41 = createMockSender(41) as unknown as Electron.WebContents;
-        await expect(handlePdfOpeningGeometry({senderId: 41, sender: sender41}, targetPath)).resolves.toBeNull();
+        await expect(handlePdfOpeningGeometry({ senderId: 41, sender: sender41 }, targetPath)).resolves.toBeNull();
 
         // Failed preflight must not emit an unhandledRejection from shared preflight cleanup.
         const unhandled: unknown[] = [];
@@ -453,7 +455,7 @@ describe('single revision-bound opening geometry owner', () => {
         process.on('unhandledRejection', onUnhandled);
         try {
             mocks.readPdfNativePageGeometry.mockRejectedValueOnce(new Error('preflight timeout'));
-            await expect(handlePdfOpeningGeometry({senderId: 41, sender: sender41}, targetPath)).rejects.toThrow('preflight timeout');
+            await expect(handlePdfOpeningGeometry({ senderId: 41, sender: sender41 }, targetPath)).rejects.toThrow('preflight timeout');
             await new Promise((resolve) => setImmediate(resolve));
             expect(unhandled).toEqual([]);
         } finally {
@@ -466,15 +468,17 @@ describe('single revision-bound opening geometry owner', () => {
         const v2Bytes = Buffer.from('%PDF-1.7\n% BOX-V2\n%%EOF\n');
         await writeFile(inPlacePath, v1Bytes);
         await utimes(inPlacePath, fixedTime, fixedTime);
-        mocks.recentFiles = [{originalPath: inPlacePath, fileName: 'recent-inplace-edit.pdf', timestamp: 1, fileSize: v1Bytes.byteLength}];
+        mocks.recentFiles = [
+            { originalPath: inPlacePath, fileName: 'recent-inplace-edit.pdf', timestamp: 1, fileSize: v1Bytes.byteLength },
+        ];
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce(SAMPLE_PAGES);
-        const preflight = await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, inPlacePath);
+        const preflight = await handlePdfOpeningGeometry({ senderId: 41, sender: sender41 }, inPlacePath);
         expect(preflight).not.toBeNull();
 
-        const preflightTime = (await stat(inPlacePath, {bigint: true})).ctimeNs;
+        const preflightTime = (await stat(inPlacePath, { bigint: true })).ctimeNs;
         await writeFile(inPlacePath, v2Bytes);
         await utimes(inPlacePath, fixedTime, fixedTime);
-        const editedEntry = await openDocumentFromFile(inPlacePath, {ownerWebContentsId: 41});
+        const editedEntry = await openDocumentFromFile(inPlacePath, { ownerWebContentsId: 41 });
         // Model a rewrite in the same filesystem tick, independently of host clock granularity.
         editedEntry.admission!.ctimeNs = preflightTime;
         expect(await adoptPreflightOpeningGeometry(editedEntry, inPlacePath, 41)).toBe(false);
@@ -484,16 +488,16 @@ describe('single revision-bound opening geometry owner', () => {
         await writeFile(postAdoptPath, v1Bytes);
         await utimes(postAdoptPath, fixedTime, fixedTime);
         mocks.recentFiles = [
-            {originalPath: postAdoptPath, fileName: 'recent-inplace-after-adopt.pdf', timestamp: 1, fileSize: v1Bytes.byteLength},
+            { originalPath: postAdoptPath, fileName: 'recent-inplace-after-adopt.pdf', timestamp: 1, fileSize: v1Bytes.byteLength },
         ];
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce(SAMPLE_PAGES);
-        expect(await handlePdfOpeningGeometry({senderId: 41, sender: sender41}, postAdoptPath)).not.toBeNull();
-        const postAdoptEntry = await openDocumentFromFile(postAdoptPath, {ownerWebContentsId: 41});
+        expect(await handlePdfOpeningGeometry({ senderId: 41, sender: sender41 }, postAdoptPath)).not.toBeNull();
+        const postAdoptEntry = await openDocumentFromFile(postAdoptPath, { ownerWebContentsId: 41 });
         expect(await adoptPreflightOpeningGeometry(postAdoptEntry, postAdoptPath, 41)).toBe(true);
 
         await writeFile(postAdoptPath, v2Bytes);
         await utimes(postAdoptPath, fixedTime, fixedTime);
-        postAdoptEntry.admission!.ctimeNs = (await stat(postAdoptPath, {bigint: true})).ctimeNs;
+        postAdoptEntry.admission!.ctimeNs = (await stat(postAdoptPath, { bigint: true })).ctimeNs;
         await expect(
             getOrStartOpeningPageGeometry(postAdoptEntry, {
                 resolvedPath: postAdoptEntry.ref,
@@ -501,6 +505,6 @@ describe('single revision-bound opening geometry owner', () => {
                 senderId: 41,
                 consume: false,
             }),
-        ).rejects.toMatchObject({code: 'SOURCE_BACKING_CHANGED'});
+        ).rejects.toMatchObject({ code: 'SOURCE_BACKING_CHANGED' });
     });
 });

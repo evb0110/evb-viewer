@@ -1,15 +1,15 @@
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {ComputedRef, Ref} from 'vue';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {getDocumentRefBaseName, getDocumentRefDisplayLabel, isBrowserDocumentRef} from '@app/utils/documentRef';
-import {formatBytes} from '@app/utils/formatters';
-import {isBrowserExtensionPage} from '@app/utils/isBrowserExtensionPage';
-import {getDocumentFilesCapability, getDocumentWindowCapability} from '@app/utils/platformDocuments';
-import {isPathPdfSource as isNativePathPdfSource} from '@app/modules/pdf-viewer/public';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { ComputedRef, Ref } from 'vue';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { getDocumentRefBaseName, getDocumentRefDisplayLabel, isBrowserDocumentRef } from '@app/utils/documentRef';
+import { formatBytes } from '@app/utils/formatters';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
+import { getDocumentFilesCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import { isPathPdfSource as isNativePathPdfSource } from '@app/modules/pdf-viewer/public';
 
 type TSaveDotState = 'idle' | 'saving' | 'failed' | 'dirty' | 'clean';
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
@@ -47,8 +47,8 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         hasSaveFailure,
         handleSave,
     } = deps;
-    const {t, locale} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { t, locale } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     const documentFiles = getDocumentFilesCapability();
     const statusFileName = computed(() => {
         const path = originalPath.value ?? workingCopyPath.value;
@@ -95,7 +95,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
                 return;
             }
             try {
-                const {size} = await documentFiles.statFile(path);
+                const { size } = await documentFiles.statFile(path);
                 if (measurableFilePath.value === path) {
                     statFileSizeBytes.value = size;
                 }
@@ -105,7 +105,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
                 }
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     const statusFileSizeBytes = computed(() => inMemoryFileSizeBytes.value ?? knownFileSizeBytes?.value ?? statFileSizeBytes.value);
     // With no document or while an open's first page has not painted yet,
@@ -128,7 +128,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         if (!hasDocument.value || isDocumentVisualPending?.value) {
             return '';
         }
-        return t('status.zoomValue', {zoom: Math.round(effectiveZoom.value * 100)});
+        return t('status.zoomValue', { zoom: Math.round(effectiveZoom.value * 100) });
     });
     const statusSaveDotState = computed<TSaveDotState>(() => {
         if (!pdfSrc.value || isDocumentVisualPending?.value) {
@@ -226,7 +226,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: {source: 'workspace', message: 'Status-bar reveal failed', cause: error},
+                    local: { source: 'workspace', message: 'Status-bar reveal failed', cause: error },
                 }),
                 title: t('errors.workspace.revealInFolderFailed'),
             });

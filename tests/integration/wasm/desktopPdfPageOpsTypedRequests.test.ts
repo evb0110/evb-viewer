@@ -1,16 +1,16 @@
-import {execFileSync} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import * as fsModule from 'node:fs';
-import {appendFileSync, copyFileSync, existsSync, openSync, utimesSync, writeFileSync} from 'node:fs';
-import {link, mkdtemp, open, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import { appendFileSync, copyFileSync, existsSync, openSync, utimesSync, writeFileSync } from 'node:fs';
+import { link, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -19,19 +19,19 @@ import {
     RESPONSE_WRITTEN,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import type {IDesktopPageOpsAppendExtents, IDesktopPageOpsAppendOutcome} from '@node-runtime/pdfPageOpsHost';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import type { IDesktopPageOpsAppendExtents, IDesktopPageOpsAppendOutcome } from '@node-runtime/pdfPageOpsHost';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
 import {
     AppendExtentSink,
     AppendExtentUnsupportedError,
     readExtentWitness,
     type IAppendExtentManifest,
 } from '@node-runtime/pdfAppendExtents';
-import {createMultiPagePdf, createSparsePdf, runQpdf} from '../pdfPageOpsWasmFixture';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
+import { createMultiPagePdf, createSparsePdf, runQpdf } from '../pdfPageOpsWasmFixture';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 
-vi.mock('node:child_process', {spy: true});
-vi.mock('node:fs', {spy: true});
+vi.mock('node:child_process', { spy: true });
+vi.mock('node:fs', { spy: true });
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -56,13 +56,13 @@ describe('typed PageOps host requests', () => {
         inputPath = join(root, 'input.pdf');
         outputPath = join(root, 'output.pdf');
         await createMultiPagePdf(inputPath, 1);
-        const {module} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+        const { module } = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
         runner = createPdfPageOpsWasmRunner(module);
     });
 
     afterEach(async () => {
         runner?.dispose();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     it('uses the Desktop guest selectors for admission, metadata page sizes, OCR, and appearance-source saves', async () => {
@@ -79,9 +79,12 @@ describe('typed PageOps host requests', () => {
                 return runner.runFileRequest(frame, io, options);
             },
         };
-        expect(executeDesktopPageOpsRequest(observed, {kind: 'appendAdmission', inputPath})).toEqual({verdict: 'appendable', reason: null});
+        expect(executeDesktopPageOpsRequest(observed, { kind: 'appendAdmission', inputPath })).toEqual({
+            verdict: 'appendable',
+            reason: null,
+        });
         const sizes = join(root, 'sizes.jsonl');
-        executeDesktopPageOpsRequest(observed, {kind: 'pageSizes', inputPath, outputPath: sizes, metadataOnly: true});
+        executeDesktopPageOpsRequest(observed, { kind: 'pageSizes', inputPath, outputPath: sizes, metadataOnly: true });
         expect(JSON.parse((await readFile(sizes, 'utf8')).split('\n')[0]!)).toMatchObject({
             pageCount: 1,
             dominantImageAnalysis: 'unavailable',
@@ -99,7 +102,7 @@ describe('typed PageOps host requests', () => {
                             {
                                 bbox: [10, 10, 100, 30],
                                 direction: 'ltr',
-                                words: [{text: 'PW09typed', bbox: [10, 10, 100, 30], direction: 'ltr', spaceAfter: false}],
+                                words: [{ text: 'PW09typed', bbox: [10, 10, 100, 30], direction: 'ltr', spaceAfter: false }],
                             },
                         ],
                     },
@@ -110,12 +113,12 @@ describe('typed PageOps host requests', () => {
             kind: 'ocrTextLayer',
             inputPath,
             outputPath,
-            instructions: {pages: [{pageNumber: 1, source}]},
+            instructions: { pages: [{ pageNumber: 1, source }] },
         });
         expect(
-            executeDesktopPageOpsRequest(runner, {kind: 'ocrTextVisibility', inputPath: outputPath, pages: [1], withEvbOcrText: true}),
-        ).toMatchObject({pages: [expect.objectContaining({pageNumber: 1})]});
-        await runQpdf({command: 'check', inputPath: outputPath});
+            executeDesktopPageOpsRequest(runner, { kind: 'ocrTextVisibility', inputPath: outputPath, pages: [1], withEvbOcrText: true }),
+        ).toMatchObject({ pages: [expect.objectContaining({ pageNumber: 1 })] });
+        await runQpdf({ command: 'check', inputPath: outputPath });
 
         const original = await readFile(inputPath);
         const save = executeDesktopPageOpsRequest(observed, {
@@ -125,7 +128,7 @@ describe('typed PageOps host requests', () => {
             outputPath: inputPath,
             appearanceSourcePath: outputPath,
             modifiedAt: 'D:20261001000000Z',
-            mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]},
+            mutations: { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
         });
         expect(save.report).toBeDefined();
         const appended = await readFile(inputPath);
@@ -147,22 +150,22 @@ describe('typed PageOps host requests', () => {
         view.setUint32(BYTES_HEADER.kind, RESPONSE_JSON, true);
         view.setUint32(BYTES_HEADER.dataLength, invalidBytes.length, true);
         reply.set(invalidBytes, BYTES_HEADER.bytes);
-        const request = {kind: 'readCatalog', inputPath} as const;
-        const malformed: IPdfPageOpsWasmRunner = {...runner, runFileRequest: () => reply};
-        expect(() => executeDesktopPageOpsRequest(malformed, request, {maxResponseBytes: 1})).toThrow(
-            expect.objectContaining({code: 'too-large'}),
+        const request = { kind: 'readCatalog', inputPath } as const;
+        const malformed: IPdfPageOpsWasmRunner = { ...runner, runFileRequest: () => reply };
+        expect(() => executeDesktopPageOpsRequest(malformed, request, { maxResponseBytes: 1 })).toThrow(
+            expect.objectContaining({ code: 'too-large' }),
         );
-        expect(() => executeDesktopPageOpsRequest(malformed, request, {maxResponseBytes: 2})).toThrow(
-            expect.objectContaining({code: 'invalid-request'}),
+        expect(() => executeDesktopPageOpsRequest(malformed, request, { maxResponseBytes: 2 })).toThrow(
+            expect.objectContaining({ code: 'invalid-request' }),
         );
-        expect(executeDesktopPageOpsRequest(runner, request)).toMatchObject({bookmarks: [], pageLabels: []});
+        expect(executeDesktopPageOpsRequest(runner, request)).toMatchObject({ bookmarks: [], pageLabels: [] });
     });
 
     it.each([2, 4, 10])('appends and reads a revision beyond %i GiB through wasm32', async (gib) => {
         const boundary = gib * 1024 ** 3;
         const length = await createSparsePdf(inputPath, boundary + 64 * 1024);
         expect(length).toBeGreaterThan(boundary);
-        expect(executeDesktopPageOpsRequest(runner, {kind: 'appendAdmission', inputPath})).toMatchObject({
+        expect(executeDesktopPageOpsRequest(runner, { kind: 'appendAdmission', inputPath })).toMatchObject({
             verdict: 'unverified',
             reason: expect.stringContaining('verified through indexed reader'),
         });
@@ -204,10 +207,10 @@ describe('typed PageOps host requests', () => {
         } finally {
             await file.close();
         }
-        expect(executeDesktopPageOpsRequest(runner, {kind: 'readCatalog', inputPath})).toMatchObject({
-            bookmarks: [expect.objectContaining({title})],
+        expect(executeDesktopPageOpsRequest(runner, { kind: 'readCatalog', inputPath })).toMatchObject({
+            bookmarks: [expect.objectContaining({ title })],
         });
-        await expect(runQpdf({command: 'check', inputPath})).resolves.toMatchObject({exitCode: 0});
+        await expect(runQpdf({ command: 'check', inputPath })).resolves.toMatchObject({ exitCode: 0 });
     });
 
     it('rejects conformance facts without the required PDF/A field', () => {
@@ -228,17 +231,17 @@ describe('typed PageOps host requests', () => {
         header.setUint32(BYTES_HEADER.kind, RESPONSE_JSON, true);
         header.setUint32(BYTES_HEADER.dataLength, incomplete.length, true);
         bytes.set(incomplete, BYTES_HEADER.bytes);
-        const malformed = {...runner, runFileRequest: () => bytes};
-        expect(() => executeDesktopPageOpsRequest(malformed, {kind: 'conformance', inputPath})).toThrow(
-            expect.objectContaining({code: 'invalid-request'}),
+        const malformed = { ...runner, runFileRequest: () => bytes };
+        expect(() => executeDesktopPageOpsRequest(malformed, { kind: 'conformance', inputPath })).toThrow(
+            expect.objectContaining({ code: 'invalid-request' }),
         );
     });
 
     it('refuses a streamed output that hard-links the source', async () => {
         await link(inputPath, outputPath);
         const original = await readFile(inputPath);
-        expect(() => executeDesktopPageOpsRequest(runner, {kind: 'pageSizes', inputPath, outputPath})).toThrow(
-            expect.objectContaining({code: 'invalid-request'}),
+        expect(() => executeDesktopPageOpsRequest(runner, { kind: 'pageSizes', inputPath, outputPath })).toThrow(
+            expect.objectContaining({ code: 'invalid-request' }),
         );
         await expect(readFile(inputPath)).resolves.toEqual(original);
         await expect(readFile(outputPath)).resolves.toEqual(original);
@@ -261,7 +264,7 @@ describe('typed PageOps host requests', () => {
                 inputPath,
                 outputPath,
                 modifiedAt: 'D:20261001000000Z',
-                mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]},
+                mutations: { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
             }),
         ).toThrow(/Input PDF.*changed/u);
         await expect(readFile(outputPath, 'utf8')).resolves.toBe('existing destination');
@@ -274,7 +277,7 @@ describe('typed PageOps host requests', () => {
         const copy = vi.mocked(copyFileSync);
         const childProcess = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const apfs =
-            process.platform === 'darwin' && childProcess.spawnSync('/bin/df', ['-T', 'apfs', root], {stdio: 'ignore'}).status === 0;
+            process.platform === 'darwin' && childProcess.spawnSync('/bin/df', ['-T', 'apfs', root], { stdio: 'ignore' }).status === 0;
         if (forceFallback && process.platform === 'darwin') {
             exec.mockImplementation((command, ...args) => {
                 if (command === '/bin/cp') {
@@ -296,7 +299,7 @@ describe('typed PageOps host requests', () => {
                 outputPath,
                 mode: 'staged',
                 modifiedAt: 'D:20261001000000Z',
-                mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]},
+                mutations: { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
             });
             expect(reply.report).toBeDefined();
             expect((await stat(inputPath)).size).toBe(sourceLength);
@@ -333,12 +336,12 @@ describe('typed PageOps host requests', () => {
                 if (sink === null) {
                     return new Uint8Array();
                 }
-                const {layer} = JSON.parse(new TextDecoder().decode(frame.subarray(FILE_REQUEST_HEADER.bytes))) as {layer: string};
+                const { layer } = JSON.parse(new TextDecoder().decode(frame.subarray(FILE_REQUEST_HEADER.bytes))) as { layer: string };
                 layers.push(layer);
                 if (layer === 'background') {
                     throw new Error('third layer refused');
                 }
-                const data = new TextEncoder().encode(JSON.stringify({status: 'extracted', byteLength: 7}));
+                const data = new TextEncoder().encode(JSON.stringify({ status: 'extracted', byteLength: 7 }));
                 const reply = new Uint8Array(WRITTEN_HEADER.bytes + data.length);
                 const header = new DataView(reply.buffer);
                 header.setUint32(WRITTEN_HEADER.kind, RESPONSE_WRITTEN, true);
@@ -386,7 +389,7 @@ describe('Optimize append extents on the real PageOps guest', () => {
             document.addPage(page!);
         }
         await writeFile(inputPath, await document.save());
-        const {module} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+        const { module } = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
         runner = createPdfPageOpsWasmRunner(module);
     });
 
@@ -394,27 +397,27 @@ describe('Optimize append extents on the real PageOps guest', () => {
         vi.mocked(fsModule.writeSync).mockRestore();
         vi.restoreAllMocks();
         runner?.dispose();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     function recompress(input: string, output: string, skipPages: number[], appendExtents?: IDesktopPageOpsAppendExtents) {
-        const outcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+        const outcome: IDesktopPageOpsAppendOutcome = { sealed: null };
         const reply = executeDesktopPageOpsRequest(
             runner,
             {
                 kind: 'recompressImages',
                 inputPath: input,
                 outputPath: output,
-                instructions: {targetDpi: 150, quality: 60, maxByteRatio: 0.9, skipPages},
+                instructions: { targetDpi: 150, quality: 60, maxByteRatio: 0.9, skipPages },
             },
-            appendExtents === undefined ? {} : {appendExtents},
+            appendExtents === undefined ? {} : { appendExtents },
             outcome,
         );
-        return {reply, sealed: outcome.sealed};
+        return { reply, sealed: outcome.sealed };
     }
 
     function chainOf(...paths: string[]): IAppendExtentManifest {
-        return {segments: paths.map((path) => ({path, witness: readExtentWitness(path)}))};
+        return { segments: paths.map((path) => ({ path, witness: readExtentWitness(path) })) };
     }
 
     /** Each appended revision draws a fresh random trailer `/ID`; mask its hex digits so equal bytes compare equal. */
@@ -451,8 +454,8 @@ describe('Optimize append extents on the real PageOps guest', () => {
         expect((await stat(tail1)).size).toBeLessThan((await stat(inputPath)).size / 2);
         expect(await concat(inputPath, tail1)).toEqual(await bytesOf(join(root, 'control-1.pdf')));
 
-        const chain: IAppendExtentManifest = {segments: [...chainOf(inputPath).segments, first.sealed!]};
-        const second = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], {input: chain, allowTail: true, simulateCloneMiss: true});
+        const chain: IAppendExtentManifest = { segments: [...chainOf(inputPath).segments, first.sealed!] };
+        const second = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], { input: chain, allowTail: true, simulateCloneMiss: true });
         expect(second.reply).toEqual(control2.reply);
         expect(await concat(inputPath, tail1, second.sealed!.path)).toEqual(await bytesOf(join(root, 'control-2.pdf')));
         expect((await readdir(root)).filter((name) => name.includes('pilot'))).toEqual(
@@ -461,17 +464,17 @@ describe('Optimize append extents on the real PageOps guest', () => {
 
         // An already-recompressed input changes nothing: no tail and no output.
         const noop = recompress(inputPath, join(root, 'noop.pdf'), [], {
-            input: {segments: [...chain.segments, second.sealed!]},
+            input: { segments: [...chain.segments, second.sealed!] },
             allowTail: true,
             simulateCloneMiss: true,
         });
-        expect(noop).toMatchObject({reply: {written: false}, sealed: null});
+        expect(noop).toMatchObject({ reply: { written: false }, sealed: null });
         expect((await readdir(root)).some((name) => name.includes('noop'))).toBe(false);
     });
 
     it('keeps the native clone route, or stages a tail on a filesystem without reflinks, with the same bytes', async () => {
         recompress(inputPath, join(root, 'control.pdf'), [2]);
-        const native = recompress(inputPath, join(root, 'native.pdf'), [2], {input: chainOf(inputPath), allowTail: true});
+        const native = recompress(inputPath, join(root, 'native.pdf'), [2], { input: chainOf(inputPath), allowTail: true });
         const expected = await bytesOf(join(root, 'control.pdf'));
         if (native.sealed === null) {
             expect(await bytesOf(join(root, 'native.pdf'))).toEqual(expected);
@@ -489,7 +492,7 @@ describe('Optimize append extents on the real PageOps guest', () => {
             allowTail: true,
             simulateCloneMiss: true,
         });
-        const chain: IAppendExtentManifest = {segments: [...chainOf(inputPath).segments, first.sealed!]};
+        const chain: IAppendExtentManifest = { segments: [...chainOf(inputPath).segments, first.sealed!] };
 
         const write = AppendExtentSink.prototype.write;
         const abandoned: string[] = [];
@@ -499,10 +502,10 @@ describe('Optimize append extents on the real PageOps guest', () => {
             throw new AppendExtentUnsupportedError('injected unsupported sink shape');
         });
         // The composite input has no single file to clone, so the replay streams the chain into one full output.
-        const replayed = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], {input: chain, allowTail: true, simulateCloneMiss: true});
+        const replayed = recompress(inputPath, join(root, 'pilot-2.pdf'), [1], { input: chain, allowTail: true, simulateCloneMiss: true });
         expect(abandoned).toHaveLength(1);
         expect(existsSync(abandoned[0]!)).toBe(false);
-        expect(replayed).toMatchObject({reply: {written: true}, sealed: null});
+        expect(replayed).toMatchObject({ reply: { written: true }, sealed: null });
         expect(await bytesOf(join(root, 'pilot-2.pdf'))).toEqual(await bytesOf(join(root, 'control-2.pdf')));
     });
 
@@ -522,11 +525,11 @@ describe('Optimize append extents on the real PageOps guest', () => {
         await rm(short.sealed!.path);
 
         writeSync.mockImplementationOnce((() => {
-            throw Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'});
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
         }) as typeof fsModule.writeSync);
         expect(() =>
-            recompress(inputPath, join(root, 'full.pdf'), [2], {input: chainOf(inputPath), allowTail: true, simulateCloneMiss: true}),
-        ).toThrow(expect.objectContaining({code: 'io'}));
+            recompress(inputPath, join(root, 'full.pdf'), [2], { input: chainOf(inputPath), allowTail: true, simulateCloneMiss: true }),
+        ).toThrow(expect.objectContaining({ code: 'io' }));
         expect((await readdir(root)).sort()).toEqual(['control.pdf', 'input.pdf']);
 
         const healthy = recompress(inputPath, join(root, 'healthy.pdf'), [2], {
@@ -545,9 +548,9 @@ describe('Optimize append extents on the real PageOps guest', () => {
         changed[0] = 0;
         writeFileSync(inputPath, changed);
         utimesSync(inputPath, seconds, seconds);
-        expect(() => recompress(inputPath, join(root, 'drift.pdf'), [2], {input: chain, allowTail: true, simulateCloneMiss: true})).toThrow(
-            'changed on disk',
-        );
+        expect(() =>
+            recompress(inputPath, join(root, 'drift.pdf'), [2], { input: chain, allowTail: true, simulateCloneMiss: true }),
+        ).toThrow('changed on disk');
         expect((await readdir(root)).sort()).toEqual(['input.pdf']);
     });
 });

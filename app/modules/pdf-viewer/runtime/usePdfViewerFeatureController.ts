@@ -1,29 +1,32 @@
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/public';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {summarizeViewerMetrics} from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
-import {isStandaloneSpreadPage} from '@app/utils/pdfViewMode';
-import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
-import {createPdfDocumentSession} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {pdfDocumentSessionSlotKey} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {createPdfViewportSession, type TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import {createPdfRenderingSession, type TPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
-import {createPdfAnnotationSession, type TPdfAnnotationSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession';
-import {usePdfViewerPublicApiController} from '@app/modules/pdf-viewer/runtime/usePdfViewerPublicApiController';
-import type {IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
-import {usePdfViewerNavigationDiagnostics} from '@app/modules/pdf-viewer/runtime/lifecycle/usePdfViewerNavigationDiagnostics';
-import {usePdfViewerMouseInteractions} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerMouseInteractions';
-import {usePdfViewerWheelZoom} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerWheelZoom';
-import {usePdfViewerOutputScale} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerOutputScale';
-import {usePdfCropSelection} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
-import {usePdfImagePlacement} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfImagePlacement';
-import {usePdfRegionSnip} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
-import {usePdfViewerSelectionToolState} from '@app/modules/pdf-viewer/tools/public';
-import {usePdfViewerPropModel} from '@app/modules/pdf-viewer/runtime/contracts/usePdfViewerPropModel';
-import type {IPdfViewerProps, IPdfViewerEmit} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { summarizeViewerMetrics } from '@app/modules/pdf-viewer/engine/summarizeViewerMetrics';
+import { isStandaloneSpreadPage } from '@app/utils/pdfViewMode';
+import { usePdfRenderViewModel } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
+import { createPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { pdfDocumentSessionSlotKey } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createPdfViewportSession, type TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { createPdfRenderingSession, type TPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
+import {
+    createPdfAnnotationSession,
+    type TPdfAnnotationSession,
+} from '@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession';
+import { usePdfViewerPublicApiController } from '@app/modules/pdf-viewer/runtime/usePdfViewerPublicApiController';
+import type { IBrowserPrintDocument } from '@app/utils/pdfPrintShared';
+import { usePdfViewerNavigationDiagnostics } from '@app/modules/pdf-viewer/runtime/lifecycle/usePdfViewerNavigationDiagnostics';
+import { usePdfViewerMouseInteractions } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerMouseInteractions';
+import { usePdfViewerWheelZoom } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerWheelZoom';
+import { usePdfViewerOutputScale } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerOutputScale';
+import { usePdfCropSelection } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
+import { usePdfImagePlacement } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfImagePlacement';
+import { usePdfRegionSnip } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
+import { usePdfViewerSelectionToolState } from '@app/modules/pdf-viewer/tools/public';
+import { usePdfViewerPropModel } from '@app/modules/pdf-viewer/runtime/contracts/usePdfViewerPropModel';
+import type { IPdfViewerProps, IPdfViewerEmit } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
 
 export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdfViewerEmit, chassisAuthority: IDocumentViewerRuntime) => {
     const openSurfaceRenderOwner = chassisAuthority.openSurface.claimRenderOwner();
@@ -55,7 +58,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         authorName,
         readZoom,
     } = usePdfViewerPropModel(props);
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const viewerHost = ref<HTMLElement | null>(null);
     const viewerContainer = ref<HTMLElement | null>(null);
     const summarizeViewerStateForLog = () => summarizeViewerMetrics(viewerContainer.value);
@@ -211,7 +214,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     });
     renderingSessionRef.value = renderingSession;
 
-    const {handleViewerWheel} = usePdfViewerWheelZoom({
+    const { handleViewerWheel } = usePdfViewerWheelZoom({
         viewerContainer,
         isReady: () => Boolean(src.value) && !documentSession.isLoading.value,
         effectiveScale: viewportSession.displayEffectiveScale,
@@ -347,13 +350,13 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     async function renderLoadedPdfPagesForBrowserPrint(
         targetDocument: IBrowserPrintDocument,
         pageNumbers: TPageNumber[],
-        renderOptions?: {signal?: AbortSignal},
+        renderOptions?: { signal?: AbortSignal },
     ) {
         const pdfDocument = documentSession.pdfDocument.value;
         if (!pdfDocument) {
             throw new Error('Missing loaded PDF document');
         }
-        const {renderPdfDocumentPagesForBrowserPrint} = await import('@app/utils/pdfPrint');
+        const { renderPdfDocumentPagesForBrowserPrint } = await import('@app/utils/pdfPrint');
         await renderPdfDocumentPagesForBrowserPrint(targetDocument, pdfDocument, pageNumbers, renderOptions);
     }
 
@@ -377,7 +380,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
 
     // The rotation preview changes the geometry every view shares; the
     // document has each view keep its place and preview its own rasters.
-    async function beginPageRotationPreview(input: {invalidatedPages: readonly number[]; rotationDelta: 90 | 180 | 270}) {
+    async function beginPageRotationPreview(input: { invalidatedPages: readonly number[]; rotationDelta: 90 | 180 | 270 }) {
         if (!documentSession.beginPageMutationRotationPreview(input.invalidatedPages, input.rotationDelta)) {
             return false;
         }
@@ -385,7 +388,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         return true;
     }
 
-    function cancelPageRotationPreview(input: {invalidatedPages: readonly number[]}) {
+    function cancelPageRotationPreview(input: { invalidatedPages: readonly number[] }) {
         return documentSession.cancelPageMutationRotationPreview() || renderingSession.cancelPageRotationPreview(input.invalidatedPages);
     }
 

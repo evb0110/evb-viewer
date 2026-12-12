@@ -1,5 +1,5 @@
-import {compact, uniq} from 'es-toolkit/array';
-import {isRtlOcrLanguage, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode} from '@contracts/ocrLanguages';
+import { compact, uniq } from 'es-toolkit/array';
+import { isRtlOcrLanguage, OCR_MODEL_SUBLANGUAGES, type TOcrModelCode } from '@contracts/ocrLanguages';
 
 /** A Tesseract variable Init reads, as `-c name=value`. */
 export type TTesseractVariable = readonly [name: string, value: string];

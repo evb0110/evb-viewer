@@ -2,7 +2,7 @@
     <div
         v-bind="containerProps"
         class="combine-file-list app-scrollbar app-scroll-region--balanced"
-        :class="{'is-reordering': isReordering}"
+        :class="{ 'is-reordering': isReordering }"
         role="list"
     >
         <div :style="wrapperProps.style">
@@ -10,7 +10,7 @@
                 v-for="row in mountedRows"
                 :key="row.id"
                 class="combine-file-row"
-                :class="{'is-row-dragging': reorderDragIndex === row.visibleIndex}"
+                :class="{ 'is-row-dragging': reorderDragIndex === row.visibleIndex }"
                 data-combine-row
                 :data-combine-row-index="row.index"
                 role="listitem"
@@ -91,12 +91,12 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useResizeObserver, useVirtualList} from '@vueuse/core';
+import { useEventListener, useResizeObserver, useVirtualList } from '@vueuse/core';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
-import type {ICombineFile} from '@app/modules/combine/combineFile';
-import {formatBytes} from '@app/utils/formatters';
+import type { ICombineFile } from '@app/modules/combine/combineFile';
+import { formatBytes } from '@app/utils/formatters';
 
-const {files, queueMutationLocked} = defineProps<{
+const { files, queueMutationLocked } = defineProps<{
     files: readonly ICombineFile[];
     queueMutationLocked: boolean;
 }>();
@@ -106,7 +106,7 @@ const emit = defineEmits<{
     reorder: [fromIndex: number, toIndex: number];
 }>();
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const DEFAULT_ROW_STRIDE_PX = 60;
 const rowStridePx = ref(DEFAULT_ROW_STRIDE_PX);
 const fileList = computed(() => files);
@@ -157,7 +157,7 @@ watch(
     () => {
         void nextTick(measureRowStride);
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 onMounted(() => {
     void nextTick(measureRowStride);
@@ -172,7 +172,7 @@ const {
     cancel: cancelReorder,
 } = useListDragReorder(listRef, '[data-combine-row]', handleReorder);
 
-watch(() => virtualRows.value[0]?.index, cancelReorder, {flush: 'sync'});
+watch(() => virtualRows.value[0]?.index, cancelReorder, { flush: 'sync' });
 
 function handleReorder(fromVisibleIndex: number, toVisibleIndex: number) {
     const fromRow = virtualRows.value[fromVisibleIndex];

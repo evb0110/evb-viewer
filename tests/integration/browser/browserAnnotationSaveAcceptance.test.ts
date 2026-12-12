@@ -1,12 +1,12 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
-import {createAnnotationFidelityFixtureBytes, readAnnotationFidelitySnapshot} from '@tests/e2e/electron/helpers/fixtures';
-import {PDFDocument, PDFArray, PDFName} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
+import { createAnnotationFidelityFixtureBytes, readAnnotationFidelitySnapshot } from '@tests/e2e/electron/helpers/fixtures';
+import { PDFDocument, PDFArray, PDFName } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 let server: Server;
 let origin = '';
@@ -16,7 +16,7 @@ let temporaryDirectory = '';
 let wasmBytes: Buffer;
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-annotation-save-'));
     bundlePath = join(temporaryDirectory, 'browser-annotation-save-acceptance.js');
     pageOpsWorkerBundlePath = join(temporaryDirectory, 'browser-page-ops.worker.js');
@@ -42,16 +42,16 @@ beforeAll(async () => {
     const pageOpsWorkerBytes = await readFile(pageOpsWorkerBundlePath);
     server = createServer((_request, response) => {
         if (_request.url === browserWasmPath('evb-pdf-page-ops.wasm')) {
-            response.writeHead(200, {'content-type': 'application/wasm'});
+            response.writeHead(200, { 'content-type': 'application/wasm' });
             response.end(wasmBytes);
             return;
         }
         if (_request.url === '/browserPageOps.worker.ts') {
-            response.writeHead(200, {'content-type': 'text/javascript'});
+            response.writeHead(200, { 'content-type': 'text/javascript' });
             response.end(pageOpsWorkerBytes);
             return;
         }
-        response.writeHead(200, {'content-type': 'text/html'});
+        response.writeHead(200, { 'content-type': 'text/html' });
         response.end('<!doctype html><title>Browser annotation save acceptance</title>');
     });
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -145,7 +145,7 @@ describe('browser annotation save acceptance in Chromium', () => {
             const [download] = await Promise.all([
                 page.waitForEvent('download'),
                 page.evaluate(
-                    async ({bytes, mutation}) => {
+                    async ({ bytes, mutation }) => {
                         const save = Reflect.get(globalThis, '__evbSaveAnnotationFidelity');
                         if (typeof save !== 'function') {
                             throw new Error('Missing browser fidelity entry');

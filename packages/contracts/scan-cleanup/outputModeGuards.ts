@@ -1,4 +1,4 @@
-import type {IScanCleanupPreviewResult} from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupPreviewResult } from '@contracts/scan-cleanup/ipc';
 import {
     SCAN_CLEANUP_OUTPUT_MODES,
     SCAN_CLEANUP_OUTPUT_MODE_RECOMMENDATION_REASONS,

@@ -1,24 +1,24 @@
-import {execFile} from 'node:child_process';
-import {existsSync, statSync, utimesSync, writeFileSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {promisify} from 'node:util';
+import { execFile } from 'node:child_process';
+import { existsSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import {
     PDFDocument,
     StandardFonts,
 } from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
-import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
-import {createRequestId} from '@contracts/shared';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {createCliRustRenderers} from '@scripts/scanCleanupCliAdapters';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {installPdfImageCombineTestLane} from '@tests/helpers/pdfImageCombineTestLane';
-import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
+import { createRequestId } from '@contracts/shared';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { createCliRustRenderers } from '@scripts/scanCleanupCliAdapters';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { installPdfImageCombineTestLane } from '@tests/helpers/pdfImageCombineTestLane';
+import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
 
 const execFileAsync = promisify(execFile);
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
@@ -41,9 +41,9 @@ afterAll(async () => {
     uninstallPageOpsQpdfLane = null;
 });
 
-vi.mock('@electron/native-tools/qpdfWasmWorkerClient', {spy: true});
+vi.mock('@electron/native-tools/qpdfWasmWorkerClient', { spy: true });
 
-const state = vi.hoisted(() => ({tempRoot: ''}));
+const state = vi.hoisted(() => ({ tempRoot: '' }));
 
 vi.mock('electron', () => ({
     app: {
@@ -62,10 +62,10 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@electron/pdf/pdfRasterHost')>();
     return {
         ...actual,
-        openPdfRasterJob: async (options: {sourcePath: string; scratchRoot?: string}) => {
+        openPdfRasterJob: async (options: { sourcePath: string; scratchRoot?: string }) => {
             const renderers = createCliRustRenderers(resolve('.'));
             const stageDir = await mkdtemp(join(options.scratchRoot ?? state.tempRoot, 'opt-raster-mock-'));
-            const dummyPaths = {pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf'};
+            const dummyPaths = { pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf' };
             let counter = 0;
             return {
                 renderPage: async (req: {
@@ -112,20 +112,20 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                         }
                         const pgmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.pgm`);
                         await writeFile(pgmPath, gray);
-                        await rm(ppmPath, {force: true});
-                        return {outputPath: pgmPath, bytes: gray.byteLength, width, height, channels: 1 as const};
+                        await rm(ppmPath, { force: true });
+                        return { outputPath: pgmPath, bytes: gray.byteLength, width, height, channels: 1 as const };
                     }
                     const [ppmStat, dims] = await Promise.all([stat(ppmPath), readPpmDimensions(ppmPath)]);
-                    return {outputPath: ppmPath, bytes: ppmStat.size, width: dims.width, height: dims.height, channels: 3 as const};
+                    return { outputPath: ppmPath, bytes: ppmStat.size, width: dims.width, height: dims.height, channels: 3 as const };
                 },
-                close: async (closeOptions?: {keepStagedOutputs?: boolean}) => {
+                close: async (closeOptions?: { keepStagedOutputs?: boolean }) => {
                     await renderers.dispose();
                     if (!closeOptions?.keepStagedOutputs) {
-                        await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
+                        await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
                     }
                 },
                 cleanupStagedOutputs: async () => {
-                    await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
+                    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
                 },
             };
         },
@@ -137,7 +137,7 @@ const TYPESET_PHOTO_FIXTURE = resolve('tests/fixtures/optimize-typeset-photo.pdf
 
 async function extractText(pdfPath: string) {
     const pdftotext = resolveExternalPdfOracle('pdftotext');
-    const {stdout} = await execFileAsync(pdftotext, [pdfPath, '-']);
+    const { stdout } = await execFileAsync(pdftotext, [pdfPath, '-']);
     return stdout;
 }
 
@@ -197,7 +197,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
     });
 
     it('advances progress cleanly and leaves text-only PDFs untouched without saving a larger copy', async () => {
-        const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+        const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, 'text-only-12.pdf');
         const outputPath = join(state.tempRoot, 'text-only-12-out.pdf');
         const pdf = await PDFDocument.create();
@@ -218,7 +218,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         const result = await optimizePdfToFile(
             inputPath,
             outputPath,
-            {preset: 'balancedScanned'},
+            { preset: 'balancedScanned' },
             {
                 requestId: createRequestId('opt-text'),
                 onProgress: (progress) => events.push(progress),
@@ -242,7 +242,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
     });
 
     it('optimizes sparse eligible scan pages and embedded photos together in one mixed document', async () => {
-        const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+        const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, 'mixed-sparse.pdf');
         const outputPath = join(state.tempRoot, 'mixed-sparse-out.pdf');
         await writeFile(inputPath, mixedScanPhotoPdf);
@@ -252,7 +252,7 @@ describe('desktop PDF optimization with source-only page preflight', () => {
         const result = await optimizePdfToFile(
             inputPath,
             outputPath,
-            {preset: 'blackAndWhite'},
+            { preset: 'blackAndWhite' },
             {
                 requestId: createRequestId('opt-mixed'),
                 onProgress: (progress) => events.push(progress),
@@ -290,7 +290,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
     afterAll(async () => {
         shutdownPdfPageOpsWorkers();
         await shutdownQpdfWasmWorkers();
-        await rm(state.tempRoot, {recursive: true, force: true});
+        await rm(state.tempRoot, { recursive: true, force: true });
     });
 
     /** Each appended revision draws a fresh random trailer `/ID`; mask its hex digits so equal bytes compare equal. */
@@ -305,7 +305,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
     }
 
     it.each([false, true])('publishes the same Optimize result as full scratch copies (linearize %s)', async (linearize) => {
-        const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+        const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
         const inputPath = join(state.tempRoot, `extents-${String(linearize)}.pdf`);
         await writeFile(inputPath, mixedScanPhotoPdf);
         const input = await readFile(inputPath);
@@ -313,8 +313,8 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             optimizePdfToFile(
                 inputPath,
                 join(state.tempRoot, `extents-${String(linearize)}-${appendExtents}.pdf`),
-                {preset: 'blackAndWhite', settings: {linearize}},
-                {requestId: createRequestId(`opt-extents-${appendExtents}`), appendExtents},
+                { preset: 'blackAndWhite', settings: { linearize } },
+                { requestId: createRequestId(`opt-extents-${appendExtents}`), appendExtents },
             );
         const control = await run('off');
         vi.mocked(runDesktopQpdfWasm).mockClear();
@@ -332,7 +332,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             expect(existsSync(tail.path)).toBe(false);
         }
 
-        expect(pilot).toEqual({...control, path: expect.anything()});
+        expect(pilot).toEqual({ ...control, path: expect.anything() });
         expect(pilot.outcome).toBe('saved');
         expect(pilot.diagnostics?.linearizeRequested).toBe(linearize);
         const [controlBytes, pilotBytes] = await Promise.all([
@@ -350,7 +350,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
     it.each(['compressingImages', 'optimizing', 'validating'] as const)(
         'leaves the destination and scratch untouched when the input changes or the run is canceled at %s',
         async (phase) => {
-            const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
+            const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
             const inputPath = join(state.tempRoot, `fence-${phase}.pdf`);
             const outputPath = join(state.tempRoot, `fence-${phase}-out.pdf`);
             await writeFile(inputPath, mixedScanPhotoPdf);
@@ -362,7 +362,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             const drift = optimizePdfToFile(
                 inputPath,
                 outputPath,
-                {preset: 'blackAndWhite'},
+                { preset: 'blackAndWhite' },
                 {
                     requestId: createRequestId(`opt-drift-${phase}`),
                     appendExtents: 'simulate-clone-miss',
@@ -382,7 +382,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
             const canceled = optimizePdfToFile(
                 inputPath,
                 outputPath,
-                {preset: 'blackAndWhite'},
+                { preset: 'blackAndWhite' },
                 {
                     requestId: createRequestId(`opt-cancel-${phase}`),
                     appendExtents: 'simulate-clone-miss',
@@ -394,7 +394,7 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
                     },
                 },
             );
-            await expect(canceled).rejects.toMatchObject({name: 'AbortError'});
+            await expect(canceled).rejects.toMatchObject({ name: 'AbortError' });
             expect(await readFile(outputPath, 'utf8')).toBe('existing destination');
             expect(await leftoverScratch()).toEqual([]);
 
@@ -402,10 +402,10 @@ describe('desktop PDF optimization through the append-extent pilot', () => {
                 optimizePdfToFile(
                     inputPath,
                     outputPath,
-                    {preset: 'blackAndWhite'},
-                    {requestId: createRequestId(`opt-healthy-${phase}`), appendExtents: 'simulate-clone-miss'},
+                    { preset: 'blackAndWhite' },
+                    { requestId: createRequestId(`opt-healthy-${phase}`), appendExtents: 'simulate-clone-miss' },
                 ),
-            ).resolves.toMatchObject({outcome: 'saved'});
+            ).resolves.toMatchObject({ outcome: 'saved' });
             expect(await readFile(inputPath)).toEqual(input);
         },
     );

@@ -88,7 +88,7 @@ export function clearPdfSelectionForLayerTeardown(options: IClearPdfSelectionFor
         return false;
     }
 
-    const {target = null, root = null, includeDetached = false, includeAnyPdfTextSelection = false} = options;
+    const { target = null, root = null, includeDetached = false, includeAnyPdfTextSelection = false } = options;
 
     const shouldClear =
         (target ? selectionTouchesElement(selection, target) : false) ||

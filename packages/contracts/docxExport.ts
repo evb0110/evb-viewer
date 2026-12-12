@@ -1,5 +1,5 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TSessionId} from '@contracts/shared';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TSessionId } from '@contracts/shared';
 
 /** Serial file capability kept separate from the legacy all-at-once API. */
 export interface IDocxExportFileCapability {

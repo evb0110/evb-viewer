@@ -1,9 +1,9 @@
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {expect, it} from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
 
 it('starts the fold-clip smoke worker with only a compiled module and the WASM digest', async () => {
     const root = await mkdtemp(join(tmpdir(), 'evb-fold-clip-worker-'));
@@ -45,6 +45,6 @@ parentPort.postMessage({type: 'ready', moduleSha256: workerData.moduleSha256});
         expect(run.error).toBeUndefined();
         expect(run.status, run.stderr).toBe(0);
     } finally {
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     }
 });

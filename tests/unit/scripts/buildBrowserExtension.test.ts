@@ -1,17 +1,17 @@
-import {createHash} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import path, {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {afterEach, describe, expect, it} from 'vitest';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
 
 interface IBuildBrowserExtensionModule {
-    assertPackagedWasmAbi: (root: string, members: ReadonlyArray<{key: string; sourcePath: string; sha256: string}>) => void;
+    assertPackagedWasmAbi: (root: string, members: ReadonlyArray<{ key: string; sourcePath: string; sha256: string }>) => void;
     assertStoreReadableScripts: (root: string) => void;
     copyWorkspaceOutput: (sourceRoot: string, targetRoot: string, wasmKeys?: ReadonlySet<string>) => void;
 }
 
-const {assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput} = (await import(
+const { assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
 )) as IBuildBrowserExtensionModule;
 
@@ -27,13 +27,13 @@ async function createTemporaryRoot() {
 
 async function writeTree(root: string, files: Record<string, string>) {
     for (const [file, contents] of Object.entries(files)) {
-        await mkdir(path.dirname(path.join(root, file)), {recursive: true});
+        await mkdir(path.dirname(path.join(root, file)), { recursive: true });
         await writeFile(path.join(root, file), contents);
     }
 }
 
 afterEach(async () => {
-    await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, {recursive: true, force: true})));
+    await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
 describe('build-browser-extension', () => {
@@ -90,20 +90,20 @@ describe('build-browser-extension', () => {
             const sha256 = createHash('sha256').update(bytes).digest('hex');
             const relativePath = `wasm/by-content/${currentId}/${name}`;
 
-            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).toThrow(
+            expect(() => assertPackagedWasmAbi(root, [{ key: relativePath, sourcePath, sha256 }])).toThrow(
                 `Chrome extension asset ${relativePath}: expected a readable file`,
             );
 
-            await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
+            await mkdir(path.dirname(path.join(root, relativePath)), { recursive: true });
             await copyFile(path.resolve(process.cwd(), sourcePath), path.join(root, relativePath));
-            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).not.toThrow();
-            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256: '0'.repeat(64)}])).toThrow(
+            expect(() => assertPackagedWasmAbi(root, [{ key: relativePath, sourcePath, sha256 }])).not.toThrow();
+            expect(() => assertPackagedWasmAbi(root, [{ key: relativePath, sourcePath, sha256: '0'.repeat(64) }])).toThrow(
                 `Chrome extension asset ${relativePath} differs from the browser WASM map`,
             );
 
             // Valid empty WASM module, such as one copied from a stale workspace build.
             await writeFile(path.join(root, relativePath), Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0));
-            expect(() => assertPackagedWasmAbi(root, [{key: relativePath, sourcePath, sha256}])).toThrow(
+            expect(() => assertPackagedWasmAbi(root, [{ key: relativePath, sourcePath, sha256 }])).toThrow(
                 `Chrome extension asset ${relativePath}: ${expectedAbiError}`,
             );
         }

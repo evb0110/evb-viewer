@@ -1,14 +1,14 @@
-import {execFileSync} from 'node:child_process';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {createCanvas, loadImage} from '@napi-rs/canvas';
-import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import { execFileSync } from 'node:child_process';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFStream } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 let server: Server;
 let origin = '';
@@ -20,7 +20,7 @@ let combineWorkerBytes: Buffer;
 let combineWasmBytes: Buffer;
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-djvu-finalization-'));
     bundlePath = join(temporaryDirectory, 'browser-djvu-finalization-acceptance.js');
     await build({
@@ -76,14 +76,14 @@ beforeAll(async () => {
         const pathname = new URL(_request.url ?? '/', 'http://localhost').pathname;
         const worker = saveWorkers.get(pathname);
         if (worker) {
-            response.writeHead(200, {'content-type': 'text/javascript'});
+            response.writeHead(200, { 'content-type': 'text/javascript' });
             response.end(worker);
             return;
         }
         if (wasmPaths.has(pathname)) {
             void readFile(resolve(process.cwd(), 'public', pathname.slice(1))).then(
                 (bytes) => {
-                    response.writeHead(200, {'content-type': pathname.endsWith('.mjs') ? 'text/javascript' : 'application/wasm'});
+                    response.writeHead(200, { 'content-type': pathname.endsWith('.mjs') ? 'text/javascript' : 'application/wasm' });
                     response.end(bytes);
                 },
                 () => {
@@ -94,26 +94,26 @@ beforeAll(async () => {
             return;
         }
         if (_request.url === '/browserPdfCombine.worker.ts') {
-            response.writeHead(200, {'content-type': 'text/javascript'});
+            response.writeHead(200, { 'content-type': 'text/javascript' });
             response.end(combineWorkerBytes);
             return;
         }
         if (pathname === browserWasmPath('evb-pdf-image-combine-host.wasm')) {
-            response.writeHead(200, {'content-type': 'application/wasm'});
+            response.writeHead(200, { 'content-type': 'application/wasm' });
             response.end(combineWasmBytes);
             return;
         }
         if (_request.url === '/fixtures/bitonal-faint-pencil.djvu') {
-            response.writeHead(200, {'content-type': 'application/octet-stream'});
+            response.writeHead(200, { 'content-type': 'application/octet-stream' });
             response.end(djvuBytes);
             return;
         }
         if (_request.url === '/fixtures/mixed-dpi.djvu') {
-            response.writeHead(200, {'content-type': 'application/octet-stream'});
+            response.writeHead(200, { 'content-type': 'application/octet-stream' });
             response.end(mixedDpiDjvuBytes);
             return;
         }
-        response.writeHead(200, {'content-type': 'text/html'});
+        response.writeHead(200, { 'content-type': 'text/html' });
         response.end('<!doctype html><title>Browser DjVu finalization acceptance</title>');
     });
     await new Promise<void>((resolveListen, rejectListen) => {
@@ -189,10 +189,10 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                         });
                     }
                     await page.goto(origin);
-                    await page.addScriptTag({path: bundlePath, type: 'module'});
+                    await page.addScriptTag({ path: bundlePath, type: 'module' });
                     await page.waitForFunction(() => typeof Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance') === 'function');
                     await page.evaluate(() => Reflect.get(globalThis, '__evbInstallDirectDjvuJpegAcceptance')());
-                    await page.getByRole('button', {name: 'Export direct PDF'}).click();
+                    await page.getByRole('button', { name: 'Export direct PDF' }).click();
                     await page.waitForFunction(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
                     const result = await page.evaluate(() => Reflect.get(globalThis, '__evbDirectDjvuJpegResult'));
                     expect(result.error).toBeUndefined();
@@ -208,8 +208,8 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 const pdf = await PDFDocument.load(bytes);
                 const pages = pdf.getPages();
                 expect(pages.map((page) => page.getSize())).toEqual([
-                    {width: 122.88, height: 122.88},
-                    {width: 640, height: 480},
+                    { width: 122.88, height: 122.88 },
+                    { width: 640, height: 480 },
                 ]);
                 images.push(
                     pages.map((page, pageIndex) => {
@@ -251,7 +251,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
             await page.locator('#concurrent-folder-export').click();
             await page.waitForFunction(() => Boolean(document.querySelector('#concurrent-folder-result')?.textContent));
             const outcome = JSON.parse(await page.locator('#concurrent-folder-result').innerText()) as {
-                results: Array<{success: boolean}>;
+                results: Array<{ success: boolean }>;
                 savedPages: number;
                 files: Array<{
                     name: string;
@@ -302,7 +302,7 @@ describe('browser DjVu finalization acceptance in Chromium', () => {
                 await page.locator('#folder-failure-export').click();
                 if (mode === 'encode') {
                     const failedFiles = await page.evaluate(() => Reflect.get(globalThis, '__evbReadFailedFolderImages')());
-                    expect(failedFiles.map((file: {name: string}) => file.name)).toEqual(['document-pages-001.jpg']);
+                    expect(failedFiles.map((file: { name: string }) => file.name)).toEqual(['document-pages-001.jpg']);
                 }
                 await expect.poll(() => page.locator('#folder-failure-result').textContent()).not.toBe('');
                 const outcome = JSON.parse(await page.locator('#folder-failure-result').innerText()) as {

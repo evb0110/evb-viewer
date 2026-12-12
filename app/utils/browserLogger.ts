@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@app/utils/error';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import type {IRendererLogEntry} from '@contracts/electronApiCommon';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {decodeFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import {createIsoTimestamp} from '@contracts/timestamps';
+import { getErrorMessage } from '@app/utils/error';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import type { IRendererLogEntry } from '@contracts/electronApiCommon';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { decodeFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { captureRendererFailure } from '@app/utils/failureReporter';
+import { createIsoTimestamp } from '@contracts/timestamps';
 
 type TBrowserLogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
 type TEmitLogLevel = Exclude<TBrowserLogLevel, 'silent'>;
@@ -68,7 +68,7 @@ const configuredLogLevel = (() => {
         // Ignore localStorage errors (privacy mode / disabled storage)
     }
 
-    const maybeGlobal = normalizeLogLevel((window as Window & {__logLevel?: unknown}).__logLevel);
+    const maybeGlobal = normalizeLogLevel((window as Window & { __logLevel?: unknown }).__logLevel);
     if (maybeGlobal) {
         return maybeGlobal;
     }
@@ -85,7 +85,7 @@ function isDiagnosticWarnForced() {
         return false;
     }
 
-    const forceWarningMode = (window as Window & {__diagnosticWarnAsWarn?: boolean}).__diagnosticWarnAsWarn;
+    const forceWarningMode = (window as Window & { __diagnosticWarnAsWarn?: boolean }).__diagnosticWarnAsWarn;
     return forceWarningMode === true;
 }
 
@@ -94,7 +94,7 @@ function isPdfNavConsoleDiagnosticEnabled() {
         return false;
     }
 
-    return (window as Window & {__pdfNavLogConsole?: boolean}).__pdfNavLogConsole === true;
+    return (window as Window & { __pdfNavLogConsole?: boolean }).__pdfNavLogConsole === true;
 }
 
 function serializeForRendererLog(value: unknown) {
@@ -240,7 +240,7 @@ function withErrorId(resolved: unknown, errorId: string) {
               errorId,
           }
         : {
-              ...(resolved === undefined ? {} : {value: resolved}),
+              ...(resolved === undefined ? {} : { value: resolved }),
               errorId,
           };
 }
@@ -284,7 +284,7 @@ function emitLog(
         message,
         timestamp,
         data: resolved,
-        ...(options.failureRef ? {failureRef: options.failureRef} : {}),
+        ...(options.failureRef ? { failureRef: options.failureRef } : {}),
     });
 }
 
@@ -295,7 +295,7 @@ function emitThrottled(
     intervalMs: number,
     message: string,
     data?: TLazyValue,
-    options: {writeConsole?: boolean} = {},
+    options: { writeConsole?: boolean } = {},
 ) {
     // Filtered levels must not resolve lazy payloads, so the level check happens
     // here rather than only inside emitLog after resolveLazyValue.
@@ -365,7 +365,7 @@ export const BrowserLogger = {
                   },
               });
 
-        emitLog('error', section, message, resolved, {failureRef: receipt});
+        emitLog('error', section, message, resolved, { failureRef: receipt });
         return receipt;
     },
 };

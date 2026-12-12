@@ -1,32 +1,32 @@
-import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {createCanvas, loadImage} from '@napi-rs/canvas';
-import {decode as decodePng} from 'fast-png';
-import {PDFDocument, PDFName, PDFNumber, PDFString, rgb} from 'pdf-lib';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { decode as decodePng } from 'fast-png';
+import { PDFDocument, PDFName, PDFNumber, PDFString, rgb } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {installPdfImageCombineTestLane} from '@tests/helpers/pdfImageCombineTestLane';
-import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
-import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
-import {encodePnm} from '@ocr-core/ppmRaster';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { installPdfImageCombineTestLane } from '@tests/helpers/pdfImageCombineTestLane';
+import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
+import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
+import { encodePnm } from '@ocr-core/ppmRaster';
 import {
     normalizePdfPageRotation,
     resolvePdfRasterDimensions,
 } from '@pdf-core/popplerPageGeometry';
-import {getBrowserOcrRasterSize} from '@app/platform/browser-api/browserOcrRaster';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {IOpenPdfRasterJobOptions, IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
-import {getHostResourceProfileSnapshot, initializeHostResourceProfile} from '@electron/resources/hostResourceProfile';
-import {configureMainJobBroker} from '@electron/resources/jobBroker';
-import {cast} from '@tests/helpers/cast';
+import { getBrowserOcrRasterSize } from '@app/platform/browser-api/browserOcrRaster';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { IOpenPdfRasterJobOptions, IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
+import { getHostResourceProfileSnapshot, initializeHostResourceProfile } from '@electron/resources/hostResourceProfile';
+import { configureMainJobBroker } from '@electron/resources/jobBroker';
+import { cast } from '@tests/helpers/cast';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 let uninstallPdfImageCombineLane: (() => void) | null = null;
@@ -88,10 +88,10 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
         const sourcePath = options.derivedView?.path ?? options.sourcePath;
         const jobDir = join(options.scratchRoot ?? state.tempRoot, `ws14a-raster-${randomUUID()}`);
         const stagedDir = join(jobDir, 'staged');
-        await mkdir(stagedDir, {recursive: true});
+        await mkdir(stagedDir, { recursive: true });
 
         const data = new Uint8Array(await readFile(sourcePath));
-        const loadingTask = pdfjsLib.getDocument({data});
+        const loadingTask = pdfjsLib.getDocument({ data });
         const pdfDoc = await loadingTask.promise;
         let seq = 0;
         let pagesRendered = 0;
@@ -105,7 +105,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
             rendererStartTime: '0',
             engineIdentity: 'ws14a-in-process-pdfjs-raster',
             stagedDir,
-            sourceWitness: options.expectedSourceWitness ?? {dev: '0', ino: '0', size: String(data.byteLength), mtimeNs: '0'},
+            sourceWitness: options.expectedSourceWitness ?? { dev: '0', ino: '0', size: String(data.byteLength), mtimeNs: '0' },
             probePage: async (request) => {
                 options.signal?.throwIfAborted();
                 request.signal?.throwIfAborted();
@@ -115,7 +115,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     const view = page.view as [number, number, number, number];
                     const userUnit = typeof page.userUnit === 'number' && Number.isFinite(page.userUnit) && page.userUnit > 0 ? page.userUnit : 1;
                     const rotate = normalizePdfPageRotation(page.rotate);
-                    return {seq, page: request.page, view, userUnit, rotate};
+                    return { seq, page: request.page, view, userUnit, rotate };
                 } finally {
                     page.cleanup();
                 }
@@ -148,7 +148,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 const page = await pdfDoc.getPage(request.page);
                 try {
                     const scale = (request.dpi / 72) * request.userUnit;
-                    const viewport = page.getViewport({scale, rotation: request.rotation});
+                    const viewport = page.getViewport({ scale, rotation: request.rotation });
                     const canvas = createCanvas(dims.widthPx, dims.heightPx);
                     const ctx = canvas.getContext('2d');
                     ctx.fillStyle = '#ffffff';
@@ -224,7 +224,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                     closed = true;
                     await loadingTask.destroy().catch(() => undefined);
                     if (scratchRemoved) {
-                        await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                        await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
                     }
                 }
                 return {
@@ -235,7 +235,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 };
             },
             cleanupStagedOutputs: async () => {
-                await rm(jobDir, {recursive: true, force: true}).catch(() => undefined);
+                await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
             },
         };
     };
@@ -263,7 +263,7 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', async (importOrig
                 const heightPts = Number.parseFloat(cols[2]!);
                 const ppmPath = cols.at(-1)!;
                 const ppm = await readFile(ppmPath);
-                const {width, height, dataOffset} = parsePpmImage(ppm);
+                const { width, height, dataOffset } = parsePpmImage(ppm);
                 const canvas = createCanvas(width, height);
                 const ctx = canvas.getContext('2d');
                 const imageData = ctx.createImageData(width, height);
@@ -276,7 +276,7 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', async (importOrig
                 ctx.putImageData(imageData, 0, 0);
                 const embedded = await pdf.embedJpg(canvas.toBuffer('image/jpeg', 60));
                 const page = pdf.addPage([widthPts, heightPts]);
-                page.drawImage(embedded, {x: 0, y: 0, width: widthPts, height: heightPts});
+                page.drawImage(embedded, { x: 0, y: 0, width: widthPts, height: heightPts });
             }
             await writeFile(outputPath, await pdf.save());
             return true;
@@ -284,12 +284,12 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', async (importOrig
     };
 });
 
-const {createRasterPrintHtmlPath} = await import('@electron/utils/printHandoff');
-const {exportPdfPagesAsImages} = await import('@electron/features/image-export/main/export');
-const {optimizePdfToFile} = await import('@electron/features/documents/main/pdfOptimization');
-const {createOcrPageSizeSource} = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
-const {planOcrPageRaster} = await import('@electron/features/ocr/pipeline/popplerStage');
-const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
+const { createRasterPrintHtmlPath } = await import('@electron/utils/printHandoff');
+const { exportPdfPagesAsImages } = await import('@electron/features/image-export/main/export');
+const { optimizePdfToFile } = await import('@electron/features/documents/main/pdfOptimization');
+const { createOcrPageSizeSource } = await import('@electron/features/ocr/pipeline/pdfPageSizeProbe');
+const { planOcrPageRaster } = await import('@electron/features/ocr/pipeline/popplerStage');
+const { writeSearchablePdf } = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
 
 try {
@@ -297,7 +297,7 @@ try {
 } catch {
     configureMainJobBroker(
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({})} as never,
+            app: { getGPUFeatureStatus: () => ({}) } as never,
             performanceMode: 'auto',
         }),
     );
@@ -422,7 +422,7 @@ async function buildFixturePdf(outputPath: string, pages: readonly ITestPageSpec
         }
     }
     const hasRealRotation = pages.some((spec) => spec.realRotation !== undefined);
-    const savedBytes = await pdf.save(hasRealRotation ? {useObjectStreams: false} : undefined);
+    const savedBytes = await pdf.save(hasRealRotation ? { useObjectStreams: false } : undefined);
     if (hasRealRotation) {
         const buffer = Buffer.from(savedBytes);
         const replacements: Array<[Buffer, Buffer]> = [
@@ -520,14 +520,14 @@ function parsePrintHtmlPages(html: string) {
         heightPts: Number.parseFloat(m[3]!),
     }));
     const imageFiles = Array.from(html.matchAll(/<img src="([^"]+)"/gu)).map((m) => m[1]!);
-    return {pageRules, imageFiles};
+    return { pageRules, imageFiles };
 }
 
 describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
     let tempDir = '';
 
     beforeEach(async () => {
-        await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+        await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
         tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'ws14a-integration-'));
         state.tempRoot = tempDir;
         state.productPdftoppmCalls = 0;
@@ -536,7 +536,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
     afterEach(async () => {
         expect(state.productPdftoppmCalls).toBe(0);
         if (tempDir) {
-            await rm(tempDir, {force: true, recursive: true});
+            await rm(tempDir, { force: true, recursive: true });
             tempDir = '';
         }
     });
@@ -574,10 +574,10 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             signal: new AbortController().signal,
             log: () => undefined,
         });
-        const loadingTask = pdfjsLib.getDocument({data: new Uint8Array(await readFile(ocrPdf))});
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(await readFile(ocrPdf)) });
         const pdfjsDoc = await loadingTask.promise;
         const dpi = 144;
-        const renderedSizes: Array<{width: number; height: number}> = [];
+        const renderedSizes: Array<{ width: number; height: number }> = [];
 
         try {
             const probe = await sizeSource.read(ocrPdf, [1, 2, 3, 4]);
@@ -621,8 +621,8 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                                 bbox: [80, 80, 420, 140],
                                 direction: 'ltr',
                                 words: [
-                                    {text: 'UserUnit', bbox: [80, 80, 240, 140], direction: 'ltr', spaceAfter: true},
-                                    {text: 'Aligned', bbox: [260, 80, 420, 140], direction: 'ltr', spaceAfter: false},
+                                    { text: 'UserUnit', bbox: [80, 80, 240, 140], direction: 'ltr', spaceAfter: true },
+                                    { text: 'Aligned', bbox: [260, 80, 420, 140], direction: 'ltr', spaceAfter: false },
                                 ],
                             },
                         ],
@@ -634,7 +634,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
             pdfPageOpsBinary: pageOpsBinary,
             sourcePdfPath: ocrPdf,
             pages: (async function* () {
-                yield {pageNumber: requirePageNumber(1), layerPath};
+                yield { pageNumber: requirePageNumber(1), layerPath };
             })(),
             tempDir,
             sessionId: 'ws14a-ocr-write',
@@ -651,7 +651,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                 mediaBox: [0, 0, 200, 100],
                 cropBox: [20, 10, 180, 90],
                 realRotation: '90.0',
-                markers: [{x: 20, y: 10, width: 35, height: 35, color: {r: 220, g: 20, b: 20}}],
+                markers: [{ x: 20, y: 10, width: 35, height: 35, color: { r: 220, g: 20, b: 20 } }],
                 embeddedImage: {
                     widthPx: 600,
                     heightPx: 300,
@@ -669,8 +669,8 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         const searchDoc = await PDFDocument.create();
         const searchPage = searchDoc.addPage([400, 260]);
         searchPage.setCropBox(0, 0, 200, 260);
-        searchPage.drawText('VISIBLE_WITHOUT_PDFINFO', {x: 10, y: 160, size: 10});
-        searchPage.drawText('HIDDEN_OUTSIDE_CROP', {x: 260, y: 160, size: 10});
+        searchPage.drawText('VISIBLE_WITHOUT_PDFINFO', { x: 10, y: 160, size: 10 });
+        searchPage.drawText('HIDDEN_OUTSIDE_CROP', { x: 260, y: 160, size: 10 });
         const searchPdf = join(tempDir, 'no-pdfinfo-search.pdf');
         await writeFile(searchPdf, await searchDoc.save());
 
@@ -683,29 +683,29 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
         // 2. Raster print handoff (runs on pdfRasterHost with zero product-side Poppler)
         const printJob = await createRasterPrintHtmlPath(fixturePdf, 'No Pdfinfo Print');
         expect(printJob).not.toBeNull();
-        const {pageRules} = parsePrintHtmlPages(await readFile(printJob!.htmlPath, 'utf8'));
-        expect(pageRules).toEqual([{pageNumber: 1, widthPts: 80, heightPts: 160}]);
+        const { pageRules } = parsePrintHtmlPages(await readFile(printJob!.htmlPath, 'utf8'));
+        expect(pageRules).toEqual([{ pageNumber: 1, widthPts: 80, heightPts: 160 }]);
 
         // 3. Raster PDF optimization (runs on pdfRasterHost with zero product-side Poppler)
         const optimizedPdf = join(tempDir, 'no-pdfinfo-optimized.pdf');
         const optResult = await optimizePdfToFile(
             fixturePdf,
             optimizedPdf,
-            {preset: 'balancedScanned'},
-            {requestId: requireRequestId('w05-no-pdfinfo-opt')},
+            { preset: 'balancedScanned' },
+            { requestId: requireRequestId('w05-no-pdfinfo-opt') },
         );
         expect(optResult.outcome).toBe('saved');
         expect(existsSync(optimizedPdf)).toBe(true);
 
         // 4. Visible-page search (full stream + page-scoped assistant read)
-        const {readPdfPageTexts, streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
+        const { readPdfPageTexts, streamPdfPageTexts } = await import('@electron/features/search/pdfPageTexts');
         const streamed: string[] = [];
-        for await (const page of streamPdfPageTexts(searchPdf, {visiblePageOnly: true})) {
+        for await (const page of streamPdfPageTexts(searchPdf, { visiblePageOnly: true })) {
             streamed.push(page.text);
         }
         expect(streamed.join('\n')).toContain('VISIBLE_WITHOUT_PDFINFO');
         expect(streamed.join('\n')).not.toContain('HIDDEN_OUTSIDE_CROP');
-        const scoped = await readPdfPageTexts(searchPdf, [1], undefined, {visiblePageOnly: true});
+        const scoped = await readPdfPageTexts(searchPdf, [1], undefined, { visiblePageOnly: true });
         expect(scoped[0]!.text).toContain('VISIBLE_WITHOUT_PDFINFO');
         expect(scoped[0]!.text).not.toContain('HIDDEN_OUTSIDE_CROP');
 
@@ -741,7 +741,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                                 {
                                     bbox: [20, 40, 200, 80],
                                     direction: 'ltr',
-                                    words: [{text: 'OCR_SURVIVED', bbox: [20, 40, 200, 80], direction: 'ltr', spaceAfter: false}],
+                                    words: [{ text: 'OCR_SURVIVED', bbox: [20, 40, 200, 80], direction: 'ltr', spaceAfter: false }],
                                 },
                             ],
                         },
@@ -752,7 +752,7 @@ describe('Poppler UserUnit and canonical CropBox geometry (WS-14a)', () => {
                 pdfPageOpsBinary: pageOpsBinary,
                 sourcePdfPath: searchPdf,
                 pages: (async function* () {
-                    yield {pageNumber: requirePageNumber(1), layerPath};
+                    yield { pageNumber: requirePageNumber(1), layerPath };
                 })(),
                 tempDir,
                 sessionId: 'w05-no-pdfinfo-ocr-write',

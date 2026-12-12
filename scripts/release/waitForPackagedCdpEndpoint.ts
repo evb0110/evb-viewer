@@ -1,7 +1,7 @@
-import {setTimeout as delay} from 'node:timers/promises';
-import type {Page} from 'puppeteer-core';
-import {waitForRendererReady} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Page } from 'puppeteer-core';
+import { waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 interface IPackagedRendererBrowser {
     pages(): Promise<Page[]>;
@@ -13,7 +13,7 @@ export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number
         try {
             const response = await fetch(`http://127.0.0.1:${port}/json/version`);
             if (response.ok) {
-                const payload = (await response.json()) as {webSocketDebuggerUrl?: string};
+                const payload = (await response.json()) as { webSocketDebuggerUrl?: string };
                 if (payload.webSocketDebuggerUrl) {
                     return payload.webSocketDebuggerUrl;
                 }
@@ -32,7 +32,7 @@ export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number
  */
 export async function waitForPackagedRendererReady(page: Page, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs;
-    await waitForFunctionInPage(page, () => document.readyState === 'complete', {timeout: timeoutMs});
+    await waitForFunctionInPage(page, () => document.readyState === 'complete', { timeout: timeoutMs });
     // Puppeteer reads a zero timeout as no deadline.
     await waitForRendererReady(page, Math.max(1, deadline - Date.now()));
 }

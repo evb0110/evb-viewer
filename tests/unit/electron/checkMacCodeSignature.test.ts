@@ -1,13 +1,13 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {NativeProcessError} from '@electron/native-tools/processResult';
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
-import {checkMacCodeSignature} from '@electron/updates/checkMacCodeSignature';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NativeProcessError } from '@electron/native-tools/processResult';
+import { runNativeCommand } from '@electron/native-tools/runNativeCommand';
+import { checkMacCodeSignature } from '@electron/updates/checkMacCodeSignature';
 
-vi.mock('@electron/native-tools/runNativeCommand', () => ({runNativeCommand: vi.fn()}));
+vi.mock('@electron/native-tools/runNativeCommand', () => ({ runNativeCommand: vi.fn() }));
 
 const developerId = 'Authority=Developer ID Application: Fixture\nTeamIdentifier=ABCDE12345\n';
 
-function codesignFixture(details: string, failure?: {stage: string; error: Error}) {
+function codesignFixture(details: string, failure?: { stage: string; error: Error }) {
     vi.mocked(runNativeCommand).mockImplementation(async (command, args) => {
         const stage = args[0];
         if (command !== 'codesign' || !args.at(-1)?.endsWith('Signature Fixture.app')) {

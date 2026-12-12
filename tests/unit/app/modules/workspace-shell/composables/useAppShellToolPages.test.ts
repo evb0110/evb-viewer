@@ -1,15 +1,15 @@
-import {describe, expect, it} from 'vitest';
-import {ref} from 'vue';
-import {useAppShellToolPages} from '@app/modules/workspace-shell/composables/useAppShellToolPages';
-import type {TStartSection} from '@app/types/startSection';
-import type {ITab} from '@app/types/tabs';
+import { describe, expect, it } from 'vitest';
+import { ref } from 'vue';
+import { useAppShellToolPages } from '@app/modules/workspace-shell/composables/useAppShellToolPages';
+import type { TStartSection } from '@app/types/startSection';
+import type { ITab } from '@app/types/tabs';
 
 // A window of tabs: `documents` hold a file, the rest show Start in the section
 // recorded for them (Recent by default).
-function createShell(options: {tabIds: string[]; activeTabId: string; documents?: string[]; sections?: Record<string, TStartSection>}) {
-    const tabs = ref<ITab[]>(options.tabIds.map((id) => ({id})));
+function createShell(options: { tabIds: string[]; activeTabId: string; documents?: string[]; sections?: Record<string, TStartSection> }) {
+    const tabs = ref<ITab[]>(options.tabIds.map((id) => ({ id })));
     const activeTabId = ref(options.activeTabId);
-    const sections = ref<Record<string, TStartSection>>({...options.sections});
+    const sections = ref<Record<string, TStartSection>>({ ...options.sections });
     const documents = new Set(options.documents ?? []);
     let nextTabNumber = 1;
     const pages = useAppShellToolPages({
@@ -17,8 +17,8 @@ function createShell(options: {tabIds: string[]; activeTabId: string; documents?
         activateTabById: (tabId) => {
             activeTabId.value = tabId;
         },
-        createTab: ({activate}) => {
-            const tab = {id: `new-${nextTabNumber++}`};
+        createTab: ({ activate }) => {
+            const tab = { id: `new-${nextTabNumber++}` };
             tabs.value = [...tabs.value, tab];
             if (activate) {
                 activeTabId.value = tab.id;
@@ -31,15 +31,15 @@ function createShell(options: {tabIds: string[]; activeTabId: string; documents?
         },
         getTabStartSection: (tabId) => sections.value[tabId] ?? 'recent',
         setTabStartSection: (tabId, section) => {
-            sections.value = {...sections.value, [tabId]: section};
+            sections.value = { ...sections.value, [tabId]: section };
         },
     });
-    return {activeTabId, pages, sections, tabs};
+    return { activeTabId, pages, sections, tabs };
 }
 
 describe('useAppShellToolPages', () => {
     it('opens Combine in the active Start tab', () => {
-        const shell = createShell({tabIds: ['start'], activeTabId: 'start'});
+        const shell = createShell({ tabIds: ['start'], activeTabId: 'start' });
 
         shell.pages.openCombinePage();
 
@@ -49,7 +49,7 @@ describe('useAppShellToolPages', () => {
     });
 
     it('opens Combine in a new tab when every tab holds a document', () => {
-        const shell = createShell({tabIds: ['doc'], activeTabId: 'doc', documents: ['doc']});
+        const shell = createShell({ tabIds: ['doc'], activeTabId: 'doc', documents: ['doc'] });
 
         shell.pages.openCombinePage();
 
@@ -59,7 +59,7 @@ describe('useAppShellToolPages', () => {
     });
 
     it('returns to the tab that already shows Combine instead of opening another', () => {
-        const shell = createShell({tabIds: ['doc', 'combine'], activeTabId: 'doc', documents: ['doc'], sections: {combine: 'combine'}});
+        const shell = createShell({ tabIds: ['doc', 'combine'], activeTabId: 'doc', documents: ['doc'], sections: { combine: 'combine' } });
 
         shell.pages.openCombinePage();
 
@@ -68,7 +68,7 @@ describe('useAppShellToolPages', () => {
     });
 
     it('opens Settings in another tab instead of replacing a Start tab that shows Combine', () => {
-        const shell = createShell({tabIds: ['combine'], activeTabId: 'combine', sections: {combine: 'combine'}});
+        const shell = createShell({ tabIds: ['combine'], activeTabId: 'combine', sections: { combine: 'combine' } });
 
         shell.pages.openSettingsPage();
 
@@ -78,7 +78,7 @@ describe('useAppShellToolPages', () => {
     });
 
     it('opens Combine in another tab instead of replacing a Start tab that shows Settings', () => {
-        const shell = createShell({tabIds: ['settings', 'recent'], activeTabId: 'settings', sections: {settings: 'settings'}});
+        const shell = createShell({ tabIds: ['settings', 'recent'], activeTabId: 'settings', sections: { settings: 'settings' } });
 
         shell.pages.openCombinePage();
 

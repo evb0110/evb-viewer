@@ -1,9 +1,9 @@
-import {describe, expect, it, vi} from 'vitest';
-import {parsePageNumber} from '@contracts/pageNumbers';
-import {DEFAULT_DOCUMENT_SEARCH_OPTIONS} from '@app/modules/document-viewer/providers/documentSearch';
-import {createDocumentPageSourceSearchBackend} from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
-import {requireRequestId} from '@contracts/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import { DEFAULT_DOCUMENT_SEARCH_OPTIONS } from '@app/modules/document-viewer/providers/documentSearch';
+import { createDocumentPageSourceSearchBackend } from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
+import { requireRequestId } from '@contracts/shared';
 
 function asSource(source: Partial<IDocumentPageSource>) {
     return source as IDocumentPageSource;
@@ -62,8 +62,8 @@ describe('createDocumentPageSourceSearchBackend', () => {
         const backend = createDocumentPageSourceSearchBackend(
             asSource({
                 pageCount: 3,
-                searchProvider: {search},
-                textProvider: {getPageText},
+                searchProvider: { search },
+                textProvider: { getPageText },
             }),
         );
         const onProgress = vi.fn();
@@ -114,7 +114,7 @@ describe('createDocumentPageSourceSearchBackend', () => {
             createDocumentPageSourceSearchBackend(
                 asSource({
                     pageCount: 1,
-                    textProvider: {getPageText: vi.fn()},
+                    textProvider: { getPageText: vi.fn() },
                 }),
             ),
         ).toBeNull();

@@ -15,7 +15,7 @@
             <div
                 ref="ocrBodyRef"
                 class="ocr-body flex min-h-0 flex-1 flex-col gap-4"
-                :class="{'is-configuring': isConfiguring}"
+                :class="{ 'is-configuring': isConfiguring }"
                 :style="searchFrameStyle"
             >
                 <!-- Configuration stays editable after an OCR error so errors remain recoverable -->
@@ -50,7 +50,7 @@
                                         size="xs"
                                         class="copy-logs"
                                         :loading="isCopyingLogs"
-                                        :ui="{leadingIcon: 'motion-reduce:animate-none'}"
+                                        :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                                         :aria-label="t('ocr.copyLogs')"
                                         @click="handleCopyLogs"
                                     />
@@ -72,7 +72,7 @@
                             />
                             <div
                                 class="custom-range-reveal"
-                                :class="{'is-open': showCustomRange}"
+                                :class="{ 'is-open': showCustomRange }"
                             >
                                 <div class="custom-range-reveal-inner">
                                     <UInput
@@ -99,11 +99,11 @@
                                 <template #legend>
                                     {{ t('ocr.supersession.label') }}
                                     <OcrSettingHelpTooltip
-                                        :trigger-label="t('ocr.settingHelpAria', {setting: t('ocr.supersession.label')})"
+                                        :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.supersession.label') })"
                                         :options="supersessionPolicyHelpItems"
                                     />
                                 </template>
-                                <template #description="{item}">
+                                <template #description="{ item }">
                                     <span class="policy-option-description">{{ item.description }}</span>
                                 </template>
                             </URadioGroup>
@@ -113,7 +113,7 @@
                                 :unmount-on-hide="false"
                                 class="supersession-advanced"
                             >
-                                <template #default="{open: isAdvancedOpen}">
+                                <template #default="{ open: isAdvancedOpen }">
                                     <button
                                         type="button"
                                         class="supersession-advanced-toggle"
@@ -152,7 +152,7 @@
                                 <template #legend>
                                     {{ t('ocr.qualityProfile.label') }}
                                     <OcrSettingHelpTooltip
-                                        :trigger-label="t('ocr.settingHelpAria', {setting: t('ocr.qualityProfile.label')})"
+                                        :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.qualityProfile.label') })"
                                         :options="qualityProfileHelpItems"
                                     />
                                 </template>
@@ -175,7 +175,7 @@
                                     <template #legend>
                                         {{ t('ocr.preprocessing.label') }}
                                         <OcrSettingHelpTooltip
-                                            :trigger-label="t('ocr.settingHelpAria', {setting: t('ocr.preprocessing.label')})"
+                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.preprocessing.label') })"
                                             :options="preprocessingModeHelpItems"
                                         />
                                     </template>
@@ -190,7 +190,7 @@
                                     <template #label>
                                         {{ t('ocr.pageSegmentation.label') }}
                                         <OcrSettingHelpTooltip
-                                            :trigger-label="t('ocr.settingHelpAria', {setting: t('ocr.pageSegmentation.label')})"
+                                            :trigger-label="t('ocr.settingHelpAria', { setting: t('ocr.pageSegmentation.label') })"
                                             :options="pageSegmentationHelpItems"
                                         />
                                     </template>
@@ -288,7 +288,7 @@
                                                 <span class="chip-name">{{ item.label }}</span>
                                                 <span
                                                     class="chip-code"
-                                                    :class="{'is-selected': item.isSelected}"
+                                                    :class="{ 'is-selected': item.isSelected }"
                                                     >{{ item.value }}</span
                                                 >
                                                 <span
@@ -300,12 +300,12 @@
                                                 <span
                                                     v-if="item.modelState !== 'ready'"
                                                     class="chip-state"
-                                                    :class="{'is-error': item.modelState === 'error'}"
+                                                    :class="{ 'is-error': item.modelState === 'error' }"
                                                 >
                                                     <UIcon
                                                         :name="getLanguageModelStateIcon(item.modelState)"
                                                         class="size-3 motion-reduce:animate-none"
-                                                        :class="{'animate-spin': item.modelState === 'downloading'}"
+                                                        :class="{ 'animate-spin': item.modelState === 'downloading' }"
                                                         aria-hidden="true"
                                                     />
                                                     {{ t(getLanguageModelStateLabelKey(item.modelState), undefined) }}
@@ -315,7 +315,7 @@
                                                 v-if="item.isSelected && !item.isPrimary"
                                                 type="button"
                                                 class="chip-promote-button"
-                                                :aria-label="t('ocr.languagePicker.makePrimaryAria', {language: item.label})"
+                                                :aria-label="t('ocr.languagePicker.makePrimaryAria', { language: item.label })"
                                                 @click="handlePromotePrimaryLanguage(item.value)"
                                             >
                                                 <UIcon
@@ -367,7 +367,7 @@
                             <template #processed>
                                 <span
                                     class="progress-page-count"
-                                    :style="{minInlineSize: `${String(progress.totalPages).length}ch`}"
+                                    :style="{ minInlineSize: `${String(progress.totalPages).length}ch` }"
                                     >{{ progress.processedCount }}</span
                                 >
                             </template>
@@ -395,7 +395,7 @@
                 >
                     <UIcon
                         :name="hasResultWarning ? 'i-ph-warning-circle' : 'i-ph-check-circle'"
-                        :class="['results-icon size-8', {'is-warning': hasResultWarning}]"
+                        :class="['results-icon size-8', { 'is-warning': hasResultWarning }]"
                     />
                     <span class="results-text">{{ resultStatusText }}</span>
                     <div
@@ -416,7 +416,7 @@
                                 size="xs"
                                 class="copy-logs"
                                 :loading="isCopyingLogs"
-                                :ui="{leadingIcon: 'motion-reduce:animate-none'}"
+                                :ui="{ leadingIcon: 'motion-reduce:animate-none' }"
                                 :aria-label="t('ocr.copyLogs')"
                                 @click="handleCopyLogs"
                             />
@@ -483,20 +483,20 @@
 </template>
 
 <script setup lang="ts">
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOcrPreprocessingMode, TOcrQualityProfile} from '@contracts/electronApiOcr';
-import type {TOcrLanguageCode} from '@contracts/ocrLanguages';
-import type {TTranslationKey} from '@i18n-app';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOcrPreprocessingMode, TOcrQualityProfile } from '@contracts/electronApiOcr';
+import type { TOcrLanguageCode } from '@contracts/ocrLanguages';
+import type { TTranslationKey } from '@i18n-app';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import OcrSettingHelpTooltip from '@app/modules/ocr-panel/components/OcrSettingHelpTooltip.vue';
-import {OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE} from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
-import type {TOcrLanguageModelDisplayState, TOcrPopupPresenter} from '@app/modules/ocr-panel/runtime/useOcrPopupPresenter';
-import type {TOcrPageRange} from '@app/utils/ocr/ocrTypes';
+import { OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE } from '@app/modules/ocr-panel/runtime/ocrPopupSettings';
+import type { TOcrLanguageModelDisplayState, TOcrPopupPresenter } from '@app/modules/ocr-panel/runtime/useOcrPopupPresenter';
+import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
-import {useWindowSize} from '@vueuse/core';
-import {I18nT} from 'vue-i18n';
+import { useWindowSize } from '@vueuse/core';
+import { I18nT } from 'vue-i18n';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 type TOcrPageSegmentationLabelKey = Extract<TTranslationKey, `ocr.pageSegmentation.options.${string}`>;
 type TOcrPageSegmentationHelpKey = Extract<TTranslationKey, `ocr.pageSegmentation.help.${string}`>;
 type TOcrSupersessionChoice = 'missing-only' | 'repeat';
@@ -529,7 +529,7 @@ const ocrPageSegmentationOptions = [
     labelKey: TOcrPageSegmentationLabelKey;
     helpKey: TOcrPageSegmentationHelpKey;
 }>;
-const formFieldUi = {label: 'label ocr-setting-legend'} as const;
+const formFieldUi = { label: 'label ocr-setting-legend' } as const;
 const listRadioGroupUi = {
     fieldset: 'gap-y-2',
     legend: 'label ocr-setting-legend',
@@ -633,12 +633,12 @@ const ocrModalUi = computed(() => ({
 
 // Keep the dialog body height while filtering languages so the list does not shrink under the pointer.
 const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
-const {height: windowHeight} = useWindowSize();
+const { height: windowHeight } = useWindowSize();
 watch(
     () => languageSearchQueryModel.value.trim() !== '',
     (isSearching) => {
         const bodyHeight = ocrBodyRef.value?.offsetHeight;
-        languageSearchFrame.value = isSearching && bodyHeight ? {bodyHeight, windowHeight: windowHeight.value} : null;
+        languageSearchFrame.value = isSearching && bodyHeight ? { bodyHeight, windowHeight: windowHeight.value } : null;
     },
 );
 const searchFrameStyle = computed(() => {
@@ -646,7 +646,7 @@ const searchFrameStyle = computed(() => {
     if (!isConfiguring.value || frame === null) {
         return undefined;
     }
-    return {minHeight: `${frame.bodyHeight - Math.max(0, frame.windowHeight - windowHeight.value)}px`};
+    return { minHeight: `${frame.bodyHeight - Math.max(0, frame.windowHeight - windowHeight.value)}px` };
 });
 
 const repeatAdvancedOpen = ref(false);
@@ -668,7 +668,7 @@ async function handleToggleLanguageChip(code: TOcrLanguageCode, event: MouseEven
     const scrollRegion = list && list.scrollHeight > list.clientHeight ? list : list?.closest<HTMLElement>('.ocr-dialog-body');
     const scrollTop = scrollRegion?.scrollTop ?? 0;
     toggleLanguageSelection(code);
-    await focusLanguageChipToggle(code, {preventScroll: true});
+    await focusLanguageChipToggle(code, { preventScroll: true });
     if (scrollRegion) {
         scrollRegion.scrollTop = scrollTop;
     }
@@ -689,16 +689,16 @@ const visibleLanguagePickerGroups = computed(() =>
         })),
 );
 
-const pageRangeOptions = computed<Array<{value: TOcrPageRange; label: string}>>(() => [
-    {value: 'all', label: t('ocr.allPages', {total: totalPages})},
-    {value: 'current', label: t('ocr.currentPage', {page: currentPage})},
-    {value: 'custom', label: t('ocr.customRange')},
+const pageRangeOptions = computed<Array<{ value: TOcrPageRange; label: string }>>(() => [
+    { value: 'all', label: t('ocr.allPages', { total: totalPages }) },
+    { value: 'current', label: t('ocr.currentPage', { page: currentPage }) },
+    { value: 'custom', label: t('ocr.customRange') },
 ]);
 const qualityProfileItems = computed(() =>
-    ocrQualityProfileOptions.map((profile) => ({value: profile, label: t(`ocr.qualityProfile.options.${profile}`, undefined)})),
+    ocrQualityProfileOptions.map((profile) => ({ value: profile, label: t(`ocr.qualityProfile.options.${profile}`, undefined) })),
 );
 const preprocessingModeItems = computed(() =>
-    ocrPreprocessingModeOptions.map((mode) => ({value: mode, label: t(`ocr.preprocessing.options.${mode}`, undefined)})),
+    ocrPreprocessingModeOptions.map((mode) => ({ value: mode, label: t(`ocr.preprocessing.options.${mode}`, undefined) })),
 );
 const supersessionChoiceItems = computed(() =>
     ocrSupersessionChoices.map((choice) => ({
@@ -707,7 +707,7 @@ const supersessionChoiceItems = computed(() =>
         description: t(`ocr.supersession.primaryDescriptions.${choice}`, undefined),
     })),
 );
-const supersessionPolicyHelpItems = computed(() => supersessionChoiceItems.value.map(({label, description}) => ({label, description})));
+const supersessionPolicyHelpItems = computed(() => supersessionChoiceItems.value.map(({ label, description }) => ({ label, description })));
 const pageSegmentationItems = computed(() =>
     ocrPageSegmentationOptions.map((option) => ({
         value: option.value === '' ? OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE : option.value,

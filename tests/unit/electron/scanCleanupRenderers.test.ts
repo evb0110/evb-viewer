@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type * as FsPromises from 'node:fs/promises';
-import {decode} from 'fast-png';
+import { decode } from 'fast-png';
 import type * as RasterLayerDimensions from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
+import { createScanCleanupRenderers } from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
 
 const mocks = vi.hoisted(() => ({
     readPngDimensions: vi.fn(),
@@ -32,7 +32,7 @@ describe('createScanCleanupRenderers', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.rm.mockResolvedValue(undefined);
-        mocks.stat.mockResolvedValue({isFile: () => true});
+        mocks.stat.mockResolvedValue({ isFile: () => true });
         mocks.readPngDimensions.mockResolvedValue({
             width: 1,
             height: 1,
@@ -70,11 +70,11 @@ describe('createScanCleanupRenderers', () => {
                     stdout: '',
                 };
             });
-            const {renderPage} = createScanCleanupRenderers(runCommand);
+            const { renderPage } = createScanCleanupRenderers(runCommand);
             const controller = new AbortController();
 
             await renderPage(
-                {pdftoppmBinary: '/bin/pdftoppm'},
+                { pdftoppmBinary: '/bin/pdftoppm' },
                 vi.fn(),
                 1,
                 '/tmp/source.pdf',
@@ -94,7 +94,7 @@ describe('createScanCleanupRenderers', () => {
             expect(runCommand).toHaveBeenCalledWith(
                 '/bin/pdftoppm',
                 ['-cropbox', '-r', '300', '-f', '1', '-l', '1', '-singlefile', '/tmp/source.pdf', join(root, 'page')],
-                expect.objectContaining({signal: controller.signal}),
+                expect.objectContaining({ signal: controller.signal }),
             );
             const image = decode(await actualFs.readFile(join(root, 'page.png')));
             expect({
@@ -108,7 +108,7 @@ describe('createScanCleanupRenderers', () => {
                 channels: 3,
                 pixels: [200, 10, 20, 30, 40, 250],
             });
-            await expect(actualFs.stat(join(root, 'page.ppm'))).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(actualFs.stat(join(root, 'page.ppm'))).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             await actualFs.rm(root, {
                 force: true,
@@ -121,9 +121,9 @@ describe('createScanCleanupRenderers', () => {
         const rendererError = new Error('pdftoppm failed after opening the output');
         const runCommand = vi.fn().mockRejectedValue(rendererError);
         mocks.rm.mockRejectedValue(new Error('cleanup failed'));
-        const {renderPage} = createScanCleanupRenderers(runCommand);
+        const { renderPage } = createScanCleanupRenderers(runCommand);
 
-        await expect(renderPage({pdftoppmBinary: '/bin/pdftoppm'}, vi.fn(), 1, '/tmp/source.pdf', '/tmp/page.png', 300)).rejects.toBe(
+        await expect(renderPage({ pdftoppmBinary: '/bin/pdftoppm' }, vi.fn(), 1, '/tmp/source.pdf', '/tmp/page.png', 300)).rejects.toBe(
             rendererError,
         );
     });
@@ -143,8 +143,8 @@ describe('createScanCleanupRenderers', () => {
                 await fs.writeFile(ppm, 'partial PPM');
                 throw failure;
             };
-            const {renderPage} = createScanCleanupRenderers(runCommand);
-            await expect(renderPage({pdftoppmBinary: '/bin/pdftoppm'}, vi.fn(), 1, '/source.pdf', png, 300)).rejects.toBe(failure);
+            const { renderPage } = createScanCleanupRenderers(runCommand);
+            await expect(renderPage({ pdftoppmBinary: '/bin/pdftoppm' }, vi.fn(), 1, '/source.pdf', png, 300)).rejects.toBe(failure);
             expect(await fs.readdir(root)).toEqual([]);
         } finally {
             await fs.rm(root, {
@@ -172,14 +172,14 @@ describe('createScanCleanupRenderers', () => {
                     stderr: '',
                 };
             };
-            const {renderPagePpm} = createScanCleanupRenderers(runCommand, {
+            const { renderPagePpm } = createScanCleanupRenderers(runCommand, {
                 maxDimensionPx: oversized ? 1 : 10,
                 maxPixels: oversized ? 1 : 10,
             });
-            const result = renderPagePpm({pdftoppmBinary: '/bin/pdftoppm'}, vi.fn(), 1, '/source.pdf', output, 300);
+            const result = renderPagePpm({ pdftoppmBinary: '/bin/pdftoppm' }, vi.fn(), 1, '/source.pdf', output, 300);
             if (oversized) {
                 await expect(result).rejects.toThrow('PPM raster 2x1 exceeds limits');
-                await expect(fs.stat(output)).rejects.toMatchObject({code: 'ENOENT'});
+                await expect(fs.stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
             } else {
                 await result;
                 expect(await fs.readFile(output)).toEqual(bytes);
@@ -217,9 +217,9 @@ describe('scanCleanupHostRaster (P2-10)', () => {
 
     it('resolves fractional CropBox, partial intersection, non-unit UserUnit, off-crop MediaBox derived view, and single-offset ROI edge checks', async () => {
         const actualFs = await actualFsPromise;
-        const {composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry} =
+        const { composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry } =
             await import('@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy');
-        const {renderScanCleanupHostPage} = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+        const { renderScanCleanupHostPage } = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
 
         // 1. Non-unit UserUnit=2, physical DPI 72 passed ONCE (never doubled to 144).
         const userUnitPlan = resolveScanCleanupHostPageGeometry(
@@ -257,7 +257,7 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             72,
         );
         expect(fractionalPlan.grid).toBe('cropbox');
-        expect(fractionalPlan.box).toEqual({xPoints: 10.3, yPoints: 10.7, widthPoints: 100.4, heightPoints: 50.2});
+        expect(fractionalPlan.box).toEqual({ xPoints: 10.3, yPoints: 10.7, widthPoints: 100.4, heightPoints: 50.2 });
 
         // 3. Partial CropBox intersection clips against MediaBox, and disjoint CropBox falls back to MediaBox.
         const partialPlan = resolveScanCleanupHostPageGeometry(
@@ -277,7 +277,7 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             72,
         );
         expect(partialPlan.grid).toBe('mediabox-slice');
-        expect(partialPlan.slice).toEqual({x: 0, y: 10, width: 100, height: 80});
+        expect(partialPlan.slice).toEqual({ x: 0, y: 10, width: 100, height: 80 });
 
         const disjointPlan = resolveScanCleanupHostPageGeometry(
             {
@@ -300,15 +300,15 @@ describe('scanCleanupHostRaster (P2-10)', () => {
         expect(disjointPlan.expectedHeightPx).toBe(100);
 
         // 4. Detail ROI adds base slice offset ONCE and rejects out-of-bounds edges.
-        const composed = composeScanCleanupHostRasterRoi(partialPlan, {x: 12, y: 8, width: 24, height: 16});
+        const composed = composeScanCleanupHostRasterRoi(partialPlan, { x: 12, y: 8, width: 24, height: 16 });
         expect(composed).toEqual({
-            region: {x: 12, y: 18, width: 24, height: 16},
+            region: { x: 12, y: 18, width: 24, height: 16 },
             expectedWidthPx: 24,
             expectedHeightPx: 16,
         });
-        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: -1, y: 0, width: 10, height: 10})).toThrow(RangeError);
-        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: 95, y: 0, width: 10, height: 10})).toThrow(RangeError);
-        expect(() => composeScanCleanupHostRasterRoi(partialPlan, {x: 0, y: 75, width: 10, height: 10})).toThrow(RangeError);
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, { x: -1, y: 0, width: 10, height: 10 })).toThrow(RangeError);
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, { x: 95, y: 0, width: 10, height: 10 })).toThrow(RangeError);
+        expect(() => composeScanCleanupHostRasterRoi(partialPlan, { x: 0, y: 75, width: 10, height: 10 })).toThrow(RangeError);
 
         // 5. Off-crop MediaBox triggers createPdfDerivedView({kind: 'remove-crop'}) and disposes it cleanly.
         const dir = await actualFs.mkdtemp(join(tmpdir(), 'p210-off-crop-'));
@@ -317,7 +317,7 @@ describe('scanCleanupHostRaster (P2-10)', () => {
         await actualFs.writeFile(sourcePdfPath, '%PDF-1.7\n');
         await actualFs.writeFile(derivedPdfPath, '%PDF-1.7\n');
         onTestFinished(async () => {
-            await actualFs.rm(dir, {recursive: true, force: true});
+            await actualFs.rm(dir, { recursive: true, force: true });
         });
 
         const disposeDerived = vi.fn(async () => undefined);
@@ -337,7 +337,7 @@ describe('scanCleanupHostRaster (P2-10)', () => {
                 format: 'ppm',
                 physicalDpi: 72,
                 renderBox: 'mediabox',
-                roi: {x: 0, y: 0, width: 20, height: 10},
+                roi: { x: 0, y: 0, width: 20, height: 10 },
                 pageGeometry: {
                     pageNumber: 1,
                     xPoints: 40,
@@ -362,19 +362,19 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             {
                 pageOpsWasmPath: null,
                 createDerivedView: createDerivedView as never,
-                openRasterJob: vi.fn(async (opts: {sourcePath: string}) => {
+                openRasterJob: vi.fn(async (opts: { sourcePath: string }) => {
                     openedPaths.push(opts.sourcePath);
                     const staged = join(dir, 'staged-offcrop.ppm');
                     return {
                         jobId: 'job-offcrop',
-                        limits: {maxPixels: 160_000_000, maxDimensionPx: 32_768},
+                        limits: { maxPixels: 160_000_000, maxDimensionPx: 32_768 },
                         probePage: vi.fn(),
-                        renderPage: vi.fn(async (req: {region?: unknown}) => {
+                        renderPage: vi.fn(async (req: { region?: unknown }) => {
                             renderedRegions.push(req.region);
                             await actualFs.writeFile(staged, ppm20x10);
-                            return {page: 1, width: 20, height: 10, channels: 3 as const, outputPath: staged, format: 'ppm' as const};
+                            return { page: 1, width: 20, height: 10, channels: 3 as const, outputPath: staged, format: 'ppm' as const };
                         }),
-                        close: vi.fn(async (closeOpts?: {keepStagedOutputs?: boolean}) => ({
+                        close: vi.fn(async (closeOpts?: { keepStagedOutputs?: boolean }) => ({
                             terminationProven: true,
                             closeDurationMs: 1,
                             scratchRemoved: !closeOpts?.keepStagedOutputs,
@@ -386,9 +386,9 @@ describe('scanCleanupHostRaster (P2-10)', () => {
             },
         );
 
-        expect(createDerivedView).toHaveBeenCalledWith(expect.objectContaining({kind: 'remove-crop', sourcePath: sourcePdfPath}));
+        expect(createDerivedView).toHaveBeenCalledWith(expect.objectContaining({ kind: 'remove-crop', sourcePath: sourcePdfPath }));
         expect(openedPaths).toEqual([derivedPdfPath]);
-        expect(renderedRegions).toEqual([{x: 0, y: 0, width: 20, height: 10}]);
+        expect(renderedRegions).toEqual([{ x: 0, y: 0, width: 20, height: 10 }]);
         expect(disposeDerived).toHaveBeenCalledTimes(1);
     });
 });

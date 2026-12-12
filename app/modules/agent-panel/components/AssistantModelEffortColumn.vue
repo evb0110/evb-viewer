@@ -50,10 +50,10 @@
 </template>
 
 <script setup lang="ts">
-import type {IAgentAssistantModelOption} from '@contracts/agent';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import type { IAgentAssistantModelOption } from '@contracts/agent';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
-const {model, modelLabel, effort} = defineProps<{
+const { model, modelLabel, effort } = defineProps<{
     model: IAgentAssistantModelOption | undefined;
     modelLabel: string;
     effort: string;
@@ -62,7 +62,7 @@ const emit = defineEmits<{
     pick: [effort: string];
     back: [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const column = ref<HTMLElement | null>(null);
 const efforts = computed(() => model?.reasoningEfforts ?? []);
 const shown = computed(() => efforts.value.some((option) => option.id === effort));
@@ -71,8 +71,8 @@ const shown = computed(() => efforts.value.some((option) => option.id === effort
 function focusLevel() {
     const rows = column.value?.querySelectorAll<HTMLElement>('[data-effort-level]');
     const row = column.value?.querySelector<HTMLElement>('[data-effort-level][aria-checked="true"]') ?? rows?.[0];
-    row?.focus({preventScroll: true});
-    row?.scrollIntoView({block: 'nearest'});
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest' });
     return Boolean(row);
 }
 
@@ -96,14 +96,14 @@ function handleKeydown(event: KeyboardEvent) {
         return;
     }
     next.focus();
-    next.scrollIntoView({block: 'nearest'});
+    next.scrollIntoView({ block: 'nearest' });
     // A radio group selects the level the arrow moves to.
     if (next.dataset.effortId && next.dataset.effortId !== effort) {
         emit('pick', next.dataset.effortId);
     }
 }
 
-defineExpose({focusLevel});
+defineExpose({ focusLevel });
 </script>
 
 <style lang="scss" scoped>

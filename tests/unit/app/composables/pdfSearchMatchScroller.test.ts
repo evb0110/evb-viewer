@@ -1,6 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createPdfSearchMatchScroller} from '@app/modules/pdf-viewer/engine/pdf-search-match-scroller/createPdfSearchMatchScroller';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it, vi } from 'vitest';
+import { createPdfSearchMatchScroller } from '@app/modules/pdf-viewer/engine/pdf-search-match-scroller/createPdfSearchMatchScroller';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 describe('createPdfSearchMatchScroller', () => {
     it('emits exactly one semantic rect request with no polling or private scroll', () => {
@@ -87,7 +87,7 @@ describe('createPdfSearchMatchScroller', () => {
                     wholeWord: true,
                     useRegex: false,
                 },
-                matches: [{start: 100}, {start: 200}, {start: 300}],
+                matches: [{ start: 100 }, { start: 200 }, { start: 300 }],
             }),
             revealSearchNavigationTarget,
         });
@@ -100,7 +100,7 @@ describe('createPdfSearchMatchScroller', () => {
                 pageMatchIndex: 2,
                 matchIndex: 12,
                 searchQuery: 'needle',
-                searchOptions: {wholeWord: true},
+                searchOptions: { wholeWord: true },
                 expectedPageMatchCount: 3,
             },
         });
@@ -125,7 +125,7 @@ describe('createPdfSearchMatchScroller', () => {
             }),
             getCurrentSearchPageMatches: () => ({
                 searchQuery: 'needle',
-                matches: [{start: 100}, {start: 20}],
+                matches: [{ start: 100 }, { start: 20 }],
             }),
             revealSearchNavigationTarget,
         });

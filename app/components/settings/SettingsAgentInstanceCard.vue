@@ -91,12 +91,12 @@
                 <div class="detail-row-control detail-row-control--identity">
                     <UPopover
                         v-model:open="accentPopoverOpen"
-                        :content="{side: 'bottom', align: 'end', sideOffset: 6}"
+                        :content="{ side: 'bottom', align: 'end', sideOffset: 6 }"
                     >
                         <button
                             type="button"
                             class="accent-trigger"
-                            :style="card.instance.accentColor ? {backgroundColor: card.instance.accentColor} : undefined"
+                            :style="card.instance.accentColor ? { backgroundColor: card.instance.accentColor } : undefined"
                             :aria-label="t('assistant.accentColor')"
                             :disabled="disabled"
                         >
@@ -311,7 +311,7 @@
                             placeholder="VARIABLE_NAME"
                             autocomplete="off"
                             :disabled="disabled || (entry.secret && entry.configured === true)"
-                            @update:model-value="emit('update-environment', entry.uiId, {name: String($event)}, false)"
+                            @update:model-value="emit('update-environment', entry.uiId, { name: String($event) }, false)"
                             @keydown.enter.prevent="emit('commit-environment')"
                         />
                         <UInput
@@ -325,7 +325,7 @@
                             :type="entry.secret ? 'password' : 'text'"
                             autocomplete="off"
                             :disabled="disabled"
-                            @update:model-value="emit('update-environment', entry.uiId, {value: String($event)}, false)"
+                            @update:model-value="emit('update-environment', entry.uiId, { value: String($event) }, false)"
                             @keydown.enter.prevent="emit('commit-environment')"
                         />
                         <AppTooltip :text="t(entry.secret ? 'assistant.sensitiveStored' : 'assistant.plainText')">
@@ -338,7 +338,7 @@
                                 size="xs"
                                 :disabled="disabled || (entry.secret && entry.configured === true)"
                                 @mousedown.prevent
-                                @click="emit('update-environment', entry.uiId, {secret: !entry.secret}, true)"
+                                @click="emit('update-environment', entry.uiId, { secret: !entry.secret }, true)"
                             />
                         </AppTooltip>
                         <UButton
@@ -459,7 +459,7 @@
                             v-for="model in group.models"
                             :key="model.id"
                             class="model-row"
-                            :class="{'is-hidden': isModelHidden(model)}"
+                            :class="{ 'is-hidden': isModelHidden(model) }"
                         >
                             <div class="model-row-info">
                                 <span class="model-row-label">{{ model.label }}</span>
@@ -482,7 +482,7 @@
                                     color="neutral"
                                     variant="ghost"
                                     size="xs"
-                                    :class="{'is-favorite-btn': isFavorite(model.id)}"
+                                    :class="{ 'is-favorite-btn': isFavorite(model.id) }"
                                     @click="toggleFavorite(card.instance.id, model.id)"
                                 />
                                 <UButton
@@ -521,17 +521,17 @@
 </template>
 
 <script setup lang="ts">
-import type {IAgentAssistantModelOption} from '@contracts/agent';
+import type { IAgentAssistantModelOption } from '@contracts/agent';
 import {
     normalizeAssistantAccentColor,
     type IAssistantCustomModel,
     type IAssistantInstanceConfig,
     type TAssistantDriver,
 } from '@contracts/assistant';
-import type {TSettingsAssistantStatusTone} from '@app/modules/workspace-shell/public/settingsAssistant';
-import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
-import {modelPickerKey, useAssistantModelFavorites} from '@app/modules/agent-panel/public/providerPresentation';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import type { TSettingsAssistantStatusTone } from '@app/modules/workspace-shell/public/settingsAssistant';
+import { AssistantProviderIcon } from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
+import { modelPickerKey, useAssistantModelFavorites } from '@app/modules/agent-panel/public/providerPresentation';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 import SettingsAgentAccentSwatches from './SettingsAgentAccentSwatches.vue';
 
 export interface IEditableAssistantEnvironmentEntry {
@@ -580,8 +580,8 @@ const emit = defineEmits<{
     'remove-environment': [uiId: string];
 }>();
 
-const {t} = useTypedI18n();
-const {favoriteKeys, toggleFavorite} = useAssistantModelFavorites();
+const { t } = useTypedI18n();
+const { favoriteKeys, toggleFavorite } = useAssistantModelFavorites();
 
 const DRIVER_COPY = {
     codex: {
@@ -680,7 +680,7 @@ watch(
             accentHexDraft.value = accentColor ?? '';
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 watch(
@@ -699,7 +699,7 @@ function selectAccentColor(color: string) {
     accentHexDraft.value = normalized ?? '';
     accentPopoverOpen.value = false;
     if (normalized !== props.card.instance.accentColor) {
-        emit('commit-instance', {accentColor: normalized});
+        emit('commit-instance', { accentColor: normalized });
     }
 }
 
@@ -721,7 +721,7 @@ function commitDisplayName() {
     const trimmed = displayNameDraft.value.trim() || props.card.driverLabel;
     displayNameDraft.value = trimmed;
     if (trimmed !== props.card.instance.displayName) {
-        emit('commit-instance', {displayName: trimmed});
+        emit('commit-instance', { displayName: trimmed });
     }
 }
 
@@ -730,7 +730,7 @@ function commitBinaryPath() {
     binaryPathDraft.value = trimmed;
     const next = trimmed || undefined;
     if (next !== (props.card.instance.binaryPath || undefined)) {
-        emit('commit-instance', {binaryPath: next});
+        emit('commit-instance', { binaryPath: next });
     }
 }
 
@@ -739,7 +739,7 @@ function commitHomePath() {
     homePathDraft.value = trimmed;
     const next = trimmed || undefined;
     if (next !== (props.card.instance.homePath || undefined)) {
-        emit('commit-instance', {homePath: next});
+        emit('commit-instance', { homePath: next });
     }
 }
 
@@ -748,7 +748,7 @@ function commitShadowHomePath() {
     shadowHomePathDraft.value = trimmed;
     const next = trimmed || undefined;
     if (next !== (props.card.instance.shadowHomePath || undefined)) {
-        emit('commit-instance', {shadowHomePath: next});
+        emit('commit-instance', { shadowHomePath: next });
     }
 }
 
@@ -771,7 +771,7 @@ function handleEnvironmentRowFocusOut(event: FocusEvent) {
 function commitLaunchArgs() {
     const next = launchArgsDraft.value;
     if (next !== (props.card.instance.launchArgs ?? '')) {
-        emit('commit-instance', {launchArgs: next});
+        emit('commit-instance', { launchArgs: next });
     }
 }
 
@@ -829,15 +829,15 @@ const groupedModels = computed(() => {
             visible.push(model);
         }
     }
-    const groups: Array<{key: string; label: string; models: IAgentAssistantModelOption[]}> = [];
+    const groups: Array<{ key: string; label: string; models: IAgentAssistantModelOption[] }> = [];
     if (favorites.length) {
-        groups.push({key: 'favorites', label: t('assistant.favorites'), models: favorites});
+        groups.push({ key: 'favorites', label: t('assistant.favorites'), models: favorites });
     }
     if (visible.length) {
-        groups.push({key: 'visible', label: favorites.length ? t('assistant.allModels') : '', models: visible});
+        groups.push({ key: 'visible', label: favorites.length ? t('assistant.allModels') : '', models: visible });
     }
     if (hidden.length) {
-        groups.push({key: 'hidden', label: t('assistant.hiddenModels'), models: hidden});
+        groups.push({ key: 'hidden', label: t('assistant.hiddenModels'), models: hidden });
     }
     return groups;
 });
@@ -846,12 +846,12 @@ const modelsSummary = computed(() => {
     const total = props.card.models.length;
     const favoriteCount = props.card.models.filter((model) => isFavorite(model.id)).length;
     const hiddenCount = reportedModels.value.filter((model) => hiddenModelSet.value.has(model.id)).length;
-    const parts = [t('assistant.modelCount', {count: total})];
+    const parts = [t('assistant.modelCount', { count: total })];
     if (favoriteCount > 0) {
-        parts.push(t('assistant.favoriteCount', {count: favoriteCount}));
+        parts.push(t('assistant.favoriteCount', { count: favoriteCount }));
     }
     if (hiddenCount > 0) {
-        parts.push(t('assistant.hiddenCount', {count: hiddenCount}));
+        parts.push(t('assistant.hiddenCount', { count: hiddenCount }));
     }
     return parts.join(' · ');
 });
@@ -859,12 +859,12 @@ const modelsSummary = computed(() => {
 function toggleModelHidden(modelId: string) {
     const current = props.card.instance.hiddenModels ?? [];
     const next = hiddenModelSet.value.has(modelId) ? current.filter((id) => id !== modelId) : [...current, modelId];
-    emit('commit-instance', {hiddenModels: next.length ? next : undefined});
+    emit('commit-instance', { hiddenModels: next.length ? next : undefined });
 }
 
 function toggleAllReportedHidden() {
     const next = allReportedHidden.value ? undefined : reportedModels.value.map((model) => model.id);
-    emit('commit-instance', {hiddenModels: next});
+    emit('commit-instance', { hiddenModels: next });
 }
 
 function openCustomModelInput() {
@@ -895,14 +895,14 @@ function addCustomModel() {
     }
     const existing = props.card.instance.customModels ?? [];
     const name = customModelName.value.trim();
-    const next: IAssistantCustomModel[] = [...existing, {slug, ...(name && name !== slug ? {name} : {})}];
-    emit('commit-instance', {customModels: next});
+    const next: IAssistantCustomModel[] = [...existing, { slug, ...(name && name !== slug ? { name } : {}) }];
+    emit('commit-instance', { customModels: next });
     cancelCustomModel();
 }
 
 function removeCustomModel(slug: string) {
     const next = (props.card.instance.customModels ?? []).filter((entry) => entry.slug !== slug);
-    emit('commit-instance', {customModels: next.length ? next : undefined});
+    emit('commit-instance', { customModels: next.length ? next : undefined });
 }
 </script>
 

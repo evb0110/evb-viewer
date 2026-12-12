@@ -1,22 +1,22 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {inflateSync} from 'node:zlib';
-import {build} from 'esbuild';
-import {decode as decodePng} from 'fast-png';
-import type {Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { decode as decodePng } from 'fast-png';
+import type { Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const FIXTURES = resolve(process.cwd(), 'tests/fixtures/djvu/sources');
 const PARITY_PAGES = [
-    {fixture: 'photo-art.djvu', page: 1},
-    {fixture: 'color-text-stamps-maps.djvu', page: 1},
-    {fixture: 'layered.djvu', page: 1},
-    {fixture: 'bitonal-faint-pencil.djvu', page: 1},
+    { fixture: 'photo-art.djvu', page: 1 },
+    { fixture: 'color-text-stamps-maps.djvu', page: 1 },
+    { fixture: 'layered.djvu', page: 1 },
+    { fixture: 'bitonal-faint-pencil.djvu', page: 1 },
     // Page 2 is the 300 dpi page of this mixed-density document.
-    {fixture: 'mixed-dpi.djvu', page: 2},
+    { fixture: 'mixed-dpi.djvu', page: 2 },
 ];
 const PNG_FILTER_UP = 2;
 // Chromium encodes a Canvas as 8-bit RGBA PNG even when every pixel is opaque.
@@ -42,7 +42,7 @@ interface IReferencePixels {
 }
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-djvu-png-export-'));
     const bundle = (entry: string, outfile: string) =>
         build({
@@ -58,35 +58,41 @@ beforeAll(async () => {
         bundle('tests/integration/browser/browserDjvuPngExportAcceptanceEntry.ts', 'entry.js'),
         bundle('app/platform/browser-api/browserDjvuEngine.worker.ts', 'djvu-worker.js'),
     ]);
-    const files = new Map<string, {path: string; type: string}>([
-        ['/entry.js', {path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript'}],
-        ['/browserDjvuEngine.worker.ts', {path: join(temporaryDirectory, 'djvu-worker.js'), type: 'text/javascript'}],
-        [browserWasmPath('evb-djvulibre.mjs'), {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript'}],
-        [browserWasmPath('evb-djvulibre.wasm'), {path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm'}],
-        [browserWasmPath('evb-raster-io.wasm'), {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'}],
+    const files = new Map<string, { path: string; type: string }>([
+        ['/entry.js', { path: join(temporaryDirectory, 'entry.js'), type: 'text/javascript' }],
+        ['/browserDjvuEngine.worker.ts', { path: join(temporaryDirectory, 'djvu-worker.js'), type: 'text/javascript' }],
+        [browserWasmPath('evb-djvulibre.mjs'), { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.mjs'), type: 'text/javascript' }],
+        [
+            browserWasmPath('evb-djvulibre.wasm'),
+            { path: resolve(process.cwd(), 'public/wasm/evb-djvulibre.wasm'), type: 'application/wasm' },
+        ],
+        [
+            browserWasmPath('evb-raster-io.wasm'),
+            { path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm' },
+        ],
         ...PARITY_PAGES.map(
-            ({fixture}) => [`/fixtures/${fixture}`, {path: join(FIXTURES, fixture), type: 'application/octet-stream'}] as const,
+            ({ fixture }) => [`/fixtures/${fixture}`, { path: join(FIXTURES, fixture), type: 'application/octet-stream' }] as const,
         ),
     ]);
     server = createServer((request, response) => {
         const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
         const file = files.get(pathname);
         if (!file) {
-            response.writeHead(200, {'content-type': 'text/html'});
+            response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser DjVu PNG export acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
         if (pathname === browserWasmPath('evb-raster-io.wasm')) {
             rasterIoRequests += 1;
             if (!rasterIoAvailable) {
-                response.writeHead(404, {'cache-control': 'no-store'});
+                response.writeHead(404, { 'cache-control': 'no-store' });
                 response.end();
                 return;
             }
         }
         void readFile(file.path).then((body) => {
             // Uncached, so each export's worker fetches and compiles its WASM again.
-            response.writeHead(200, {'content-type': file.type, 'cache-control': 'no-store'});
+            response.writeHead(200, { 'content-type': file.type, 'cache-control': 'no-store' });
             response.end(body);
         });
     });
@@ -105,7 +111,7 @@ afterAll(async () => {
     if (server) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 async function openHarness(browser: Awaited<ReturnType<typeof connectOrLaunchChromium>>) {
@@ -148,7 +154,7 @@ async function exportWithRasterIo(page: Page, fixture: string, pageNumber: numbe
 function readPngStructure(bytes: Buffer) {
     const types: string[] = [];
     const idat: Buffer[] = [];
-    let physical: {x: number; y: number; unit: number} | null = null;
+    let physical: { x: number; y: number; unit: number } | null = null;
     let width = 0;
     let height = 0;
     let colorType = -1;
@@ -162,7 +168,7 @@ function readPngStructure(bytes: Buffer) {
             height = data.readUInt32BE(4);
             colorType = data[9]!;
         } else if (type === 'pHYs') {
-            physical = {x: data.readUInt32BE(0), y: data.readUInt32BE(4), unit: data[8]!};
+            physical = { x: data.readUInt32BE(0), y: data.readUInt32BE(4), unit: data[8]! };
         } else if (type === 'IDAT') {
             idat.push(data);
         }
@@ -171,8 +177,8 @@ function readPngStructure(bytes: Buffer) {
     const channels = colorType === 2 ? 3 : colorType === 6 ? 4 : 0;
     const raw = inflateSync(Buffer.concat(idat));
     const rowBytes = 1 + width * channels;
-    const filters = new Set(Array.from({length: height}, (_, row) => raw[row * rowBytes]!));
-    return {types, physical, colorType, filters};
+    const filters = new Set(Array.from({ length: height }, (_, row) => raw[row * rowBytes]!));
+    return { types, physical, colorType, filters };
 }
 
 function decodedRgb(bytes: Buffer) {
@@ -182,7 +188,7 @@ function decodedRgb(bytes: Buffer) {
         throw new Error(`Unexpected PNG layout: ${decoded.channels} channels at depth ${decoded.depth}`);
     }
     if (decoded.channels === 3) {
-        return {width: decoded.width, height: decoded.height, rgb: Buffer.from(data), alpha: null};
+        return { width: decoded.width, height: decoded.height, rgb: Buffer.from(data), alpha: null };
     }
     const pixels = decoded.width * decoded.height;
     const rgb = Buffer.alloc(pixels * 3);
@@ -193,7 +199,7 @@ function decodedRgb(bytes: Buffer) {
         rgb[pixel * 3 + 2] = data[pixel * 4 + 2]!;
         alpha[pixel] = data[pixel * 4 + 3]!;
     }
-    return {width: decoded.width, height: decoded.height, rgb, alpha};
+    return { width: decoded.width, height: decoded.height, rgb, alpha };
 }
 
 function countDifferingPixels(left: Buffer, right: Buffer) {
@@ -207,7 +213,7 @@ function countDifferingPixels(left: Buffer, right: Buffer) {
 }
 
 async function sha256(bytes: Buffer) {
-    const {createHash} = await import('node:crypto');
+    const { createHash } = await import('node:crypto');
     return createHash('sha256').update(bytes).digest('hex');
 }
 
@@ -263,9 +269,9 @@ async function expectRasterIoMatchesCanvas(pages: ILanePages, fixture: string, p
             label,
         ).toHaveLength(1);
         expect(structure.types.indexOf('pHYs'), label).toBeLessThan(structure.types.indexOf('IDAT'));
-        expect(structure.physical, label).toEqual({x: pixelsPerMetre(reference.dpi), y: pixelsPerMetre(reference.dpi), unit: 1});
+        expect(structure.physical, label).toEqual({ x: pixelsPerMetre(reference.dpi), y: pixelsPerMetre(reference.dpi), unit: 1 });
     }
-    return {reference, wasm, canvas};
+    return { reference, wasm, canvas };
 }
 
 describe('browser DjVu PNG export through raster I/O WASM in Chromium', () => {
@@ -273,7 +279,7 @@ describe('browser DjVu PNG export through raster I/O WASM in Chromium', () => {
         const browser = await connectOrLaunchChromium();
         try {
             const pages = await openLanePages(browser);
-            for (const {fixture, page: pageNumber} of PARITY_PAGES) {
+            for (const { fixture, page: pageNumber } of PARITY_PAGES) {
                 await expectRasterIoMatchesCanvas(pages, fixture, pageNumber);
             }
         } finally {

@@ -1,41 +1,41 @@
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {getErrorMessage} from '@app/utils/error';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {Ref} from 'vue';
-import type {IPageRange, IPdfPageMatches} from '@app/types/pdfUi';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import {runGuardedTask} from '@app/utils/asyncGuard';
-import {usePdfTextLayerRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { getErrorMessage } from '@app/utils/error';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { Ref } from 'vue';
+import type { IPageRange, IPdfPageMatches } from '@app/types/pdfUi';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { captureRendererFailure } from '@app/utils/failureReporter';
+import { runGuardedTask } from '@app/utils/asyncGuard';
+import { usePdfTextLayerRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer';
 import {
     usePdfAnnotationLayerRenderer,
     getParsedPageAnnotations,
 } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import type {IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
-import type {IAcceptedNativeTextBox} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
-import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import {usePdfRendererSearchController} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchController';
-import {findPdfPageContainer, pdfViewerDomSelectors} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import type { IPdfPage, IPdfAnnotation } from '@app/types/pdfDocument';
+import type { IAcceptedNativeTextBox } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
+import type { TPdfPageOperationSettlementCapture } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
+import { usePdfRendererSearchController } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererSearchController';
+import { findPdfPageContainer, pdfViewerDomSelectors } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     isRenderCancellation,
     usePdfRendererTextLayerController,
     type IPdfLayerStageFailure,
 } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRendererTextLayerController';
-import {isPdfPageBusy, type IPdfLayerHydration} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
-import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
-import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
-import {syncTextLayerSelectionHost} from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
-import {createPdfRenderSupervisor} from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
+import { isPdfPageBusy, type IPdfLayerHydration } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
+import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
+import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { syncTextLayerSelectionHost } from '@app/modules/pdf-viewer/runtime/composables/useTextLayerSelection';
+import { createPdfRenderSupervisor } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import type {
     IPdfLayerRenderResult,
     IPdfAnnotationRenderInput,
     IRenderVisiblePagesOptions,
     IUsePdfPageRendererOptions,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-export type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
+export type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
 
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 
@@ -73,8 +73,8 @@ export type TPdfRasterPublication = (layers: 'hydrating' | 'canvas-only' | 'reta
  * resource of PdfRenderingSession.
  */
 export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
-    const {presentFailureToast} = useFailureToast();
-    const {t} = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
+    const { t } = useTypedI18n();
     const viewport = options.viewport;
     const projection = shallowRef<IPdfAnnotationProjection | null>(null);
     const hiddenAnnotationIds = computed(() => projection.value?.hiddenAnnotationIds.value ?? (EMPTY_ID_SET as Set<string>));
@@ -83,7 +83,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     const thumbnailHiddenAnnotationIds = computed(
         () => projection.value?.thumbnailHiddenAnnotationIds.value ?? (EMPTY_ID_SET as Set<string>),
     );
-    const {pdfDocument, numPages, isLoading} = options.document;
+    const { pdfDocument, numPages, isLoading } = options.document;
     const searchPageMatches = options.searchPageMatches ?? new Map<number, IPdfPageMatches>();
     const currentSearchMatch = options.currentSearchMatch ?? null;
     const renderSupervisor = options.renderSupervisor ?? createPdfRenderSupervisor();
@@ -133,7 +133,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         }
         const hydration = resources.beginHydration(pageNumber);
         const abort = () => hydration.controller.abort();
-        commit.signal?.addEventListener('abort', abort, {once: true});
+        commit.signal?.addEventListener('abort', abort, { once: true });
         const pending: Promise<void> = hydrateCommittedLayers(commit, hydration, publishRaster).finally(() => {
             commit.signal?.removeEventListener('abort', abort);
             if (resources.settleHydration(pageNumber, hydration, 'canvas-only')) {
@@ -216,10 +216,10 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             return;
         }
         const message = 'Failed to render PDF page stage';
-        const data = {pageNumber, stage, error};
+        const data = { pageNumber, stage, error };
         const receipt = captureRendererFailure({
             code: 'RENDERER_PDF_PAGE_RENDER_FAILED',
-            local: {source: 'pdf-renderer', message, cause: error, data},
+            local: { source: 'pdf-renderer', message, cause: error, data },
         });
         return BrowserLogger.error('pdf-renderer', message, data, receipt);
     }
@@ -241,7 +241,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         const documentFence = options.document.captureFence();
         presentFailureToast({
             failure: report.receipt,
-            title: t('common.pdfPage', {page: pageNumber}),
+            title: t('common.pdfPage', { page: pageNumber }),
             description: report.description,
             technicalDetails: getErrorMessage(report.error),
             persistent: true,
@@ -333,7 +333,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         presentPageFailure(pageNumber, {
             receipt: layer.failure,
             error: layer.error,
-            description: t('common.pageInteractionFailed', {page: pageNumber}),
+            description: t('common.pageInteractionFailed', { page: pageNumber }),
             retry: () =>
                 renderLayerPromotions(
                     {
@@ -354,7 +354,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
         hydration: IPdfLayerHydration,
         publishRaster?: TPdfRasterPublication,
     ) {
-        const {pageNumber, container, renderResult, renderOptions} = commit;
+        const { pageNumber, container, renderResult, renderOptions } = commit;
         if (renderOptions.contentIntent === 'canvas-only-buffer' || renderOptions.contentIntent === 'canvas-only-refine') {
             if (!publishRaster?.(renderOptions.contentIntent === 'canvas-only-refine' ? 'retain' : 'canvas-only')) {
                 return;
@@ -508,7 +508,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     async function renderLayerPromotions(range: IPageRange, renderOptions: IRenderVisiblePagesOptions) {
         const currentMatchPage = toValue(currentSearchMatch) ? toValue(currentSearchMatch)!.pageIndex + 1 : null;
         const pages = (
-            renderOptions.rasterDemandPages ?? Array.from({length: range.end - range.start + 1}, (_, index) => range.start + index)
+            renderOptions.rasterDemandPages ?? Array.from({ length: range.end - range.start + 1 }, (_, index) => range.start + index)
         )
             .filter((pageNumber) => pageNumber >= 1 && pageNumber <= numPages.value)
             .map((pageNumber) => requirePageNumber(pageNumber, numPages.value));
@@ -625,7 +625,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
             const version = resources.get(pageNumber).job?.demand.consumerGeneration;
             const stop = watch(
                 () => {
-                    const {job} = resources.get(pageNumber);
+                    const { job } = resources.get(pageNumber);
                     return job?.rasterState === 'failed' && job.demand.consumerGeneration === version ? isVisible() : null;
                 },
                 (visible) => {
@@ -636,7 +636,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
                         present();
                     }
                 },
-                {flush: 'sync'},
+                { flush: 'sync' },
             );
             options.document.registerDisposable(stop);
         },

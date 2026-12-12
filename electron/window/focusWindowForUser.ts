@@ -1,5 +1,5 @@
 interface IForegroundApplication {
-    focus(options: {steal: true}): void;
+    focus(options: { steal: true }): void;
 }
 
 interface IForegroundWindow {
@@ -9,7 +9,7 @@ interface IForegroundWindow {
     isVisible(): boolean;
     restore(): void;
     show(): void;
-    webContents: {focus(): void};
+    webContents: { focus(): void };
 }
 
 interface IFocusWindowForUserOptions {
@@ -31,7 +31,7 @@ export function focusWindowForUser(window: IForegroundWindow, options: IFocusWin
     }
 
     if ((options.platform ?? process.platform) === 'darwin') {
-        options.application.focus({steal: true});
+        options.application.focus({ steal: true });
     }
     // macOS application activation can change the key window. Activate the app
     // first, then make the intended BrowserWindow key so its renderer receives

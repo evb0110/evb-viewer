@@ -1,11 +1,11 @@
-import {spawn} from 'node:child_process';
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import path, {join, resolve} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import {killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {isOutsideRoot, resolvePackagedSourceRoot} from '@scripts/release/runPackagedAutomation';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { isOutsideRoot, resolvePackagedSourceRoot } from '@scripts/release/runPackagedAutomation';
 
 describe('packaged automation source root', () => {
     // The platform argument selects the payload layout; paths stay host-native.
@@ -73,13 +73,13 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
         const app = join(root, 'Fixture.app');
         const executable =
             process.platform === 'darwin' ? join(app, 'Contents', 'MacOS', 'Fixture') : join(root, 'opt', 'EVB Viewer', 'evb-viewer');
-        await mkdir(join(executable, '..'), {recursive: true});
+        await mkdir(join(executable, '..'), { recursive: true });
         await writeFile(
             executable,
             '#!/bin/sh\n' +
                 'printf "%s\\n" "$EVB_AUTOMATION_HIDE_WINDOW" "$EVB_AUTOMATION_NO_FOCUS" "${ELECTRON_RUN_AS_NODE-unset}" "$$" "$EVB_FILE_LOG_DIR" > "$EVB_AUTOMATION_USER_DATA_DIR.env"\n' +
                 body,
-            {mode: 0o755},
+            { mode: 0o755 },
         );
         if (process.platform === 'darwin') {
             await writeFile(
@@ -171,7 +171,7 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
         });
         expect(await run.exited).toBe(1);
         expect(run.output()).toContain('cwd must be absolute');
-        await expect(readdir(run.workDirectory)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readdir(run.workDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('ignores an inherited log directory outside the owned work directory', async () => {
@@ -220,7 +220,7 @@ describe.skipIf(process.platform === 'win32')('packaged automation runner lifecy
                 artifactDirectory = join(root, 'artifacts');
                 writeFileSync(join(root, 'new-source.pdf'), 'new-source');
                 for (const [name, contents] of Object.entries(evidence)) {
-                    mkdirSync(join(artifactDirectory, name, '..'), {recursive: true});
+                    mkdirSync(join(artifactDirectory, name, '..'), { recursive: true });
                     writeFileSync(join(artifactDirectory, name), contents);
                 }
                 return [

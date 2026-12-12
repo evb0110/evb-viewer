@@ -1,13 +1,13 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {usePdfAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type {IAnnotationMarkerRect, TAnnotationTool} from '@app/types/annotations';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { usePdfAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import type { IAnnotationMarkerRect, TAnnotationTool } from '@app/types/annotations';
 
-import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
-import type {ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { useAnnotationKeyboardCommands } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
+import type { ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 const rect: IAnnotationMarkerRect = {
     left: 0.1,
@@ -68,7 +68,7 @@ describe('actual keyboard to Surface nudge integration', () => {
     it('ArrowUp obeys screen direction at intrinsic 90 and viewer 270', () => {
         const rotation = 90;
         const viewRotation = 270;
-        const {surface} = createSurfaceHarness(rotation, viewRotation);
+        const { surface } = createSurfaceHarness(rotation, viewRotation);
         const box = surface.createTextBoxAt(0, rect);
         surface.select([box.identity.id]);
         const keyboard = useAnnotationKeyboardCommands({

@@ -1,14 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {getPointMinMaxBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
-import {toShapeRect} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
-import {getAllShapePoints} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
-import {getShapeStrokePointSets} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getShapeStrokePointSets';
-import {beginShapeDrawing, createDrawingShape, finishDrawingShape} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
-import type {IShapeAnnotation, IShapePoint} from '@app/types/annotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { toCanonicalShapeEntity } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { getPointMinMaxBounds } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
+import { toShapeRect } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
+import { getAllShapePoints } from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
+import { getShapeStrokePointSets } from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getShapeStrokePointSets';
+import { beginShapeDrawing, createDrawingShape, finishDrawingShape } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import type { IShapeAnnotation, IShapePoint } from '@app/types/annotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 const PAGE = requirePageIndex(0);
 const SAMPLE_RATE_HZ = 120;
@@ -87,7 +87,7 @@ function referenceUpdateInk(shape: IShapeAnnotation, rawX: number, rawY: number,
         y: rawY,
     });
     const points = strokes[0] ?? [];
-    const bounds = getPointMinMaxBounds(getAllShapePoints({points, strokes}))!;
+    const bounds = getPointMinMaxBounds(getAllShapePoints({ points, strokes }))!;
     const rect = toShapeRect(bounds, 0.0001);
     return {
         ...shape,
@@ -213,22 +213,22 @@ function stylusTrace(count: number, amplitude: number, seed: number): IShapePoin
 
 /** Exact page-edge and filter-boundary samples spliced into a stroke. */
 const EXACT_EDGE_SAMPLES: IShapePoint[] = [
-    {x: 0.5, y: 0.5},
-    {x: 0, y: 0.5},
-    {x: 0.001, y: 0.5},
-    {x: 0.0019999, y: 0.5},
-    {x: 0.002, y: 0.5},
-    {x: -0, y: 0.25},
-    {x: 0.9995, y: 0.9995},
-    {x: 1.2, y: 1.2},
-    {x: Number.NaN, y: 0.4},
-    {x: 1, y: 0.75},
-    {x: 1.0000001, y: 0.75},
-    {x: 0.5, y: 1},
-    {x: 0.5, y: 1.3},
-    {x: -0.4, y: -0.4},
-    {x: 0.3, y: 0.3},
-    {x: 0.3, y: 0.3},
+    { x: 0.5, y: 0.5 },
+    { x: 0, y: 0.5 },
+    { x: 0.001, y: 0.5 },
+    { x: 0.0019999, y: 0.5 },
+    { x: 0.002, y: 0.5 },
+    { x: -0, y: 0.25 },
+    { x: 0.9995, y: 0.9995 },
+    { x: 1.2, y: 1.2 },
+    { x: Number.NaN, y: 0.4 },
+    { x: 1, y: 0.75 },
+    { x: 1.0000001, y: 0.75 },
+    { x: 0.5, y: 1 },
+    { x: 0.5, y: 1.3 },
+    { x: -0.4, y: -0.4 },
+    { x: 0.3, y: 0.3 },
+    { x: 0.3, y: 0.3 },
 ];
 
 describe('freehand stroke buffer', () => {
@@ -262,15 +262,15 @@ describe('freehand stroke buffer', () => {
 
         expect(drawing.shape().strokes).toEqual([
             [
-                {x: 0, y: 0.5},
-                {x: 0.001, y: 0.5},
-                {x: 0.002, y: 0.5},
-                {x: 0.9995, y: 0.5},
-                {x: 1, y: 0.5},
+                { x: 0, y: 0.5 },
+                { x: 0.001, y: 0.5 },
+                { x: 0.002, y: 0.5 },
+                { x: 0.9995, y: 0.5 },
+                { x: 1, y: 0.5 },
             ],
             [
-                {x: 1, y: 0.2},
-                {x: 0.9, y: 0.2},
+                { x: 1, y: 0.2 },
+                { x: 0.9, y: 0.2 },
             ],
         ]);
     });
@@ -278,7 +278,7 @@ describe('freehand stroke buffer', () => {
     it('appends each 120 Hz sample once and keeps per-frame preview work under 4 ms at p95', () => {
         // A widening two-turn spiral: every step is at least 0.002, so each
         // sample clears the 0.001 filter and the stroke keeps all 1,200.
-        const trace = Array.from({length: 1_200}, (_, index) => {
+        const trace = Array.from({ length: 1_200 }, (_, index) => {
             const angle = (4 * Math.PI * index) / 1_200;
             const radius = 0.2 + index * 0.0002;
             return {
@@ -313,7 +313,7 @@ describe('freehand stroke buffer', () => {
         }
 
         drawAtFrameRate();
-        const {stroke, drawing, rendered, frameMs} = drawAtFrameRate();
+        const { stroke, drawing, rendered, frameMs } = drawAtFrameRate();
         const finished = finishDrawingShape(drawing.shape())!;
         const sorted = frameMs.toSorted((left, right) => left - right);
         const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;

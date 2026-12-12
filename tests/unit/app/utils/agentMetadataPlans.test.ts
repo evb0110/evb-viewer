@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {createAgentPageLabelPlan, createAgentPageLabelSnapshot} from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
-import {createAgentBookmarkPlan, createAgentBookmarkSnapshot} from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
+import { describe, expect, it } from 'vitest';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { createAgentPageLabelPlan, createAgentPageLabelSnapshot } from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
+import { createAgentBookmarkPlan, createAgentBookmarkSnapshot } from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
 
 const DEFAULT_RANGES = [
     {
@@ -234,7 +234,7 @@ describe('agentMetadataPlans', () => {
         });
 
         expect(plan.issues).not.toEqual(
-            expect.arrayContaining([expect.objectContaining({code: 'bookmark_children_share_parent_destination'})]),
+            expect.arrayContaining([expect.objectContaining({ code: 'bookmark_children_share_parent_destination' })]),
         );
     });
 
@@ -267,12 +267,12 @@ describe('agentMetadataPlans', () => {
 
         expect(plan.issues).toEqual(
             expect.arrayContaining([
-                expect.objectContaining({code: 'flat_bookmark_missing_parent'}),
-                expect.objectContaining({code: 'bookmark_without_destination'}),
+                expect.objectContaining({ code: 'flat_bookmark_missing_parent' }),
+                expect.objectContaining({ code: 'bookmark_without_destination' }),
             ]),
         );
 
-        const snapshot = createAgentBookmarkSnapshot(plan.bookmarks, {dirty: false});
+        const snapshot = createAgentBookmarkSnapshot(plan.bookmarks, { dirty: false });
         expect(snapshot.summary).toMatchObject({
             rootCount: 2,
             totalCount: 2,

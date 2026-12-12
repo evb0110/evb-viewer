@@ -1,12 +1,16 @@
-import {createAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@electron/utils/error';
-import {normalizeImageExportFileName, resolveImageExportFormat} from '@pdf-core/imageExportFileName';
-import {BrowserWindow, dialog, screen, type IpcMainInvokeEvent, type WebContents} from 'electron';
-import {extname} from 'path';
-import {getAutomationSaveDialogPath} from '@electron/utils/dialogDefaultPaths';
-import {allowRevealPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
-import {getAdmittedDjvuViewingSource, isAllowedDjvuViewingPath} from '@electron/features/djvu/public';
-import {getWorkingCopyBackingEntry, isPinnedDocumentRevisionRef, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
+import { createAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@electron/utils/error';
+import { normalizeImageExportFileName, resolveImageExportFormat } from '@pdf-core/imageExportFileName';
+import { BrowserWindow, dialog, screen, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { extname } from 'path';
+import { getAutomationSaveDialogPath } from '@electron/utils/dialogDefaultPaths';
+import { allowRevealPath, requireOpenPath } from '@electron/file-access/openPathCapabilities';
+import { getAdmittedDjvuViewingSource, isAllowedDjvuViewingPath } from '@electron/features/djvu/public';
+import {
+    getWorkingCopyBackingEntry,
+    isPinnedDocumentRevisionRef,
+    runWithWorkingCopyReadBacking,
+} from '@electron/file-access/documentStore';
 import {
     IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME,
     ImageExportOutputBudgetError,
@@ -18,8 +22,8 @@ import {
     IMAGE_EXPORT_ROLLBACK_ERROR_NAME,
     validateImageExportPath,
 } from '@electron/features/image-export/main/export';
-import {te} from '@electron/te';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { te } from '@electron/te';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     IMAGE_EXPORT_PLATFORM_FEATURE,
     assertCaptureImageBudget,
@@ -27,17 +31,17 @@ import {
     type IImageExportProgress,
     type TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {clamp} from 'es-toolkit/math';
-import {createLogger} from '@electron/utils/createLogger';
-import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
-import {createRequestId, parseRequestId} from '@contracts/shared';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
-import type {SetOptional} from 'type-fest';
-import {exportDjvuAsMultiPageTiff, exportDjvuPagesAsImages} from '@electron/features/image-export/main/djvuImageExport';
-import {createMainJobRegistry, type IMainJobRunContext} from '@electron/operation-lifecycle/createMainJobRegistry';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { clamp } from 'es-toolkit/math';
+import { createLogger } from '@electron/utils/createLogger';
+import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
+import { createRequestId, parseRequestId } from '@contracts/shared';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
+import type { SetOptional } from 'type-fest';
+import { exportDjvuAsMultiPageTiff, exportDjvuPagesAsImages } from '@electron/features/image-export/main/djvuImageExport';
+import { createMainJobRegistry, type IMainJobRunContext } from '@electron/operation-lifecycle/createMainJobRegistry';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
 
 const logger = createLogger('image-export');
 type TImageExportFailureReason =
@@ -69,7 +73,7 @@ function* walkErrors(error: unknown): Generator {
 // temporary files, so it goes to the log only.
 function describeImageExportFailure(cause: unknown) {
     const errors = [...walkErrors(cause)];
-    logger.warn('Image export failed', {errors: errors.map((error) => getErrorMessage(error))});
+    logger.warn('Image export failed', { errors: errors.map((error) => getErrorMessage(error)) });
     const primary = errors.find((error) => !(error instanceof AggregateError));
     const fsCode = [...walkErrors(primary)].flatMap((error) => (isErrnoException(error) && error.syscall ? [String(error.code)] : []))[0];
     const reason =
@@ -109,7 +113,7 @@ const imageExportJobs = createMainJobRegistry<IImageExportProgress, IImageExport
             kind === 'failed'
                 ? describeImageExportFailure(cause ?? 'Image export failed')
                 : getErrorMessage(cause ?? 'Image export failed'),
-        ...(cause instanceof ImageExportOutputBudgetError ? {details: IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME} : {}),
+        ...(cause instanceof ImageExportOutputBudgetError ? { details: IMAGE_EXPORT_OUTPUT_BUDGET_ERROR_NAME } : {}),
     }),
     terminalProgress: {
         completed: (latest) => ({
@@ -232,7 +236,7 @@ async function prepareImageExportSource(
     const readsStoredDocument = sourceKind === 'pdf' || getWorkingCopyBackingEntry(normalizedWorkingCopyPath, senderWebContentsId);
     const readSource = readsStoredDocument
         ? <T>(operation: TReadOperation<T>) =>
-              runWithWorkingCopyReadBacking(normalizedWorkingCopyPath, operation, {ownerWebContentsId: senderWebContentsId})
+              runWithWorkingCopyReadBacking(normalizedWorkingCopyPath, operation, { ownerWebContentsId: senderWebContentsId })
         : async <T>(operation: TReadOperation<T>) => {
               const assertOriginalUnchanged = async () => {
                   requireOpenPath(normalizedWorkingCopyPath, senderWebContentsId);
@@ -274,7 +278,7 @@ function normalizeExportRequestId(requestId: unknown) {
 /** Cancels the export `requestId` names, only when `sender` started it. */
 export function cancelImageExport(sender: WebContents, requestId: string) {
     const jobId = parseRequestId(normalizeOptionalIpcRequestId(requestId));
-    return {canceled: jobId !== null && imageExportJobs.cancel(jobId, {sender}, 'Image export canceled')};
+    return { canceled: jobId !== null && imageExportJobs.cancel(jobId, { sender }, 'Image export canceled') };
 }
 
 async function runImageExportJob(
@@ -291,14 +295,14 @@ async function runImageExportJob(
 ) {
     const normalizedRequestId = normalizeExportRequestId(requestId);
     // One scope owns the job's PageOps, qpdf and native commands from start until they settle.
-    const cancellation = openCommandCancellationScope({prefix: 'image-export'});
+    const cancellation = openCommandCancellationScope({ prefix: 'image-export' });
     let senderLifetimeEnded = false;
     const stopSenderLifetimeWatch = onSenderLifetimeEnd(
         context.sender,
         () => {
             senderLifetimeEnded = true;
         },
-        {navigation: true},
+        { navigation: true },
     );
     try {
         const initialProgress: IImageExportProgress = {
@@ -314,7 +318,7 @@ async function runImageExportJob(
         let commitStarted = false;
         const handle = imageExportJobs.start({
             jobId: normalizedRequestId,
-            owner: {sender: context.sender},
+            owner: { sender: context.sender },
             operation: {
                 kind: 'critical-write',
                 workingCopyPath,
@@ -328,7 +332,7 @@ async function runImageExportJob(
             },
             onCancel: (reason) => {
                 cancellation.cancel();
-                logger.warn('Canceled image export operation', {jobId: handle.jobId, reason});
+                logger.warn('Canceled image export operation', { jobId: handle.jobId, reason });
             },
             run: async (job) =>
                 run(
@@ -441,7 +445,7 @@ export async function handlePdfExportImages(
     outputPaths?: string[];
 }> {
     return runImageExportJob(context, workingCopyPath, requestId, 'images', async (job, cancelGroup, reportProgress, beginCommit) => {
-        const {readSource, normalizedPageNumbers} = await prepareImageExportSource(
+        const { readSource, normalizedPageNumbers } = await prepareImageExportSource(
             workingCopyPath,
             context.senderId,
             sourceKind,
@@ -464,7 +468,7 @@ export async function handlePdfExportImages(
         const normalizedPath = validateImageExportPath(result.filePath, imageFormat);
         const exportOptions = {
             cancelGroup,
-            ...(normalizedPageNumbers ? {pageNumbers: normalizedPageNumbers} : {}),
+            ...(normalizedPageNumbers ? { pageNumbers: normalizedPageNumbers } : {}),
             signal: job.signal,
             scratch: job.scratch,
             onProgress: reportProgress,
@@ -519,7 +523,7 @@ export async function handlePdfExportMultiPageTiff(
         requestId,
         'multipage-tiff',
         async (job, cancelGroup, reportProgress, beginCommit) => {
-            const {readSource, normalizedPageNumbers} = await prepareImageExportSource(
+            const { readSource, normalizedPageNumbers } = await prepareImageExportSource(
                 workingCopyPath,
                 context.senderId,
                 sourceKind,
@@ -545,7 +549,7 @@ export async function handlePdfExportMultiPageTiff(
             const outputPath = validateImageExportPath(result.filePath, 'tiff');
             const exportOptions = {
                 cancelGroup,
-                ...(normalizedPageNumbers ? {pageNumbers: normalizedPageNumbers} : {}),
+                ...(normalizedPageNumbers ? { pageNumbers: normalizedPageNumbers } : {}),
                 signal: job.signal,
                 scratch: job.scratch,
                 onProgress: reportProgress,
@@ -583,7 +587,7 @@ export async function handlePdfExportMultiPageTiff(
     );
 }
 
-function createImageExportOperationContext(context: {sender: WebContents; senderId: number}): IImageExportOperationContext {
+function createImageExportOperationContext(context: { sender: WebContents; senderId: number }): IImageExportOperationContext {
     return {
         ...context,
         parentWindow: BrowserWindow.fromWebContents(context.sender),
@@ -591,7 +595,7 @@ function createImageExportOperationContext(context: {sender: WebContents; sender
 }
 
 export const imageExportMainBindings = {
-    captureCurrentView: async ({sender}, region) => {
+    captureCurrentView: async ({ sender }, region) => {
         const window = BrowserWindow.fromWebContents(sender);
         if (!window || sender.isDestroyed()) {
             throw new Error('Capture view is unavailable');
@@ -615,7 +619,7 @@ export const imageExportMainBindings = {
                 width: region.width,
                 height: region.height,
             },
-            {stayHidden: true},
+            { stayHidden: true },
         );
         if (
             image.isEmpty() ||
@@ -636,6 +640,6 @@ export const imageExportMainBindings = {
     },
     exportImages: (context, ...args) => handlePdfExportImages(createImageExportOperationContext(context), ...args),
     exportMultiPageTiff: (context, ...args) => handlePdfExportMultiPageTiff(createImageExportOperationContext(context), ...args),
-    cancelExport: ({sender}, requestId) => cancelImageExport(sender, requestId),
-    subscribeProgress: ({sender}) => imageExportJobs.subscribeOwner({sender}),
+    cancelExport: ({ sender }, requestId) => cancelImageExport(sender, requestId),
+    subscribeProgress: ({ sender }) => imageExportJobs.subscribeOwner({ sender }),
 } satisfies TFeatureMainBindings<typeof IMAGE_EXPORT_PLATFORM_FEATURE, IpcMainInvokeEvent>;

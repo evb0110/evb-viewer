@@ -1,21 +1,21 @@
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref, shallowRef} from 'vue';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {cast} from '@tests/helpers/cast';
-import type {IScanCleanupCapability, TScanCleanupJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireJobId, type TJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref, shallowRef } from 'vue';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { cast } from '@tests/helpers/cast';
+import type { IScanCleanupCapability, TScanCleanupJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireJobId, type TJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
 import {
     createDocumentPageSourceLifecycle,
     type IDocumentPageSourceTransition,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
 
-const capability = vi.hoisted(() => ({value: null as IScanCleanupCapability | null}));
+const capability = vi.hoisted(() => ({ value: null as IScanCleanupCapability | null }));
 
-vi.mock('@app/utils/getScanCleanupCapability', () => ({getScanCleanupCapability: () => capability.value}));
+vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
 
 function progress(processedCount = 0, totalPages = 1) {
     return {
@@ -23,7 +23,7 @@ function progress(processedCount = 0, totalPages = 1) {
         completedUnits: processedCount,
         totalUnits: totalPages,
         percent: (processedCount / totalPages) * 100,
-        completedPageNumbers: Array.from({length: processedCount}, (_, index) => index + 1),
+        completedPageNumbers: Array.from({ length: processedCount }, (_, index) => index + 1),
     };
 }
 
@@ -108,7 +108,7 @@ describe('scan-cleanup workspace reopen handoff', () => {
             createCompletedOutputSaveAs: vi.fn(() => async () => undefined),
             t: ((key: string) => key) as never,
             locale: () => 'en',
-            toast: {add: vi.fn()},
+            toast: { add: vi.fn() },
         });
 
         try {
@@ -168,11 +168,11 @@ describe('scan-cleanup workspace reopen handoff', () => {
         }));
         const cleanupFile = vi.fn(async () => undefined);
         vi.doMock('@app/utils/platformDocuments', () => ({
-            getDocumentOpenCapability: () => ({openDocumentDirectBatch}),
-            getDocumentWorkingCopyCapability: () => ({cleanupFile}),
+            getDocumentOpenCapability: () => ({ openDocumentDirectBatch }),
+            getDocumentWorkingCopyCapability: () => ({ cleanupFile }),
         }));
         try {
-            const {isWorkingCopyOwnedByAnyTab, openScanCleanupGeneratedPdf} =
+            const { isWorkingCopyOwnedByAnyTab, openScanCleanupGeneratedPdf } =
                 await import('@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator');
             const controller = new AbortController();
             const handleOpenInNewTab = vi.fn(async () => false);
@@ -218,7 +218,7 @@ describe('scan-cleanup workspace reopen handoff', () => {
                     },
                 }),
             });
-            expect(isWorkingCopyOwnedByAnyTab(workingRef, {'opening-tab': openingSession})).toBe(true);
+            expect(isWorkingCopyOwnedByAnyTab(workingRef, { 'opening-tab': openingSession })).toBe(true);
             expect(isWorkingCopyOwnedByAnyTab(workingRef, {})).toBe(false);
 
             controller.abort();
@@ -231,7 +231,7 @@ describe('scan-cleanup workspace reopen handoff', () => {
                     return false;
                 },
                 () => false,
-                (ref) => isWorkingCopyOwnedByAnyTab(ref, {'opening-tab': openingSession}),
+                (ref) => isWorkingCopyOwnedByAnyTab(ref, { 'opening-tab': openingSession }),
             );
             expect(openedOwned).toBe(false);
             expect(cleanupFile).not.toHaveBeenCalled();

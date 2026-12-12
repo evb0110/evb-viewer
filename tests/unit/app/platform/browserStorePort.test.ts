@@ -1,7 +1,7 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import * as pdfPageEngine from '@app/platform/browser/pdfPageEngine';
-import {publishSourceBlob} from '@app/platform/browser/browserPublication';
+import { publishSourceBlob } from '@app/platform/browser/browserPublication';
 import {
     appendPdfMutationsToStoreFile,
     createMemoryStorePort,
@@ -9,23 +9,23 @@ import {
     openBrowserStorePort,
     openStoreFileBlob,
 } from '@app/platform/browser/browserStorePort';
-import type {TOpfsRequest} from '@app/platform/browser/opfsStore.worker';
-import {contentWitness} from '@document-store/contentWitness';
-import {createDocument} from '@document-store/documentDirectory';
+import type { TOpfsRequest } from '@app/platform/browser/opfsStore.worker';
+import { contentWitness } from '@document-store/contentWitness';
+import { createDocument } from '@document-store/documentDirectory';
 
 class MockStoreWorker extends EventTarget {
     readonly sent: TOpfsRequest[] = [];
     terminated = false;
     private readonly handler: (request: TOpfsRequest) => {
         result?: unknown;
-        error?: {name: string; message: string};
+        error?: { name: string; message: string };
     } | null;
     private readonly onPostMessage: ((request: TOpfsRequest) => void) | undefined;
 
     constructor(
         handler: (request: TOpfsRequest) => {
             result?: unknown;
-            error?: {name: string; message: string};
+            error?: { name: string; message: string };
         } | null,
         onPostMessage?: (request: TOpfsRequest) => void,
     ) {
@@ -57,13 +57,13 @@ class MockStoreWorker extends EventTarget {
         });
     }
 
-    deliverReply(id: number, reply: {result?: unknown; error?: {name: string; message: string}}) {
-        this.dispatchEvent(new MessageEvent('message', {data: {id, ...reply}}));
+    deliverReply(id: number, reply: { result?: unknown; error?: { name: string; message: string } }) {
+        this.dispatchEvent(new MessageEvent('message', { data: { id, ...reply } }));
     }
 
     emitWorkerError(message: string) {
         const event = new Event('error');
-        Object.defineProperty(event, 'message', {value: message});
+        Object.defineProperty(event, 'message', { value: message });
         this.dispatchEvent(event);
     }
 
@@ -79,12 +79,12 @@ class MockStoreWorker extends EventTarget {
 describe('browserStorePort typed worker RPC', () => {
     it('falls back to the memory store when OPFS worker probing fails', async () => {
         const failingWorker = new MockStoreWorker(() => ({
-            error: {name: 'SecurityError', message: 'OPFS disabled'},
+            error: { name: 'SecurityError', message: 'OPFS disabled' },
         }));
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: vi.fn()},
-            locks: {request: vi.fn()},
+            storage: { getDirectory: vi.fn() },
+            locks: { request: vi.fn() },
         });
 
         try {
@@ -135,7 +135,7 @@ function createFakeOpfsRoot(backing = new Map<string, Uint8Array>(), writeError?
                     async createSyncAccessHandle() {
                         return {
                             getSize: () => backing.get(currentPath)?.byteLength ?? 0,
-                            read(buf: ArrayBufferView, opts?: {at?: number}) {
+                            read(buf: ArrayBufferView, opts?: { at?: number }) {
                                 const src = backing.get(currentPath) ?? new Uint8Array(0);
                                 const at = opts?.at ?? 0;
                                 const target = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -143,7 +143,7 @@ function createFakeOpfsRoot(backing = new Map<string, Uint8Array>(), writeError?
                                 target.set(slice);
                                 return slice.byteLength;
                             },
-                            write(buf: ArrayBufferView, opts?: {at?: number}) {
+                            write(buf: ArrayBufferView, opts?: { at?: number }) {
                                 if (writeError) {
                                     throw writeError();
                                 }
@@ -203,7 +203,7 @@ function createFakeOpfsRoot(backing = new Map<string, Uint8Array>(), writeError?
             },
         } as unknown as FileSystemDirectoryHandle;
     };
-    return {backing, root: dirHandle('')};
+    return { backing, root: dirHandle('') };
 }
 
 function withTimeout<T>(promise: Promise<T>, label: string, ms = 250): Promise<T> {
@@ -217,7 +217,7 @@ function withTimeout<T>(promise: Promise<T>, label: string, ms = 250): Promise<T
 
 async function createPairedOpfsWorker(
     backing: Map<string, Uint8Array>,
-    options: {failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void; writeError?: () => unknown} = {},
+    options: { failReplyOn?: (message: unknown) => boolean; onWriteAtomic?: (path: string) => void; writeError?: () => unknown } = {},
 ) {
     const workerBus = new EventTarget();
     const hostBus = new EventTarget();
@@ -232,7 +232,7 @@ async function createPairedOpfsWorker(
                     fn();
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
-                    hostBus.dispatchEvent(new ErrorEvent('error', {message}));
+                    hostBus.dispatchEvent(new ErrorEvent('error', { message }));
                 }
             });
             return 0;
@@ -246,20 +246,20 @@ async function createPairedOpfsWorker(
             }
             queueMicrotask(() => {
                 if (!terminated) {
-                    hostBus.dispatchEvent(new MessageEvent('message', {data: message}));
+                    hostBus.dispatchEvent(new MessageEvent('message', { data: message }));
                 }
             });
         },
     });
-    const {root} = createFakeOpfsRoot(backing, options.writeError);
+    const { root } = createFakeOpfsRoot(backing, options.writeError);
     const existingLocks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
     vi.stubGlobal('self', workerSelf);
     vi.stubGlobal('navigator', {
-        storage: {getDirectory: async () => root},
+        storage: { getDirectory: async () => root },
         locks: existingLocks ?? {
             request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                 const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                return cb({name: _name});
+                return cb({ name: _name });
             },
         },
     });
@@ -277,7 +277,7 @@ async function createPairedOpfsWorker(
             }
             queueMicrotask(() => {
                 if (!terminated) {
-                    workerBus.dispatchEvent(new MessageEvent('message', {data: message}));
+                    workerBus.dispatchEvent(new MessageEvent('message', { data: message }));
                 }
             });
         },
@@ -301,9 +301,9 @@ describe('G-4 OPFS worker transport fault handling', () => {
     it('names a full store QuotaExceededError across the worker boundary, whichever name the engine gave it', async () => {
         for (const writeError of [
             () => new DOMException('The quota has been exceeded.', 'QuotaExceededError'),
-            () => Object.assign(new Error('Persistent storage maximum size reached'), {name: 'NS_ERROR_DOM_QUOTA_REACHED'}),
+            () => Object.assign(new Error('Persistent storage maximum size reached'), { name: 'NS_ERROR_DOM_QUOTA_REACHED' }),
         ]) {
-            const worker = await createPairedOpfsWorker(new Map(), {writeError});
+            const worker = await createPairedOpfsWorker(new Map(), { writeError });
             const port = createWorkerStorePort(worker as unknown as Worker);
             await expect(port.writeAtomic('ocr-checkpoints/job/page-1.pdf', new Uint8Array([1]))).rejects.toMatchObject({
                 name: 'QuotaExceededError',
@@ -320,8 +320,8 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const second = port.read('b');
         worker.emitMessageError();
 
-        await expect(withTimeout(first, 'first request after messageerror')).rejects.toMatchObject({name: 'StoreTransportError'});
-        await expect(withTimeout(second, 'second request after messageerror')).rejects.toMatchObject({name: 'StoreTransportError'});
+        await expect(withTimeout(first, 'first request after messageerror')).rejects.toMatchObject({ name: 'StoreTransportError' });
+        await expect(withTimeout(second, 'second request after messageerror')).rejects.toMatchObject({ name: 'StoreTransportError' });
         expect(worker.terminated).toBe(true);
         const sentBefore = worker.sent.length;
         await expect(withTimeout(port.list('after-fault'), 'future call on broken port')).rejects.toMatchObject({
@@ -337,7 +337,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
 
         const pending1 = port1.list('documents');
         worker1.emitWorkerMessageError();
-        await expect(withTimeout(pending1, 'worker messageerror settlement')).rejects.toMatchObject({name: 'StoreTransportError'});
+        await expect(withTimeout(pending1, 'worker messageerror settlement')).rejects.toMatchObject({ name: 'StoreTransportError' });
         await expect(withTimeout(port1.list('after-worker-messageerror'), 'future call after worker messageerror')).rejects.toMatchObject({
             name: 'StoreTransportError',
         });
@@ -355,7 +355,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const port2 = createWorkerStorePort(worker2 as unknown as Worker);
         await expect(
             withTimeout(port2.writeAtomic('documents/doc1/manifest.json', new TextEncoder().encode('{"v":1}')), 'split reply fault'),
-        ).rejects.toMatchObject({name: 'StoreTransportError'});
+        ).rejects.toMatchObject({ name: 'StoreTransportError' });
         // The mutation executed before reply serialization failed: bytes are persisted, and future calls reject cleanly.
         expect(new TextDecoder().decode(backing.get('documents/doc1/manifest.json'))).toBe('{"v":1}');
         await expect(withTimeout(port2.read('documents/doc1/manifest.json'), 'future call after reply fault')).rejects.toMatchObject({
@@ -368,7 +368,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const manifestWrites: string[] = [];
         let workerIndex = 0;
         let faultNextManifestReply = false;
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
 
         const createLazyPairedWorker = () => {
             const index = ++workerIndex;
@@ -401,7 +401,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -446,9 +446,9 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         const activeLocks = new Set<string>();
-        const observedReopenLocks: Array<{op: string; held: boolean}> = [];
+        const observedReopenLocks: Array<{ op: string; held: boolean }> = [];
         const trackedCreateWorker = () => {
             const worker = createLazyPairedWorker();
             const idx = workerIndex;
@@ -457,7 +457,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 if (idx === 2 && typeof message === 'object' && message !== null) {
                     const op = Reflect.get(message, 'op');
                     if (op === 'probe' || op === 'read') {
-                        observedReopenLocks.push({op, held: activeLocks.has('evb-viewer:browser-store-reopen')});
+                        observedReopenLocks.push({ op, held: activeLocks.has('evb-viewer:browser-store-reopen') });
                     }
                 }
                 origPost(message);
@@ -466,13 +466,13 @@ describe('G-4 OPFS worker transport fault handling', () => {
         };
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
                     activeLocks.add(name);
                     try {
-                        return await cb({name});
+                        return await cb({ name });
                     } finally {
                         activeLocks.delete(name);
                     }
@@ -491,11 +491,11 @@ describe('G-4 OPFS worker transport fault handling', () => {
         faultNextManifestReply = true;
         await expect(
             withTimeout(
-                repo.write(ref, new TextEncoder().encode('rev-2-committed-on-disk'), {expectedDocumentRevisionToken: token1}),
+                repo.write(ref, new TextEncoder().encode('rev-2-committed-on-disk'), { expectedDocumentRevisionToken: token1 }),
                 'mutation with failed reply',
                 2_000,
             ),
-        ).rejects.toMatchObject({name: 'StoreTransportError'});
+        ).rejects.toMatchObject({ name: 'StoreTransportError' });
 
         // Mutation executed once on worker 1 and was NEVER retried on worker 2.
         expect(manifestWrites.length).toBe(writesBefore + 1);
@@ -509,7 +509,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-2-committed-on-disk');
         expect(repo.tokenOf(entry)).not.toBe(token1);
         // Next mutation succeeds cleanly on the replacement worker.
-        await repo.write(ref, new TextEncoder().encode('rev-3-after-reopen'), {expectedDocumentRevisionToken: repo.tokenOf(entry)});
+        await repo.write(ref, new TextEncoder().encode('rev-3-after-reopen'), { expectedDocumentRevisionToken: repo.tokenOf(entry) });
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-3-after-reopen');
         await repo.release(ref);
     });
@@ -517,7 +517,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
     it('reopens cleanly and keeps the prior revision when a transport fault happens before manifest commit', async () => {
         const backing = new Map<string, Uint8Array>();
         let faultNextWriteAt = false;
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
         const createLazyPairedWorker = () => {
             const hostBus = new EventTarget();
             let inner: Awaited<ReturnType<typeof createPairedOpfsWorker>> | null = null;
@@ -527,7 +527,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -565,14 +565,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -587,11 +587,11 @@ describe('G-4 OPFS worker transport fault handling', () => {
         faultNextWriteAt = true;
         await expect(
             withTimeout(
-                repo.write(ref, new TextEncoder().encode('rev-2-never-committed'), {expectedDocumentRevisionToken: token1}),
+                repo.write(ref, new TextEncoder().encode('rev-2-never-committed'), { expectedDocumentRevisionToken: token1 }),
                 'uncommitted mutation fault',
                 2_000,
             ),
-        ).rejects.toMatchObject({name: 'StoreTransportError'});
+        ).rejects.toMatchObject({ name: 'StoreTransportError' });
 
         expect(createdWorkers.length).toBe(2);
         expect(createdWorkers[0]!.terminated).toBe(true);
@@ -606,7 +606,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         let faultNextManifestReply = false;
         let faultWorker2Read = true;
         let faultUncommittedCopyIn = false;
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
 
         const createLazyPairedWorker = () => {
             const index = ++workerIndex;
@@ -634,7 +634,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -687,14 +687,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -705,7 +705,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         });
         const entry = await repo.requireEntry(ref);
         // Advance byteRevision from 0 -> 1 before any fault.
-        await repo.write(ref, new TextEncoder().encode('rev-2'), {expectedDocumentRevisionToken: repo.tokenOf(entry)});
+        await repo.write(ref, new TextEncoder().encode('rev-2'), { expectedDocumentRevisionToken: repo.tokenOf(entry) });
         const readerBefore = await repo.readableRevision(ref);
         expect(readerBefore.byteRevision).toBe(1);
 
@@ -713,11 +713,11 @@ describe('G-4 OPFS worker transport fault handling', () => {
         faultUncommittedCopyIn = true;
         await expect(
             withTimeout(
-                repo.write(ref, new TextEncoder().encode('rev-3-aborted'), {expectedDocumentRevisionToken: readerBefore.token}),
+                repo.write(ref, new TextEncoder().encode('rev-3-aborted'), { expectedDocumentRevisionToken: readerBefore.token }),
                 'uncommitted fault with worker 2 readback fault',
                 2_000,
             ),
-        ).rejects.toMatchObject({name: 'StoreTransportError'});
+        ).rejects.toMatchObject({ name: 'StoreTransportError' });
 
         // Worker 3 recovered cleanly (worker 2 was NOT cached broken!) and preserved byteRevision === 1 for unchanged bytes.
         expect(createdWorkers.length).toBe(3);
@@ -735,11 +735,11 @@ describe('G-4 OPFS worker transport fault handling', () => {
         faultNextManifestReply = true;
         await expect(
             withTimeout(
-                repo.write(ref, new TextEncoder().encode('rev-3-committed'), {expectedDocumentRevisionToken: readerBefore.token}),
+                repo.write(ref, new TextEncoder().encode('rev-3-committed'), { expectedDocumentRevisionToken: readerBefore.token }),
                 'committed fault advances byteRevision',
                 2_000,
             ),
-        ).rejects.toMatchObject({name: 'StoreTransportError'});
+        ).rejects.toMatchObject({ name: 'StoreTransportError' });
 
         expect(createdWorkers.length).toBe(4);
         await expect(
@@ -748,7 +748,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 expectedInstance: readerBefore.instance,
                 expectedByteRevision: readerBefore.byteRevision!,
             }),
-        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+        ).rejects.toMatchObject({ code: 'STALE_REVISION' });
         const readerAfter = await repo.readableRevision(ref);
         expect(readerAfter.byteRevision).toBeGreaterThan(readerBefore.byteRevision!);
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-3-committed');
@@ -759,7 +759,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const backing = new Map<string, Uint8Array>();
         const lockedOutputs = new Set<string>();
         let worker1Bus: EventTarget | null = null;
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
 
         const createLazyPairedWorker = () => {
             const hostBus = new EventTarget();
@@ -771,7 +771,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -796,7 +796,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                             queueMicrotask(() =>
                                 hostBus.dispatchEvent(
                                     new MessageEvent('message', {
-                                        data: {id, error: {name: 'NoModificationAllowedError', message: `Locked: ${target}`}},
+                                        data: { id, error: { name: 'NoModificationAllowedError', message: `Locked: ${target}` } },
                                     }),
                                 ),
                             );
@@ -819,14 +819,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -871,7 +871,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         expect(createdWorkers.length).toBe(2);
         // Recovery waited for the rewrite to finish, cleaned up the uncommitted output, and rebound the entry to worker 2.
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-1');
-        await repo.write(ref, new TextEncoder().encode('rev-2-after-drain'), {expectedDocumentRevisionToken: repo.tokenOf(entry)});
+        await repo.write(ref, new TextEncoder().encode('rev-2-after-drain'), { expectedDocumentRevisionToken: repo.tokenOf(entry) });
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-2-after-drain');
         await repo.release(ref);
     });
@@ -881,7 +881,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         let workerIndex = 0;
         let faultStreamWriteAt = false;
         let faultWorker2Probe = true;
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
 
         const createLazyPairedWorker = () => {
             const index = ++workerIndex;
@@ -893,7 +893,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -939,14 +939,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -957,10 +957,10 @@ describe('G-4 OPFS worker transport fault handling', () => {
         });
         const entry = await repo.requireEntry(ref);
         const token1 = repo.tokenOf(entry);
-        await repo.write(ref, new TextEncoder().encode('rev-2'), {expectedDocumentRevisionToken: token1});
+        await repo.write(ref, new TextEncoder().encode('rev-2'), { expectedDocumentRevisionToken: token1 });
         const token2 = repo.tokenOf(entry);
         await repo.retainRevisions(ref, [token1, token2]);
-        await repo.write(ref, new TextEncoder().encode('rev-3'), {expectedDocumentRevisionToken: token2});
+        await repo.write(ref, new TextEncoder().encode('rev-3'), { expectedDocumentRevisionToken: token2 });
         const token3 = repo.tokenOf(entry);
         await repo.retainRevisions(ref, [token1, token2, token3]);
 
@@ -991,7 +991,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         let workerIndex = 0;
         let worker1Bus: EventTarget | null = null;
         let worker2OpenFailCount = 4; // Fails all 3 retries during reopen, then succeeds on subsequent read!
-        const createdWorkers: Array<{terminated: boolean}> = [];
+        const createdWorkers: Array<{ terminated: boolean }> = [];
 
         const createLazyPairedWorker = () => {
             const index = ++workerIndex;
@@ -1006,7 +1006,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -1036,7 +1036,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                             if (!terminated) {
                                 hostBus.dispatchEvent(
                                     new MessageEvent('message', {
-                                        data: {id, error: {name: 'NoModificationAllowedError', message: 'Sync handle still closing'}},
+                                        data: { id, error: { name: 'NoModificationAllowedError', message: 'Sync handle still closing' } },
                                     }),
                                 );
                             }
@@ -1059,14 +1059,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             return hostWorker as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -1109,12 +1109,12 @@ describe('G-4 OPFS worker transport fault handling', () => {
         await expect(
             repo.rewrite(ref, token1, async () => {
                 // Intervening edit + Undo restores token1 while advancing byteRevision!
-                await repo.write(ref, new TextEncoder().encode('rev-2'), {expectedDocumentRevisionToken: token1});
+                await repo.write(ref, new TextEncoder().encode('rev-2'), { expectedDocumentRevisionToken: token1 });
                 await repo.restoreRevision(ref, token1, repo.tokenOf(entry));
                 expect(repo.tokenOf(entry)).toBe(token1);
                 return new TextEncoder().encode('stale-rewrite-output');
             }),
-        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+        ).rejects.toMatchObject({ code: 'STALE_REVISION' });
 
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('rev-1');
         await repo.release(ref);
@@ -1150,7 +1150,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
                     if (!terminated) {
-                        hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                        hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                     }
                 });
                 if (terminated) {
@@ -1180,7 +1180,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
                             if (!terminated) {
                                 hostBus.dispatchEvent(
                                     new MessageEvent('message', {
-                                        data: {id, error: {name: 'QuotaExceededError', message: 'Temporary quota failure'}},
+                                        data: { id, error: { name: 'QuotaExceededError', message: 'Temporary quota failure' } },
                                     }),
                                 );
                             }
@@ -1201,14 +1201,14 @@ describe('G-4 OPFS worker transport fault handling', () => {
             }) as unknown as Worker;
         };
 
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -1220,7 +1220,7 @@ describe('G-4 OPFS worker transport fault handling', () => {
         const entry = await repo.requireEntry(ref);
         const token1 = repo.tokenOf(entry);
         await repo.retainRevisions(ref, []);
-        await repo.write(ref, new TextEncoder().encode('rev-2'), {expectedDocumentRevisionToken: token1});
+        await repo.write(ref, new TextEncoder().encode('rev-2'), { expectedDocumentRevisionToken: token1 });
 
         // Fault worker #1; worker #2's probe fails with QuotaExceededError (durable unavailable transiently),
         // then subsequent read triggers a fresh durable probe on worker #3 and rebinds without pruning rev-1!
@@ -1274,7 +1274,7 @@ describe('OPFS worker append quiescence', () => {
     });
 
     const encode = (text: string) => new TextEncoder().encode(text);
-    const request = {instructions: {pages: []}, pageLayers: []};
+    const request = { instructions: { pages: [] }, pageLayers: [] };
 
     /**
      * A page engine append that writes its revision in two parts, the first
@@ -1297,18 +1297,18 @@ describe('OPFS worker append quiescence', () => {
                     await finishFirstAppend.promise;
                 }
                 file.write(encode('LAYER-2|'), base + 8);
-                return {length: base + 16, pageCount: 1, identityBindings: [], sha256: 'a'.repeat(64)};
+                return { length: base + 16, pageCount: 1, identityBindings: [], sha256: 'a'.repeat(64) };
             } finally {
                 if (call === 1) {
                     firstAppendSettled.resolve();
                 }
             }
         });
-        return {firstHalfWritten, finishFirstAppend, firstAppendSettled};
+        return { firstHalfWritten, finishFirstAppend, firstAppendSettled };
     }
 
     it('keeps a canceled append from writing past the truncate that discards it, and lets the next append run', async () => {
-        const {firstHalfWritten, finishFirstAppend} = mockPausingAppend();
+        const { firstHalfWritten, finishFirstAppend } = mockPausingAppend();
 
         const backing = new Map<string, Uint8Array>();
         const sentOps: string[] = [];
@@ -1319,7 +1319,7 @@ describe('OPFS worker append quiescence', () => {
             void createPairedOpfsWorker(backing).then((paired) => {
                 inner = paired;
                 paired.addEventListener('message', (event) => {
-                    hostBus.dispatchEvent(new MessageEvent('message', {data: (event as MessageEvent).data}));
+                    hostBus.dispatchEvent(new MessageEvent('message', { data: (event as MessageEvent).data }));
                 });
                 for (const message of queued.splice(0)) {
                     paired.postMessage(message);
@@ -1341,14 +1341,14 @@ describe('OPFS worker append quiescence', () => {
                 },
             }) as unknown as Worker;
         };
-        const {root} = createFakeOpfsRoot(backing);
+        const { root } = createFakeOpfsRoot(backing);
         vi.stubGlobal('Worker', MockStoreWorker);
         vi.stubGlobal('navigator', {
-            storage: {getDirectory: async () => root},
+            storage: { getDirectory: async () => root },
             locks: {
                 request: async (_name: string, _optsOrCb: unknown, maybeCb?: (lock: object) => unknown) => {
                     const cb = typeof _optsOrCb === 'function' ? (_optsOrCb as (lock: object) => unknown) : maybeCb!;
-                    return cb({name: _name});
+                    return cb({ name: _name });
                 },
             },
         });
@@ -1382,7 +1382,7 @@ describe('OPFS worker append quiescence', () => {
         expect(staged).toBe(false);
 
         finishFirstAppend.resolve();
-        await expect(withTimeout(stage, 'canceled append discard', 2_000)).rejects.toMatchObject({name: 'AbortError'});
+        await expect(withTimeout(stage, 'canceled append discard', 2_000)).rejects.toMatchObject({ name: 'AbortError' });
         // Nothing the canceled append wrote survives: the document is its prefix, at its revision.
         expect(new TextDecoder().decode(await repo.read(ref))).toBe('%PDF-rev-1|');
         expect(repo.tokenOf(entry)).toBe(token);
@@ -1400,7 +1400,7 @@ describe('OPFS worker append quiescence', () => {
     });
 
     it('copies a file open for an append only once the append has stopped writing', async () => {
-        const {firstHalfWritten, finishFirstAppend} = mockPausingAppend();
+        const { firstHalfWritten, finishFirstAppend } = mockPausingAppend();
         const backing = new Map<string, Uint8Array>();
         const port = createWorkerStorePort((await createPairedOpfsWorker(backing)) as unknown as Worker);
         await port.writeAtomic('documents/doc/r1.pdf', encode('%PDF-rev-1|'));
@@ -1426,7 +1426,7 @@ describe('OPFS worker append quiescence', () => {
     });
 
     it('stops waiting for a canceled memory-store append at once and keeps its late writes out of the document', async () => {
-        const {firstHalfWritten, finishFirstAppend, firstAppendSettled} = mockPausingAppend();
+        const { firstHalfWritten, finishFirstAppend, firstAppendSettled } = mockPausingAppend();
         vi.stubGlobal('Worker', undefined);
         const repo = new BrowserDocumentStore();
         const ref = await repo.createStoredDocument('memory-append-cancel.pdf', encode('%PDF-rev-1|'), {
@@ -1444,7 +1444,7 @@ describe('OPFS worker append quiescence', () => {
         await firstHalfWritten.promise;
         canceled.abort(new DOMException('OCR was canceled', 'AbortError'));
         // The window stops waiting while the append is still paused.
-        await expect(withTimeout(stage, 'canceled memory append', 2_000)).rejects.toMatchObject({name: 'AbortError'});
+        await expect(withTimeout(stage, 'canceled memory append', 2_000)).rejects.toMatchObject({ name: 'AbortError' });
 
         finishFirstAppend.resolve();
         await firstAppendSettled.promise;
@@ -1479,9 +1479,9 @@ describe('OPFS worker import copy', () => {
             post(message);
         };
         const port = createWorkerStorePort(worker as unknown as Worker);
-        const bytes = Uint8Array.from({length: 3 * 64 * 1024 + 5}, (_, index) => (index * 7) % 251);
-        const publication = {witness: async () => null, source: async () => '', publish: async () => ({status: 'conflict' as const})};
-        const doc = await createDocument({port, publication}, {ext: 'pdf', source: new Blob([bytes]), imported: true});
+        const bytes = Uint8Array.from({ length: 3 * 64 * 1024 + 5 }, (_, index) => (index * 7) % 251);
+        const publication = { witness: async () => null, source: async () => '', publish: async () => ({ status: 'conflict' as const }) };
+        const doc = await createDocument({ port, publication }, { ext: 'pdf', source: new Blob([bytes]), imported: true });
 
         expect(doc.state().current?.witness).toBe(
             await contentWitness(bytes.byteLength, async (offset, length) => bytes.subarray(offset, offset + length)),

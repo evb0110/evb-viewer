@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
 
 /** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineWorkerData} IWorkerData */
 /** @typedef {import('../../electron/features/scan-cleanup/engine/scanCleanupEngineProtocol.ts').IScanCleanupEngineRequest} IEngineRequest */
@@ -127,7 +127,7 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
         module: await WebAssembly.compile(wasmBytes),
         moduleSha256: expectedSha256,
     };
-    const worker = new Worker(resolvedWorkerPath, {workerData});
+    const worker = new Worker(resolvedWorkerPath, { workerData });
     const requestJson = JSON.stringify({
         options: buildSpreadOptions(),
         sourcePageIndex: 0,
@@ -141,10 +141,10 @@ async function runWasmWorkerSmoke(workerPath, wasmPath, workDir, inputPath) {
         operation: 'render-page',
         planesMode: 'encoded',
         requestJson,
-        attachments: [{role: 'input', path: inputPath}],
+        attachments: [{ role: 'input', path: inputPath }],
         outputs: [
-            {outputIndex: 0, role: 'composite', path: join(workDir, 'left.png'), encoding: 'png'},
-            {outputIndex: 1, role: 'composite', path: join(workDir, 'right.png'), encoding: 'png'},
+            { outputIndex: 0, role: 'composite', path: join(workDir, 'left.png'), encoding: 'png' },
+            { outputIndex: 1, role: 'composite', path: join(workDir, 'right.png'), encoding: 'png' },
         ],
     };
 
@@ -226,7 +226,7 @@ function parseArgs(argv) {
     const first = argv[0];
     const second = argv[1];
     if (argv.length === 2 && first !== undefined && second !== undefined && !first.startsWith('--') && !second.startsWith('--')) {
-        return {workerPath: first, wasmPath: second};
+        return { workerPath: first, wasmPath: second };
     }
     /** @type {string | null} */
     let workerPath = null;
@@ -244,7 +244,7 @@ function parseArgs(argv) {
         }
     }
     if (workerPath !== null && wasmPath !== null) {
-        return {workerPath, wasmPath};
+        return { workerPath, wasmPath };
     }
     throw new Error('Usage: node scripts/release/assert-packaged-scan-cleanup-fold-clip.mjs <worker-path> <wasm-module-path>');
 }

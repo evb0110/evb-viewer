@@ -1,14 +1,14 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {describe, expect, it} from 'vitest';
-import {computed, effectScope, ref, shallowRef} from 'vue';
-import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { describe, expect, it } from 'vitest';
+import { computed, effectScope, ref, shallowRef } from 'vue';
+import { usePdfViewerLoadingState } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceRenderFence,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 function createHarness() {
     const scope = effectScope();
-    const src = shallowRef<Blob | null>(new Blob([new Uint8Array([1])], {type: 'application/pdf'}));
+    const src = shallowRef<Blob | null>(new Blob([new Uint8Array([1])], { type: 'application/pdf' }));
     const isLoading = ref(false);
     const pdfDocument = shallowRef<IPdfDocument | null>({} as IPdfDocument);
     const holdOverlayVisible = ref(false);

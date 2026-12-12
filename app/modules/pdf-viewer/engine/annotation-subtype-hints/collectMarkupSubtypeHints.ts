@@ -1,7 +1,7 @@
-import type {IAnnotationCommentSummary, IAnnotationMarkerRect, TMarkupSubtype} from '@app/types/annotations';
-import {isRecord} from '@contracts/runtimeGuards';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IMarkupSubtypeHint} from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/pdfSerializationSubtypeHintsTypes';
+import type { IAnnotationCommentSummary, IAnnotationMarkerRect, TMarkupSubtype } from '@app/types/annotations';
+import { isRecord } from '@contracts/runtimeGuards';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IMarkupSubtypeHint } from '@app/modules/pdf-viewer/engine/annotation-subtype-hints/pdfSerializationSubtypeHintsTypes';
 
 const REWRITABLE_SUBTYPE_HINTS = new Set<TMarkupSubtype>(['Underline', 'StrikeOut', 'Squiggly']);
 
@@ -30,7 +30,7 @@ function isValidMarkerRect(value: unknown): value is IAnnotationMarkerRect {
         return false;
     }
 
-    const {left, top, width, height} = value;
+    const { left, top, width, height } = value;
 
     return (
         typeof left === 'number' &&
@@ -59,7 +59,7 @@ function shouldCollectMarkupSubtypeHintColor(comment: IAnnotationCommentSummary,
 
 export function collectMarkupSubtypeHints(
     comments: IAnnotationCommentSummary[],
-    options: {includeContents?: boolean} = {},
+    options: { includeContents?: boolean } = {},
 ): IMarkupSubtypeHint[] {
     const hints: IMarkupSubtypeHint[] = [];
     const pageMarkupIndexes = new Map<number, number>();
@@ -77,10 +77,10 @@ export function collectMarkupSubtypeHints(
             continue;
         }
         hints.push({
-            ...(comment.appAnnotationId ? {appAnnotationId: comment.appAnnotationId} : {}),
+            ...(comment.appAnnotationId ? { appAnnotationId: comment.appAnnotationId } : {}),
             annotationId: comment.annotationId,
-            ...(comment.createdAt === undefined ? {} : {createdAt: comment.createdAt}),
-            ...(comment.modifiedAt === undefined ? {} : {modifiedAt: comment.modifiedAt}),
+            ...(comment.createdAt === undefined ? {} : { createdAt: comment.createdAt }),
+            ...(comment.modifiedAt === undefined ? {} : { modifiedAt: comment.modifiedAt }),
             color: shouldCollectMarkupSubtypeHintColor(comment, options.includeContents === true) ? comment.color : null,
             ...(options.includeContents
                 ? {
@@ -88,13 +88,13 @@ export function collectMarkupSubtypeHints(
                       author: comment.author,
                   }
                 : {}),
-            ...(options.includeContents ? {opacity: comment.opacity ?? null} : {}),
+            ...(options.includeContents ? { opacity: comment.opacity ?? null } : {}),
             id: comment.id,
             subtype,
             pageIndex: requirePageIndex(comment.pageIndex),
             markerRect: comment.markerRect,
             ...(comment.markupGeometry?.length && comment.markupGeometry.every(isValidMarkerRect)
-                ? {markupGeometry: comment.markupGeometry}
+                ? { markupGeometry: comment.markupGeometry }
                 : {}),
             consumed: false,
             pageMarkupIndex,

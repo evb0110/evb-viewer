@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     requestShutdownSaveFlush,
@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
         | null
         | ((
               event: {
-                  sender: {id: number};
+                  sender: { id: number };
                   senderFrame: unknown;
               },
               payload: unknown,
@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
     workingCopyMap: new Map<
         string,
         {
-            doc: {state: () => {current: object | null}};
+            doc: { state: () => { current: object | null } };
             ownerWebContentsId?: number;
         }
     >(),
@@ -39,11 +39,11 @@ vi.mock('electron', () => ({
     },
 }));
 
-vi.mock('@electron/file-access/documentStore', () => ({openDocuments: state.workingCopyMap}));
+vi.mock('@electron/file-access/documentStore', () => ({ openDocuments: state.workingCopyMap }));
 
 // A document with bytes of its own, and one that still reads its original.
-const withOwnBytes = {state: () => ({current: {}})};
-const withoutOwnBytes = {state: () => ({current: null})};
+const withOwnBytes = { state: () => ({ current: {} }) };
+const withoutOwnBytes = { state: () => ({ current: null }) };
 
 function createWindow(response: (requestId: string) => Record<string, unknown>) {
     return {
@@ -52,10 +52,10 @@ function createWindow(response: (requestId: string) => Record<string, unknown>) 
         webContents: {
             id: 7,
             isDestroyed: () => false,
-            send: vi.fn((_channel: string, payload: {requestId: string}) => {
+            send: vi.fn((_channel: string, payload: { requestId: string }) => {
                 state.listener?.(
                     {
-                        sender: {id: 7},
+                        sender: { id: 7 },
                         senderFrame: state.senderFrame,
                     },
                     {
@@ -95,7 +95,7 @@ describe('requestShutdownSaveFlush', () => {
 
         await expect(
             requestShutdownSaveFlush({
-                getWindows: () => [createWindow(() => ({error: 'save failed'}))],
+                getWindows: () => [createWindow(() => ({ error: 'save failed' }))],
                 logger,
                 timeoutMs: 1_000,
                 isTrustedSender: trustedSender,
@@ -124,7 +124,7 @@ describe('requestShutdownSaveFlush', () => {
 
         await expect(
             requestShutdownSaveFlush({
-                getWindows: () => [createWindow(() => ({flushedWorkingCopyPaths: [workingCopyPath]}))],
+                getWindows: () => [createWindow(() => ({ flushedWorkingCopyPaths: [workingCopyPath] }))],
                 logger,
                 timeoutMs: 1_000,
                 isTrustedSender: trustedSender,
@@ -138,8 +138,8 @@ describe('requestShutdownSaveFlush', () => {
         });
         expect(logger.error).toHaveBeenCalledWith(
             'WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED: renderer reported an unmaterialized working copy as flushed',
-            {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-            {path: workingCopyPath},
+            { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+            { path: workingCopyPath },
         );
     });
 
@@ -177,15 +177,15 @@ describe('requestShutdownSaveFlush', () => {
         });
         expect(logger.error).toHaveBeenCalledWith(
             'Renderer shutdown save flush reported a working copy as both dirty and flushed; preserving it',
-            {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-            {path: workingCopyPath},
+            { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+            { path: workingCopyPath },
         );
     });
 
     it.each([
         [
             'a malformed response',
-            () => ({callbackCount: 'one'}),
+            () => ({ callbackCount: 'one' }),
             {
                 failedWindowIds: [1],
                 unhandledWindowIds: [],
@@ -194,7 +194,7 @@ describe('requestShutdownSaveFlush', () => {
         ],
         [
             'a renderer with no registered handler',
-            () => ({callbackCount: 0}),
+            () => ({ callbackCount: 0 }),
             {
                 failedWindowIds: [],
                 unhandledWindowIds: [1],
@@ -233,7 +233,7 @@ describe('requestShutdownSaveFlush', () => {
 
     it('ignores a matching response from an untrusted sender frame', async () => {
         vi.useFakeTimers();
-        state.senderFrame = {id: 'subframe'};
+        state.senderFrame = { id: 'subframe' };
         const logger = {
             debug: vi.fn(),
             error: vi.fn(),
@@ -242,7 +242,7 @@ describe('requestShutdownSaveFlush', () => {
         };
         const isTrustedSender = vi.fn((_sender: unknown, senderFrame: unknown) => senderFrame === null);
         const flush = requestShutdownSaveFlush({
-            getWindows: () => [createWindow(() => ({flushedWorkingCopyPaths: ['/tmp/forged.pdf']}))],
+            getWindows: () => [createWindow(() => ({ flushedWorkingCopyPaths: ['/tmp/forged.pdf'] }))],
             logger,
             timeoutMs: 10,
             isTrustedSender,

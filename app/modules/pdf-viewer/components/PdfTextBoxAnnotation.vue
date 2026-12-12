@@ -40,10 +40,10 @@
 </template>
 
 <script setup lang="ts">
-import type {ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {toPdfScaledCssLength} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {useTextBoxInlineEdit} from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
+import type { ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { toPdfScaledCssLength } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { useTextBoxInlineEdit } from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
 import {
     annotationRectsEqual,
     annotationInlineCapacity,
@@ -99,7 +99,7 @@ const emit = defineEmits<{
     ];
     'draft-change': [text: string];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const editing = computed(() => editingProp);
 const paintsOriginal = computed(() => entity.readOnly === true || originalAppearance === true);
 const rootRef = ref<HTMLElement | null>(null);
@@ -117,12 +117,12 @@ const inlineEdit = useTextBoxInlineEdit({
         return commitDraft({
             text,
             restoreFocus: options?.restoreFocus ?? false,
-            ...(rect ? {rect: {...rect}} : {}),
+            ...(rect ? { rect: { ...rect } } : {}),
         });
     },
     onCancel: () => commitDraft?.(),
 });
-const {commit, editorRef, handleInput, handleKeydown, handleBlur} = inlineEdit;
+const { commit, editorRef, handleInput, handleKeydown, handleBlur } = inlineEdit;
 
 watch(
     editing,
@@ -133,7 +133,7 @@ watch(
             draftRectForContent();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 onMounted(() => {
     void document.fonts?.ready.then(() => {

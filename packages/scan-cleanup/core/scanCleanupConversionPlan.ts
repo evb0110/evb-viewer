@@ -11,12 +11,12 @@ import type {
     TScanCleanupLayoutByPage,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {resolveScanCleanupPageLayout, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {resolveScanCleanupSheetPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
+import { resolveScanCleanupEffectiveOutputMode } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
+import { resolveScanCleanupPageLayout, usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { resolveScanCleanupSheetPlacementAnchors } from '@evb/scan-cleanup/core/placementAnchors';
 import {
     buildScanCleanupPdfPageGeometry,
     detectPageRasterFromPageSize,
@@ -28,8 +28,8 @@ import {
     type IScanCleanupPageRasterSource,
     type TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {ScanCleanupContractError, ScanCleanupTooLargeError} from '@evb/scan-cleanup/core/errors';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { ScanCleanupContractError, ScanCleanupTooLargeError } from '@evb/scan-cleanup/core/errors';
 import {
     addScanCleanupDocumentCanvasPage,
     createScanCleanupDocumentCanvasAccumulator,
@@ -52,12 +52,12 @@ import {
     resolveScanCleanupAnalysisDpi,
     toCropBoxPageSize,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
+import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
 import {
     resolveSourceMrcReuseRejection,
     shouldExtractTrustedMrcForeground,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {describePageNumbers, toScanCleanupDpiThousandths} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { describePageNumbers, toScanCleanupDpiThousandths } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 
 export type TScanCleanupBoundedDetectionRequestFields = Pick<
     IRunScanCleanupPipelineRequest,
@@ -76,7 +76,7 @@ type TScanCleanupOptions = IRunScanCleanupPipelineRequest['options'];
 type TWarn = (message: string, level?: 'warn' | 'error') => void;
 type TWarnEvent = (event: TScanCleanupWarningEvent, pageNumber?: number) => void;
 
-export function createEmptyPageRasterSource(options?: {compactLayeredPageCountComplete?: boolean}): IScanCleanupPageRasterSource {
+export function createEmptyPageRasterSource(options?: { compactLayeredPageCountComplete?: boolean }): IScanCleanupPageRasterSource {
     return {
         detected: false,
         documentDpi: null,
@@ -248,11 +248,11 @@ export function resolveScanCleanupPreviewCanvasLeafEvidence(
     const readsRequestEvidence = request.options.crop && !storeAttached;
     return {
         options: request.options,
-        ...(request.layoutByPage === undefined ? {} : {layoutByPage: request.layoutByPage}),
+        ...(request.layoutByPage === undefined ? {} : { layoutByPage: request.layoutByPage }),
         ...(readsRequestEvidence && request.pagePlanEvidenceByPage !== undefined
-            ? {pagePlanEvidenceByPage: request.pagePlanEvidenceByPage}
+            ? { pagePlanEvidenceByPage: request.pagePlanEvidenceByPage }
             : {}),
-        ...(readsRequestEvidence && request.pagePlanEvidence !== undefined ? {pagePlanEvidence: request.pagePlanEvidence} : {}),
+        ...(readsRequestEvidence && request.pagePlanEvidence !== undefined ? { pagePlanEvidence: request.pagePlanEvidence } : {}),
     };
 }
 
@@ -355,7 +355,7 @@ export function withBoundedDetectionFields(
     request: IRunScanCleanupPipelineRequest,
     fields: TScanCleanupBoundedDetectionRequestFields,
 ): IRunScanCleanupPipelineRequest {
-    const {detectionResultStore: _detectionResultStore, ...requestWithoutStore} = request;
+    const { detectionResultStore: _detectionResultStore, ...requestWithoutStore } = request;
     return {
         ...requestWithoutStore,
         ...fields,
@@ -433,7 +433,7 @@ export async function planScanCleanupRunQuality({
                 }
                 expectedGeometryPageNumber += 1;
                 const detectionResult = detectionByPage.get(requirePageNumber(measuredPage.pageNumber));
-                const {page, observedLayout, pagePlanEvidence} = resolveScanCleanupCanvasLeaf(measuredPage, detectionResult, request);
+                const { page, observedLayout, pagePlanEvidence } = resolveScanCleanupCanvasLeaf(measuredPage, detectionResult, request);
                 if (onGeometryPage !== undefined) {
                     await onGeometryPage(page);
                 }
@@ -812,16 +812,16 @@ export function describeScanCleanupFinalPage(
         pageNumber: plan.pageNumber,
         dpi: plan.dpi,
         sourceDpi: plan.sourceDpi,
-        ...(pageGeometry === undefined ? {} : {pdfPage: buildScanCleanupPdfPageGeometry(pageGeometry, plan.sourceDpi)}),
+        ...(pageGeometry === undefined ? {} : { pdfPage: buildScanCleanupPdfPageGeometry(pageGeometry, plan.sourceDpi) }),
         sourceHasBilevelLayer: detectedRaster?.hasBilevelLayer ?? false,
-        ...(detectedRaster?.backgroundDpi === undefined ? {} : {sourceBackgroundDpi: detectedRaster.backgroundDpi}),
+        ...(detectedRaster?.backgroundDpi === undefined ? {} : { sourceBackgroundDpi: detectedRaster.backgroundDpi }),
         requestedRenderDpi: plan.requestedRenderDpi,
-        ...(plan.resolvedOutputMode === undefined ? {} : {resolvedOutputMode: plan.resolvedOutputMode}),
+        ...(plan.resolvedOutputMode === undefined ? {} : { resolvedOutputMode: plan.resolvedOutputMode }),
         ...(request.softAlphaForegroundRecommendations?.[pageKey] === undefined
             ? {}
-            : {preferSoftAlphaForeground: request.softAlphaForegroundRecommendations[pageKey]}),
-        ...(request.layoutByPage?.[pageKey] === undefined ? {} : {observedLayout: request.layoutByPage[pageKey]!}),
-        ...(request.documentPriorByPage?.[pageKey] === undefined ? {} : {documentPrior: request.documentPriorByPage[pageKey]}),
+            : { preferSoftAlphaForeground: request.softAlphaForegroundRecommendations[pageKey] }),
+        ...(request.layoutByPage?.[pageKey] === undefined ? {} : { observedLayout: request.layoutByPage[pageKey]! }),
+        ...(request.documentPriorByPage?.[pageKey] === undefined ? {} : { documentPrior: request.documentPriorByPage[pageKey] }),
         ...resolvedPagePlan,
     };
 }

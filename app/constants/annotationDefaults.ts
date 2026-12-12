@@ -1,4 +1,4 @@
-import type {IAnnotationSettings} from '@app/types/annotations';
+import type { IAnnotationSettings } from '@app/types/annotations';
 
 export const DEFAULT_ANNOTATION_SETTINGS = {
     highlightColor: '#ffd400',

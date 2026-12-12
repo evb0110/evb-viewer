@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     ASSISTANT_MCP_SERVER_NAME,
     createCodexIsolationArgs,
@@ -15,7 +15,7 @@ describe('Codex shared-home tool isolation', () => {
                         outside: {},
                         [ASSISTANT_MCP_SERVER_NAME]: {},
                     },
-                    plugins: {helper: {}},
+                    plugins: { helper: {} },
                 },
             }),
         ).toEqual({
@@ -61,7 +61,7 @@ describe('Codex shared-home tool isolation', () => {
                 data: [
                     {
                         name: ASSISTANT_MCP_SERVER_NAME,
-                        tools: {evb_run_action: {}},
+                        tools: { evb_run_action: {} },
                     },
                     {
                         name: 'empty',
@@ -69,7 +69,7 @@ describe('Codex shared-home tool isolation', () => {
                     },
                     {
                         name: 'leaking-server',
-                        tools: {exec: {}},
+                        tools: { exec: {} },
                     },
                 ],
                 nextCursor: 'page-2',
@@ -79,7 +79,7 @@ describe('Codex shared-home tool isolation', () => {
             nextCursor: 'page-2',
         });
     });
-    it.each([null, {data: [null]}])('fails closed on an unreadable status %#', (response) => {
+    it.each([null, { data: [null] }])('fails closed on an unreadable status %#', (response) => {
         expect(() => readCodexMcpStatusPage(response)).toThrow('unreadable MCP server status');
     });
 });

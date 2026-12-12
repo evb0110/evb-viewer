@@ -5,10 +5,10 @@ import {
     type IMemoryPressureHysteresis,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('host-memory-pressure');
 
@@ -76,7 +76,7 @@ export function createHostMemoryPressureMonitor(options: IHostMemoryPressureMoni
             try {
                 listener(next, previous);
             } catch (error) {
-                logger.warn('Host memory pressure listener failed', {error: getErrorMessage(error)});
+                logger.warn('Host memory pressure listener failed', { error: getErrorMessage(error) });
             }
         }
     };

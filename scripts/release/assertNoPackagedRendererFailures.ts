@@ -1,4 +1,4 @@
-import {createProductEnvWithoutPopplerOracle} from '@scripts/externalPdfOracle.mjs';
+import { createProductEnvWithoutPopplerOracle } from '@scripts/externalPdfOracle.mjs';
 
 const RETIRED_NATIVE_TOOL_ENV_VARS = [
     'EVB_PDFTOPPM_PATH',
@@ -17,11 +17,11 @@ const RETIRED_NATIVE_TOOL_PATTERN =
 
 export function stripRetiredNativeToolEnv(
     env: NodeJS.ProcessEnv,
-    options: {shadowDirRoot?: string; platform?: NodeJS.Platform} = {},
+    options: { shadowDirRoot?: string; platform?: NodeJS.Platform } = {},
 ): NodeJS.ProcessEnv {
     const cleaned = createProductEnvWithoutPopplerOracle(env, {
-        ...(options.shadowDirRoot === undefined ? {} : {shadowDirRoot: options.shadowDirRoot}),
-        ...(options.platform === undefined ? {} : {platform: options.platform}),
+        ...(options.shadowDirRoot === undefined ? {} : { shadowDirRoot: options.shadowDirRoot }),
+        ...(options.platform === undefined ? {} : { platform: options.platform }),
         extraBlockedTools: EXTRA_RETIRED_NATIVE_TOOL_BINARIES,
     });
     for (const key of RETIRED_NATIVE_TOOL_ENV_VARS) {

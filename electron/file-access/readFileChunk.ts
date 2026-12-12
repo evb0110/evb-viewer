@@ -1,4 +1,4 @@
-import {open} from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 
 /**
  * Read at most 1 MiB, closing before the caller hashes or checks metadata.

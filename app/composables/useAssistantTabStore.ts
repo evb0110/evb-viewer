@@ -1,5 +1,5 @@
-import type {InjectionKey, Ref} from 'vue';
-import type {IAgentAssistantChatScope, IAgentAssistantImageAttachment} from '@contracts/agent';
+import type { InjectionKey, Ref } from 'vue';
+import type { IAgentAssistantChatScope, IAgentAssistantImageAttachment } from '@contracts/agent';
 import {
     assistantSessionKey,
     type IAssistantChat,
@@ -8,9 +8,9 @@ import {
     type IAssistantSelection,
     type IAssistantState,
 } from '@contracts/assistant';
-import {parseTabId} from '@contracts/windowTabs';
-import {getAgentCapability} from '@app/utils/getAgentCapability';
-import {guardAsync} from '@app/utils/asyncGuard';
+import { parseTabId } from '@contracts/windowTabs';
+import { getAgentCapability } from '@app/utils/getAgentCapability';
+import { guardAsync } from '@app/utils/asyncGuard';
 
 export interface IAssistantTimelineScrollState {
     follow: 'following' | 'released';
@@ -48,7 +48,7 @@ function createEmptyTabEntry(tabId: string, defaultSelection: IAssistantSelectio
         tabId,
         documentInstanceId: null,
         scopeKey: null,
-        selection: defaultSelection ? {...defaultSelection} : null,
+        selection: defaultSelection ? { ...defaultSelection } : null,
         draft: '',
         composerImages: [],
         composerError: '',
@@ -78,11 +78,11 @@ export interface IAssistantTabStore {
 
 const assistantTabStoreKey: InjectionKey<IAssistantTabStore> = Symbol('assistant-tab-store');
 
-export function createAssistantTabStore(options: {initialSelection?: IAssistantSelection | null} = {}): IAssistantTabStore {
+export function createAssistantTabStore(options: { initialSelection?: IAssistantSelection | null } = {}): IAssistantTabStore {
     const supported = ref(true);
     const enabled = ref(true);
     const instances = ref<IAssistantInstanceStatus[]>([]);
-    const defaultSelection = ref<IAssistantSelection | null>(options.initialSelection ? {...options.initialSelection} : null);
+    const defaultSelection = ref<IAssistantSelection | null>(options.initialSelection ? { ...options.initialSelection } : null);
     const entriesByTabId = reactive<Record<string, ITabAssistantStoreEntry>>({});
 
     function ensureEntry(tabId: string, seedSelection?: IAssistantSelection | null): ITabAssistantStoreEntry {
@@ -134,7 +134,7 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
         enabled.value = next.enabled;
         instances.value = next.instances;
         if (next.selection) {
-            defaultSelection.value = {...next.selection};
+            defaultSelection.value = { ...next.selection };
         }
         if (!tabId) {
             return;
@@ -155,7 +155,7 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
     function findTargetEntriesForEvent(
         tabId: string | null | undefined,
         sessionKey: string,
-    ): Array<{entry: ITabAssistantStoreEntry; instanceId: string | null}> {
+    ): Array<{ entry: ITabAssistantStoreEntry; instanceId: string | null }> {
         if (tabId) {
             const entry = ensureEntry(tabId);
             const matchedInstance =
@@ -164,22 +164,22 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
                 (entry.selection && entry.scopeKey && assistantSessionKey(entry.selection.instanceId, entry.scopeKey) === sessionKey
                     ? entry.selection.instanceId
                     : null);
-            return [{entry, instanceId: matchedInstance}];
+            return [{ entry, instanceId: matchedInstance }];
         }
-        const matched: Array<{entry: ITabAssistantStoreEntry; instanceId: string | null}> = [];
+        const matched: Array<{ entry: ITabAssistantStoreEntry; instanceId: string | null }> = [];
         for (const entry of Object.values(entriesByTabId)) {
             const byMap = Object.entries(entry.sessionKeyByInstanceId).find(([, key]) => key === sessionKey)?.[0];
             if (byMap) {
-                matched.push({entry, instanceId: byMap});
+                matched.push({ entry, instanceId: byMap });
                 continue;
             }
             const byChat = Object.entries(entry.chatsByInstanceId).find(([, chat]) => chat.sessionKey === sessionKey)?.[0];
             if (byChat) {
-                matched.push({entry, instanceId: byChat});
+                matched.push({ entry, instanceId: byChat });
                 continue;
             }
             if (entry.selection && entry.scopeKey && assistantSessionKey(entry.selection.instanceId, entry.scopeKey) === sessionKey) {
-                matched.push({entry, instanceId: entry.selection.instanceId});
+                matched.push({ entry, instanceId: entry.selection.instanceId });
             }
         }
         return matched;
@@ -193,14 +193,14 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
         if (event.type === 'chat') {
             const targetTabId = event.tabId ?? event.chat.scope.tabId ?? null;
             const targets = findTargetEntriesForEvent(targetTabId, event.chat.sessionKey);
-            for (const {entry} of targets) {
+            for (const { entry } of targets) {
                 entry.chatsByInstanceId[event.chat.instanceId] = event.chat;
                 entry.sessionKeyByInstanceId[event.chat.instanceId] = event.chat.sessionKey;
             }
             return;
         }
         const targets = findTargetEntriesForEvent(event.tabId, event.sessionKey);
-        for (const {entry, instanceId} of targets) {
+        for (const { entry, instanceId } of targets) {
             const resolvedInstanceId = instanceId ?? event.sessionKey.split(':')[0] ?? null;
             if (!resolvedInstanceId) {
                 continue;
@@ -217,7 +217,7 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
                         kind: 'document',
                         key: scopeKey,
                         title: null,
-                        ...(parseTabId(entry.tabId) ? {tabId: parseTabId(entry.tabId)!} : {}),
+                        ...(parseTabId(entry.tabId) ? { tabId: parseTabId(entry.tabId)! } : {}),
                     },
                     instanceId: resolvedInstanceId,
                     model: entry.selection?.model ?? '',
@@ -266,7 +266,7 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
         if (parsedTabId === null) {
             return;
         }
-        guardAsync(getAgentCapability().disposeAssistantTab({tabId: parsedTabId}), {
+        guardAsync(getAgentCapability().disposeAssistantTab({ tabId: parsedTabId }), {
             category: 'background-diagnostic',
             scope: 'agent',
             message: 'Failed to dispose assistant tab session',
@@ -300,7 +300,7 @@ export function createAssistantTabStore(options: {initialSelection?: IAssistantS
  * event subscription alive so background tabs receive streaming updates
  * even while another tab is active or the dock is closed.
  */
-export function provideAssistantTabStore(options: {isEnabled: Readonly<Ref<boolean>>}) {
+export function provideAssistantTabStore(options: { isEnabled: Readonly<Ref<boolean>> }) {
     const store = createAssistantTabStore();
     provide(assistantTabStoreKey, store);
 
@@ -328,7 +328,7 @@ export function provideAssistantTabStore(options: {isEnabled: Readonly<Ref<boole
                 store.clearAll();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     onBeforeUnmount(() => {

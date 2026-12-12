@@ -1,4 +1,4 @@
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import { abortErrorFromSignal } from '@electron/utils/abort';
 
 export interface IStreamItemsOptions<T> {
     /** Maximum queued bytes before `waitForDrain()` pauses the producer. */
@@ -24,7 +24,7 @@ export async function* streamItems<T>(
 ): AsyncGenerator<T> {
     const controller = new AbortController();
     const abort = () => controller.abort(signal?.reason);
-    signal?.addEventListener('abort', abort, {once: true});
+    signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) {
         abort();
     }
@@ -33,7 +33,7 @@ export async function* streamItems<T>(
             ? options.maxBufferedBytes
             : undefined;
     const measureItemBytes = options.measureItemBytes;
-    const items: Array<{item: T; bytes: number}> = [];
+    const items: Array<{ item: T; bytes: number }> = [];
     let bufferedBytes = 0;
     let wake: (() => void) | null = null;
     const canAdmit = (nextItemBytes: number | undefined) => {
@@ -102,8 +102,8 @@ export async function* streamItems<T>(
                 onWaitAbort();
                 return;
             }
-            controller.signal.addEventListener('abort', onAbort, {once: true});
-            waitSignal?.addEventListener('abort', onWaitAbort, {once: true});
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            waitSignal?.addEventListener('abort', onWaitAbort, { once: true });
             drainWaiters.add(waiter);
         });
     };
@@ -114,7 +114,7 @@ export async function* streamItems<T>(
     const production = produce(
         (item) => {
             const bytes = maxBufferedBytes !== undefined && measureItemBytes ? Math.max(0, measureItemBytes(item)) : 0;
-            items.push({item, bytes});
+            items.push({ item, bytes });
             bufferedBytes += bytes;
             const notify = wake;
             wake = null;

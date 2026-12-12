@@ -12,14 +12,14 @@
         class="editor-split"
         :class="[
             splitNode.orientation === 'horizontal' ? 'is-horizontal' : 'is-vertical',
-            {'is-ultra-compact': splitRatioBounds.ultraCompact},
+            { 'is-ultra-compact': splitRatioBounds.ultraCompact },
         ]"
     >
         <div
             v-if="!zenMode || nodeContainsPane(splitNode.first, zenActivePaneId)"
             :id="`editor-split-primary-${splitNode.id}`"
             class="editor-split-pane editor-split-pane-first"
-            :class="{'is-zen-pane': zenMode}"
+            :class="{ 'is-zen-pane': zenMode }"
             :style="firstPaneStyle"
         >
             <EditorPanesGrid
@@ -68,16 +68,16 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance} from 'vue';
-import {useElementSize, useEventListener, useResizeObserver} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import type {IEditorLayoutSplitNode, TEditorLayoutNode, TPaneOrientation} from '@contracts/editorPanes';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
-import {resolveEditorPaneSplitBounds} from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
+import type { ComponentPublicInstance } from 'vue';
+import { useElementSize, useEventListener, useResizeObserver } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import type { IEditorLayoutSplitNode, TEditorLayoutNode, TPaneOrientation } from '@contracts/editorPanes';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import { resolveEditorPaneSplitBounds } from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
 
-defineOptions({name: 'EditorPanesGrid'});
+defineOptions({ name: 'EditorPanesGrid' });
 
-const {node, zenActivePaneId, zenMode} = defineProps<{
+const { node, zenActivePaneId, zenMode } = defineProps<{
     node: TEditorLayoutNode;
     zenMode: boolean;
     zenActivePaneId: string | null;
@@ -89,13 +89,13 @@ const emit = defineEmits<{
     'update-layout-resizing': [value: boolean];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const PANE_SPLIT_KEYBOARD_STEP_RATIO = 0.02;
 
 const splitContainerRef = ref<HTMLElement | null>(null);
 const sashRef = useTemplateRef<HTMLElement>('sashRef');
-const {width: sashWidth, height: sashHeight} = useElementSize(sashRef);
+const { width: sashWidth, height: sashHeight } = useElementSize(sashRef);
 const splitAxisSize = ref(0);
 const leafNode = computed(() => (node.type === 'leaf' ? node : null));
 const splitNode = computed<IEditorLayoutSplitNode | null>(() => (node.type === 'split' ? node : null));
@@ -120,7 +120,7 @@ const firstPaneStyle = computed(() => {
     if (!splitNode.value || zenMode) {
         return undefined;
     }
-    return {flexBasis: `calc((100% - var(--app-editor-sash-size)) * ${splitRatio.value})`};
+    return { flexBasis: `calc((100% - var(--app-editor-sash-size)) * ${splitRatio.value})` };
 });
 
 function nodeContainsPane(candidate: TEditorLayoutNode, paneId: string | null): boolean {

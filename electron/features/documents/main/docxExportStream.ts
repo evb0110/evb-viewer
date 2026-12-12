@@ -1,22 +1,22 @@
-import type {WebContents} from 'electron';
-import {open, unlink} from 'node:fs/promises';
-import type {FileHandle} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import type { WebContents } from 'electron';
+import { open, unlink } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
     DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES,
     DOCX_EXPORT_STREAM_SESSION_TIMEOUT_MS,
     type IDocxExportStreamBeginResult,
 } from '@contracts/docxExport';
-import {consumeAllowedDocxWritePath} from '@electron/file-access/docxExportPaths';
-import {allowRevealPath} from '@electron/file-access/openPathCapabilities';
-import {assertNoSymlinkPathSegments} from '@electron/file-access/assertNoSymlinkPathSegments';
-import {normalizeNonEmptyPath} from '@electron/features/documents/main/documentFilePathResolution';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {syncFileHandleForDurability} from '@electron/utils/syncFileHandleForDurability';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {createSessionId, requireSessionId, type TSessionId} from '@contracts/shared';
-import {writeFileHandleFully} from '@electron/file-access/writeFileHandleFully';
+import { consumeAllowedDocxWritePath } from '@electron/file-access/docxExportPaths';
+import { allowRevealPath } from '@electron/file-access/openPathCapabilities';
+import { assertNoSymlinkPathSegments } from '@electron/file-access/assertNoSymlinkPathSegments';
+import { normalizeNonEmptyPath } from '@electron/features/documents/main/documentFilePathResolution';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { syncFileHandleForDurability } from '@electron/utils/syncFileHandleForDurability';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { createSessionId, requireSessionId, type TSessionId } from '@contracts/shared';
+import { writeFileHandleFully } from '@electron/file-access/writeFileHandleFully';
 
 interface IDocxExportStreamSession {
     id: TSessionId;
@@ -105,7 +105,7 @@ function registerSessionSenderCleanup(session: IDocxExportStreamSession) {
             void abortSession(session);
         }
     };
-    return onSenderLifetimeEnd(session.sender, cleanup, {navigation: true});
+    return onSenderLifetimeEnd(session.sender, cleanup, { navigation: true });
 }
 
 async function closeAndRemoveTemp(session: IDocxExportStreamSession) {
@@ -173,7 +173,7 @@ export async function beginDocxExportStream(context: IDocumentsSenderIdContext, 
     session.unregisterSenderCleanup = registerSessionSenderCleanup(session);
     refreshSessionTimeout(session);
     sessions.set(id, session);
-    return {sessionId: id};
+    return { sessionId: id };
 }
 
 export function nextDocxExportStreamByteCount(receivedBytes: number, chunkBytes: number) {

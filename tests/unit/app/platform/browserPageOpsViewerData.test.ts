@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -8,11 +8,16 @@ import {
     RESPONSE_JSON,
     RESPONSE_WRITTEN,
 } from '@contracts/browserPageOpsWasm.generated';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
 import * as v from 'valibot';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_DATA_SCHEMA, type TPdfViewerData, type TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
+import {
+    PDF_VIEWER_DATA_MAX_JSON_BYTES,
+    PDF_VIEWER_DATA_SCHEMA,
+    type TPdfViewerData,
+    type TPdfViewerQuery,
+} from '@contracts/pdfViewerData';
+import { stubFileReaderSync } from '@tests/helpers/browserStoreFakes';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -29,7 +34,7 @@ interface IHostImports {
 class RangeTrackingBlob extends Blob {
     public constructor(
         private readonly sourceBytes: Uint8Array,
-        public readonly log: {slices: Array<{start: number; end: number}>; wholeReads: number} = {slices: [], wholeReads: 0},
+        public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number } = { slices: [], wholeReads: 0 },
         private readonly offset = 0,
         private readonly length = sourceBytes.byteLength,
     ) {
@@ -43,7 +48,7 @@ class RangeTrackingBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeTrackingBlob(this.sourceBytes, this.log, this.offset + from, to - from);
     }
 
@@ -75,11 +80,11 @@ interface IFakeWasmResponder {
         request: Uint8Array;
         host: IHostImports['evb_host'];
         memory: WebAssembly.Memory;
-    }): {status: 'ok'; output: Uint8Array} | {status: 'error'; code: number; envelope: {code: string; message: string}};
+    }): { status: 'ok'; output: Uint8Array } | { status: 'error'; code: number; envelope: { code: string; message: string } };
 }
 
 function installFakePageOpsWasm(responder: IFakeWasmResponder, initialPages = 24) {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]))),
@@ -89,7 +94,7 @@ function installFakePageOpsWasm(responder: IFakeWasmResponder, initialPages = 24
         RuntimeError: NativeWebAssembly.RuntimeError,
         compile: vi.fn(async () => ({}) as WebAssembly.Module),
         instantiate: vi.fn(async (_module: unknown, imports: WebAssembly.Imports) => {
-            const memory = new NativeWebAssembly.Memory({initial: initialPages});
+            const memory = new NativeWebAssembly.Memory({ initial: initialPages });
             const host = (imports as unknown as IHostImports).evb_host;
             const requestPtr = 1024;
             const errorPtr = 16384;
@@ -106,7 +111,7 @@ function installFakePageOpsWasm(responder: IFakeWasmResponder, initialPages = 24
                         outputLen = 0;
                         errorLen = 0;
                         const request = new Uint8Array(memory.buffer, ptr, len).slice();
-                        const reply = responder({request, host, memory});
+                        const reply = responder({ request, host, memory });
                         if (reply.status === 'ok') {
                             new Uint8Array(memory.buffer, outputPtr, reply.output.byteLength).set(reply.output);
                             outputLen = reply.output.byteLength;
@@ -130,7 +135,7 @@ function installFakePageOpsWasm(responder: IFakeWasmResponder, initialPages = 24
 const SAMPLE_PAGE_DATA: TPdfViewerData = {
     kind: 'page',
     pageNumber: 2,
-    ref: {num: 7, gen: 0},
+    ref: { num: 7, gen: 0 },
     view: [0, 0, 612, 792],
     rotation: 0,
     userUnit: 1,
@@ -152,15 +157,15 @@ describe('browserPageOps readViewerData WASM transport', () => {
     });
 
     it('rejects excessive or malformed structure data and unsafe external link actions at the wire boundary', () => {
-        let tree: unknown = {type: 'content', id: 'p4R_mc1'};
+        let tree: unknown = { type: 'content', id: 'p4R_mc1' };
         for (let i = 0; i < 150; i++) {
-            tree = {role: 'Sect', children: [tree]};
+            tree = { role: 'Sect', children: [tree] };
         }
-        for (const child of [tree, {role: 'P', children: [{type: 'content'}]}, {role: 'TH', children: [], rowSpan: 0}]) {
-            expect(v.is(PDF_VIEWER_DATA_SCHEMA, {kind: 'structure', tree: {role: 'Root', children: [child]}})).toBe(false);
+        for (const child of [tree, { role: 'P', children: [{ type: 'content' }] }, { role: 'TH', children: [], rowSpan: 0 }]) {
+            expect(v.is(PDF_VIEWER_DATA_SCHEMA, { kind: 'structure', tree: { role: 'Root', children: [child] } })).toBe(false);
         }
-        const link = {id: '7R', subtype: 'Link', rect: [0, 0, 10, 10], annotationFlags: 0, hasAppearance: false, hasOwnCanvas: false};
-        const annotations = (url: string) => ({kind: 'annotations', annotations: [{...link, url}]});
+        const link = { id: '7R', subtype: 'Link', rect: [0, 0, 10, 10], annotationFlags: 0, hasAppearance: false, hasOwnCanvas: false };
+        const annotations = (url: string) => ({ kind: 'annotations', annotations: [{ ...link, url }] });
         expect(v.is(PDF_VIEWER_DATA_SCHEMA, annotations('https://example.org'))).toBe(true);
         expect(v.is(PDF_VIEWER_DATA_SCHEMA, annotations('javascript:alert(1)'))).toBe(false);
     });
@@ -171,7 +176,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
         const query: TPdfViewerQuery = {
             kind: 'text',
             pageNumber: 3,
-            options: {includeMarkedContent: true, textBox: 'view'},
+            options: { includeMarkedContent: true, textBox: 'view' },
         };
         const expectedData: TPdfViewerData = {
             kind: 'text',
@@ -187,23 +192,23 @@ describe('browserPageOps readViewerData WASM transport', () => {
                         hasEOL: true,
                     },
                 ],
-                styles: {F1: {fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2}},
+                styles: { F1: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2 } },
                 lang: 'en',
             },
         };
         let capturedRequest: Uint8Array | null = null;
 
-        installFakePageOpsWasm(({request, host, memory}) => {
+        installFakePageOpsWasm(({ request, host, memory }) => {
             capturedRequest = request;
             const scratchPtr = 32768;
             expect(host.evb_host_source_len(0)).toBe(pdfBytes.byteLength);
             expect(host.evb_host_source_read(0, 0, scratchPtr, 4)).toBe(0);
             expect(new TextDecoder().decode(new Uint8Array(memory.buffer, scratchPtr, 4))).toBe('%PDF');
-            return {status: 'ok', output: encodeJsonResponse(JSON.stringify(expectedData))};
+            return { status: 'ok', output: encodeJsonResponse(JSON.stringify(expectedData)) };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const result = await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query});
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const result = await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query });
 
         expect(result).toEqual(expectedData);
         expect(source.log.wholeReads).toBe(0);
@@ -227,21 +232,21 @@ describe('browserPageOps readViewerData WASM transport', () => {
         let sinkWriteResult = 0;
         let sinkReadResult = 0;
 
-        installFakePageOpsWasm(({host}) => {
+        installFakePageOpsWasm(({ host }) => {
             sinkWriteResult = host.evb_host_sink_write(0, 32768, 4);
             sinkReadResult = host.evb_host_sink_read(0, 32768, 4);
-            return {status: 'ok', output: encodeJsonResponse(JSON.stringify({kind: 'unsupported'}))};
+            return { status: 'ok', output: encodeJsonResponse(JSON.stringify({ kind: 'unsupported' })) };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        await expect(tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'document'}})).rejects.toThrow(
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        await expect(tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'document' } })).rejects.toThrow(
             'A read writes nothing',
         );
         expect(sinkWriteResult).toBe(-1);
         expect(sinkReadResult).toBe(-1);
 
         vi.stubGlobal('FileReaderSync', undefined);
-        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'document'}})).toEqual({
+        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'document' } })).toEqual({
             status: 'failed',
             error: {
                 code: 'invalid-request',
@@ -259,56 +264,56 @@ describe('browserPageOps readViewerData WASM transport', () => {
         const overMaxPayload = `${maxExactPrefix}${'a'.repeat(PDF_VIEWER_DATA_MAX_JSON_BYTES - maxExactPrefix.length - maxExactSuffix.length + 1)}${maxExactSuffix}`;
 
         const queue: Array<ReturnType<IFakeWasmResponder>> = [
-            {status: 'ok', output: encodeJsonResponse(JSON.stringify(SAMPLE_PAGE_DATA))},
-            {status: 'ok', output: encodeJsonResponse(JSON.stringify({kind: 'unsupported'}))},
-            {status: 'ok', output: encodeJsonResponse(exactMaxPayload)},
-            {status: 'error', code: -3, envelope: {code: 'corrupt-xref', message: 'broken cross-reference'}},
+            { status: 'ok', output: encodeJsonResponse(JSON.stringify(SAMPLE_PAGE_DATA)) },
+            { status: 'ok', output: encodeJsonResponse(JSON.stringify({ kind: 'unsupported' })) },
+            { status: 'ok', output: encodeJsonResponse(exactMaxPayload) },
+            { status: 'error', code: -3, envelope: { code: 'corrupt-xref', message: 'broken cross-reference' } },
             // Over 1 MiB bound
-            {status: 'ok', output: encodeJsonResponse(overMaxPayload)},
+            { status: 'ok', output: encodeJsonResponse(overMaxPayload) },
             // Mismatched kind (labels for document query)
-            {status: 'ok', output: encodeJsonResponse(JSON.stringify({kind: 'labels', labels: null}))},
+            { status: 'ok', output: encodeJsonResponse(JSON.stringify({ kind: 'labels', labels: null })) },
             // Mismatched pageNumber (page 3 for page 2 query)
-            {status: 'ok', output: encodeJsonResponse(JSON.stringify({...SAMPLE_PAGE_DATA, pageNumber: 3}))},
+            { status: 'ok', output: encodeJsonResponse(JSON.stringify({ ...SAMPLE_PAGE_DATA, pageNumber: 3 })) },
             // Corrupt JSON, empty, length mismatch, truncated, wrong response kind, schema extra field
-            {status: 'ok', output: encodeJsonResponse('{corrupt')},
-            {status: 'ok', output: encodeJsonResponse('')},
-            {status: 'ok', output: encodeBytesFrame(RESPONSE_JSON, new TextEncoder().encode('{"kind":"unsupported"}'), 999)},
-            {status: 'ok', output: new Uint8Array([RESPONSE_JSON, 0, 0])},
-            {status: 'ok', output: encodeBytesFrame(RESPONSE_WRITTEN, new TextEncoder().encode('{"kind":"unsupported"}'))},
-            {status: 'ok', output: encodeJsonResponse(JSON.stringify({kind: 'unsupported', extra: true}))},
+            { status: 'ok', output: encodeJsonResponse('{corrupt') },
+            { status: 'ok', output: encodeJsonResponse('') },
+            { status: 'ok', output: encodeBytesFrame(RESPONSE_JSON, new TextEncoder().encode('{"kind":"unsupported"}'), 999) },
+            { status: 'ok', output: new Uint8Array([RESPONSE_JSON, 0, 0]) },
+            { status: 'ok', output: encodeBytesFrame(RESPONSE_WRITTEN, new TextEncoder().encode('{"kind":"unsupported"}')) },
+            { status: 'ok', output: encodeJsonResponse(JSON.stringify({ kind: 'unsupported', extra: true })) },
         ];
 
         installFakePageOpsWasm(() => queue.shift()!, 40);
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
-        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'page', pageNumber: 2}})).toEqual(
+        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'page', pageNumber: 2 } })).toEqual(
             SAMPLE_PAGE_DATA,
         );
-        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'page', pageNumber: 2}})).toEqual({
+        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'page', pageNumber: 2 } })).toEqual({
             kind: 'unsupported',
         });
-        const maxResult = await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'labels'}});
-        expect(maxResult).toMatchObject({kind: 'labels'});
-        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query: {kind: 'document'}})).toEqual({
+        const maxResult = await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'labels' } });
+        expect(maxResult).toMatchObject({ kind: 'labels' });
+        expect(await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query: { kind: 'document' } })).toEqual({
             status: 'failed',
-            error: {code: 'corrupt-xref', message: 'broken cross-reference'},
+            error: { code: 'corrupt-xref', message: 'broken cross-reference' },
         });
 
         const badQueries: TPdfViewerQuery[] = [
-            {kind: 'labels'},
-            {kind: 'document'},
-            {kind: 'page', pageNumber: 2},
-            {kind: 'document'},
-            {kind: 'document'},
-            {kind: 'document'},
-            {kind: 'document'},
-            {kind: 'document'},
-            {kind: 'document'},
+            { kind: 'labels' },
+            { kind: 'document' },
+            { kind: 'page', pageNumber: 2 },
+            { kind: 'document' },
+            { kind: 'document' },
+            { kind: 'document' },
+            { kind: 'document' },
+            { kind: 'document' },
+            { kind: 'document' },
         ];
         for (const query of badQueries) {
-            expect(await tryRunBrowserPageOpsWithWasm('readViewerData', {source, query})).toEqual({
+            expect(await tryRunBrowserPageOpsWithWasm('readViewerData', { source, query })).toEqual({
                 status: 'failed',
-                error: {code: 'invalid-request', message: 'Page operation WASM returned malformed output'},
+                error: { code: 'invalid-request', message: 'Page operation WASM returned malformed output' },
             });
         }
         expect(queue).toHaveLength(0);
@@ -318,7 +323,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
     it('routes readViewerData through browserPageOps.worker without transferables and rejects invalid requests', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
         const listeners: Array<(event: MessageEvent<unknown>) => Promise<void>> = [];
-        const posted: Array<{message: unknown; transfer: Transferable[]}> = [];
+        const posted: Array<{ message: unknown; transfer: Transferable[] }> = [];
 
         vi.stubGlobal('self', {
             addEventListener: (type: string, listener: (event: MessageEvent<unknown>) => Promise<void>) => {
@@ -327,12 +332,12 @@ describe('browserPageOps readViewerData WASM transport', () => {
                 }
             },
             postMessage: (message: unknown, transfer: Transferable[] = []) => {
-                posted.push({message, transfer});
+                posted.push({ message, transfer });
             },
         });
         installFakePageOpsWasm(() => ({
             status: 'ok',
-            output: encodeJsonResponse(JSON.stringify({kind: 'document', pageCount: 5, hasLabels: true, hasDestinations: false})),
+            output: encodeJsonResponse(JSON.stringify({ kind: 'document', pageCount: 5, hasLabels: true, hasDestinations: false })),
         }));
 
         await import('@app/platform/browser-api/browserPageOps.worker');
@@ -342,7 +347,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
             data: {
                 id: 61,
                 type: 'readViewerData',
-                payload: {source, query: {kind: 'document'}},
+                payload: { source, query: { kind: 'document' } },
             },
         } as MessageEvent<unknown>);
 
@@ -352,7 +357,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
                 id: 61,
                 type: 'readViewerData',
                 ok: true,
-                data: {kind: 'document', pageCount: 5, hasLabels: true, hasDestinations: false},
+                data: { kind: 'document', pageCount: 5, hasLabels: true, hasDestinations: false },
             },
         });
 
@@ -360,7 +365,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
             data: {
                 id: 62,
                 type: 'readViewerData',
-                payload: {source, query: {kind: 'page', pageNumber: 0}},
+                payload: { source, query: { kind: 'page', pageNumber: 0 } },
             },
         } as MessageEvent<unknown>);
 
@@ -394,31 +399,31 @@ describe('browserPageOps readViewerData WASM transport', () => {
             runBrowserPageOpsWorkerRequest: runWorker,
         }));
 
-        const {createBrowserDocumentsFileCapability} = await import('@app/platform/browser-api/createBrowserDocumentsFileCapability');
-        const capability = createBrowserDocumentsFileCapability({clearSearchCaches: vi.fn()});
+        const { createBrowserDocumentsFileCapability } = await import('@app/platform/browser-api/createBrowserDocumentsFileCapability');
+        const capability = createBrowserDocumentsFileCapability({ clearSearchCaches: vi.fn() });
         const getPdfViewerData = (
             capability as unknown as {
                 getPdfViewerData: (
                     path: typeof docRef,
-                    options: {expectedDocumentRevisionToken: typeof token; query: TPdfViewerQuery; signal?: AbortSignal},
+                    options: { expectedDocumentRevisionToken: typeof token; query: TPdfViewerQuery; signal?: AbortSignal },
                 ) => Promise<TPdfViewerData>;
             }
         ).getPdfViewerData;
 
-        readableRevision.mockResolvedValue({blob, token, byteRevision: 1, instance: 'inst-1'});
+        readableRevision.mockResolvedValue({ blob, token, byteRevision: 1, instance: 'inst-1' });
         assertDocumentRevisionCurrent.mockResolvedValue(undefined);
         runWorker.mockResolvedValueOnce(SAMPLE_PAGE_DATA);
 
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: token,
-                query: {kind: 'page', pageNumber: 2},
+                query: { kind: 'page', pageNumber: 2 },
             }),
         ).resolves.toEqual(SAMPLE_PAGE_DATA);
         expect(runWorker).toHaveBeenCalledWith(
             'readViewerData',
-            {source: blob, query: {kind: 'page', pageNumber: 2}},
-            {requireWorker: true},
+            { source: blob, query: { kind: 'page', pageNumber: 2 } },
+            { requireWorker: true },
         );
         expect(assertDocumentRevisionCurrent).toHaveBeenCalledWith(docRef, token, {
             strict: true,
@@ -432,7 +437,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: token,
-                query: {kind: 'page', pageNumber: 0},
+                query: { kind: 'page', pageNumber: 0 },
             }),
         ).rejects.toThrow();
         expect(readableRevision).not.toHaveBeenCalled();
@@ -443,28 +448,28 @@ describe('browserPageOps readViewerData WASM transport', () => {
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: staleToken,
-                query: {kind: 'document'},
+                query: { kind: 'document' },
             }),
         ).rejects.toThrow('Document revision is stale');
         expect(runWorker).not.toHaveBeenCalled();
 
         // Revision changing while worker read is in flight is rejected after read.
-        readableRevision.mockResolvedValueOnce({blob, token, byteRevision: 2, instance: 'inst-1'});
-        runWorker.mockResolvedValueOnce({kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false});
+        readableRevision.mockResolvedValueOnce({ blob, token, byteRevision: 2, instance: 'inst-1' });
+        runWorker.mockResolvedValueOnce({ kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false });
         assertDocumentRevisionCurrent.mockRejectedValueOnce(new Error('Document revision changed'));
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: token,
-                query: {kind: 'document'},
+                query: { kind: 'document' },
             }),
         ).rejects.toThrow('Document revision changed');
 
         // Structured WASM failure propagates cleanly.
-        runWorker.mockResolvedValueOnce({status: 'failed', error: {code: 'needs-password', message: 'PDF is encrypted'}});
+        runWorker.mockResolvedValueOnce({ status: 'failed', error: { code: 'needs-password', message: 'PDF is encrypted' } });
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: token,
-                query: {kind: 'document'},
+                query: { kind: 'document' },
             }),
         ).rejects.toThrow('PDF is encrypted');
 
@@ -476,34 +481,34 @@ describe('browserPageOps readViewerData WASM transport', () => {
         await expect(
             getPdfViewerData(docRef, {
                 expectedDocumentRevisionToken: token,
-                query: {kind: 'document'},
+                query: { kind: 'document' },
                 signal: preAborted.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(readableRevision).not.toHaveBeenCalled();
         expect(runWorker).not.toHaveBeenCalled();
 
         // In-flight signal is forwarded and rejects with AbortError.
         const controller = new AbortController();
         const started = Promise.withResolvers<void>();
-        runWorker.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-            expect(options).toEqual({requireWorker: true, signal: controller.signal});
+        runWorker.mockImplementationOnce((_type: string, _payload: unknown, options: { signal?: AbortSignal }) => {
+            expect(options).toEqual({ requireWorker: true, signal: controller.signal });
             started.resolve();
             return new Promise((_resolve, reject) => {
                 controller.signal.addEventListener(
                     'abort',
                     () => reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error('aborted')),
-                    {once: true},
+                    { once: true },
                 );
             });
         });
         const pending = getPdfViewerData(docRef, {
             expectedDocumentRevisionToken: token,
-            query: {kind: 'document'},
+            query: { kind: 'document' },
             signal: controller.signal,
         });
         await started.promise;
         controller.abort();
-        await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

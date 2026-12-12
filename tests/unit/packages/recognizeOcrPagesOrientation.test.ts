@@ -1,11 +1,11 @@
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     OCR_ORIENTATION_CONFIDENCE_THRESHOLD,
     OCR_ORIENTATION_HAS_TEXT_THRESHOLD,
     type IOcrOrientationPrediction,
 } from '@contracts/ocrPageLayout';
-import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
+import type { IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { recognizeOcrPages } from '@ocr-core/recognizeOcrPages';
 
 function makeHocr(word: string, bbox: readonly [number, number, number, number], conf = 95) {
     const [x1, y1, x2, y2] = bbox;
@@ -28,12 +28,12 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         const releasedRotated = vi.fn();
         const rotateSpy = vi.fn(async (_pageNumber: number, _raster: unknown, clockwiseDegrees: 90 | 180 | 270) => {
             expect(clockwiseDegrees).toBe(270);
-            return {image: 'rotated-pnm', width: 1500, height: 1000, release: releasedRotated};
+            return { image: 'rotated-pnm', width: 1500, height: 1000, release: releasedRotated };
         });
         const seenImages: string[] = [];
 
         const result = await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
@@ -55,7 +55,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
             rotateRaster: rotateSpy,
             runEngine: async (request) => {
                 seenImages.push(request.image);
-                return {passes: [{stderr: '', outputs: [makeHocr('UprightRecognizedText', [100, 200, 300, 240], 95)]}]};
+                return { passes: [{ stderr: '', outputs: [makeHocr('UprightRecognizedText', [100, 200, 300, 240], 95)] }] };
             },
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
@@ -107,21 +107,21 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
                 probabilities: [0.99, 0.005, 0.003, 0.002] as [number, number, number, number],
             },
         },
-    ])('abstains from rotating when $label', async ({prediction}) => {
+    ])('abstains from rotating when $label', async ({ prediction }) => {
         const rotateSpy = vi.fn();
         const accepted: IOcrRecognizedPage[] = [];
 
         await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: 'rendered-pnm', width: 1000, height: 1500}),
+            renderPage: async () => ({ image: 'rendered-pnm', width: 1000, height: 1500 }),
             detectOrientation: async () => prediction,
             rotateRaster: rotateSpy,
-            runEngine: async () => ({passes: [{stderr: '', outputs: [makeHocr('Keep', [100, 200, 300, 240])]}]}),
+            runEngine: async () => ({ passes: [{ stderr: '', outputs: [makeHocr('Keep', [100, 200, 300, 240])] }] }),
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
             acceptPage: async (page) => {
@@ -142,26 +142,26 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         const seenImages: string[] = [];
 
         await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: 'rendered-pnm', width: 1000, height: 1500}),
+            renderPage: async () => ({ image: 'rendered-pnm', width: 1000, height: 1500 }),
             detectOrientation: async (): Promise<IOcrOrientationPrediction> => ({
                 detectedDegrees: 180,
                 confidence: 0.98,
                 hasText: 0.95,
                 probabilities: [0.01, 0.005, 0.98, 0.005],
             }),
-            rotateRaster: async () => ({image: 'rotated-pnm', width: 1000, height: 1500, release: releasedRotated}),
+            rotateRaster: async () => ({ image: 'rotated-pnm', width: 1000, height: 1500, release: releasedRotated }),
             runEngine: async (request) => {
                 seenImages.push(request.image);
                 if (request.image === 'rotated-pnm') {
-                    return {passes: [{stderr: '', outputs: [makeHocr('61|oul|abed|joqgieh', [100, 200, 300, 240], 38)]}]};
+                    return { passes: [{ stderr: '', outputs: [makeHocr('61|oul|abed|joqgieh', [100, 200, 300, 240], 38)] }] };
                 }
-                return {passes: [{stderr: '', outputs: [makeHocr('harborlanternsignal', [100, 200, 300, 240], 95)]}]};
+                return { passes: [{ stderr: '', outputs: [makeHocr('harborlanternsignal', [100, 200, 300, 240], 95)] }] };
             },
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
@@ -182,26 +182,26 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         const seenImages: string[] = [];
 
         await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: 'rendered-pnm', width: 1000, height: 1500}),
+            renderPage: async () => ({ image: 'rendered-pnm', width: 1000, height: 1500 }),
             detectOrientation: async (): Promise<IOcrOrientationPrediction> => ({
                 detectedDegrees: 270,
                 confidence: 0.97,
                 hasText: 0.9,
                 probabilities: [0.01, 0.01, 0.01, 0.97],
             }),
-            rotateRaster: async () => ({image: 'rotated-pnm', width: 1500, height: 1000}),
+            rotateRaster: async () => ({ image: 'rotated-pnm', width: 1500, height: 1000 }),
             runEngine: async (request) => {
                 seenImages.push(request.image);
                 if (request.image === 'rotated-pnm') {
-                    return {passes: [{stderr: '', outputs: [makeHocr('HistoricalTextLine', [100, 200, 300, 240], 68)]}]};
+                    return { passes: [{ stderr: '', outputs: [makeHocr('HistoricalTextLine', [100, 200, 300, 240], 68)] }] };
                 }
-                return {passes: [{stderr: '', outputs: [makeHocr('l|x', [100, 200, 300, 240], 24)]}]};
+                return { passes: [{ stderr: '', outputs: [makeHocr('l|x', [100, 200, 300, 240], 24)] }] };
             },
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
@@ -218,16 +218,16 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
 
     it('uses fused orientation on first render, skips standalone detectOrientation, and disables it on upsample re-render', async () => {
         const accepted: IOcrRecognizedPage[] = [];
-        const renderOptionsSeen: Array<{dpi: number; detectOrientation?: boolean}> = [];
+        const renderOptionsSeen: Array<{ dpi: number; detectOrientation?: boolean }> = [];
         const detectSpy = vi.fn();
         const rotateSpy = vi.fn(async (_pageNumber: number, _raster: unknown, clockwiseDegrees: 90 | 180 | 270) => {
             expect(clockwiseDegrees).toBe(270);
-            return {image: 'rotated-pnm', width: 1500, height: 1000};
+            return { image: 'rotated-pnm', width: 1500, height: 1000 };
         });
         let engineCall = 0;
 
         const result = await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map([[1, 72]]),
             options: {},
@@ -236,7 +236,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
             renderPage: async (_pageNumber, dpi, _signal, options) => {
                 renderOptionsSeen.push({
                     dpi,
-                    ...(options?.detectOrientation === undefined ? {} : {detectOrientation: options.detectOrientation}),
+                    ...(options?.detectOrientation === undefined ? {} : { detectOrientation: options.detectOrientation }),
                 });
                 if (renderOptionsSeen.length === 1) {
                     return {
@@ -264,7 +264,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
                 if (engineCall === 1) {
                     // 12 small alphabetic words (height 10px at 72 DPI) trigger small-text upsample re-render.
                     const words = Array.from(
-                        {length: 12},
+                        { length: 12 },
                         (_, i) =>
                             `<span class="ocrx_word" title="bbox ${100 + i * 30} 200 ${125 + i * 30} 210; x_wconf 95">tinyword</span>`,
                     ).join(' ');
@@ -281,7 +281,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
                         ],
                     };
                 }
-                return {passes: [{stderr: '', outputs: [makeHocr('UpsampledText', [100, 200, 400, 260], 96)]}]};
+                return { passes: [{ stderr: '', outputs: [makeHocr('UpsampledText', [100, 200, 400, 260], 96)] }] };
             },
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
@@ -311,7 +311,7 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
         const renderOptionsSeen: Array<boolean | undefined> = [];
 
         const result = await recognizeOcrPages<string>({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
@@ -319,11 +319,11 @@ describe('recognizeOcrPages orientation detection & rotation', () => {
             signal: new AbortController().signal,
             renderPage: async (_pageNumber, _dpi, _signal, options) => {
                 renderOptionsSeen.push(options?.detectOrientation);
-                return {image: 'raw-fallback-pnm', width: 1000, height: 1500};
+                return { image: 'raw-fallback-pnm', width: 1000, height: 1500 };
             },
             detectOrientation: detectSpy,
             rotateRaster: rotateSpy,
-            runEngine: async () => ({passes: [{stderr: '', outputs: [makeHocr('FallbackWord', [100, 200, 300, 240], 95)]}]}),
+            runEngine: async () => ({ passes: [{ stderr: '', outputs: [makeHocr('FallbackWord', [100, 200, 300, 240], 95)] }] }),
             prepareEarlyPrintModels: async () => undefined,
             readModel: async () => new Uint8Array(),
             acceptPage: async () => undefined,

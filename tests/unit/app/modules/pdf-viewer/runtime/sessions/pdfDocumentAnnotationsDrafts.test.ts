@@ -1,32 +1,32 @@
 // @vitest-environment happy-dom
-import {cast} from '@tests/helpers/cast';
-import {existsSync} from 'node:fs';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {describe, beforeEach, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref, shallowRef, nextTick} from 'vue';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IPdfDocumentAnnotationsView} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {createPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { cast } from '@tests/helpers/cast';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { describe, beforeEach, expect, it, vi } from 'vitest';
+import { computed, effectScope, ref, shallowRef, nextTick } from 'vue';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IPdfDocumentAnnotationsView } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requireDocumentRef } from '@contracts/documentRef';
 import {
     recordPdfDocumentLoadedRevision,
     readPdfDocumentOriginalAnnotationSource,
     releasePdfDocumentOriginalAnnotations,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
-const {parsePdfAnnotations, createWorkingCopyFromPath, cleanupFile, getDocumentRevision, revisionPins} = vi.hoisted(() => ({
+const { parsePdfAnnotations, createWorkingCopyFromPath, cleanupFile, getDocumentRevision, revisionPins } = vi.hoisted(() => ({
     parsePdfAnnotations: vi.fn(),
     createWorkingCopyFromPath: vi.fn(),
     cleanupFile: vi.fn(),
@@ -50,7 +50,7 @@ vi.mock('@app/utils/platformDocuments', () => ({
               }
             : {}),
     }),
-    getDocumentFilesCapability: () => ({getDocumentRevision}),
+    getDocumentFilesCapability: () => ({ getDocumentRevision }),
 }));
 
 /** A view whose editor holds at most one text box open; a clean editor shows no draft rectangle. */
@@ -243,7 +243,7 @@ describe('writer annotations shared by linked views', () => {
         parsePdfAnnotations.mockReset();
         createWorkingCopyFromPath.mockReset();
         cleanupFile.mockReset();
-        getDocumentRevision.mockReset().mockResolvedValue({token: initialRevision});
+        getDocumentRevision.mockReset().mockResolvedValue({ token: initialRevision });
         revisionPins.offered = false;
         revisionPins.pin.mockReset();
         revisionPins.release.mockReset().mockResolvedValue(undefined);
@@ -313,8 +313,8 @@ describe('writer annotations shared by linked views', () => {
     }
 
     it('names the revision of the read that committed to the store, through a page change and a failed re-read', async () => {
-        const {annotations, revision, resource, document, replaceVersion} = setup();
-        const empty = (token: typeof initialRevision) => ({...parsed('unused', token), entities: []});
+        const { annotations, revision, resource, document, replaceVersion } = setup();
+        const empty = (token: typeof initialRevision) => ({ ...parsed('unused', token), entities: [] });
         const readRevision = () => annotations.application.value.store.readRevision;
         recordPdfDocumentLoadedRevision(document.value!, initialRevision);
         parsePdfAnnotations.mockResolvedValueOnce(empty(initialRevision));
@@ -343,7 +343,7 @@ describe('writer annotations shared by linked views', () => {
         const session = shallowRef(1);
         const annotations = createPdfDocumentAnnotations({
             workingCopyPath,
-            source: computed(() => ({kind: 'path' as const, path: workingCopyPath.value, size: 1})),
+            source: computed(() => ({ kind: 'path' as const, path: workingCopyPath.value, size: 1 })),
             documentRevisionToken: revision,
             documentSession: session,
         });
@@ -443,7 +443,7 @@ describe('writer annotations shared by linked views', () => {
         revisionPins.offered = true;
         const pinned = requireDocumentRef('/app-temp/pinned-revisions/opened.pdf');
         revisionPins.pin.mockResolvedValueOnce(pinned);
-        const {annotations, resource, document} = setup();
+        const { annotations, resource, document } = setup();
         const proxy = document.value!;
         recordPdfDocumentLoadedRevision(proxy, initialRevision);
         parsePdfAnnotations.mockResolvedValueOnce(parsed('Original text'));
@@ -461,7 +461,7 @@ describe('writer annotations shared by linked views', () => {
     it('releases a pin at once when the document moved on while it was made', async () => {
         revisionPins.offered = true;
         const pinned = requireDocumentRef('/app-temp/pinned-revisions/retired.pdf');
-        const {annotations, resource, document, revision} = setup();
+        const { annotations, resource, document, revision } = setup();
         const proxy = document.value!;
         revisionPins.pin.mockImplementationOnce(async () => {
             revision.value = nextRevision;
@@ -481,7 +481,7 @@ describe('writer annotations shared by linked views', () => {
     it.each([false, true])(
         'keeps accepted drafts across a Save As identity change and resets a real loaded replacement (save: %s)',
         async (duringSave) => {
-            const {annotations, workingCopyPath, revision} = setup();
+            const { annotations, workingCopyPath, revision } = setup();
             const view = createEditorView();
             annotations.attachView(view.view);
             annotations.setTextBoxDraft('accepted-draft', 'Accepted while Save As finishes');
@@ -503,7 +503,7 @@ describe('writer annotations shared by linked views', () => {
         },
     );
     it('does not publish to the retired store when the source changes before a queued completion', async () => {
-        const {annotations, resource, workingCopyPath} = setup();
+        const { annotations, resource, workingCopyPath } = setup();
         const retired = annotations.application.value;
         const pending = Promise.withResolvers<IPdfAnnotationParseResult>();
         parsePdfAnnotations.mockReturnValueOnce(pending.promise);
@@ -516,7 +516,7 @@ describe('writer annotations shared by linked views', () => {
         expect(annotations.application.value.listCommentSummaries()).toEqual([]);
     });
     it('keeps an accepted local edit when a parse finishes after that edit', async () => {
-        const {annotations, resource, replaceVersion} = setup();
+        const { annotations, resource, replaceVersion } = setup();
         parsePdfAnnotations.mockResolvedValueOnce(parsed('Saved text'));
         await annotations.feedStoreFromWriterParse(resource, shallowRef(null));
         const initialSignal: AbortSignal = parsePdfAnnotations.mock.calls.at(-1)![1].signal;
@@ -528,14 +528,14 @@ describe('writer annotations shared by linked views', () => {
         const signal: AbortSignal = parsePdfAnnotations.mock.calls.at(-1)![1].signal;
         expect(signal.aborted).toBe(false);
         const id = annotations.application.value.store.list()[0]!.identity.id;
-        annotations.application.value.store.updateTextBox(id, {text: 'Accepted local edit'});
+        annotations.application.value.store.updateTextBox(id, { text: 'Accepted local edit' });
         expect(signal.aborted).toBe(false);
         pending.resolve(parsed('Late saved baseline'));
         expect(await loading).toBe(true);
         expect(annotations.application.value.listCommentSummaries().map((comment) => comment.text)).toEqual(['Accepted local edit']);
     });
     it('reads the saved revision a partial store needs after a save the loaded document predates', async () => {
-        const {annotations, revision, resource} = setup();
+        const { annotations, revision, resource } = setup();
         const loadedBeforeSave = cast<TPdfDocumentView>({
             ...resource,
             captureFence: () => ({
@@ -553,7 +553,7 @@ describe('writer annotations shared by linked views', () => {
         expect(parsePdfAnnotations).toHaveBeenCalledTimes(1);
     });
     it('refuses a Save that joined a re-read that failed and keeps the edit made during it', async () => {
-        const {annotations, resource, replaceVersion} = setup();
+        const { annotations, resource, replaceVersion } = setup();
         parsePdfAnnotations.mockResolvedValueOnce(parsed('Saved text'));
         await annotations.feedStoreFromWriterParse(resource, shallowRef(null));
         replaceVersion();
@@ -561,8 +561,8 @@ describe('writer annotations shared by linked views', () => {
         parsePdfAnnotations.mockReturnValueOnce(failing.promise);
         const reading = annotations.feedStoreFromWriterParse(resource, shallowRef(null));
         const id = annotations.application.value.store.list()[0]!.identity.id;
-        annotations.application.value.store.updateTextBox(id, {text: 'Typed during the read'});
-        const saving = annotations.commitPendingDraftsForSave({joinRead: true});
+        annotations.application.value.store.updateTextBox(id, { text: 'Typed during the read' });
+        const saving = annotations.commitPendingDraftsForSave({ joinRead: true });
         failing.reject(new Error('Injected parser failure'));
         await expect(saving).rejects.toSatisfy(isStaleRevisionError);
         expect(await reading).toBe(false);
@@ -571,10 +571,10 @@ describe('writer annotations shared by linked views', () => {
         replaceVersion();
         parsePdfAnnotations.mockResolvedValueOnce(parsed('Saved text'));
         void annotations.feedStoreFromWriterParse(resource, shallowRef(null));
-        await expect(annotations.commitPendingDraftsForSave({joinRead: true})).resolves.toBeUndefined();
+        await expect(annotations.commitPendingDraftsForSave({ joinRead: true })).resolves.toBeUndefined();
     });
     it('keeps replacement revision text when the superseded producer ignores cancellation', async () => {
-        const {annotations, revision, resource} = setup();
+        const { annotations, revision, resource } = setup();
         const old = Promise.withResolvers<IPdfAnnotationParseResult>();
         parsePdfAnnotations.mockReturnValueOnce(old.promise).mockResolvedValueOnce(parsed('Current revision', nextRevision));
         const previous = annotations.feedStoreFromWriterParse(resource, shallowRef(null));
@@ -618,7 +618,7 @@ describe('comment list draft overlay and canonical caching', () => {
         const store = annotations.application.value.store;
         const box1 = store.createTextBox({
             kind: 'text-box',
-            identity: {id: asAnnotationId('box-1')},
+            identity: { id: asAnnotationId('box-1') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -634,7 +634,7 @@ describe('comment list draft overlay and canonical caching', () => {
         });
         const highlight = store.createTextMarkup({
             kind: 'text-markup',
-            identity: {id: asAnnotationId('highlight-1')},
+            identity: { id: asAnnotationId('highlight-1') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -651,7 +651,7 @@ describe('comment list draft overlay and canonical caching', () => {
         });
         const note = store.createNote({
             kind: 'note',
-            identity: {id: asAnnotationId('note-1')},
+            identity: { id: asAnnotationId('note-1') },
             pageIndex: requirePageIndex(1),
             revision: 0,
             persistedRevision: -1,
@@ -666,7 +666,7 @@ describe('comment list draft overlay and canonical caching', () => {
         });
         const box2 = store.createTextBox({
             kind: 'text-box',
-            identity: {id: asAnnotationId('box-2')},
+            identity: { id: asAnnotationId('box-2') },
             pageIndex: requirePageIndex(1),
             revision: 0,
             persistedRevision: -1,
@@ -701,9 +701,9 @@ describe('comment list draft overlay and canonical caching', () => {
     }
 
     it('overlays multiple active text-box drafts simultaneously, restores drafts, and ignores non-text-box ids', () => {
-        const {scope, annotations} = createOpenDocument();
+        const { scope, annotations } = createOpenDocument();
         try {
-            const {box1, highlight, note, box2} = seedMixedAnnotations(annotations);
+            const { box1, highlight, note, box2 } = seedMixedAnnotations(annotations);
             const canonicalRows = annotations.comments.value;
 
             annotations.setTextBoxDraft(box1.identity.id, 'Draft one');
@@ -751,16 +751,16 @@ describe('comment list draft overlay and canonical caching', () => {
     });
 
     it('tracks canonical edits, index shifts, replies, undo, redo, and document close while a draft is open', async () => {
-        const {source, scope, annotations} = createOpenDocument();
+        const { source, scope, annotations } = createOpenDocument();
         try {
-            const {box2} = seedMixedAnnotations(annotations);
+            const { box2 } = seedMixedAnnotations(annotations);
             const store = annotations.application.value.store;
             annotations.setTextBoxDraft(box2.identity.id, 'Live draft on page 2');
 
             // Inserting an earlier-page annotation shifts box2's sorted index.
             store.createNote({
                 kind: 'note',
-                identity: {id: asAnnotationId('note-0')},
+                identity: { id: asAnnotationId('note-0') },
                 pageIndex: requirePageIndex(0),
                 revision: 0,
                 persistedRevision: -1,
@@ -802,7 +802,7 @@ describe('comment list draft overlay and canonical caching', () => {
                     height: 0.1,
                 },
                 text: 'Live draft on page 2',
-                replies: [expect.objectContaining({contents: 'Reviewer reply'})],
+                replies: [expect.objectContaining({ contents: 'Reviewer reply' })],
             });
             expect(Object.isFrozen(annotations.comments.value[4])).toBe(true);
 

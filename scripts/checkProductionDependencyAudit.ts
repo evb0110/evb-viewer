@@ -1,6 +1,6 @@
-import {spawnSync} from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 const PROJECT_ROOT = path.resolve(import.meta.dirname, '..');
 const BULK_AUDIT_PNPM_VERSION = '11.13.1';
@@ -36,7 +36,7 @@ function parseAuditReport(source: string, label: string) {
     try {
         report = JSON.parse(source) as unknown;
     } catch (error) {
-        throw new Error(`${label} pnpm audit did not return valid JSON.`, {cause: error});
+        throw new Error(`${label} pnpm audit did not return valid JSON.`, { cause: error });
     }
 
     if (!isRecord(report)) {
@@ -155,7 +155,7 @@ function runProjectAudit(project: IAuditProject) {
     });
 
     if (result.error !== undefined) {
-        throw new Error(`${project.label} pnpm audit could not start.`, {cause: result.error});
+        throw new Error(`${project.label} pnpm audit could not start.`, { cause: result.error });
     }
 
     if (shouldUseBulkAuditFallback(result.stdout)) {
@@ -167,7 +167,7 @@ function runProjectAudit(project: IAuditProject) {
         });
 
         if (result.error !== undefined) {
-            throw new Error(`${project.label} pnpm audit could not start.`, {cause: result.error});
+            throw new Error(`${project.label} pnpm audit could not start.`, { cause: result.error });
         }
     }
 
@@ -188,7 +188,7 @@ function runProjectAudit(project: IAuditProject) {
     console.log(`${project.label} dependency audit passed (${summary.unpatched.length} advisories without a patched release).`);
 }
 
-export function runProductionDependencyAudits({includeFullGraph = true} = {}) {
+export function runProductionDependencyAudits({ includeFullGraph = true } = {}) {
     runProjectAudit({
         cwd: PROJECT_ROOT,
         label: 'workspace production',
@@ -211,5 +211,5 @@ function isDirectExecution() {
 }
 
 if (isDirectExecution()) {
-    runProductionDependencyAudits({includeFullGraph: !process.argv.includes('--production-only')});
+    runProductionDependencyAudits({ includeFullGraph: !process.argv.includes('--production-only') });
 }

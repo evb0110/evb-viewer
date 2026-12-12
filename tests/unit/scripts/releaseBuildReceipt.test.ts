@@ -1,9 +1,9 @@
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {computeReleaseBuildState, validateReleaseBuildReceipt, writeReleaseBuildReceipt} from '@scripts/release/build-receipt.mjs';
-import {getRequestedNativeRustTarget} from '@scripts/native-rust-targets.mjs';
+import { describe, expect, it } from 'vitest';
+import { computeReleaseBuildState, validateReleaseBuildReceipt, writeReleaseBuildReceipt } from '@scripts/release/build-receipt.mjs';
+import { getRequestedNativeRustTarget } from '@scripts/native-rust-targets.mjs';
 
 function fakeToolchain(command: string, args: string[]) {
     return `${command} ${args.join(' ')} test-version`;
@@ -15,13 +15,13 @@ describe('release strict-build receipts', () => {
         const inputPath = path.join(projectRoot, 'source.ts');
         const outputPath = path.join(projectRoot, 'dist', 'main.js');
         const receiptPath = path.join(projectRoot, '.devkit', 'receipt.json');
-        mkdirSync(path.dirname(outputPath), {recursive: true});
+        mkdirSync(path.dirname(outputPath), { recursive: true });
         writeFileSync(inputPath, 'export const value = 1;\n');
         writeFileSync(outputPath, 'built-output\n');
 
         try {
             const options = {
-                env: {NODE_ENV: 'production'},
+                env: { NODE_ENV: 'production' },
                 inputFiles: ['source.ts'],
                 outputPaths: ['dist'],
                 projectRoot,
@@ -75,24 +75,26 @@ describe('release strict-build receipts', () => {
             runCommand: fakeToolchain,
         });
         try {
-            writeReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: ''}));
-            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: ''}))).toMatchObject({valid: true});
+            writeReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: '' }));
+            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: '' }))).toMatchObject({ valid: true });
             // Nuxt reads a whitespace token as set, so it changes source-map emission.
-            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: ' '}))).toEqual({
+            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: ' ' }))).toEqual({
                 reason: 'inputs-changed',
                 valid: false,
             });
-            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: 'auth-token-b'}))).toEqual({
+            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: 'auth-token-b' }))).toEqual({
                 reason: 'inputs-changed',
                 valid: false,
             });
 
-            writeReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: 'auth-token-a'}));
-            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({SENTRY_AUTH_TOKEN: 'auth-token-b'}))).toMatchObject({valid: true});
+            writeReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: 'auth-token-a' }));
+            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({ SENTRY_AUTH_TOKEN: 'auth-token-b' }))).toMatchObject({
+                valid: true,
+            });
 
             writeFileSync(path.join(projectRoot, '.env'), 'NUXT_PUBLIC_LANDING_URL=https://before.invalid\n');
             writeReleaseBuildReceipt(receiptPath, optionsFor({}));
-            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({}))).toMatchObject({valid: true});
+            expect(validateReleaseBuildReceipt(receiptPath, optionsFor({}))).toMatchObject({ valid: true });
             writeFileSync(path.join(projectRoot, '.env'), 'NUXT_PUBLIC_LANDING_URL=https://after.invalid\n');
             expect(validateReleaseBuildReceipt(receiptPath, optionsFor({}))).toEqual({
                 reason: 'inputs-changed',
@@ -124,7 +126,7 @@ describe('release strict-build receipts', () => {
             expect(
                 validateReleaseBuildReceipt(receiptPath, {
                     ...options,
-                    env: {[key]: value},
+                    env: { [key]: value },
                 }),
             ).toEqual({
                 valid: false,
@@ -142,7 +144,7 @@ describe('release strict-build receipts', () => {
         const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-release-cargo-config-'));
         const cargoHome = mkdtempSync(path.join(tmpdir(), 'evb-external-cargo-'));
         const options = {
-            env: {CARGO_HOME: cargoHome},
+            env: { CARGO_HOME: cargoHome },
             projectRoot,
             inputFiles: [],
             outputPaths: [],
@@ -185,7 +187,7 @@ describe('release strict-build receipts', () => {
             expect(
                 validateReleaseBuildReceipt(receiptPath, {
                     ...options,
-                    env: {[key]: 'same-dummy-value'},
+                    env: { [key]: 'same-dummy-value' },
                 }),
             ).toEqual({
                 valid: false,
@@ -201,7 +203,7 @@ describe('release strict-build receipts', () => {
 
     it('keeps DSNs and database URLs out of the recorded build environment', () => {
         const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-release-receipt-secrets-'));
-        writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({version: '1.2.3'}));
+        writeFileSync(path.join(projectRoot, 'package.json'), JSON.stringify({ version: '1.2.3' }));
         writeFileSync(path.join(projectRoot, 'source.ts'), 'export const value = 1;\n');
         mkdirSync(path.join(projectRoot, 'dist-electron'));
         const secrets = ['desktop-dsn-secret', 'browser-dsn-secret', 'database-url-secret'];
@@ -245,7 +247,7 @@ describe('release strict-build receipts', () => {
             runCommand: fakeToolchain,
         });
         try {
-            writeReleaseBuildReceipt(receiptPath, optionsFor({NODE_ENV: 'production'}));
+            writeReleaseBuildReceipt(receiptPath, optionsFor({ NODE_ENV: 'production' }));
             for (const [name, value] of [
                 ['VERCEL', '1'],
                 ['NOW_BUILDER', '1'],
@@ -284,12 +286,12 @@ describe('release strict-build receipts', () => {
         (mode) => {
             const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-release-native-target-context-'));
             const receiptPath = path.join(projectRoot, 'receipt.json');
-            const {platformArch} = getRequestedNativeRustTarget({});
+            const { platformArch } = getRequestedNativeRustTarget({});
             const alternateArch = process.arch === 'arm64' ? 'x64' : 'arm64';
             const alternateTarget = `${process.platform}-${alternateArch}`;
             const put = (name: string, content: string) => {
                 const file = path.join(projectRoot, name);
-                mkdirSync(path.dirname(file), {recursive: true});
+                mkdirSync(path.dirname(file), { recursive: true });
                 writeFileSync(file, content);
             };
             const putNativeOutputs = (target: string) => {
@@ -321,8 +323,8 @@ describe('release strict-build receipts', () => {
                 }
 
                 writeReleaseBuildReceipt(receiptPath, options);
-                expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({valid: true});
-                rmSync(path.join(projectRoot, `.tmp/stage-${platformArch}`), {recursive: true});
+                expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({ valid: true });
+                rmSync(path.join(projectRoot, `.tmp/stage-${platformArch}`), { recursive: true });
                 expect(validateReleaseBuildReceipt(receiptPath, options)).toEqual({
                     valid: false,
                     reason: 'missing',
@@ -339,14 +341,14 @@ describe('release strict-build receipts', () => {
     it.each(['dotenv-expanded', 'process-override'])('checks the emitted Nuxt output selected by %s', (mode) => {
         const projectRoot = mkdtempSync(path.join(tmpdir(), 'evb-release-receipt-output-dir-'));
         const receiptPath = path.join(projectRoot, '.devkit', 'receipt.json');
-        const {platformArch} = getRequestedNativeRustTarget({});
+        const { platformArch } = getRequestedNativeRustTarget({});
         writeFileSync(path.join(projectRoot, 'source.ts'), 'export const value = 1;\n');
         for (const directory of ['dist-electron', 'nuxt-output', 'isolated-output', '.tmp/native-stage']) {
-            mkdirSync(path.join(projectRoot, directory), {recursive: true});
+            mkdirSync(path.join(projectRoot, directory), { recursive: true });
             writeFileSync(path.join(projectRoot, directory, 'built.js'), 'built-output\n');
         }
         writeFileSync(path.join(projectRoot, '.tmp', 'generated-electron-builder-resources.yml'), 'resources: []\n');
-        mkdirSync(path.join(projectRoot, '.tmp', 'native-build-manifest'), {recursive: true});
+        mkdirSync(path.join(projectRoot, '.tmp', 'native-build-manifest'), { recursive: true });
         writeFileSync(
             path.join(projectRoot, '.tmp', 'native-build-manifest', `${platformArch}.json`),
             `${JSON.stringify({
@@ -364,21 +366,21 @@ describe('release strict-build receipts', () => {
             );
         }
         const options = {
-            env: mode === 'process' || mode === 'process-override' ? {EVB_NUXT_OUTPUT_DIR: 'isolated-output'} : {},
+            env: mode === 'process' || mode === 'process-override' ? { EVB_NUXT_OUTPUT_DIR: 'isolated-output' } : {},
             inputFiles: ['source.ts'],
             projectRoot,
             runCommand: fakeToolchain,
         };
         try {
             writeReleaseBuildReceipt(receiptPath, options);
-            expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({valid: true});
+            expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({ valid: true });
 
             // The stable nuxt-output directory is untouched; the directory this build writes is gone.
             rmSync(path.join(projectRoot, 'isolated-output'), {
                 force: true,
                 recursive: true,
             });
-            expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({valid: false});
+            expect(validateReleaseBuildReceipt(receiptPath, options)).toMatchObject({ valid: false });
         } finally {
             rmSync(projectRoot, {
                 force: true,

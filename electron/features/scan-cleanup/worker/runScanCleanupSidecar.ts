@@ -1,7 +1,7 @@
-import {constants as fsConstants} from 'fs';
-import {access, lstat, readFile, rename, stat, unlink} from 'fs/promises';
-import {resolve} from 'path';
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
+import { constants as fsConstants } from 'fs';
+import { access, lstat, readFile, rename, stat, unlink } from 'fs/promises';
+import { resolve } from 'path';
+import type { TNativeErrorCode } from '@contracts/nativeErrors';
 
 export class NativeScanCleanupError extends Error {
     constructor(
@@ -160,12 +160,12 @@ async function replayScanCleanupPublicationJournalInternal(manifestPath: string)
             try {
                 const originalStats = await lstat(entry.original);
                 if (originalStats.isDirectory()) {
-                    throw new Error(`cannot restore ${entry.original} over a directory`, {cause: error});
+                    throw new Error(`cannot restore ${entry.original} over a directory`, { cause: error });
                 }
                 continue;
             } catch (originalError) {
                 if (isNotFound(originalError)) {
-                    throw new Error(`publication backup is missing: ${backup}`, {cause: originalError});
+                    throw new Error(`publication backup is missing: ${backup}`, { cause: originalError });
                 }
                 throw originalError;
             }

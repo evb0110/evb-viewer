@@ -1,29 +1,29 @@
-import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import type {IPdfPage} from '@app/types/pdfDocument';
+import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import type { IPdfPage } from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
     IPdfAnnotationRenderInput,
     IPdfLayerRenderResult,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {DEFAULT_MAX_RASTER_DIMENSION, RGBA_BYTES_PER_PIXEL, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPdfPageRenderContentIntent} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
-import type {MaybeRefOrGetter} from 'vue';
-import {AnnotationMode} from '@app/types/pdfDocument';
-import {toPdfHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
-import {formatCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
-import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
+import { DEFAULT_MAX_RASTER_DIMENSION, RGBA_BYTES_PER_PIXEL, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPdfPageRenderContentIntent } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
+import type { MaybeRefOrGetter } from 'vue';
+import { AnnotationMode } from '@app/types/pdfDocument';
+import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
+import { formatCompactPdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
+import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
 import {
     PDF_PAGE_SCALE_CSS_VARS,
     resolvePdfPagePixelGrid,
     resolvePdfRegionPixelDimensions,
 } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import {isAbortError} from '@contracts/isAbortError';
-import type {TPdfViewRotation} from '@contracts/shared';
-import {resolvePdfPageViewportRotation} from '@app/utils/pdfViewRotation';
+import type { TPdfPageOperationSettlementCapture } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TPdfViewRotation } from '@contracts/shared';
+import { resolvePdfPageViewportRotation } from '@app/utils/pdfViewRotation';
 
 const lostCanvases = new WeakSet<HTMLCanvasElement>();
 const canvasContextWatchers = new WeakMap<HTMLCanvasElement, () => void>();
@@ -98,7 +98,7 @@ interface ICanvasRenderResult extends IPdfLayerRenderResult {
     grantedPixels: number;
     pixelScaleFactor: number;
     wasClamped: boolean;
-    surfaceReservation?: {release: () => void} | undefined;
+    surfaceReservation?: { release: () => void } | undefined;
 }
 
 interface IPreparedCanvasRender extends ICanvasRenderResult {
@@ -138,7 +138,7 @@ interface IRenderCanvasOptions {
     hiddenAnnotationIds?: MaybeRefOrGetter<Set<string>>;
     onRenderStall?: (payload: IPageRenderStallPayload) => void;
     contentIntent?: TPdfPageRenderContentIntent;
-    reserveSurface?: ((bytes: number) => {release: () => void} | null) | undefined;
+    reserveSurface?: ((bytes: number) => { release: () => void } | null) | undefined;
     onContextLost?: ((canvas: HTMLCanvasElement) => void) | undefined;
     pageRenderCoordination?: {
         owner: string;
@@ -171,7 +171,7 @@ export const usePdfCanvasRenderer = (deps: {
         coordination: IRenderCanvasOptions['pageRenderCoordination'],
     ) => Promise<IPdfAnnotationRenderInput | undefined>;
 }) => {
-    const {outputScale, viewRotation, defaultMaxCanvasPixels, defaultMaxCanvasDimension} = deps;
+    const { outputScale, viewRotation, defaultMaxCanvasPixels, defaultMaxCanvasDimension } = deps;
     const effectiveViewRotation = viewRotation ?? (() => 0);
 
     function getOutputScale() {
@@ -267,7 +267,7 @@ export const usePdfCanvasRenderer = (deps: {
             width: clampInputWidth,
             height: clampInputHeight,
             maxPixels,
-            ...(maxCanvasDimension === null ? {} : {maxDimension: maxCanvasDimension}),
+            ...(maxCanvasDimension === null ? {} : { maxDimension: maxCanvasDimension }),
         });
         return {
             pixelWidth: dimensions.width,
@@ -316,7 +316,7 @@ export const usePdfCanvasRenderer = (deps: {
 
     async function createAnnotationRenderOptions(pdfPage: IPdfPage, options?: IRenderCanvasOptions) {
         if (options?.region) {
-            const {annotationInput, annotationOutput} = options.region.base;
+            const { annotationInput, annotationOutput } = options.region.base;
             // Annotations the whole-page raster drew into the annotation
             // layer's own canvases are already on screen above the region.
             const excludedIds = new Set([
@@ -491,7 +491,7 @@ export const usePdfCanvasRenderer = (deps: {
             throw new RangeError(`PDF page ${pdfPage.pageNumber} canvas exceeds the available workspace surface budget`);
         }
         const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d', {alpha: false});
+        const context = canvas.getContext('2d', { alpha: false });
         if (!context) {
             surfaceReservation?.release();
             throw new Error(`PDF page ${pdfPage.pageNumber} has no 2D context`);
@@ -535,8 +535,8 @@ export const usePdfCanvasRenderer = (deps: {
             viewport,
             annotationMode: annotationOptions.annotationMode,
             nativeAnnotationAppearance: annotationOptions.annotationInput?.nativeAnnotationAppearance,
-            ...(annotationOptions.annotationCanvasMap ? {annotationCanvasMap: annotationOptions.annotationCanvasMap} : {}),
-            ...(annotationOptions.hiddenAnnotationIds ? {hiddenAnnotationIds: annotationOptions.hiddenAnnotationIds} : {}),
+            ...(annotationOptions.annotationCanvasMap ? { annotationCanvasMap: annotationOptions.annotationCanvasMap } : {}),
+            ...(annotationOptions.hiddenAnnotationIds ? { hiddenAnnotationIds: annotationOptions.hiddenAnnotationIds } : {}),
         };
 
         const result: IPreparedCanvasRender = {

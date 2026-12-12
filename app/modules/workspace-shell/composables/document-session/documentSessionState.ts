@@ -1,13 +1,13 @@
-import type {IPdfConformanceProfile, TPdfSaveMode} from '@contracts/pdfConformance';
-import type {ComputedRef, Ref, ShallowRef} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {isPathPdfSource, type IPdfSourceJob, type TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
+import type { IPdfConformanceProfile, TPdfSaveMode } from '@contracts/pdfConformance';
+import type { ComputedRef, Ref, ShallowRef } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { isPathPdfSource, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
 
 export type TPdfConformanceAnalysisState =
     'none' | 'waiting-initial-visual' | 'waiting-idle' | 'analyzing' | 'ready' | 'failed' | 'on-demand-only';
@@ -57,18 +57,18 @@ export function createDocumentSessionState(deps: {
     document: TDocumentFileRecord;
     admitPdfSource: (intent: TPdfSourceJobIntent) => IPdfSourceJob;
 }): IDocumentSessionState {
-    const {file, commitFile} = deps.document;
+    const { file, commitFile } = deps.document;
     const originalPath = computed({
         get: () => file.value.originalPath,
-        set: (path: TDocumentRef | null) => commitFile({originalPath: path}),
+        set: (path: TDocumentRef | null) => commitFile({ originalPath: path }),
     });
     const workingCopyPath = computed({
         get: () => file.value.workingCopyPath,
-        set: (path: TDocumentRef | null) => commitFile({workingCopyPath: path}),
+        set: (path: TDocumentRef | null) => commitFile({ workingCopyPath: path }),
     });
     const documentRevisionInfo = computed({
         get: () => file.value.revisionInfo,
-        set: (revisionInfo: IDocumentRevisionInfo | null) => commitFile({revisionInfo}),
+        set: (revisionInfo: IDocumentRevisionInfo | null) => commitFile({ revisionInfo }),
     });
     const documentRevisionToken = computed(() => file.value.revisionInfo?.token ?? null);
     const pdfSrc = shallowRef<TPdfSource | null>(null);
@@ -91,7 +91,7 @@ export function createDocumentSessionState(deps: {
         // A store revision event can arrive before the Save reply. Keep the
         // viewer's opening token on the source itself for the entire job.
         const revision = documentRevisionToken.value;
-        const published = isPathPdfSource(source) && !source.revision && revision ? {...source, revision} : source;
+        const published = isPathPdfSource(source) && !source.revision && revision ? { ...source, revision } : source;
         pdfSrc.value = published;
         pdfReloadSrc.value = published;
         return deps.admitPdfSource(intent);

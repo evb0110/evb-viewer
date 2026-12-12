@@ -1,7 +1,7 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {createPdfDocumentSearchSession} from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
-import {DEFAULT_DOCUMENT_SEARCH_OPTIONS} from '@app/modules/document-viewer/providers/documentSearch';
+import { describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
+import { DEFAULT_DOCUMENT_SEARCH_OPTIONS } from '@app/modules/document-viewer/providers/documentSearch';
 
 describe('createPdfDocumentSearchSession', () => {
     it('does not issue invalid result navigation', () => {
@@ -10,7 +10,7 @@ describe('createPdfDocumentSearchSession', () => {
         const session = createPdfDocumentSearchSession({
             query: ref(''),
             submittedQuery: ref(''),
-            options: ref({...DEFAULT_DOCUMENT_SEARCH_OPTIONS}),
+            options: ref({ ...DEFAULT_DOCUMENT_SEARCH_OPTIONS }),
             results: ref([]),
             currentResultIndex: ref(-1),
             currentResultNavigationId: ref(0),

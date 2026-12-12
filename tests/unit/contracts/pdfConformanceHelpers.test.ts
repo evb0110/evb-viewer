@@ -1,12 +1,12 @@
-import {parseQpdfPageCount, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
+import { parseQpdfPageCount, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
 import {
     getPdfLosslessOptimizationSkipReason,
     scanPdfMarkerEvidence,
     PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES,
     createPdfConformanceProfile,
 } from '@pdf-core/pdfConformanceHelpers';
-import {describe, expect, it} from 'vitest';
-import {createDefaultPdfConformanceProfile} from '@pdf-core';
+import { describe, expect, it } from 'vitest';
+import { createDefaultPdfConformanceProfile } from '@pdf-core';
 
 describe('PDF conformance contract helpers', () => {
     it('keeps only a nonempty, valid and strictly smaller optimization candidate', () => {

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {NOTE_WINDOW} from '@app/constants/pdfLayout';
+import { describe, expect, it } from 'vitest';
+import { NOTE_WINDOW } from '@app/constants/pdfLayout';
 import {
     type IAnnotationNoteWindowBounds,
     clampAnnotationNoteWindowPosition,

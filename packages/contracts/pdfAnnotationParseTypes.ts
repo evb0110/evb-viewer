@@ -1,4 +1,4 @@
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
 import type {
     IPdfAnnotationForeignEntry,
     IPdfAnnotationHighlightEntry,
@@ -33,5 +33,5 @@ export type {
     TPdfAnnotationParseEntity,
 };
 
-export type IPdfAnnotationParseOptions = IPdfAnnotationParseOptionsWire & {signal?: AbortSignal};
+export type IPdfAnnotationParseOptions = IPdfAnnotationParseOptionsWire & { signal?: AbortSignal };
 export type TPdfAnnotationParse = (path: TDocumentRef, options: IPdfAnnotationParseOptions) => Promise<IPdfAnnotationParseResult>;

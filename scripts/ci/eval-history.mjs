@@ -6,13 +6,13 @@
 // - Supports bounded GitHub Actions artifact lookup (`--compare-github-artifacts`) with
 //   graceful `no-samples` reporting on day 1.
 
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {isDeepStrictEqual, parseArgs} from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 export const EVAL_SCHEMA_VERSION = 1;
 export const DEFAULT_HISTORY_WINDOW = 7;
@@ -406,7 +406,7 @@ function loadRecordOrRawStrokeWeight(filePath) {
         return raw;
     }
     if (raw?.schemaVersion === 3 && raw?.oracle) {
-        return wrapStrokeWeightReport(raw, {recordedAt: '1970-01-01T00:00:00.000Z'});
+        return wrapStrokeWeightReport(raw, { recordedAt: '1970-01-01T00:00:00.000Z' });
     }
     throw new Error(`Unsupported eval record format in ${filePath}`);
 }
@@ -487,9 +487,9 @@ function downloadEvalArtifactRecord(repo, artifact, runGh) {
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-eval-artifact-'));
     try {
         const zipPath = path.join(scratch, 'artifact.zip');
-        const bytes = runGh(['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`], {encoding: null});
+        const bytes = runGh(['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`], { encoding: null });
         writeFileSync(zipPath, bytes);
-        const listing = execFileSync('unzip', ['-Z1', zipPath], {encoding: 'utf8'})
+        const listing = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' })
             .split(/\r?\n/u)
             .map((entry) => entry.trim())
             .filter((entry) => entry.endsWith('.json'));
@@ -497,11 +497,11 @@ function downloadEvalArtifactRecord(repo, artifact, runGh) {
         if (!target) {
             return null;
         }
-        const rawJson = execFileSync('unzip', ['-p', zipPath, target], {encoding: 'utf8'});
+        const rawJson = execFileSync('unzip', ['-p', zipPath, target], { encoding: 'utf8' });
         const parsed = JSON.parse(rawJson);
         if (parsed?.schemaVersion === EVAL_SCHEMA_VERSION) {
             if (!parsed.recordedAt && artifact.created_at) {
-                return {...parsed, recordedAt: artifact.created_at};
+                return { ...parsed, recordedAt: artifact.created_at };
             }
             return parsed;
         }
@@ -514,7 +514,7 @@ function downloadEvalArtifactRecord(repo, artifact, runGh) {
         }
         return null;
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }
 
@@ -621,30 +621,30 @@ export function compareGithubArtifacts(options) {
 
 /** @param {string[]} argv */
 function runCli(argv) {
-    const {values} = parseArgs({
+    const { values } = parseArgs({
         args: argv,
         options: {
-            'wrap-stroke-weight': {type: 'boolean', default: false},
-            compare: {type: 'boolean', default: false},
-            'compare-github-artifacts': {type: 'boolean', default: false},
-            report: {type: 'string'},
-            current: {type: 'string'},
-            history: {type: 'string', multiple: true},
-            reference: {type: 'string'},
-            out: {type: 'string'},
-            'summary-file': {type: 'string'},
-            repo: {type: 'string'},
-            'artifact-name': {type: 'string', default: DEFAULT_ARTIFACT_NAME},
-            limit: {type: 'string', default: String(DEFAULT_ARTIFACT_LIMIT)},
-            commit: {type: 'string'},
-            tree: {type: 'string'},
-            'run-id': {type: 'string'},
-            'run-attempt': {type: 'string'},
-            'runner-os': {type: 'string'},
-            'runner-image': {type: 'string'},
-            'runner-arch': {type: 'string'},
-            'rolling-severity': {type: 'string', default: 'fail'},
-            json: {type: 'boolean', default: false},
+            'wrap-stroke-weight': { type: 'boolean', default: false },
+            compare: { type: 'boolean', default: false },
+            'compare-github-artifacts': { type: 'boolean', default: false },
+            report: { type: 'string' },
+            current: { type: 'string' },
+            history: { type: 'string', multiple: true },
+            reference: { type: 'string' },
+            out: { type: 'string' },
+            'summary-file': { type: 'string' },
+            repo: { type: 'string' },
+            'artifact-name': { type: 'string', default: DEFAULT_ARTIFACT_NAME },
+            limit: { type: 'string', default: String(DEFAULT_ARTIFACT_LIMIT) },
+            commit: { type: 'string' },
+            tree: { type: 'string' },
+            'run-id': { type: 'string' },
+            'run-attempt': { type: 'string' },
+            'runner-os': { type: 'string' },
+            'runner-image': { type: 'string' },
+            'runner-arch': { type: 'string' },
+            'rolling-severity': { type: 'string', default: 'fail' },
+            json: { type: 'boolean', default: false },
         },
     });
 
@@ -682,10 +682,10 @@ function runCli(argv) {
         const current = loadRecordOrRawStrokeWeight(values.current);
         const history = (values.history ?? []).map((entry) => loadRecordOrRawStrokeWeight(entry));
         const reference = values.reference ? loadRecordOrRawStrokeWeight(values.reference) : null;
-        const result = compareEvalAgainstHistory(current, history, reference, {rollingSeverity});
+        const result = compareEvalAgainstHistory(current, history, reference, { rollingSeverity });
         const markdown = formatComparisonMarkdown(result, current);
         if (values['summary-file']) {
-            writeFileSync(values['summary-file'], markdown, {flag: 'a'});
+            writeFileSync(values['summary-file'], markdown, { flag: 'a' });
         }
         process.stdout.write(values.json ? `${JSON.stringify(result, null, 2)}\n` : markdown);
         if (result.verdict === 'fail') {
@@ -708,11 +708,11 @@ function runCli(argv) {
             rollingSeverity,
         });
         if (values['summary-file']) {
-            writeFileSync(values['summary-file'], result.markdown, {flag: 'a'});
+            writeFileSync(values['summary-file'], result.markdown, { flag: 'a' });
         }
         process.stdout.write(
             values.json
-                ? `${JSON.stringify({status: result.status, verdict: result.verdict, comparison: result.comparison}, null, 2)}\n`
+                ? `${JSON.stringify({ status: result.status, verdict: result.verdict, comparison: result.comparison }, null, 2)}\n`
                 : result.markdown,
         );
         if (result.verdict === 'fail') {

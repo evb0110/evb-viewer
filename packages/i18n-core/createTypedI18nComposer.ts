@@ -1,4 +1,4 @@
-import type {Merge, Simplify} from 'type-fest';
+import type { Merge, Simplify } from 'type-fest';
 
 export interface ILocaleComposerMethods<TLocale extends string> {
     setLocale: (locale: TLocale) => Promise<void>;
@@ -6,11 +6,11 @@ export interface ILocaleComposerMethods<TLocale extends string> {
 }
 
 export type TTypedI18nComposer<TComposer extends object, TTranslateFn, TLocale extends string> = Simplify<
-    Merge<TComposer, ILocaleComposerMethods<TLocale> & {t: TTranslateFn}>
+    Merge<TComposer, ILocaleComposerMethods<TLocale> & { t: TTranslateFn }>
 >;
 
 export function createTypedI18nComposer<
-    TComposer extends {t: TTranslateFn} & Partial<ILocaleComposerMethods<TLocale>>,
+    TComposer extends { t: TTranslateFn } & Partial<ILocaleComposerMethods<TLocale>>,
     TTranslateFn,
     TLocale extends string,
 >(composer: TComposer): TTypedI18nComposer<TComposer, TTranslateFn, TLocale> {

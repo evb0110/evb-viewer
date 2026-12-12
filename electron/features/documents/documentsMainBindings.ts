@@ -1,10 +1,10 @@
-import type {IpcMainEvent, IpcMainInvokeEvent} from 'electron';
-import {BrowserWindow} from 'electron';
-import {access} from 'node:fs/promises';
-import {withTimeout} from 'es-toolkit/promise';
-import {isAbsolute} from 'path';
-import {DOCX_EXPORT_STREAM_CHANNELS, DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES} from '@contracts/docxExport';
-import type {IIpcMainRegistrar} from '@contracts/ipcMain';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow } from 'electron';
+import { access } from 'node:fs/promises';
+import { withTimeout } from 'es-toolkit/promise';
+import { isAbsolute } from 'path';
+import { DOCX_EXPORT_STREAM_CHANNELS, DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES } from '@contracts/docxExport';
+import type { IIpcMainRegistrar } from '@contracts/ipcMain';
 import type {
     DOCUMENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_OPEN_PLATFORM_FEATURE,
@@ -12,47 +12,52 @@ import type {
     DOCUMENT_PICKER_PLATFORM_FEATURE,
     DOCUMENT_WORKING_COPY_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {isRecord} from '@contracts/runtimeGuards';
-import {DOCUMENTS_CHANNELS, DOCUMENTS_EVENT_CHANNELS} from '@electron/features/documents/contract';
-import type {IDocumentsDirectInvokeMap, IRendererFileOpenRequest} from '@electron/features/documents/createDocumentsPreloadStreams';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { isRecord } from '@contracts/runtimeGuards';
+import { DOCUMENTS_CHANNELS, DOCUMENTS_EVENT_CHANNELS } from '@electron/features/documents/contract';
+import type { IDocumentsDirectInvokeMap, IRendererFileOpenRequest } from '@electron/features/documents/createDocumentsPreloadStreams';
 import {
     attachSerializedPdfPersistencePort,
     registerDocumentRevisionEventBridge,
     registerDocumentRevisionInvalidationEffects,
 } from '@electron/features/documents/public';
-import {PDF_REVISION_OPTIONS_SCHEMA} from '@contracts/documentsPersistenceSchemas';
-import type {IDocumentDirectOpenRequest, IPdfSerializedSaveOptions} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {TYPED_STAGED_ARTIFACT_SCHEMA, type ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {requireSessionId, type TSessionId, type TRequestId} from '@contracts/shared';
-import {decodeBoundedArray, decodeStringArg, decodeStringArrayArg, decodeUint8ArrayArg} from '@electron/platform-ipc/ipcArgumentValidation';
+import { PDF_REVISION_OPTIONS_SCHEMA } from '@contracts/documentsPersistenceSchemas';
+import type { IDocumentDirectOpenRequest, IPdfSerializedSaveOptions } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { TYPED_STAGED_ARTIFACT_SCHEMA, type ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { requireSessionId, type TSessionId, type TRequestId } from '@contracts/shared';
+import {
+    decodeBoundedArray,
+    decodeStringArg,
+    decodeStringArrayArg,
+    decodeUint8ArrayArg,
+} from '@electron/platform-ipc/ipcArgumentValidation';
 import {
     beginDocxExportStream,
     cancelDocxExportStream,
     commitDocxExportStream,
     writeDocxExportStreamChunk,
 } from '@electron/features/documents/main/docxExportStream';
-import {allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {isSupportedOpenPath} from '@electron/image/pdfConversion';
+import { allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { isSupportedOpenPath } from '@electron/image/pdfConversion';
 import {
     cleanupWorkingCopy,
     getWorkingCopyRevision,
     releasePinnedDocumentRevisionsForSender,
     requireManagedWorkingCopyPath,
 } from '@electron/file-access/documentStore';
-import {createLogger} from '@electron/utils/createLogger';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {getErrorMessage} from '@electron/utils/error';
-import {parseDocumentRef} from '@contracts/documentRef';
+import { createLogger } from '@electron/utils/createLogger';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { getErrorMessage } from '@electron/utils/error';
+import { parseDocumentRef } from '@contracts/documentRef';
 import * as v from 'valibot';
 import {
     revokeManagedTempFileHandlesForSender,
     createManagedTempFileHandle,
     releaseManagedTempFileHandle,
 } from '@electron/features/documents/main/managedTempFileHandles';
-import {cancelMainOperationsForOwner, type TMainOperationOwnerEndEvent} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {MAX_RENDERER_FILE_OPEN_TOKENS_PER_SENDER} from '@electron/features/documents/public/maxRendererFileOpenTokensPerSender';
+import { cancelMainOperationsForOwner, type TMainOperationOwnerEndEvent } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { MAX_RENDERER_FILE_OPEN_TOKENS_PER_SENDER } from '@electron/features/documents/public/maxRendererFileOpenTokensPerSender';
 
 import {
     handleCancelOpenDocumentDirectBatch,
@@ -62,7 +67,7 @@ import {
     handleOpenPdfDirect,
     handleOpenPdfDirectBatch,
 } from '@electron/features/documents/main/documentOpenHandlers';
-import {handleSaveDocxAs, handleSavePdfAs, handleSavePdfDialog} from '@electron/features/documents/main/documentSaveDialogHandlers';
+import { handleSaveDocxAs, handleSavePdfAs, handleSavePdfDialog } from '@electron/features/documents/main/documentSaveDialogHandlers';
 import {
     handleCreateWorkingCopyFromData,
     handleCreateWorkingCopyFromPath,
@@ -71,7 +76,7 @@ import {
     handleRestoreDocumentRevision,
     handleRetainDocumentRevisions,
 } from '@electron/features/documents/main/documentWorkingCopyHandlers';
-import {handleFileRead, handleFileReadRange, handleFileStat} from '@electron/features/documents/main/documentFileReadHandlers';
+import { handleFileRead, handleFileReadRange, handleFileStat } from '@electron/features/documents/main/documentFileReadHandlers';
 import {
     handlePdfOpeningGeometry,
     handlePdfPageDisplayList,
@@ -80,19 +85,19 @@ import {
     handlePdfPageLabelRanges,
     handlePdfNativePageSizes,
 } from '@electron/features/documents/main/nativePdfMetadata';
-import {parsePdfAnnotations} from '@electron/features/documents/main/pdfAnnotationParse';
-import {handleFileWrite, handleReplaceWorkingCopyFromPath} from '@electron/features/documents/main/documentFileWriteHandlers';
-import {handleAnalyzePdfConformance, handleValidatePdfPath} from '@electron/features/documents/main/documentPdfValidationHandlers';
-import {handleCancelPdfPrint, handlePrintPdfData, handlePrintPdfPath} from '@electron/features/documents/main/print';
-import {forgetKeptOriginal} from '@electron/file-access/keptOriginalNotices';
-import {discardOcrResultsForDocument} from '@electron/features/ocr/public/index';
+import { parsePdfAnnotations } from '@electron/features/documents/main/pdfAnnotationParse';
+import { handleFileWrite, handleReplaceWorkingCopyFromPath } from '@electron/features/documents/main/documentFileWriteHandlers';
+import { handleAnalyzePdfConformance, handleValidatePdfPath } from '@electron/features/documents/main/documentPdfValidationHandlers';
+import { handleCancelPdfPrint, handlePrintPdfData, handlePrintPdfPath } from '@electron/features/documents/main/print';
+import { forgetKeptOriginal } from '@electron/file-access/keptOriginalNotices';
+import { discardOcrResultsForDocument } from '@electron/features/ocr/public/index';
 
 import {
     handleFileSaveStructured,
     handleOptimizePdfForInteraction,
     handleRepairPdfSave,
 } from '@electron/features/documents/main/workingCopySave';
-import {handleOptimizePdfAsCopy} from '@electron/features/documents/main/handleOptimizePdfAsCopy';
+import { handleOptimizePdfAsCopy } from '@electron/features/documents/main/handleOptimizePdfAsCopy';
 import {
     cancelPdfOptimize,
     cancelPdfOptimizeDraftSample,
@@ -189,7 +194,7 @@ function registerDocumentsSenderCleanup(event: Pick<IpcMainInvokeEvent, 'sender'
                 cleanup('mainFrameNavigation', 'Renderer main frame navigated');
             }
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 
@@ -238,7 +243,7 @@ function registerRendererFileOpenTokens(event: IpcMainInvokeEvent, requestedToke
     const expiresAtMs = Date.now() + RENDERER_FILE_OPEN_TOKEN_TTL_MS;
     for (const token of normalizedTokens) {
         tokens.delete(token);
-        tokens.set(token, {expiresAtMs});
+        tokens.set(token, { expiresAtMs });
     }
     rendererFileOpenTokens.set(senderId, tokens);
     registerDocumentsSenderCleanup(event, senderId);
@@ -265,7 +270,7 @@ function decodeRendererFileOpenRequest(value: unknown): IRendererFileOpenRequest
 }
 
 function decodeStagedSerializedPdfArgs(args: readonly unknown[]): [TSessionId, ITypedStagedArtifact] {
-    const stagedOutput = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, args[1], {abortEarly: true});
+    const stagedOutput = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, args[1], { abortEarly: true });
     if (!stagedOutput.success) {
         throw new Error('stagedOutput must be a typed staged artifact');
     }
@@ -299,9 +304,9 @@ type TDocumentsDirectArgDecoders = {
 
 /** Argument decoders for the channels outside the platform-feature specs. */
 export const DOCUMENTS_DIRECT_ARG_DECODERS: TDocumentsDirectArgDecoders = {
-    [DOCUMENTS_CHANNELS.registerRendererFileOpenToken]: {decodeArgs: (args) => [decodeStringArg(args, 0, 'token')]},
-    [DOCUMENTS_CHANNELS.registerRendererFileOpenTokens]: {decodeArgs: (args) => [decodeStringArrayArg(args, 0, 'tokens')]},
-    [DOCUMENTS_CHANNELS.allowRendererFileOpen]: {decodeArgs: (args) => [decodeRendererFileOpenRequest(args[0])]},
+    [DOCUMENTS_CHANNELS.registerRendererFileOpenToken]: { decodeArgs: (args) => [decodeStringArg(args, 0, 'token')] },
+    [DOCUMENTS_CHANNELS.registerRendererFileOpenTokens]: { decodeArgs: (args) => [decodeStringArrayArg(args, 0, 'tokens')] },
+    [DOCUMENTS_CHANNELS.allowRendererFileOpen]: { decodeArgs: (args) => [decodeRendererFileOpenRequest(args[0])] },
     [DOCUMENTS_CHANNELS.allowRendererFileOpenBatch]: {
         decodeArgs: (args) => [
             decodeBoundedArray(args[0], 'requests', {
@@ -310,10 +315,10 @@ export const DOCUMENTS_DIRECT_ARG_DECODERS: TDocumentsDirectArgDecoders = {
             }).map(decodeRendererFileOpenRequest),
         ],
     },
-    [DOCUMENTS_CHANNELS.fileSavePdfDataBegin]: {decodeArgs: (args) => v.parse(savePdfDataBeginArgsSchema, args)},
-    [DOCUMENTS_CHANNELS.fileCommitStagedSerializedPdf]: {decodeArgs: decodeStagedSerializedPdfArgs},
-    [DOCUMENTS_CHANNELS.fileCancelStagedSerializedPdf]: {decodeArgs: decodeStagedSerializedPdfArgs},
-    [DOCX_EXPORT_STREAM_CHANNELS.begin]: {decodeArgs: (args) => [decodeStringArg(args, 0, 'filePath')]},
+    [DOCUMENTS_CHANNELS.fileSavePdfDataBegin]: { decodeArgs: (args) => v.parse(savePdfDataBeginArgsSchema, args) },
+    [DOCUMENTS_CHANNELS.fileCommitStagedSerializedPdf]: { decodeArgs: decodeStagedSerializedPdfArgs },
+    [DOCUMENTS_CHANNELS.fileCancelStagedSerializedPdf]: { decodeArgs: decodeStagedSerializedPdfArgs },
+    [DOCX_EXPORT_STREAM_CHANNELS.begin]: { decodeArgs: (args) => [decodeStringArg(args, 0, 'filePath')] },
     [DOCX_EXPORT_STREAM_CHANNELS.writeChunk]: {
         decodeArgs: (args) => {
             const chunk = decodeUint8ArrayArg(args, 1, 'chunk', DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES);
@@ -323,8 +328,8 @@ export const DOCUMENTS_DIRECT_ARG_DECODERS: TDocumentsDirectArgDecoders = {
             return [requireSessionId(decodeStringArg(args, 0, 'sessionId')), chunk];
         },
     },
-    [DOCX_EXPORT_STREAM_CHANNELS.commit]: {decodeArgs: decodeSessionIdArgs},
-    [DOCX_EXPORT_STREAM_CHANNELS.cancel]: {decodeArgs: decodeSessionIdArgs},
+    [DOCX_EXPORT_STREAM_CHANNELS.commit]: { decodeArgs: decodeSessionIdArgs },
+    [DOCX_EXPORT_STREAM_CHANNELS.cancel]: { decodeArgs: decodeSessionIdArgs },
 };
 
 async function isValidRendererFileOpenPath(filePath: string) {
@@ -375,7 +380,7 @@ export const documentsMainBindings = {
         context,
         filePaths,
         requestId?: TRequestId,
-        batchOptions?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+        batchOptions?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => handleOpenPdfDirectBatch(context, filePaths, requestId, batchOptions),
     cancelOpenDocumentDirectBatch: (context, requestId) => handleCancelOpenDocumentDirectBatch(context, requestId),
     forgetKeptOriginal: (originalPath) => forgetKeptOriginal(originalPath).then(() => undefined),
@@ -393,7 +398,7 @@ export const documentsMainBindings = {
     retainDocumentRevisions: (context, workingPath, revisions) => handleRetainDocumentRevisions(context, workingPath, revisions),
     pinDocumentRevision: (context, workingPath, revision) => {
         // A window that goes away ends its pins with it.
-        registerDocumentsSenderCleanup({sender: context.sender}, context.senderId);
+        registerDocumentsSenderCleanup({ sender: context.sender }, context.senderId);
         return handlePinDocumentRevision(context, workingPath, revision);
     },
     releasePinnedDocumentRevision: (context, pinnedRef) => handleReleasePinnedDocumentRevision(context, pinnedRef),
@@ -463,7 +468,7 @@ export const documentsMainBindings = {
     inspectPdfForOptimization: (context, workingPath, revisionOptions?) => inspectPdfForOptimization(context, workingPath, revisionOptions),
     prepareOptimizedPdfCandidate: (context, workingPath, optimizeOptions, requestId?, revisionOptions?) => {
         // A window that goes away ends its runs and removes its candidates.
-        registerDocumentsSenderCleanup({sender: context.sender}, context.senderId);
+        registerDocumentsSenderCleanup({ sender: context.sender }, context.senderId);
         return prepareOptimizedPdfCandidate(context, workingPath, optimizeOptions, requestId, revisionOptions);
     },
     saveOptimizedPdfCandidate: (context, workingPath, candidateId, revisionOptions?) =>
@@ -493,11 +498,11 @@ export const documentsMainBindings = {
     analyzePdfConformance: (context, filePath, options) => handleAnalyzePdfConformance(context, filePath, options),
     validatePdfPath: (context, filePath, options) => handleValidatePdfPath(context, filePath, options),
     printPdfData: (context, data, fileName?, options?) => {
-        registerDocumentsSenderCleanup({sender: context.sender}, context.senderId);
+        registerDocumentsSenderCleanup({ sender: context.sender }, context.senderId);
         return handlePrintPdfData(
             {
                 onNativePrintDialogOpened: (requestId) =>
-                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.nativePrintDialogOpened, {requestId}),
+                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.nativePrintDialogOpened, { requestId }),
                 senderId: context.senderId,
                 window: BrowserWindow.fromWebContents(context.sender),
             },
@@ -508,13 +513,13 @@ export const documentsMainBindings = {
     },
     cancelPdfPrint: (context, requestId) => handleCancelPdfPrint(context, requestId),
     printPdfPath: (context, filePath, fileName?, options?) => {
-        registerDocumentsSenderCleanup({sender: context.sender}, context.senderId);
+        registerDocumentsSenderCleanup({ sender: context.sender }, context.senderId);
         return handlePrintPdfPath(
             {
                 onNativePrintDialogOpened: (requestId) =>
-                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.nativePrintDialogOpened, {requestId}),
+                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.nativePrintDialogOpened, { requestId }),
                 onPrintLayoutReport: (requestId, layoutReport) =>
-                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.printLayoutReport, {requestId, layoutReport}),
+                    context.sender.send(DOCUMENTS_EVENT_CHANNELS.printLayoutReport, { requestId, layoutReport }),
                 senderId: context.senderId,
                 window: BrowserWindow.fromWebContents(context.sender),
             },
@@ -536,7 +541,7 @@ export const documentsMainBindings = {
  */
 export function registerDocumentsDirectIpc(
     registrar: IIpcMainRegistrar<IDocumentsDirectInvokeMap, IpcMainInvokeEvent>,
-    eventRegistrar: {on: (channel: string, handler: (event: IpcMainEvent, ...args: unknown[]) => void) => void},
+    eventRegistrar: { on: (channel: string, handler: (event: IpcMainEvent, ...args: unknown[]) => void) => void },
 ) {
     registerDocumentRevisionEventBridge();
     registerDocumentRevisionInvalidationEffects();
@@ -597,7 +602,7 @@ export function registerDocumentsDirectIpc(
         try {
             void attachSerializedPdfPersistencePort(event, sessionId);
         } catch (error) {
-            logger.warn('IPC request rejected', {channel: DOCUMENTS_CHANNELS.fileSavePdfDataPort, error: getErrorMessage(error)});
+            logger.warn('IPC request rejected', { channel: DOCUMENTS_CHANNELS.fileSavePdfDataPort, error: getErrorMessage(error) });
         }
     });
 }

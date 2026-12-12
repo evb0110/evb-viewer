@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createDefaultScanCleanupSettingsFile,
     decodeScanCleanupSettingsFile,
@@ -25,7 +25,7 @@ describe('scan-cleanup settings file decoder', () => {
         });
         expect(decodeScanCleanupSettingsFile(preInk('top-center'))).toMatchObject({
             schemaVersion: SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION,
-            settings: {pageAlignment: 'ink'},
+            settings: { pageAlignment: 'ink' },
         });
         expect(decodeScanCleanupSettingsFile(preInk('bottom-right')).settings.pageAlignment).toBe('bottom-right');
         // Schema 2 already knows `ink`, so a stored top-center is a real choice.
@@ -44,7 +44,7 @@ describe('scan-cleanup settings file decoder', () => {
     });
 
     it('drops one corrupt document entry while preserving valid siblings', () => {
-        const validOverrides = {'1': pageOverride};
+        const validOverrides = { '1': pageOverride };
         const firstValidHash = 'a'.repeat(64);
         const corruptHash = 'b'.repeat(64);
         const secondValidHash = 'c'.repeat(64);
@@ -57,7 +57,7 @@ describe('scan-cleanup settings file decoder', () => {
                     lastUsedAtMs: 10,
                 },
                 [corruptHash]: {
-                    overrides: {'01': pageOverride},
+                    overrides: { '01': pageOverride },
                     lastUsedAtMs: 20,
                 },
                 [secondValidHash]: {

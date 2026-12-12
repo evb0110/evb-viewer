@@ -1,25 +1,25 @@
-import type {Ref} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {useDocumentTransitions} from '@app/modules/workspace-shell/composables/useDocumentTransitions';
-import type {IDocumentTransitionDeps} from '@app/modules/workspace-shell/composables/useDocumentTransitions';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import type {IPdfSourceJob, TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {getOcrCapability} from '@app/utils/getOcrCapability';
-import {getSearchCapability} from '@app/utils/getSearchCapability';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IOcrSearchablePdfResult} from '@app/utils/ocr/ocrTypes';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {prepareDocumentViewsForRevisionSwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
+import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { useDocumentTransitions } from '@app/modules/workspace-shell/composables/useDocumentTransitions';
+import type { IDocumentTransitionDeps } from '@app/modules/workspace-shell/composables/useDocumentTransitions';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import type { IPdfSourceJob, TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { getOcrCapability } from '@app/utils/getOcrCapability';
+import { getSearchCapability } from '@app/utils/getSearchCapability';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IOcrSearchablePdfResult } from '@app/utils/ocr/ocrTypes';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import type { TDocumentViews } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { prepareDocumentViewsForRevisionSwap } from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
 
 export type TXfaFormNoticeKind = 'pure' | 'hybrid';
 
@@ -110,15 +110,15 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     } = options;
 
     const {
-        bookmarkState: {bookmarkItems, bookmarksDirty, bookmarkEditMode},
-        pageLabelState: {pageLabels, pageLabelRanges, pageLabelsDirty},
+        bookmarkState: { bookmarkItems, bookmarksDirty, bookmarkEditMode },
+        pageLabelState: { pageLabels, pageLabelRanges, pageLabelsDirty },
         consumePreservedSourceReloadMetadata,
     } = metadata;
 
     const documentFiles = getDocumentFilesCapability();
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
     let revisionRefreshRequestId = 0;
     let xfaNoticeSequence = 0;
     let noticedXfaWorkingCopyPath: TDocumentRef | null = null;
@@ -171,7 +171,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                 void refreshDocumentRevision(path);
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     watch(
@@ -210,7 +210,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                 },
             });
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     const unsubscribeDocumentRevision = documentFiles.onDocumentRevisionChanged((event) => {
@@ -226,7 +226,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         unsubscribeDocumentRevision();
     });
 
-    const {resetDocumentPresentation} = useDocumentTransitions({
+    const { resetDocumentPresentation } = useDocumentTransitions({
         pdfSrc,
         workingCopyPath,
         pdfError,
@@ -304,10 +304,10 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         if (documentRevisionToken.value !== null) {
             await prepareDocumentViewsForRevisionSwap(views, {
                 documentRevision: documentRevisionToken.value,
-                invalidatedPages: Array.from({length: totalPages.value}, (_, index) => index + 1),
+                invalidatedPages: Array.from({ length: totalPages.value }, (_, index) => index + 1),
             }).catch((error: unknown) => {
                 // The reload still opens the searchable PDF, only as a fresh open.
-                BrowserLogger.warn('ocr', 'Could not preserve the viewer surface for the OCR reload', {error});
+                BrowserLogger.warn('ocr', 'Could not preserve the viewer surface for the OCR reload', { error });
             });
         }
         return reloadWorkingCopyIntoHistory();
@@ -322,7 +322,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             metadata.runWithPreservedMetadataReload(
                 async () => {
                     const job = await replaceOcrWorkingCopy(payload, onCommitted);
-                    return job && {outcome: views.viewPorts.value.size ? await job.finished : null};
+                    return job && { outcome: views.viewPorts.value.size ? await job.finished : null };
                 },
                 () => views.prepareReload(),
             );
@@ -335,7 +335,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             return false;
         }
         void getSearchCapability()
-            .warmIndex(payload.sourceWorkingCopyPath, {...(warmupPageCountHint === undefined ? {} : {pageCount: warmupPageCountHint})})
+            .warmIndex(payload.sourceWorkingCopyPath, { ...(warmupPageCountHint === undefined ? {} : { pageCount: warmupPageCountHint }) })
             .catch((error: unknown) => {
                 BrowserLogger.debug('pdf-search', 'Failed to prewarm search index after OCR', {
                     path: payload.sourceWorkingCopyPath,
@@ -345,7 +345,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             });
         // The searchable bytes are in history; a view that failed to show them shows its load failure.
         if (result.outcome?.status === 'failed') {
-            BrowserLogger.warn('ocr', 'OCR result was applied but the view failed to load it', {error: result.outcome.error});
+            BrowserLogger.warn('ocr', 'OCR result was applied but the view failed to load it', { error: result.outcome.error });
         } else {
             toast.add(
                 payload.hasWarnings
@@ -371,7 +371,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                     'ocr',
                     'OCR result could not be applied because the document changed',
                     error,
-                    getFailureReceipt(error) ?? {code: 'RENDERER_OCR_RUN_FAILED'},
+                    getFailureReceipt(error) ?? { code: 'RENDERER_OCR_RUN_FAILED' },
                 );
                 presentFailureToast({
                     failure,
@@ -388,7 +388,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                     pdfPath: payload.pdfPath,
                     error,
                 },
-                {code: 'RENDERER_OCR_RUN_FAILED'},
+                { code: 'RENDERER_OCR_RUN_FAILED' },
             );
             presentFailureToast({
                 failure,

@@ -1,26 +1,26 @@
-import {cloneAssistantScope} from '@app/modules/agent-panel/utils/assistantScope';
-import type {IAgentAssistantChatScope, TAgentAssistantPresetId} from '@contracts/agent';
-import {assistantSessionKey, type IAssistantEvent, type IAssistantSelection, type IAssistantState} from '@contracts/assistant';
-import {defaultWindow, useEventListener} from '@vueuse/core';
-import {getAgentCapability} from '@app/utils/getAgentCapability';
-import {getErrorMessage} from '@app/utils/error';
-import {useRuntimeErrorReports} from '@app/composables/useRuntimeErrorReports';
+import { cloneAssistantScope } from '@app/modules/agent-panel/utils/assistantScope';
+import type { IAgentAssistantChatScope, TAgentAssistantPresetId } from '@contracts/agent';
+import { assistantSessionKey, type IAssistantEvent, type IAssistantSelection, type IAssistantState } from '@contracts/assistant';
+import { defaultWindow, useEventListener } from '@vueuse/core';
+import { getAgentCapability } from '@app/utils/getAgentCapability';
+import { getErrorMessage } from '@app/utils/error';
+import { useRuntimeErrorReports } from '@app/composables/useRuntimeErrorReports';
 import {
     createAssistantTabStore,
     injectAssistantTabStore,
     type IAssistantTimelineScrollState,
     type ITabAssistantStoreEntry,
 } from '@app/composables/useAssistantTabStore';
-import {captureAssistantFailure, type TAssistantFailureAction} from '@app/modules/agent-panel/utils/assistantFailure';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { captureAssistantFailure, type TAssistantFailureAction } from '@app/modules/agent-panel/utils/assistantFailure';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 import {
     persistAssistantSelection,
     readAssistantSelectionPreference,
     resolveAssistantSelection,
 } from '@app/modules/agent-panel/utils/assistantSelectionPreference';
-import {ASSISTANT_PRESETS} from '@app/modules/agent-panel/utils/assistantPresets';
-import {useAssistantImageComposer} from '@app/modules/agent-panel/composables/useAssistantImageComposer';
-import type {TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
+import { ASSISTANT_PRESETS } from '@app/modules/agent-panel/utils/assistantPresets';
+import { useAssistantImageComposer } from '@app/modules/agent-panel/composables/useAssistantImageComposer';
+import type { TAssistantComposerImage } from '@app/modules/agent-panel/utils/assistantImageAttachments';
 
 export interface IAgentAssistantPanelControllerProps {
     activeTabId?: string | null | undefined;
@@ -34,13 +34,13 @@ export interface IAgentAssistantPanelControllerProps {
 const STANDALONE_TAB_KEY = '__standalone__';
 
 export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistantPanelControllerProps>) => {
-    const {t} = useTypedI18n();
-    const {reportRuntimeError} = useRuntimeErrorReports();
+    const { t } = useTypedI18n();
+    const { reportRuntimeError } = useRuntimeErrorReports();
     const injectedStore = injectAssistantTabStore();
     const initialPreference = readAssistantSelectionPreference(defaultWindow?.localStorage);
-    const store = injectedStore ?? createAssistantTabStore({initialSelection: initialPreference});
+    const store = injectedStore ?? createAssistantTabStore({ initialSelection: initialPreference });
     if (injectedStore && !store.defaultSelection.value && initialPreference) {
-        store.defaultSelection.value = {...initialPreference};
+        store.defaultSelection.value = { ...initialPreference };
     }
 
     const activeTabKey = computed(() => props.activeTabId ?? props.chatScope?.tabId ?? STANDALONE_TAB_KEY);
@@ -74,7 +74,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     );
 
     function persistSelection(value: IAssistantSelection) {
-        store.defaultSelection.value = {...value};
+        store.defaultSelection.value = { ...value };
         const failure = persistAssistantSelection(defaultWindow?.localStorage, value);
         if (failure) {
             reportRuntimeError(
@@ -93,7 +93,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     const selection = computed<IAssistantSelection | null>({
         get: () => activeEntry.value.selection,
         set: (next) => {
-            activeEntry.value.selection = next ? {...next} : null;
+            activeEntry.value.selection = next ? { ...next } : null;
             if (next) {
                 persistSelection(next);
             }
@@ -227,7 +227,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     ) {
         const resolved = resolveAssistantSelection(entry.selection, nextInstances, fallback);
         if (JSON.stringify(resolved) !== JSON.stringify(entry.selection)) {
-            entry.selection = resolved ? {...resolved} : null;
+            entry.selection = resolved ? { ...resolved } : null;
             if (resolved) {
                 persistSelection(resolved);
             }
@@ -295,7 +295,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         try {
             const next = await getAgentCapability().getAssistantState({
                 scope: scope.value ? cloneAssistantScope(scope.value) : null,
-                ...(entry.selection ? {selection: {...entry.selection}} : {}),
+                ...(entry.selection ? { selection: { ...entry.selection } } : {}),
                 probe,
             });
             if (mounted && serial === refreshSerialByTab.get(tabKey) && identity === requestIdentity.value) {
@@ -312,7 +312,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
      * Sends the composer's draft, or an explicit payload (retry, preset). Only
      * a composer send clears the composer, so a retry keeps what is being typed.
      */
-    async function send(payload?: {text: string; attachments: readonly TAssistantComposerImage[]; presetId?: TAgentAssistantPresetId}) {
+    async function send(payload?: { text: string; attachments: readonly TAssistantComposerImage[]; presetId?: TAgentAssistantPresetId }) {
         const entry = activeEntry.value;
         const fromComposer = payload === undefined;
         const text = payload ? payload.text : entry.draft.trim();
@@ -345,10 +345,10 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             );
         const request = {
             text,
-            attachments: attachments.map(({previewDataUrl: _preview, ...image}) => image),
+            attachments: attachments.map(({ previewDataUrl: _preview, ...image }) => image),
             scope: cloneAssistantScope(scope.value),
-            selection: {...entry.selection},
-            ...(presetId ? {presetId} : {}),
+            selection: { ...entry.selection },
+            ...(presetId ? { presetId } : {}),
         };
         entry.sending = true;
         if (fromComposer) {
@@ -373,7 +373,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             }
             if (fromComposer && !result.ok && !hasReply && !entry.draft && !entry.composerImages.length) {
                 entry.draft = text;
-                entry.composerImages = attachments.map((image) => ({...image}));
+                entry.composerImages = attachments.map((image) => ({ ...image }));
             }
         } catch (error) {
             const latestChat = entry.chatsByInstanceId[currentInstanceId] ?? null;
@@ -382,7 +382,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
             }
             if (fromComposer && !entry.draft && !entry.composerImages.length) {
                 entry.draft = text;
-                entry.composerImages = attachments.map((image) => ({...image}));
+                entry.composerImages = attachments.map((image) => ({ ...image }));
             }
         } finally {
             entry.sending = false;

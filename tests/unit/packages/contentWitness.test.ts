@@ -1,11 +1,11 @@
-import {createHash} from 'node:crypto';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {contentWitness, contentWitnessSync, createContentHasher} from '@document-store/contentWitness';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { contentWitness, contentWitnessSync, createContentHasher } from '@document-store/contentWitness';
 
 const BLOCK = 64 * 1024;
 const READ = 4 * 1024 * 1024;
 
-const bytesOf = (size: number) => Uint8Array.from({length: size}, (_, index) => (index * 31 + (index >>> 9)) & 0xff);
+const bytesOf = (size: number) => Uint8Array.from({ length: size }, (_, index) => (index * 31 + (index >>> 9)) & 0xff);
 
 /** The `content-v2` chain written out from its definition: SHA-256 over each 64 KiB block, prefixed by the previous digest. */
 function reference(bytes: Uint8Array) {

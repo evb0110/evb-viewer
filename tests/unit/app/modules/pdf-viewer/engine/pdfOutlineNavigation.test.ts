@@ -1,12 +1,12 @@
-import type {IPdfBookmarkAction} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {TPageIndex} from '@contracts/pageNumbers';
-import {describe, expect, it, vi} from 'vitest';
+import type { IPdfBookmarkAction } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
+import { describe, expect, it, vi } from 'vitest';
 import {
     navigateToBookmarkDestination,
     resolveBookmarkExternalAction,
 } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/navigateToBookmarkDestination';
-import type {IBookmarkItem} from '@app/types/pdfOutline';
+import type { IBookmarkItem } from '@app/types/pdfOutline';
 
 function asciiBytes(value: string) {
     return Array.from(new TextEncoder().encode(value));
@@ -15,8 +15,8 @@ function asciiBytes(value: string) {
 function createUriAction(url: string, encoding: 'literal' | 'hex' = 'literal'): IPdfBookmarkAction {
     return {
         dict: [
-            ['S', {name: 'URI'}],
-            ['URI', encoding === 'literal' ? {literal: asciiBytes(url)} : {hex: asciiBytes(url)}],
+            ['S', { name: 'URI' }],
+            ['URI', encoding === 'literal' ? { literal: asciiBytes(url) } : { hex: asciiBytes(url) }],
         ],
     };
 }
@@ -24,9 +24,9 @@ function createUriAction(url: string, encoding: 'literal' | 'hex' = 'literal'): 
 function createGoToRAction(target: string): IPdfBookmarkAction {
     return {
         dict: [
-            ['S', {name: 'GoToR'}],
-            ['F', {literal: asciiBytes(target)}],
-            ['D', [1, {name: 'Fit'}]],
+            ['S', { name: 'GoToR' }],
+            ['F', { literal: asciiBytes(target) }],
+            ['D', [1, { name: 'Fit' }]],
         ],
     };
 }
@@ -34,8 +34,8 @@ function createGoToRAction(target: string): IPdfBookmarkAction {
 function createLaunchAction(target: string): IPdfBookmarkAction {
     return {
         dict: [
-            ['S', {name: 'Launch'}],
-            ['F', {dict: [['UF', {literal: asciiBytes(target)}]]}],
+            ['S', { name: 'Launch' }],
+            ['F', { dict: [['UF', { literal: asciiBytes(target) }]] }],
         ],
     };
 }
@@ -58,7 +58,7 @@ describe('navigateToBookmarkDestination', () => {
     it('emits a page target when the bookmark has no named destination', () => {
         const emitGoToPage = vi.fn();
         navigateToBookmarkDestination({
-            item: createBookmark({pageIndex: requirePageIndex(6)}),
+            item: createBookmark({ pageIndex: requirePageIndex(6) }),
             emitGoToPage,
         });
         expect(emitGoToPage).toHaveBeenCalledWith(7, {
@@ -105,7 +105,7 @@ describe('navigateToBookmarkDestination', () => {
             emitGoToPage,
             // Invalid persisted page indexes are a runtime input case, not a
             // valid page-number fixture.
-            item: createBookmark({pageIndex: Number.NaN as TPageIndex}),
+            item: createBookmark({ pageIndex: Number.NaN as TPageIndex }),
         });
         expect(emitGoToPage).not.toHaveBeenCalled();
     });
@@ -156,7 +156,7 @@ describe('navigateToBookmarkDestination', () => {
             const emitGoToPage = vi.fn();
             const openExternalUrl = vi.fn();
             navigateToBookmarkDestination({
-                item: createBookmark({originalAction}),
+                item: createBookmark({ originalAction }),
                 emitGoToPage,
                 isUserActivation: true,
                 openExternalUrl,

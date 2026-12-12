@@ -12,7 +12,7 @@ import {
     type TOcrBlockRole,
     type TOcrHeadingLevel,
 } from '@contracts/ocrStructuredPageLayer';
-import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
+import type { IPdfOcrLayerLine } from '@contracts/pdfOcrTextVisibility';
 
 // Letters of the scripts written right to left, and of the left-to-right
 // scripts OCR reads beside them. Other letters, digits and marks are neutral.
@@ -92,10 +92,10 @@ function lineOf(line: IPdfOcrLayerLine): ILine {
         baseline: line.baseline,
         size: line.size,
         direction: line.left === line.right ? (strongTextDirection(line.text) ?? 'ltr') : line.left > line.right ? 'rtl' : 'ltr',
-        ...(line.role === undefined ? {} : {role: line.role}),
-        ...(line.headingLevel === undefined ? {} : {headingLevel: line.headingLevel}),
-        ...(line.paragraphBreak === undefined ? {} : {paragraphBreak: line.paragraphBreak}),
-        ...(line.tableCell === undefined ? {} : {tableCell: line.tableCell}),
+        ...(line.role === undefined ? {} : { role: line.role }),
+        ...(line.headingLevel === undefined ? {} : { headingLevel: line.headingLevel }),
+        ...(line.paragraphBreak === undefined ? {} : { paragraphBreak: line.paragraphBreak }),
+        ...(line.tableCell === undefined ? {} : { tableCell: line.tableCell }),
     };
 }
 
@@ -116,9 +116,9 @@ function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
                 high: line.high,
                 top: line.baseline,
                 bottom: line.baseline,
-                ...(line.role === undefined ? {} : {role: line.role}),
-                ...(line.headingLevel === undefined ? {} : {headingLevel: line.headingLevel}),
-                ...(line.tableCell === undefined ? {} : {tableCell: line.tableCell}),
+                ...(line.role === undefined ? {} : { role: line.role }),
+                ...(line.headingLevel === undefined ? {} : { headingLevel: line.headingLevel }),
+                ...(line.tableCell === undefined ? {} : { tableCell: line.tableCell }),
             });
         }
     }
@@ -214,14 +214,14 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
                 startsBlock: index === 0,
             })),
         )
-        .filter(({line}) => line.text.trim() !== '');
+        .filter(({ line }) => line.text.trim() !== '');
     // Edges as distances into the column from the side its lines start on.
     const start = (line: ILine) => (direction === 'rtl' ? -line.high : line.low);
     const end = (line: ILine) => (direction === 'rtl' ? -line.low : line.high);
     const near = (index: number, edge: (line: ILine) => number) =>
-        median(lines.slice(Math.max(0, index - NEIGHBOURHOOD), index + NEIGHBOURHOOD + 1).map(({line}) => edge(line)));
+        median(lines.slice(Math.max(0, index - NEIGHBOURHOOD), index + NEIGHBOURHOOD + 1).map(({ line }) => edge(line)));
     const paragraphs: string[] = [];
-    lines.forEach(({line, startsBlock}, index) => {
+    lines.forEach(({ line, startsBlock }, index) => {
         const text = line.text.trim();
         const previous = paragraphs.at(-1);
         // Beside a drop cap the second line is as indented as the first.
@@ -244,15 +244,15 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
 /** A region of columns given left to right, listed in the order the region reads them. */
 function regionOf(
     columns: readonly (readonly IBlock[])[],
-    metadata?: {kind?: TDocumentTextRegionKind; headingLevel?: TOcrHeadingLevel},
+    metadata?: { kind?: TDocumentTextRegionKind; headingLevel?: TOcrHeadingLevel },
 ): IDocumentTextRegion {
     const direction = directionOf(columns.flat());
     const ordered = direction === 'rtl' ? [...columns].reverse() : columns;
     return {
         columns: ordered.map((blocks) => paragraphsOf(blocks, directionOf(blocks))),
         direction,
-        ...(metadata?.kind === undefined ? {} : {kind: metadata.kind}),
-        ...(metadata?.headingLevel === undefined ? {} : {headingLevel: metadata.headingLevel}),
+        ...(metadata?.kind === undefined ? {} : { kind: metadata.kind }),
+        ...(metadata?.headingLevel === undefined ? {} : { headingLevel: metadata.headingLevel }),
     };
 }
 
@@ -282,7 +282,7 @@ function tableRegionOf(tableBlocks: readonly IBlock[]): IDocumentTextRegion {
     const direction = directionOf(tableBlocks);
     let rows = 0;
     let cols = 0;
-    const grouped = new Map<string, {cell: IOcrTableCellLocation; blocks: IBlock[]}>();
+    const grouped = new Map<string, { cell: IOcrTableCellLocation; blocks: IBlock[] }>();
     for (const block of tableBlocks) {
         const cell = block.tableCell;
         if (!cell) {
@@ -297,23 +297,23 @@ function tableRegionOf(tableBlocks: readonly IBlock[]): IDocumentTextRegion {
         if (existing) {
             existing.blocks.push(block);
         } else {
-            grouped.set(key, {cell, blocks: [block]});
+            grouped.set(key, { cell, blocks: [block] });
         }
     }
     if (rows === 0 || cols === 0 || rows > OCR_MAX_TABLE_ROWS || cols > OCR_MAX_TABLE_COLS) {
         return regionOf([tableBlocks]);
     }
     const cells: IDocumentTextTableCell[] = [];
-    const fallbackRows: string[][] = Array.from({length: rows}, () => []);
+    const fallbackRows: string[][] = Array.from({ length: rows }, () => []);
     const sortedEntries = [...grouped.values()].sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
-    for (const {cell, blocks} of sortedEntries) {
+    for (const { cell, blocks } of sortedEntries) {
         const cellDirection = directionOf(blocks);
         const paragraphs = paragraphsOf(blocks, cellDirection);
         cells.push({
             row: cell.row,
             col: cell.col,
-            ...(cell.rowSpan === undefined ? {} : {rowSpan: cell.rowSpan}),
-            ...(cell.colSpan === undefined ? {} : {colSpan: cell.colSpan}),
+            ...(cell.rowSpan === undefined ? {} : { rowSpan: cell.rowSpan }),
+            ...(cell.colSpan === undefined ? {} : { colSpan: cell.colSpan }),
             paragraphs,
             direction: cellDirection,
         });
@@ -327,7 +327,7 @@ function tableRegionOf(tableBlocks: readonly IBlock[]): IDocumentTextRegion {
         columns: [fallbackLines.length > 0 ? fallbackLines : ['']],
         direction,
         kind: 'table',
-        table: {rows, cols, cells},
+        table: { rows, cols, cells },
     };
 }
 
@@ -345,7 +345,7 @@ function isPlainProseRegion(region: IDocumentTextRegion) {
 export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumentTextPageLayout {
     const blocks = blocksOf(lines);
     if (blocks.length === 0) {
-        return {regions: []};
+        return { regions: [] };
     }
     const bodySize = estimateBodyFontSize(blocks);
     const pageWidth = Math.max(...blocks.map((block) => block.high)) - Math.min(...blocks.map((block) => block.low));
@@ -419,7 +419,7 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
                 block.role === 'aside'
             ) {
                 close();
-                regions.push(regionOf([[block]], {kind: block.role}));
+                regions.push(regionOf([[block]], { kind: block.role }));
                 continue;
             }
             const side = sideOf(block);
@@ -473,5 +473,5 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
             merged.push(region);
         }
     }
-    return {regions: merged};
+    return { regions: merged };
 }

@@ -1,7 +1,7 @@
-import type {Page} from 'puppeteer-core';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import type {IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
-import {areTimingBudgetsEnforced, reportTimingBudgetMiss} from '@tests/e2e/electron/helpers/timingBudget';
+import type { Page } from 'puppeteer-core';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import { areTimingBudgetsEnforced, reportTimingBudgetMiss } from '@tests/e2e/electron/helpers/timingBudget';
 
 type TCommittedSurfaceKind =
     'blank' | 'committed-canvas' | 'committed-empty' | 'loader' | 'opening-progress' | 'page-shell' | 'tool-surface';
@@ -229,7 +229,7 @@ export function selectClaimedOpenTrace(trace: ICommittedSurfaceTrace): ICommitte
 }
 
 /** Returns release-blocking contract violations, keeping Vitest assertions out of the helper. */
-function findCommittedSurfaceContractViolations(trace: ICommittedSurfaceTrace, options: {allowDeferredOpening?: boolean} = {}) {
+function findCommittedSurfaceContractViolations(trace: ICommittedSurfaceTrace, options: { allowDeferredOpening?: boolean } = {}) {
     const violations =
         trace.errors?.map(
             (error) => `surface sampler failed at frame ${String(error.frame)} (${error.checkpoint ?? 'unmarked'}): ${error.message}`,
@@ -427,7 +427,7 @@ function findCommittedSurfaceContractViolations(trace: ICommittedSurfaceTrace, o
 export function findCommittedSurfaceCausalOpenViolations(trace: ICommittedSurfaceTrace, contract: ICommittedSurfaceCausalOpenContract) {
     const violations = findCommittedSurfaceContractViolations(
         trace,
-        contract.allowDeferredOpening === undefined ? {} : {allowDeferredOpening: contract.allowDeferredOpening},
+        contract.allowDeferredOpening === undefined ? {} : { allowDeferredOpening: contract.allowDeferredOpening },
     );
     const frames = trace.frames;
     const firstPageShell = frames.find((frame) => frame.kind === 'page-shell');
@@ -709,7 +709,7 @@ export async function installCommittedSurfaceSampler(page: Page, options: ICommi
                     return false;
                 }
                 try {
-                    const context = canvas.getContext('2d', {willReadFrequently: true});
+                    const context = canvas.getContext('2d', { willReadFrequently: true });
                     if (!context) {
                         return false;
                     }
@@ -991,9 +991,9 @@ export async function installCommittedSurfaceSampler(page: Page, options: ICommi
                         openSurfacePhase: viewport?.dataset.openSurfacePhase ?? null,
                         openSurfacePresentation: chassis?.dataset.openSurfacePresentation ?? null,
                         openingProgressRect: toRect(openingProgress),
-                        openSurfaceDiagnostic: chassis ? {...chassis.dataset} : undefined,
-                        pdfOpeningDiagnostic: pdfOpeningDiagnostic ? {...pdfOpeningDiagnostic.dataset} : undefined,
-                        pdfNavigationDiagnostic: pdfViewerHost ? {...pdfViewerHost.dataset} : undefined,
+                        openSurfaceDiagnostic: chassis ? { ...chassis.dataset } : undefined,
+                        pdfOpeningDiagnostic: pdfOpeningDiagnostic ? { ...pdfOpeningDiagnostic.dataset } : undefined,
+                        pdfNavigationDiagnostic: pdfViewerHost ? { ...pdfViewerHost.dataset } : undefined,
                         outOfFrameSkeletonCount: orphanSkeletons.length,
                         outerPlaceholderPresent: outerPlaceholder !== null,
                         outerPlaceholderOwnsCenter: ownsVisibleCenter(outerPlaceholder),
@@ -1110,7 +1110,7 @@ export async function waitForCommittedSurfaceSamples(page: Page, options: ICommi
             page,
             (kind: TCommittedSurfaceKind | null, interactionCheckpoint: string | null) => {
                 const frames =
-                    (window as typeof window & {__committedSurfaceFrames?: ICommittedSurfaceFrame[]}).__committedSurfaceFrames ?? [];
+                    (window as typeof window & { __committedSurfaceFrames?: ICommittedSurfaceFrame[] }).__committedSurfaceFrames ?? [];
                 return frames.filter(
                     (frame) =>
                         (kind === null || frame.kind === kind) &&

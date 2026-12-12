@@ -48,7 +48,7 @@
                     v-if="styleSummary.targetCount > 1"
                     class="bookmarks-context-menu-style-scope"
                 >
-                    {{ t('bookmarks.styleSelectedBookmarks', {count: styleSummary.targetCount}) }}
+                    {{ t('bookmarks.styleSelectedBookmarks', { count: styleSummary.targetCount }) }}
                 </div>
                 <div class="bookmarks-context-menu-style-row">
                     <button
@@ -82,7 +82,7 @@
                     <button
                         type="button"
                         class="bookmarks-color-swatch bookmarks-color-swatch--default"
-                        :class="{'is-active': !styleSummary.colorMixed && !styleSummary.color}"
+                        :class="{ 'is-active': !styleSummary.colorMixed && !styleSummary.color }"
                         :aria-pressed="!styleSummary.colorMixed && !styleSummary.color"
                         :aria-label="t('bookmarks.defaultColor')"
                         @click="setColor(bookmark.id, null)"
@@ -92,10 +92,10 @@
                         :key="preset"
                         type="button"
                         class="bookmarks-color-swatch"
-                        :class="{'is-active': !styleSummary.colorMixed && styleSummary.color === preset}"
+                        :class="{ 'is-active': !styleSummary.colorMixed && styleSummary.color === preset }"
                         :aria-pressed="!styleSummary.colorMixed && styleSummary.color === preset"
-                        :style="{background: preset}"
-                        :aria-label="t('bookmarks.setColor', {color: preset})"
+                        :style="{ background: preset }"
+                        :aria-label="t('bookmarks.setColor', { color: preset })"
                         @click="setColor(bookmark.id, preset)"
                     />
                 </div>
@@ -116,8 +116,8 @@
 
 <script setup lang="ts">
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
-import type {IBookmarkItem, IBookmarkStyleSummary, TBookmarkStyleFlagState} from '@app/types/pdfOutline';
-import {BOOKMARK_COLOR_PRESETS} from '@app/constants/pdfColors';
+import type { IBookmarkItem, IBookmarkStyleSummary, TBookmarkStyleFlagState } from '@app/types/pdfOutline';
+import { BOOKMARK_COLOR_PRESETS } from '@app/constants/pdfColors';
 
 interface IProps {
     visible: boolean;
@@ -128,7 +128,7 @@ interface IProps {
     removeLabel: string;
 }
 
-const {x, y} = defineProps<IProps>();
+const { x, y } = defineProps<IProps>();
 
 const emit = defineEmits<{
     edit: [id: string];
@@ -146,7 +146,7 @@ const emit = defineEmits<{
     remove: [id: string];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const colorPresets = BOOKMARK_COLOR_PRESETS;
 

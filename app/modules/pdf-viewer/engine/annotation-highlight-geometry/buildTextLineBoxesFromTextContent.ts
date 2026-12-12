@@ -1,8 +1,8 @@
-import type {IPdfTextContent, IPdfTextItem, IPdfTextStyle} from '@app/types/pdfDocument';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {normalizePageRotation, type TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {toMarkerRectFromPdfRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
-import type {ITextLayerTextMapping} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import type { IPdfTextContent, IPdfTextItem, IPdfTextStyle } from '@app/types/pdfDocument';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { normalizePageRotation, type TPageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { toMarkerRectFromPdfRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
+import type { ITextLayerTextMapping } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
 export interface ITextLineRun {
     readonly itemIndex: number;

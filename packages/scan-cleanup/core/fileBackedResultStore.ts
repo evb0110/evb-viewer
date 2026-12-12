@@ -1,9 +1,9 @@
-import {mkdtemp, open, rm} from 'fs/promises';
-import type {FileHandle} from 'fs/promises';
-import {join} from 'path';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {IScanCleanupDetectionResultStore, IScanCleanupResultStore} from '@evb/scan-cleanup/core/types';
-import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { mkdtemp, open, rm } from 'fs/promises';
+import type { FileHandle } from 'fs/promises';
+import { join } from 'path';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { IScanCleanupDetectionResultStore, IScanCleanupResultStore } from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     assertMaxReadPages,
     assertPageCount,
@@ -81,7 +81,7 @@ function checkedOffset(value: bigint) {
 export async function writeFully(handle: Pick<FileHandle, 'write'>, data: Buffer, position?: number) {
     let offset = 0;
     while (offset < data.byteLength) {
-        const {bytesWritten} = await handle.write(
+        const { bytesWritten } = await handle.write(
             data,
             offset,
             data.byteLength - offset,
@@ -98,7 +98,7 @@ function parseRecordLine<TRecord>(line: Buffer) {
     try {
         return JSON.parse(line.toString('utf8')) as TRecord;
     } catch (error) {
-        throw new Error(`Scan cleanup result store contains invalid JSON: ${String(error)}`, {cause: error});
+        throw new Error(`Scan cleanup result store contains invalid JSON: ${String(error)}`, { cause: error });
     }
 }
 
@@ -193,7 +193,7 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
 
     private async readOffset(pageNumber: number) {
         const bytes = Buffer.alloc(RESULT_STORE_INDEX_BYTES);
-        const {bytesRead} = await this.indexFile.read(bytes, 0, bytes.byteLength, checkedIndexPosition(pageNumber));
+        const { bytesRead } = await this.indexFile.read(bytes, 0, bytes.byteLength, checkedIndexPosition(pageNumber));
         if (bytesRead !== bytes.byteLength) {
             return undefined;
         }
@@ -217,7 +217,7 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
         let totalBytes = 0;
         let position = offset;
         while (totalBytes <= RESULT_STORE_MAX_RECORD_BYTES) {
-            const {bytesRead} = await this.recordsFile.read(chunk, 0, chunk.byteLength, position);
+            const { bytesRead } = await this.recordsFile.read(chunk, 0, chunk.byteLength, position);
             if (bytesRead === 0) {
                 break;
             }
@@ -296,8 +296,8 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
     private async readOffsets(firstPageNumber: number, lastPageNumberExclusive: number) {
         const count = lastPageNumberExclusive - firstPageNumber;
         const bytes = Buffer.alloc(count * RESULT_STORE_INDEX_BYTES);
-        const {bytesRead} = await this.indexFile.read(bytes, 0, bytes.byteLength, checkedIndexPosition(firstPageNumber));
-        return Array.from({length: count}, (_, index) => {
+        const { bytesRead } = await this.indexFile.read(bytes, 0, bytes.byteLength, checkedIndexPosition(firstPageNumber));
+        return Array.from({ length: count }, (_, index) => {
             const start = index * RESULT_STORE_INDEX_BYTES;
             if (start + RESULT_STORE_INDEX_BYTES > bytesRead) {
                 return undefined;
@@ -316,7 +316,7 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
     private async readRangeInternal(firstPageNumber: number, lastPageNumberExclusive: number) {
         assertReadWindow(firstPageNumber, lastPageNumberExclusive, this.pageCount, this.maxReadPages);
         const offsets = await this.readOffsets(firstPageNumber, lastPageNumberExclusive);
-        const records: Array<TRecord | undefined> = Array.from({length: offsets.length});
+        const records: Array<TRecord | undefined> = Array.from({ length: offsets.length });
         const block = Buffer.allocUnsafe(RESULT_STORE_BULK_READ_BYTES);
         let blockStart = 0;
         let blockLength = 0;
@@ -332,11 +332,11 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
                       ],
             )
             .sort((left, right) => left.offset - right.offset);
-        for (const {index, offset} of byOffset) {
+        for (const { index, offset } of byOffset) {
             let start = offset - blockStart;
             let newline = start >= 0 && start < blockLength ? block.subarray(0, blockLength).indexOf(0x0a, start) : -1;
             if (newline < 0) {
-                const {bytesRead} = await this.recordsFile.read(block, 0, block.byteLength, offset);
+                const { bytesRead } = await this.recordsFile.read(block, 0, block.byteLength, offset);
                 blockStart = offset;
                 blockLength = bytesRead;
                 start = 0;

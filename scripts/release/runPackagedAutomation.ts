@@ -1,16 +1,16 @@
-import {spawn, type ChildProcess, type StdioOptions} from 'node:child_process';
-import {access, lstat, mkdir, open, realpath, readdir, rm} from 'node:fs/promises';
-import {once} from 'node:events';
-import path, {dirname, isAbsolute, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {parseArgs} from 'node:util';
-import {setTimeout as delay} from 'node:timers/promises';
+import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process';
+import { access, lstat, mkdir, open, realpath, readdir, rm } from 'node:fs/promises';
+import { once } from 'node:events';
+import path, { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
     preparePackagedAutomationLaunch,
     removeMacOSAutomationCopyRecords,
     unregisterMacOSAutomationCopy,
 } from '@scripts/release/preparePackagedAutomationLaunch';
-import {isProcessAlive, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
 
 function isProcessGroupAlive(pid: number) {
     try {
@@ -62,7 +62,7 @@ async function stopOwnedProcessGroup(pid: number) {
 export type TOwnedHelperCleanup = 'process-group' | 'live-root-tree' | 'root-exited-helpers-unverified';
 
 async function stopOwnedProcesses(child: ChildProcess, force: boolean): Promise<TOwnedHelperCleanup> {
-    const {pid} = child;
+    const { pid } = child;
     // Until Node observes the exit, the unreaped child (POSIX) or its open
     // handle (Windows) keeps the PID from naming another process. After it,
     // the PID may be reused, so it is never probed or killed as ours.
@@ -71,7 +71,7 @@ async function stopOwnedProcesses(child: ChildProcess, force: boolean): Promise<
     let treeStopError: Error | undefined;
     try {
         if (pid && rootRunning()) {
-            treeStopped = await killProcessTree(pid, 1_500, {force});
+            treeStopped = await killProcessTree(pid, 1_500, { force });
         }
     } catch (error) {
         treeStopError = error instanceof Error ? error : new Error(String(error));
@@ -94,7 +94,7 @@ async function stopOwnedProcesses(child: ChildProcess, force: boolean): Promise<
 
 async function resolveOwnedLogDirectory(workDirectory: string) {
     const logDirectory = join(workDirectory, 'electron-logs');
-    await mkdir(logDirectory, {recursive: true});
+    await mkdir(logDirectory, { recursive: true });
     return realpath(logDirectory);
 }
 
@@ -138,7 +138,7 @@ async function claimWorkDirectory(workDirectory: string, executablePath: string)
         throw new Error('Packaged automation workDirectory must be outside the source app bundle.');
     }
 
-    await mkdir(dirname(workDirectory), {recursive: true});
+    await mkdir(dirname(workDirectory), { recursive: true });
     try {
         if ((await lstat(workDirectory)).isSymbolicLink()) {
             throw new Error(`Packaged automation work directory must not be a symlink: ${workDirectory}`);
@@ -159,7 +159,7 @@ async function claimWorkDirectory(workDirectory: string, executablePath: string)
         await owner.writeFile(`${process.pid}\n`);
         await owner.close();
     } catch (error) {
-        throw new Error(`Packaged automation work directory is already claimed: ${workDirectory}`, {cause: error});
+        throw new Error(`Packaged automation work directory is already claimed: ${workDirectory}`, { cause: error });
     }
 }
 
@@ -173,7 +173,7 @@ export interface IOwnedPackagedProcess {
     launchExecutablePath: string;
     exited: Promise<number>;
     /** Idempotent. Stops every owned process, then unregisters and removes the launch copy and the records it wrote under ~/Library. */
-    stop(options?: {force?: boolean}): Promise<TOwnedHelperCleanup>;
+    stop(options?: { force?: boolean }): Promise<TOwnedHelperCleanup>;
 }
 
 /**
@@ -285,11 +285,11 @@ export async function startOwnedPackagedProcess(options: {
 }
 
 async function run() {
-    const {values, positionals} = parseArgs({
+    const { values, positionals } = parseArgs({
         options: {
-            executable: {type: 'string'},
-            'work-directory': {type: 'string'},
-            cwd: {type: 'string'},
+            executable: { type: 'string' },
+            'work-directory': { type: 'string' },
+            cwd: { type: 'string' },
         },
         allowPositionals: true,
     });
@@ -302,7 +302,7 @@ async function run() {
         executablePath: values.executable,
         workDirectory: values['work-directory'],
         args: positionals,
-        ...(values.cwd === undefined ? {} : {cwd: values.cwd}),
+        ...(values.cwd === undefined ? {} : { cwd: values.cwd }),
     });
     let stopRequested = false;
     const stop = () => {

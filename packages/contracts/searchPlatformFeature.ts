@@ -11,8 +11,8 @@ import {
     type IPdfSearchProgress,
     type IPdfSearchRequestOptions,
 } from '@contracts/search';
-import {definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap} from '@contracts/platformFeature';
-import type {TRequestId} from '@contracts/shared';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
+import type { TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const noArgs = v.strictTuple([]);
@@ -28,7 +28,7 @@ const cancelArgs = v.pipe(
         return requestId === undefined ? [] : [requestId];
     }),
 );
-const cancelResult = v.object({canceled: v.boolean('invalid search cancellation result')}, 'invalid search cancellation result');
+const cancelResult = v.object({ canceled: v.boolean('invalid search cancellation result') }, 'invalid search cancellation result');
 
 export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
     key: 'search',
@@ -56,7 +56,7 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'run',
                 context: 'sender',
             },
-            browser: {method: 'run'},
+            browser: { method: 'run' },
             lazy: 'forwarded',
         },
         warmIndex: {
@@ -77,7 +77,7 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'warmIndex',
                 context: 'sender',
             },
-            browser: {method: 'warmIndex'},
+            browser: { method: 'warmIndex' },
             lazy: 'forwarded',
         },
         cancel: {
@@ -86,12 +86,12 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
                 args: cancelArgs,
                 result: cancelResult,
             },
-            client: {mapArgs: (requestId?: TRequestId) => [normalizeOptionalSearchRequestId(requestId)]},
+            client: { mapArgs: (requestId?: TRequestId) => [normalizeOptionalSearchRequestId(requestId)] },
             main: {
                 method: 'cancel',
                 context: 'sender',
             },
-            browser: {method: 'cancel'},
+            browser: { method: 'cancel' },
             lazy: 'forwarded',
         },
         resetCache: {
@@ -104,7 +104,7 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'resetCache',
                 context: 'none',
             },
-            browser: {method: 'resetCache'},
+            browser: { method: 'resetCache' },
             lazy: 'forwarded',
         },
     },
@@ -132,7 +132,7 @@ export const SEARCH_PLATFORM_FEATURE = definePlatformFeature({
                     terminalRetentionMs: 30_000,
                 },
             },
-            browser: {method: 'onProgress'},
+            browser: { method: 'onProgress' },
             lazy: 'forwarded',
         },
     },

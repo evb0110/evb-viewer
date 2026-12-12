@@ -1,12 +1,12 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {parsePdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {parsePdfAnnotationStableKeyRef} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
-import type {IPdfNativeAnnotationDelete} from '@contracts/electronApiDocuments';
-import {parsePageIndex} from '@contracts/pageNumbers';
-import {MAX_PDF_OBJECT_GENERATION} from '@contracts/pdfAnnotationRefs';
-import {createEpochMs} from '@contracts/timestamps';
-import {isReplayableEditorOnlyFreeTextNote} from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
-import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import type { IPdfNativeAnnotationDelete } from '@contracts/electronApiDocuments';
+import { parsePageIndex } from '@contracts/pageNumbers';
+import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
+import { createEpochMs } from '@contracts/timestamps';
+import { isReplayableEditorOnlyFreeTextNote } from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
+import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
 function resolveNativeAnnotationDeleteRef(comment: IAnnotationCommentSummary) {
     return (
@@ -66,12 +66,12 @@ export function projectNativeAnnotationDeletes(opts: {
         const pageIndex = parsePageIndex(comment.pageIndex);
         if (!targetRef && stableKey && isReplayableEditorOnlyFreeTextNote(comment)) {
             if (pageIndex === null) {
-                return skip('pending-delete-not-native-eligible', {stableKey});
+                return skip('pending-delete-not-native-eligible', { stableKey });
             }
             const existing = deletesByStableKey.get(stableKey);
             if (existing) {
                 if (existing.pageIndex !== pageIndex) {
-                    return skip('conflicting-native-delete-pages', {stableKey});
+                    return skip('conflicting-native-delete-pages', { stableKey });
                 }
                 continue;
             }

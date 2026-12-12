@@ -1,24 +1,24 @@
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import type {Ref} from 'vue';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TSplitPayload} from '@contracts/windowTabs';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createWorkingCopySnapshotFromData} from '@app/modules/workspace-shell/composables/createWorkingCopySnapshotFromData';
-import {readDocumentBytes} from '@app/utils/documentBytes';
-import type {IWorkspacePdfViewerSplitPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import type {IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import type {TPdfSource} from '@app/types/pdfUi';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {isNativeDocumentRef, resolveDocumentRefBackend} from '@app/utils/documentRef';
-import {getWorkspaceViewerAdapter, resolveWorkspaceViewerAdapter} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import {retainDocumentOpenWorkingCopyForRetry} from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
-import {isPathPdfSource, NativePdfSaveRequiredError} from '@app/modules/pdf-viewer/public';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import type { Ref } from 'vue';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TSplitPayload } from '@contracts/windowTabs';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createWorkingCopySnapshotFromData } from '@app/modules/workspace-shell/composables/createWorkingCopySnapshotFromData';
+import { readDocumentBytes } from '@app/utils/documentBytes';
+import type { IWorkspacePdfViewerSplitPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import type { IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import type { TPdfSource } from '@app/types/pdfUi';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { isNativeDocumentRef, resolveDocumentRefBackend } from '@app/utils/documentRef';
+import { getWorkspaceViewerAdapter, resolveWorkspaceViewerAdapter } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import { retainDocumentOpenWorkingCopyForRetry } from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
+import { isPathPdfSource, NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public';
 import {
     consumeNativePdfMutationProjection,
     type INativePdfSaveTransactionOptions,
@@ -51,11 +51,11 @@ interface IUseWorkspaceSplitPayloadOptions {
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
 }
 
-type TPdfSnapshotSplitPayload = Extract<TSplitPayload, {kind: 'pdfSnapshot'}>;
+type TPdfSnapshotSplitPayload = Extract<TSplitPayload, { kind: 'pdfSnapshot' }>;
 const PDF_VIEWER_ADAPTER = getWorkspaceViewerAdapter('pdf');
 const DJVU_VIEWER_ADAPTER = getWorkspaceViewerAdapter('djvu');
 
-function isDjvuSplitPayload(payload: TSplitPayload): payload is Extract<TSplitPayload, {kind: 'djvu'}> {
+function isDjvuSplitPayload(payload: TSplitPayload): payload is Extract<TSplitPayload, { kind: 'djvu' }> {
     return DJVU_VIEWER_ADAPTER.capabilities.sidebar && DJVU_VIEWER_ADAPTER.documentTypes.includes('djvu') && payload.kind === 'djvu';
 }
 
@@ -82,8 +82,8 @@ function normalizeSplitPayloadTotalPages(total: number | undefined, fallbackPage
 }
 
 export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptions) => {
-    const {t} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     const runWithDocumentOperationLease = options.runWithDocumentOperationLease ?? runWithoutDocumentOperationLease;
 
     function getPathBackedDesktopSnapshotSource() {
@@ -100,11 +100,11 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             kind: 'pdfSnapshot',
             fileName: options.fileName.value ?? 'document.pdf',
             originalPath: options.originalPath.value,
-            ...(originalBackend === undefined ? {} : {originalBackend}),
+            ...(originalBackend === undefined ? {} : { originalBackend }),
             snapshotPath,
-            ...(snapshotBackend === undefined ? {} : {snapshotBackend}),
+            ...(snapshotBackend === undefined ? {} : { snapshotBackend }),
             isDirty,
-            ...(options.requiresSaveAsOnFirstSave.value ? {isGenerated: true} : {}),
+            ...(options.requiresSaveAsOnFirstSave.value ? { isGenerated: true } : {}),
             currentPage: normalizedCurrentPage,
             totalPages: normalizeSplitPayloadTotalPages(options.totalPages.value, normalizedCurrentPage),
         };
@@ -144,7 +144,7 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             mode: 'snapshot',
             saveFlowMode: 'save',
             forceWriterSave: false,
-            ...(workingCopyPath ? {workingPath: workingCopyPath} : {}),
+            ...(workingCopyPath ? { workingPath: workingCopyPath } : {}),
             ...options.getNativeSaveTransactionOptions(),
             source: {
                 getSourcePdfData: async () => {
@@ -184,9 +184,11 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
                 projection: viewerTransaction.nativeMutationProjection,
                 operation: 'clone',
                 originalPath: options.originalPath.value,
-                ...(viewerTransaction.verifyAnnotationSavePath ? {verifyPathBeforeExpose: viewerTransaction.verifyAnnotationSavePath} : {}),
+                ...(viewerTransaction.verifyAnnotationSavePath
+                    ? { verifyPathBeforeExpose: viewerTransaction.verifyAnnotationSavePath }
+                    : {}),
                 ...(viewerTransaction.assertAnnotationSaveCurrent
-                    ? {assertBeforeExpose: viewerTransaction.assertAnnotationSaveCurrent}
+                    ? { assertBeforeExpose: viewerTransaction.assertAnnotationSaveCurrent }
                     : {}),
             });
             if (snapshotPath) {
@@ -263,8 +265,8 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             projection: viewerTransaction.nativeMutationProjection,
             operation: 'clone',
             originalPath: options.originalPath.value,
-            ...(viewerTransaction.verifyAnnotationSavePath ? {verifyPathBeforeExpose: viewerTransaction.verifyAnnotationSavePath} : {}),
-            ...(viewerTransaction.assertAnnotationSaveCurrent ? {assertBeforeExpose: viewerTransaction.assertAnnotationSaveCurrent} : {}),
+            ...(viewerTransaction.verifyAnnotationSavePath ? { verifyPathBeforeExpose: viewerTransaction.verifyAnnotationSavePath } : {}),
+            ...(viewerTransaction.assertAnnotationSaveCurrent ? { assertBeforeExpose: viewerTransaction.assertAnnotationSaveCurrent } : {}),
         });
     }
 
@@ -290,13 +292,13 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
 
         const snapshot = await resolvePdfSnapshotData();
         if (!snapshot) {
-            return {kind: 'empty'};
+            return { kind: 'empty' };
         }
 
         const snapshotPath = await createWorkingCopySnapshotFromData({
             fileName: options.fileName.value ?? 'document.pdf',
             data: snapshot,
-            ...(options.workingCopyPath.value ? {sourcePath: options.workingCopyPath.value} : {}),
+            ...(options.workingCopyPath.value ? { sourcePath: options.workingCopyPath.value } : {}),
             originalPath: options.originalPath.value ?? undefined,
             files: getDocumentFilesCapability(),
             workingCopies: getDocumentWorkingCopyCapability(),
@@ -321,14 +323,14 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             return {
                 kind: 'djvu',
                 sourcePath: options.djvuSourcePath.value,
-                ...(sourceBackend === undefined ? {} : {sourceBackend}),
+                ...(sourceBackend === undefined ? {} : { sourceBackend }),
                 currentPage: normalizedCurrentPage,
                 totalPages: normalizeSplitPayloadTotalPages(options.totalPages.value, normalizedCurrentPage),
             };
         }
 
         if (!options.pdfSrc.value) {
-            return {kind: 'empty'};
+            return { kind: 'empty' };
         }
 
         return capturePdfSnapshotPayload(page);
@@ -352,7 +354,7 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
         captureOpenedTarget?: () => () => boolean,
     ): Promise<TDocumentOpenOutcome> {
         if (payload.kind === 'empty') {
-            return {status: 'cancelled'};
+            return { status: 'cancelled' };
         }
 
         if (isDjvuSplitPayload(payload) && DJVU_VIEWER_ADAPTER.capabilities.sidebar) {
@@ -372,15 +374,15 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             if (pageToRestore) {
                 await nextTick();
                 if (isCurrent?.() === false) {
-                    return {status: 'cancelled'};
+                    return { status: 'cancelled' };
                 }
                 view.view.documentViewerRef.value?.scrollToPage(pageToRestore);
             }
-            return isCurrent?.() === false ? {status: 'cancelled'} : outcome;
+            return isCurrent?.() === false ? { status: 'cancelled' } : outcome;
         }
 
         if (!isPdfSplitPayload(payload) || !PDF_VIEWER_ADAPTER.capabilities.pdfDocument) {
-            return {status: 'cancelled'};
+            return { status: 'cancelled' };
         }
         const pageToRestore = normalizeSplitPayloadPage(payload.currentPage);
         const restorePageWaiter = pageToRestore && pageToRestore > 1 ? options.prepareViewReload(view, pageToRestore) : null;
@@ -389,7 +391,7 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED',
-                    local: {source: 'workspace', message: 'Split payload page restore failed', cause: error},
+                    local: { source: 'workspace', message: 'Split payload page restore failed', cause: error },
                 }),
                 title: t('tabs.transferErrors.restoreFailed'),
             });
@@ -400,8 +402,8 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
                 kind: 'pdf',
                 workingPath: payload.snapshotPath,
                 originalPath: payload.originalPath ?? payload.snapshotPath,
-                ...(payload.isGenerated ? {isGenerated: true} : {}),
-                ...(payload.isDirty ? {recoveryDirtyBaseline: true} : {}),
+                ...(payload.isGenerated ? { isGenerated: true } : {}),
+                ...(payload.isDirty ? { recoveryDirtyBaseline: true } : {}),
             };
             retainDocumentOpenWorkingCopyForRetry(result);
             const outcome = await options.openFileWithViewerLifecycle(result, transactionId);
@@ -410,12 +412,12 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             }
             const isCurrent = captureOpenedTarget?.();
             if (isCurrent?.() === false) {
-                return {status: 'cancelled'};
+                return { status: 'cancelled' };
             }
             options.originalPath.value = payload.originalPath;
 
             await restorePagePromise;
-            return isCurrent?.() === false ? {status: 'cancelled'} : outcome;
+            return isCurrent?.() === false ? { status: 'cancelled' } : outcome;
         } finally {
             restorePageWaiter?.cancel();
         }

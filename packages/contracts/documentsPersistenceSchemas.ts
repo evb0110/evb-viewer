@@ -1,6 +1,6 @@
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {normalizePdfNativeAnnotationIdentityBindings} from '@contracts/nativePdfMutations';
-import {TYPED_STAGED_ARTIFACT_SCHEMA} from '@contracts/stagedArtifacts';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { normalizePdfNativeAnnotationIdentityBindings } from '@contracts/nativePdfMutations';
+import { TYPED_STAGED_ARTIFACT_SCHEMA } from '@contracts/stagedArtifacts';
 import * as v from 'valibot';
 
 const pdfObjectRefPattern = /^\d+\s+\d+\s+R$/u;
@@ -25,10 +25,10 @@ const revisionOptionsShape = {
 
 export const PDF_REVISION_OPTIONS_SCHEMA = v.pipe(
     v.object(revisionOptionsShape),
-    v.transform(({expectedDocumentRevisionToken, changedObjectRefs, workingCopyOnly}) => ({
+    v.transform(({ expectedDocumentRevisionToken, changedObjectRefs, workingCopyOnly }) => ({
         expectedDocumentRevisionToken,
-        ...(changedObjectRefs?.length ? {changedObjectRefs} : {}),
-        ...(workingCopyOnly === true ? {workingCopyOnly: true as const} : {}),
+        ...(changedObjectRefs?.length ? { changedObjectRefs } : {}),
+        ...(workingCopyOnly === true ? { workingCopyOnly: true as const } : {}),
     })),
 );
 
@@ -41,7 +41,7 @@ export const PDF_SAVE_AS_OPTIONS_SCHEMA = v.object({
 const identityBindingsSchema = v.pipe(
     v.unknown(),
     // Native mutation identity bindings require canonical identity and reference checks.
-    v.transform((value) => normalizePdfNativeAnnotationIdentityBindings(value, 'revisionOptions.identityBindings', {errorKind: 'error'})),
+    v.transform((value) => normalizePdfNativeAnnotationIdentityBindings(value, 'revisionOptions.identityBindings', { errorKind: 'error' })),
 );
 
 export const PDF_NATIVE_STAGED_COMMIT_OPTIONS_SCHEMA = v.pipe(
@@ -49,11 +49,11 @@ export const PDF_NATIVE_STAGED_COMMIT_OPTIONS_SCHEMA = v.pipe(
         ...revisionOptionsShape,
         identityBindings: v.exactOptional(identityBindingsSchema),
     }),
-    v.transform(({expectedDocumentRevisionToken, changedObjectRefs, workingCopyOnly, identityBindings}) => ({
+    v.transform(({ expectedDocumentRevisionToken, changedObjectRefs, workingCopyOnly, identityBindings }) => ({
         expectedDocumentRevisionToken,
-        ...(changedObjectRefs?.length ? {changedObjectRefs} : {}),
-        ...(workingCopyOnly === true ? {workingCopyOnly: true as const} : {}),
-        ...(identityBindings === undefined ? {} : {identityBindings}),
+        ...(changedObjectRefs?.length ? { changedObjectRefs } : {}),
+        ...(workingCopyOnly === true ? { workingCopyOnly: true as const } : {}),
+        ...(identityBindings === undefined ? {} : { identityBindings }),
     })),
 );
 

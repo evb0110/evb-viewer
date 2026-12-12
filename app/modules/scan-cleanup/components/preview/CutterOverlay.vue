@@ -2,7 +2,7 @@
     <button
         v-if="visible"
         class="cutter-control"
-        :class="{'is-refreshing': refreshing, 'is-horizontal': horizontal}"
+        :class="{ 'is-refreshing': refreshing, 'is-horizontal': horizontal }"
         type="button"
         :style="style"
         :aria-label="label"
@@ -21,12 +21,12 @@
     >
         <span
             class="cutter-line"
-            :class="{'is-horizontal': horizontal}"
+            :class="{ 'is-horizontal': horizontal }"
             aria-hidden="true"
         />
         <span
             class="cutter-grab-handle"
-            :class="{'is-horizontal': horizontal}"
+            :class="{ 'is-horizontal': horizontal }"
             aria-hidden="true"
         >
             <UIcon
@@ -43,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties} from 'vue';
+import type { CSSProperties } from 'vue';
 
 defineProps<{
     hint: string;

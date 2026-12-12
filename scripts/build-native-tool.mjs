@@ -1,11 +1,11 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, rmSync} from 'node:fs';
-import {chmod, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {tsImport} from 'tsx/esm/api';
+import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
 import {
     collectFiles,
     copyCargoArtifactVerified,
@@ -17,8 +17,8 @@ import {
     readValidCargoBuildReceipt,
     writeCargoBuildReceipt,
 } from './cargo-artifacts.mjs';
-import {computeNativeBuildId, getNativeExternalBuildInputs} from './native-build-id.mjs';
-import {getRequestedNativeRustTarget} from './native-rust-targets.mjs';
+import { computeNativeBuildId, getNativeExternalBuildInputs } from './native-build-id.mjs';
+import { getRequestedNativeRustTarget } from './native-rust-targets.mjs';
 import {
     getCargoBuildEnvironment,
     getCargoConfigurationInputs,
@@ -40,7 +40,7 @@ const usage = `Usage: node scripts/build-native-tool.mjs <tool...>|--all [--dry-
 Builds one or more generated native tools from the canonical native resource manifest.
 Use --dry-run to resolve and print the build plan without invoking Cargo.`;
 
-export function createNativeToolBuildPlan({projectRoot: root, staticLinuxCrt = false, target, tool}) {
+export function createNativeToolBuildPlan({ projectRoot: root, staticLinuxCrt = false, target, tool }) {
     const manifestPath = `native/${tool.crateName}/Cargo.toml`;
     const binaryName = `${tool.binaryName}${target.binaryExtension}`;
     return {
@@ -86,7 +86,7 @@ export function parseNativeToolBuildRequest(argv) {
 }
 
 async function resolveTools(request) {
-    const {GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource} = await tsImport(
+    const { GENERATED_NATIVE_TOOL_RESOURCES, getGeneratedNativeToolResource } = await tsImport(
         './nativeResourceManifest.ts',
         import.meta.url,
     );
@@ -104,9 +104,9 @@ function commandVersion(command) {
     return String(result.stdout).trim();
 }
 
-export {getCargoBuildEnvironment} from './lib/build-environment.mjs';
+export { getCargoBuildEnvironment } from './lib/build-environment.mjs';
 
-export {getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
+export { getCargoFingerprintEnvironment } from './lib/build-environment.mjs';
 
 /**
  * Worktree-independent cache key for a native tool binary. Normalizes checkout
@@ -121,7 +121,7 @@ export {getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
  *   toolchain: {cargo: string; rustc: string; target: string};
  * }} options
  */
-export async function computeNativeToolCacheKey({cargoArgs, environment, nativeBuildId, projectRoot: root, sourcePaths, toolchain}) {
+export async function computeNativeToolCacheKey({ cargoArgs, environment, nativeBuildId, projectRoot: root, sourcePaths, toolchain }) {
     const hash = createHash('sha256');
     hash.update(
         JSON.stringify({
@@ -138,7 +138,7 @@ export async function computeNativeToolCacheKey({cargoArgs, environment, nativeB
             label: normalizeCacheInputLabel(root, filePath),
         }))
         .sort((left, right) => left.label.localeCompare(right.label, 'en'));
-    for (const {filePath, label} of labeled) {
+    for (const { filePath, label } of labeled) {
         hash.update(label);
         hash.update('\0');
         hash.update(await readFile(filePath));
@@ -166,7 +166,7 @@ export async function computeNativeToolCacheKey({cargoArgs, environment, nativeB
  *   toolchain: {cargo: string; rustc: string; target: string};
  * }} options
  */
-export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolchain}) {
+export async function restoreCachedNativeTool({ cacheDir, cacheKey, plan, toolchain }) {
     const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
     const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
     const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
@@ -178,8 +178,8 @@ export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolcha
     const expectedSha = expectedShaRaw.toString('utf8').trim();
     const actualSha = createHash('sha256').update(bytes).digest('hex');
     if (!expectedSha || actualSha !== expectedSha) {
-        rmSync(binPath, {force: true});
-        rmSync(shaPath, {force: true});
+        rmSync(binPath, { force: true });
+        rmSync(shaPath, { force: true });
         return false;
     }
     const stageDir = path.dirname(plan.destinationPath);
@@ -188,13 +188,13 @@ export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolcha
             recursive: true,
             force: true,
         });
-        await mkdir(stageDir, {recursive: true});
+        await mkdir(stageDir, { recursive: true });
         const temporaryPath = `${plan.destinationPath}.${process.pid}.tmp`;
         try {
             await writeFile(temporaryPath, bytes);
             await rename(temporaryPath, plan.destinationPath);
         } finally {
-            await rm(temporaryPath, {force: true});
+            await rm(temporaryPath, { force: true });
         }
         if (plan.platform !== 'win32') {
             await chmod(plan.destinationPath, 0o755);
@@ -231,7 +231,7 @@ export async function restoreCachedNativeTool({cacheDir, cacheKey, plan, toolcha
  *   sha256Hex: string;
  * }} options
  */
-export function storeCachedNativeTool({cacheDir, cacheKey, plan, sha256Hex}) {
+export function storeCachedNativeTool({ cacheDir, cacheKey, plan, sha256Hex }) {
     const toolCacheDir = path.join(cacheDir, 'native', plan.platformArch, plan.tool.familyId);
     const binPath = path.join(toolCacheDir, `${cacheKey}.bin`);
     const shaPath = path.join(toolCacheDir, `${cacheKey}.sha256`);
@@ -265,7 +265,7 @@ async function writeNativeBuildManifest(plans, target) {
             toolId: plan.tool.familyId,
         })),
     };
-    await mkdir(path.dirname(manifestPath), {recursive: true});
+    await mkdir(path.dirname(manifestPath), { recursive: true });
     const temporaryPath = `${manifestPath}.${process.pid}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(manifest, null, 2)}\n`);
     await rename(temporaryPath, manifestPath);
@@ -354,7 +354,7 @@ function collectStaticCargoSourceInputs(root, manifestRelativePath) {
  * avoiding a cold `rustup` toolchain download on CI cache hits.
  * Falls back to `null` on any miss or mismatch.
  */
-async function tryReuseFingerprintedNativeToolsWithoutCargo({cargoEnvironment, plans, projectRoot: root, target}) {
+async function tryReuseFingerprintedNativeToolsWithoutCargo({ cargoEnvironment, plans, projectRoot: root, target }) {
     const pinnedChannel = readPinnedToolchainChannel(root);
     if (!pinnedChannel) {
         return null;
@@ -459,7 +459,7 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
         return;
     }
 
-    const cargoEnvironment = getCargoBuildEnvironment({projectRoot});
+    const cargoEnvironment = getCargoBuildEnvironment({ projectRoot });
     const fastReusedPlans = await tryReuseFingerprintedNativeToolsWithoutCargo({
         cargoEnvironment,
         plans,
@@ -626,10 +626,10 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
             '--release',
             '--locked',
             ...first.cargoTargetArgs,
-            ...entries.flatMap(({packageName}) => ['-p', packageName]),
+            ...entries.flatMap(({ packageName }) => ['-p', packageName]),
         ];
-        const batchEnv = {...cargoEnvironment.env};
-        for (const {plan} of entries) {
+        const batchEnv = { ...cargoEnvironment.env };
+        for (const { plan } of entries) {
             const buildId = computeNativeBuildId(projectRoot, plan.tool.crateName);
             batchEnv[buildIdEnvKey(plan.tool.crateName)] = buildId;
             if (plan.tool.crateName === 'pdf-search') {
@@ -673,7 +673,7 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
             recursive: true,
             force: true,
         });
-        await mkdir(stageDir, {recursive: true});
+        await mkdir(stageDir, { recursive: true });
         const stagedArtifact = await copyCargoArtifactVerified(sourcePath, plan.destinationPath);
         if (plan.platform !== 'win32') {
             await chmod(plan.destinationPath, 0o755);

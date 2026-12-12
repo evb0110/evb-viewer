@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, ref} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const InputStub = defineComponent({
@@ -20,11 +20,11 @@ const InputStub = defineComponent({
         },
     },
     emits: ['update:modelValue'],
-    setup: (props, {attrs, emit, expose, slots}) => {
+    setup: (props, { attrs, emit, expose, slots }) => {
         const inputRef = ref<HTMLInputElement | null>(null);
-        expose({inputRef});
+        expose({ inputRef });
         return () =>
-            h('div', {'data-ui-input': ''}, [
+            h('div', { 'data-ui-input': '' }, [
                 h('input', {
                     ...attrs,
                     ref: inputRef,
@@ -39,7 +39,7 @@ const InputStub = defineComponent({
 const ButtonStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs, slots}) =>
+        (_props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -65,7 +65,7 @@ function mount(actionCount?: number) {
             setup: () => () =>
                 h('div', [
                     h(AppSearchInput, {
-                        ...(actionCount === undefined ? {} : {actionCount}),
+                        ...(actionCount === undefined ? {} : { actionCount }),
                         modelValue: query.value,
                         'aria-label': 'search',
                         'onUpdate:modelValue': (value: string) => {
@@ -115,7 +115,7 @@ afterEach(() => {
 
 describe('AppSearchInput', () => {
     it('restores the unfiltered list when the search is cleared', async () => {
-        const {clearButton, listed, query, type} = mount();
+        const { clearButton, listed, query, type } = mount();
 
         await type('ap');
         expect(listed()).toEqual(['apple', 'apricot']);
@@ -130,7 +130,7 @@ describe('AppSearchInput', () => {
         expect(clearButton()).toBeNull();
     });
     it('reserves room for every trailing button whether or not the buttons show', async () => {
-        const {type} = mount(2);
+        const { type } = mount(2);
         const input = () => document.querySelector<HTMLInputElement>('input')!;
         const reservedButtons = () => input().style.getPropertyValue('--app-search-input-button-count');
 

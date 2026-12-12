@@ -4,8 +4,8 @@ import {
     type IDocumentNavigationTicket,
     type TDocumentNavigationOutcome,
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {WatchStopHandle} from 'vue';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { WatchStopHandle } from 'vue';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import type {
     IDocumentOpenSurfaceIdentity,
     IDocumentOpenSurfaceRenderFence,
@@ -14,7 +14,7 @@ import type {
     IDocumentOpenSurfaceSnapshot,
     TDocumentOpenSurfacePhase,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSessionContract';
-import {createDocumentOpenSurfaceDiagnostics} from '@app/modules/document-viewer/runtime/createDocumentOpenSurfaceDiagnostics';
+import { createDocumentOpenSurfaceDiagnostics } from '@app/modules/document-viewer/runtime/createDocumentOpenSurfaceDiagnostics';
 import {
     createEmptyDocumentViewportSession,
     reduceDocumentViewportSession,
@@ -51,7 +51,7 @@ export type {
     IDocumentOpenSurfacePageGeometry,
     TDocumentOpenSurfacePresentation,
 } from '@app/modules/document-viewer/runtime/retargetDocumentOpeningShell';
-export {shouldProjectDocumentViewportScroll} from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
+export { shouldProjectDocumentViewportScroll } from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
 
 export function resolveDocumentOpenSurfaceViewportPolicy(snapshot: IDocumentOpenSurfaceSnapshot) {
     return {
@@ -90,7 +90,7 @@ function normalizeOpeningPageGeometry(geometry: IDocumentOpenSurfacePageGeometry
     ) {
         return null;
     }
-    return Object.freeze({...geometry});
+    return Object.freeze({ ...geometry });
 }
 
 function fencesMatch(left: IDocumentOpenSurfaceRenderFence, right: IDocumentOpenSurfaceRenderFence) {
@@ -158,7 +158,7 @@ export async function whenDocumentOpeningPlaced(
     await Promise.race([
         ticket.finished,
         new Promise<void>((resolve) => {
-            stop = watch(isSettled, (settled) => settled && resolve(), {flush: 'sync'});
+            stop = watch(isSettled, (settled) => settled && resolve(), { flush: 'sync' });
         }),
     ]);
     stop?.();
@@ -183,7 +183,7 @@ function projectDocumentOpenSurfaceSnapshot(
             : {
                   documentId: viewport.identity.documentId,
                   documentRevision: viewport.identity.revision,
-                  ...(viewport.identity.provisional ? {provisional: true} : {}),
+                  ...(viewport.identity.provisional ? { provisional: true } : {}),
               };
     const projectedRenderFence = viewport.stagedRenderFence ?? viewport.committedRenderFence;
     const committedRender =
@@ -272,7 +272,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             id,
             request: Object.freeze({
                 ...request,
-                target: Object.freeze({...request.target}),
+                target: Object.freeze({ ...request.target }),
             }),
             signal: controller.signal,
             finished,
@@ -370,7 +370,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                           reason: viewport.failure ?? 'render-failed',
                       }
                     : viewport.identity === null || viewport.generation !== previousTicket?.generation
-                      ? {kind: 'document-ended'}
+                      ? { kind: 'document-ended' }
                       : {
                             kind: 'superseded',
                             by: publishedTicket?.request.source === 'wheel' ? 'user-input' : 'command',
@@ -430,7 +430,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 identity: {
                     documentId: identity.documentId,
                     revision: identity.documentRevision,
-                    ...(identity.provisional ? {provisional: true} : {}),
+                    ...(identity.provisional ? { provisional: true } : {}),
                 },
                 viewportIntentId: id,
                 initialPage: Math.max(1, Math.trunc(initialPage)),
@@ -878,7 +878,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 ...sessionState.value.visual,
                 openingPageFrame: Object.freeze({
                     ...frame,
-                    style: Object.freeze({...frame.style}),
+                    style: Object.freeze({ ...frame.style }),
                 }),
             };
             commitVisual(() => ({
@@ -908,12 +908,12 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             commitVisual((visual) => ({
                 ...visual,
                 presentation: snapshot.value.openingPageFrame === null ? visual.presentation : 'page-shell',
-                geometry: Object.freeze({...geometry}),
+                geometry: Object.freeze({ ...geometry }),
             }));
             return true;
         },
         claimRenderOwner() {
-            renderOwner = Object.freeze({renderVersion: (renderOwner?.renderVersion ?? 0) + 1});
+            renderOwner = Object.freeze({ renderVersion: (renderOwner?.renderVersion ?? 0) + 1 });
             return renderOwner;
         },
         createRenderFence,
@@ -937,15 +937,15 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             const isReadyNavigation = current.phase === 'ready';
             const owner = ownedRenderFences.get(fence);
             if (owner && owner !== renderOwner) {
-                diagnostics.reportRejected('commit-canvas', 'superseded-render-owner', {fence});
+                diagnostics.reportRejected('commit-canvas', 'superseded-render-owner', { fence });
                 return false;
             }
             if (!isCurrentFence(fence)) {
-                diagnostics.reportRejected('commit-canvas', 'stale-render-fence', {fence});
+                diagnostics.reportRejected('commit-canvas', 'stale-render-fence', { fence });
                 return false;
             }
             if (!isReadyNavigation && current.geometry === null) {
-                diagnostics.reportRejected('commit-canvas', 'geometry-not-committed', {fence});
+                diagnostics.reportRejected('commit-canvas', 'geometry-not-committed', { fence });
                 return false;
             }
             // Attempts are ordered per page: another page's older attempt is
@@ -974,7 +974,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 },
             });
             if (!accepted) {
-                diagnostics.reportRejected('commit-canvas', 'viewport-reducer-rejected', {fence});
+                diagnostics.reportRejected('commit-canvas', 'viewport-reducer-rejected', { fence });
                 return false;
             }
             return true;
@@ -999,7 +999,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                               ? 'invalid-viewport-coordinates'
                               : null;
             if (rejectionReason !== null) {
-                diagnostics.reportRejected('commit-viewport', rejectionReason, {commit});
+                diagnostics.reportRejected('commit-viewport', rejectionReason, { commit });
                 return false;
             }
             const accepted = dispatchViewport(
@@ -1024,7 +1024,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 }),
             );
             if (!accepted) {
-                diagnostics.reportRejected('commit-viewport', 'viewport-reducer-rejected', {commit});
+                diagnostics.reportRejected('commit-viewport', 'viewport-reducer-rejected', { commit });
             }
             return accepted;
         },
@@ -1101,7 +1101,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             if (
                 !transitionViewport(
                     [
-                        {type: 'close-requested'},
+                        { type: 'close-requested' },
                         {
                             type: 'close-committed',
                             generation: closingGeneration,

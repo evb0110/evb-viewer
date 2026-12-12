@@ -1,5 +1,5 @@
-import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
-import type {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import type { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import type {
     IScanCleanupKeepHalfSuggestion,
     IScanCleanupManualZones,
@@ -12,27 +12,27 @@ import type {
     TScanCleanupPageOutputMapping,
     TScanCleanupPageAlignment,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {Ref} from 'vue';
-import {isEqual} from 'es-toolkit/predicate';
-import {clamp} from 'es-toolkit/math';
-import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
-import {omit, omitBy} from 'es-toolkit/object';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {cloneScanCleanupPreferenceValue} from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { Ref } from 'vue';
+import { isEqual } from 'es-toolkit/predicate';
+import { clamp } from 'es-toolkit/math';
+import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
+import { omit, omitBy } from 'es-toolkit/object';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { cloneScanCleanupPreferenceValue } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     attachScanCleanupPageOverrideDefaults,
     DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE,
     createScanCleanupPageOverride,
     getScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {resolveScanCleanupMarginsMm} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { resolveScanCleanupMarginsMm } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     resolveScanCleanupSelection,
     type TScanCleanupOrderedPages,
     type TScanCleanupSelectionIntent,
 } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupSelection';
-import {resolveScanCleanupApplyScope, type TScanCleanupApplyScope} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
+import { resolveScanCleanupApplyScope, type TScanCleanupApplyScope } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
 import {
     resolveScanCleanupMixedValue,
     updateScanCleanupPageOverrideRotation,
@@ -76,7 +76,7 @@ export type TScanCleanupOverrideControl = 'layout' | 'output-mode' | 'rotation' 
 const sharedFieldOwner = new Map<string, symbol>();
 
 export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions) => {
-    const {settings, editDocumentSettings} = options;
+    const { settings, editDocumentSettings } = options;
     attachScanCleanupPageOverrideDefaults(settings.pageOverrides, settings.pageOverrideDefaults, settings.marginsMm);
     const leaderPage = ref(options.initialPage);
     const leader = computed({
@@ -166,7 +166,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         const apply = (side: 'before' | 'after') => {
             const opposite = side === 'before' ? 'after' : 'before';
             editDocumentSettings(
-                changed.flatMap(({key}) => (fields.includes(key) ? [] : [key])),
+                changed.flatMap(({ key }) => (fields.includes(key) ? [] : [key])),
                 () => {
                     for (const entry of changed) {
                         const owner = target(entry.key);
@@ -466,7 +466,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
     }
 
     function updateCurrentManualContentBox(half: TScanCleanupOutputHalf, value: IScanCleanupNormalizedRect | null) {
-        const manualContentBoxes = {...currentPageOverride.value.manualContentBoxes};
+        const manualContentBoxes = { ...currentPageOverride.value.manualContentBoxes };
         if (value) {
             manualContentBoxes[half] = value;
         } else {
@@ -486,7 +486,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
     }
 
     function updateCurrentPlacement(half: TScanCleanupOutputHalf, value: TScanCleanupPageAlignment | null) {
-        const placementOverrides = {...currentPageOverride.value.placementOverrides};
+        const placementOverrides = { ...currentPageOverride.value.placementOverrides };
         if (value) {
             placementOverrides[half] = value;
         } else {

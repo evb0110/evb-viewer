@@ -11,7 +11,7 @@
         v-if="shouldRender"
         ref="overlayRef"
         class="snip-overlay"
-        :class="{'is-active': active, 'is-clean': keyboardController?.state.value === 'capturing'}"
+        :class="{ 'is-active': active, 'is-clean': keyboardController?.state.value === 'capturing' }"
         :role="active ? 'dialog' : undefined"
         :aria-modal="active ? 'true' : undefined"
         :aria-label="active ? hintLabel : undefined"
@@ -86,20 +86,20 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties, ComponentPublicInstance} from 'vue';
-import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
-import {hasElectronAPI} from '@app/utils/platform';
-import type {ILocalRect} from '@app/modules/document-viewer/public';
+import type { CSSProperties, ComponentPublicInstance } from 'vue';
+import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
+import { hasElectronAPI } from '@app/utils/platform';
+import type { ILocalRect } from '@app/modules/document-viewer/public';
 import {
     usePdfRegionSelectionOverlay,
     type IRegionSelectionOverlayBaseProps,
     type IRegionSelectionOverlayEmits,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSelectionOverlay';
-import {pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
-import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
-import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
-import {clampSnipBadgeCenterX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
-import {useResizeObserver} from '@vueuse/core';
+import { pdfRegionSnipKeyboardKey } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
+import { usePdfSelectionOverlayFocus } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
+import { regionRectStyle } from '@app/modules/pdf-viewer/engine/regionRectStyle';
+import { clampSnipBadgeCenterX } from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
+import { useResizeObserver } from '@vueuse/core';
 
 interface IProps {
     active: IRegionSelectionOverlayBaseProps['active'];
@@ -113,11 +113,11 @@ interface IProps {
     copiedLabel: string;
 }
 
-const {active, selectionRect, hintLabel, flashRect, badgePosition, copiedLabel} = defineProps<IProps>();
+const { active, selectionRect, hintLabel, flashRect, badgePosition, copiedLabel } = defineProps<IProps>();
 const emit = defineEmits<IRegionSelectionOverlayEmits>();
 const overlayRef = ref<HTMLElement | null>(null);
 const keyboardController = inject(pdfRegionSnipKeyboardKey, null);
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const stage = computed(() => keyboardController?.state.value ?? null);
 const elapsed = useStageElapsedClock(stage, new Set(['preparing', 'permission', 'capturing', 'copying']));
 const stageLabel = computed(() => {
@@ -142,7 +142,7 @@ function setCropTarget(element: Element | ComponentPublicInstance | null) {
     keyboardController?.setCropTarget(element instanceof Element ? element : null);
 }
 
-const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = usePdfRegionSelectionOverlay(
+const { handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel } = usePdfRegionSelectionOverlay(
     () => active,
     emit,
 );
@@ -160,7 +160,7 @@ function measureBadge() {
     overlayWidth.value = overlayRef.value?.clientWidth ?? 0;
 }
 
-watch([badgeRef, () => badgePosition, () => copiedLabel], measureBadge, {flush: 'post'});
+watch([badgeRef, () => badgePosition, () => copiedLabel], measureBadge, { flush: 'post' });
 useResizeObserver([badgeRef, overlayRef], measureBadge);
 
 const badgeStyle = computed<CSSProperties>(() => {
@@ -178,7 +178,7 @@ function cancelSelection() {
     emit('cancel');
 }
 
-const {handleKeyboardKey} = usePdfSelectionOverlayFocus({
+const { handleKeyboardKey } = usePdfSelectionOverlayFocus({
     isActive: () => active,
     overlayRef,
     keyboardController,

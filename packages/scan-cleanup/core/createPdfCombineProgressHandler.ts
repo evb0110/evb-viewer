@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {PDF_IMAGE_COMBINE_PROGRESS_SCHEMA} from '@contracts/pdfImageCombineProgress';
+import { PDF_IMAGE_COMBINE_PROGRESS_SCHEMA } from '@contracts/pdfImageCombineProgress';
 
 export function createPdfCombineProgressHandler(
     totalPages: number,
@@ -22,7 +22,7 @@ export function createPdfCombineProgressHandler(
                 onMalformedLine?.(line);
                 continue;
             }
-            const parsed = v.safeParse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, raw, {abortEarly: true});
+            const parsed = v.safeParse(PDF_IMAGE_COMBINE_PROGRESS_SCHEMA, raw, { abortEarly: true });
             if (!parsed.success) {
                 onMalformedLine?.(line);
                 continue;

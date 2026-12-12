@@ -22,8 +22,8 @@
             >
                 {{
                     draft
-                        ? t('optimizePdf.preview.draftPage', {page: draft.pageNumber})
-                        : t('optimizePdf.preview.pageOption', {page: pageNumber})
+                        ? t('optimizePdf.preview.draftPage', { page: draft.pageNumber })
+                        : t('optimizePdf.preview.pageOption', { page: pageNumber })
                 }}
             </span>
 
@@ -115,7 +115,7 @@
                 >
                     {{ pane === 'before' ? t('optimizePdf.preview.before') : t('optimizePdf.preview.after') }}
                 </figcaption>
-                <div :class="['optimize-preview-viewport', {'optimize-preview-viewport-actual': zoom === 'actual'}]">
+                <div :class="['optimize-preview-viewport', { 'optimize-preview-viewport-actual': zoom === 'actual' }]">
                     <img
                         v-if="images"
                         :src="pane === 'before' ? images.before : images.after"
@@ -126,7 +126,7 @@
                                 page: images.pageNumber,
                             })
                         "
-                        :class="['optimize-preview-image', {'optimize-preview-image-actual': zoom === 'actual'}]"
+                        :class="['optimize-preview-image', { 'optimize-preview-image-actual': zoom === 'actual' }]"
                         :data-testid="`optimize-pdf-preview-${pane}`"
                     />
                 </div>
@@ -134,7 +134,7 @@
 
             <div
                 v-if="status === 'loading'"
-                :class="['optimize-preview-state', {'optimize-preview-state-over-image': images}]"
+                :class="['optimize-preview-state', { 'optimize-preview-state-over-image': images }]"
                 data-testid="optimize-pdf-preview-loading"
             >
                 <UIcon
@@ -161,9 +161,9 @@
 </template>
 
 <script setup lang="ts">
-import type {IPdfOptimizePreviewPair} from '@contracts/electronApiDocuments';
-import type {IPdfOptimizeDraft} from '@app/types/pdfOptimizeDraft';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { IPdfOptimizePreviewPair } from '@contracts/electronApiDocuments';
+import type { IPdfOptimizeDraft } from '@app/types/pdfOptimizeDraft';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const {
     pageNumbers = [],
@@ -178,7 +178,7 @@ const {
     draftUsesSavedRevision?: boolean;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 type TLayout = 'sideBySide' | 'beforeAfter';
 type TZoom = 'fit' | 'actual';
@@ -206,7 +206,7 @@ let loadGeneration = 0;
 
 const pageItems = computed(() =>
     pageNumbers.map((page) => ({
-        label: t('optimizePdf.preview.pageOption', {page}),
+        label: t('optimizePdf.preview.pageOption', { page }),
         value: page,
     })),
 );
@@ -282,8 +282,8 @@ function showImages(
         pageNumber: geometry.pageNumber,
         width: geometry.width,
         height: geometry.height,
-        before: URL.createObjectURL(new Blob([before.slice()], {type: 'image/png'})),
-        after: URL.createObjectURL(new Blob([after.slice()], {type: afterType})),
+        before: URL.createObjectURL(new Blob([before.slice()], { type: 'image/png' })),
+        after: URL.createObjectURL(new Blob([after.slice()], { type: afterType })),
     };
 }
 
@@ -322,7 +322,7 @@ function selectPage(value: number | undefined) {
 }
 
 if (load) {
-    watch(pageNumber, (page) => void loadPage(page), {immediate: true});
+    watch(pageNumber, (page) => void loadPage(page), { immediate: true });
 }
 // A loading draft that still carries the shown frame keeps it under the
 // loading indicator; one without a frame (another page, or none) clears the
@@ -338,12 +338,12 @@ watch(
             releaseImages();
         } else if (current.frame !== shownDraftFrame) {
             releaseImages();
-            const {sample, jpeg} = current.frame;
+            const { sample, jpeg } = current.frame;
             showImages(sample, sample.png, jpeg, 'image/jpeg');
             shownDraftFrame = current.frame;
         }
     },
-    {immediate: true, flush: 'sync'},
+    { immediate: true, flush: 'sync' },
 );
 
 onBeforeUnmount(() => {

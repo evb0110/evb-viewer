@@ -1,23 +1,23 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import * as lifecycle from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IPdfAnnotationParseOptions} from '@contracts/pdfAnnotationParseTypes';
+import type { IPdfAnnotationParseOptions } from '@contracts/pdfAnnotationParseTypes';
 
-import {existsSync, mkdtempSync, rmSync} from 'node:fs';
-import {writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IpcMainInvokeEvent} from 'electron';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireRequestId} from '@contracts/shared';
-import {DOCUMENT_WORKING_COPY_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import {IPC_INVOKE_REQUEST_ID_FIELD, CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {parsePdfAnnotations} from '@electron/features/documents/main/pdfAnnotationParse';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IpcMainInvokeEvent } from 'electron';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireRequestId } from '@contracts/shared';
+import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
+import { IPC_INVOKE_REQUEST_ID_FIELD, CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
+import { cancelIpcInvoke } from '@electron/platform-ipc/ipcInvokeCancellation';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
+import { parsePdfAnnotations } from '@electron/features/documents/main/pdfAnnotationParse';
 
 const mocks = vi.hoisted(() => ({
     assertWorkingCopyRevisionCurrent: vi.fn(),
@@ -48,11 +48,11 @@ vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
-vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({isTrustedIpcInvokeSender: () => true}));
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: (...args: unknown[]) => mocks.getAppTempDir(...args)}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: (...args: unknown[]) => mocks.createLogger(...args)}));
+vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({ isTrustedIpcInvokeSender: () => true }));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: (...args: unknown[]) => mocks.getAppTempDir(...args) }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: (...args: unknown[]) => mocks.createLogger(...args) }));
 const revisionToken = requireDocumentRevisionToken('drt1:annotation-parse-host-test');
-const context = {senderId: 7};
+const context = { senderId: 7 };
 
 function createSidecar() {
     return (
@@ -113,7 +113,7 @@ describe('PDF annotation parsing', () => {
         sidecarText = createSidecar();
         mocks.getAppTempDir.mockReturnValue(tempRoot);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(join(tempRoot, 'working.pdf'));
-        mocks.getWorkingCopyRevision.mockResolvedValue({token: revisionToken});
+        mocks.getWorkingCopyRevision.mockResolvedValue({ token: revisionToken });
         mocks.assertWorkingCopyRevisionCurrent.mockResolvedValue(undefined);
         mocks.runWithWorkingCopyReadBacking.mockImplementation(
             async (path: string, operation: (physicalPath: string) => Promise<unknown>) => operation(path),
@@ -126,7 +126,7 @@ describe('PDF annotation parsing', () => {
         mocks.runDesktopPageOpsWasm.mockImplementation(async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>) => {
             sidecarPath = request.outputPath;
             await writeFile(sidecarPath, sidecarText);
-            return {written: true};
+            return { written: true };
         });
     });
 
@@ -141,7 +141,7 @@ describe('PDF annotation parsing', () => {
     });
 
     it('cancels native parsing and removes its sidecar when the renderer aborts its IPC invoke', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         let handler: ((event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>) | undefined;
         const feature = DOCUMENT_WORKING_COPY_PLATFORM_FEATURE;
         const channel = feature.invokeChannels.parsePdfAnnotations;
@@ -151,16 +151,16 @@ describe('PDF annotation parsing', () => {
                     handler = registered as typeof handler;
                 },
             },
-            {codecs: feature.ipcCodecs},
+            { codecs: feature.ipcCodecs },
         );
         registrar.handle(channel, (_event, path: string, options: IPdfAnnotationParseOptions) =>
             parsePdfAnnotations(context, path, options),
         );
-        const sender = {id: context.senderId} as IpcMainInvokeEvent['sender'];
+        const sender = { id: context.senderId } as IpcMainInvokeEvent['sender'];
         const mainReplies: Array<Promise<unknown>> = [];
         const ipcRenderer = {
             invoke: vi.fn((_channel: string, ...args: unknown[]) => {
-                const reply = handler!({sender} as IpcMainInvokeEvent, ...structuredClone(args));
+                const reply = handler!({ sender } as IpcMainInvokeEvent, ...structuredClone(args));
                 mainReplies.push(reply);
                 return reply;
             }),
@@ -172,7 +172,7 @@ describe('PDF annotation parsing', () => {
             removeListener: vi.fn(),
         };
         const preload = createPlatformFeaturePreloadClient(ipcRenderer as never, feature);
-        vi.stubGlobal('window', {electronAPI: {documentWorkingCopy: preload}});
+        vi.stubGlobal('window', { electronAPI: { documentWorkingCopy: preload } });
         const nativeStarted = Promise.withResolvers<{
             signal: AbortSignal;
             cancelGroup: string;
@@ -183,7 +183,7 @@ describe('PDF annotation parsing', () => {
                 await writeFile(sidecarPath, 'partial native output');
                 nativeStarted.resolve(options);
                 await new Promise((_resolve, reject) => {
-                    options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
+                    options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
                 });
             },
         );
@@ -196,7 +196,7 @@ describe('PDF annotation parsing', () => {
                     signal: controller.signal,
                 },
             );
-            const rejected = expect(pending).rejects.toMatchObject({name: 'AbortError'});
+            const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
             const native = await nativeStarted.promise;
             expect(existsSync(sidecarPath)).toBe(true);
             controller.abort();
@@ -216,8 +216,8 @@ describe('PDF annotation parsing', () => {
         const [header, chunk] = createSidecar().split('\n');
         const second = chunk!.replace('"chunkIndex":0', '"chunkIndex":1').replace('writer text', '第二頁');
         sidecarText = [header, ' '.repeat(130000) + chunk, second].join('\r\n');
-        const result = await parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken});
-        expect(result.entities).toMatchObject([{text: 'writer text'}, {text: '第二頁'}]);
+        const result = await parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken });
+        expect(result.entities).toMatchObject([{ text: 'writer text' }, { text: '第二頁' }]);
         expect(result.foreign).toHaveLength(2);
         expect(result.pageCount).toBe(1);
         expect(result.documentRevisionToken).toBe(revisionToken);
@@ -227,7 +227,7 @@ describe('PDF annotation parsing', () => {
     it('rejects an invalid entry in a later chunk without returning partial data', async () => {
         sidecarText += '{"chunkIndex":1,"entries":[{"kind":"invalid"}]}\n';
         await expect(
-            parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
+            parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken }),
         ).rejects.toThrow();
         expect(existsSync(dirname(sidecarPath))).toBe(false);
     });
@@ -240,9 +240,9 @@ describe('PDF annotation parsing', () => {
             chunkBytes: 4 * 1024 * 1024,
         })}\nnot-json\n`;
 
-        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
-            /invalid JSON/iu,
-        );
+        await expect(
+            parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken }),
+        ).rejects.toThrow(/invalid JSON/iu);
         expect(sidecarPath).not.toBe('');
         expect(existsSync(sidecarPath)).toBe(false);
         const sidecarDirectory = dirname(sidecarPath);
@@ -256,24 +256,24 @@ describe('PDF annotation parsing', () => {
             pageCount: 1,
             chunkBytes: 4 * 1024 * 1024,
         })}\n${'x'.repeat(PDF_ANNOTATION_PARSE_MAX_LINE_BYTES)}\n`;
-        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
-            /line exceeds/iu,
-        );
+        await expect(
+            parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken }),
+        ).rejects.toThrow(/line exceeds/iu);
         expect(existsSync(sidecarPath)).toBe(false);
 
         sidecarText = createSidecar().replace('"chunkIndex":0', '"chunkIndex":1');
-        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
-            /out of order/iu,
-        );
+        await expect(
+            parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken }),
+        ).rejects.toThrow(/out of order/iu);
         expect(existsSync(sidecarPath)).toBe(false);
     });
 
     it('rejects revision changes after native output before returning annotations', async () => {
         mocks.assertWorkingCopyRevisionCurrent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('STALE_REVISION'));
 
-        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
-            'STALE_REVISION',
-        );
+        await expect(
+            parsePdfAnnotations(context, '/logical/working.pdf', { expectedDocumentRevisionToken: revisionToken }),
+        ).rejects.toThrow('STALE_REVISION');
         expect(existsSync(sidecarPath)).toBe(false);
     });
 });

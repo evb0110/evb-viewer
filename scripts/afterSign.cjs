@@ -1,8 +1,8 @@
-const {execFileSync, spawnSync} = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const {manifest: RELEASE_TARGET_MANIFEST} = require('./release/generated-release-targets.cjs');
+const { manifest: RELEASE_TARGET_MANIFEST } = require('./release/generated-release-targets.cjs');
 const NATIVE_HELPER_ENTITLEMENTS = path.resolve(__dirname, '../build/entitlements.mac.native-helper.plist');
 const HARDENED_RUNTIME_ENTITLEMENTS = path.resolve(__dirname, '..', ...RELEASE_TARGET_MANIFEST.signing.entitlementsPathSegments);
 
@@ -31,7 +31,7 @@ function notarizeAndStapleApp(appPath, identity) {
 
     const zipPath = `${appPath}.notarize.zip`;
     console.log('[afterSign] Zipping app for notarization submission.');
-    execFileSync('ditto', ['-c', '-k', '--keepParent', '--zlibCompressionLevel', '1', appPath, zipPath], {stdio: 'inherit'});
+    execFileSync('ditto', ['-c', '-k', '--keepParent', '--zlibCompressionLevel', '1', appPath, zipPath], { stdio: 'inherit' });
 
     try {
         console.log('[afterSign] Submitting to Apple notary service (waits for the result).');
@@ -49,13 +49,13 @@ function notarizeAndStapleApp(appPath, identity) {
                 process.env.APPLE_API_ISSUER,
                 '--wait',
             ],
-            {stdio: 'inherit'},
+            { stdio: 'inherit' },
         );
 
         console.log('[afterSign] Stapling notarization ticket to the app.');
-        execFileSync('xcrun', ['stapler', 'staple', appPath], {stdio: 'inherit'});
+        execFileSync('xcrun', ['stapler', 'staple', appPath], { stdio: 'inherit' });
     } finally {
-        fs.rmSync(zipPath, {force: true});
+        fs.rmSync(zipPath, { force: true });
     }
 }
 
@@ -73,7 +73,7 @@ function walkFiles(rootDir) {
             continue;
         }
 
-        for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
             const entryPath = path.join(currentDir, entry.name);
             if (entry.isDirectory()) {
                 pending.push(entryPath);
@@ -104,7 +104,7 @@ function walkDirectories(rootDir) {
         }
 
         directories.push(currentDir);
-        for (const entry of fs.readdirSync(currentDir, {withFileTypes: true})) {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
             if (entry.isDirectory()) {
                 pending.push(path.join(currentDir, entry.name));
             }
@@ -184,7 +184,7 @@ function signTarget(targetPath, identity, options = {}) {
     }
 
     args.push(targetPath);
-    execFileSync('codesign', args, {stdio: 'inherit'});
+    execFileSync('codesign', args, { stdio: 'inherit' });
 }
 
 function isNonV8NativeHelper(nativeToolsDir, filePath) {
@@ -219,7 +219,7 @@ function signOptionsForCodeFile(filePath, identity, nonV8NativeHelper = false) {
         throw new Error(`[afterSign] Hardened-runtime entitlements not found: ${entitlements}`);
     }
 
-    return {entitlements, runtime: true};
+    return { entitlements, runtime: true };
 }
 
 exports.isNonV8NativeHelper = isNonV8NativeHelper;
@@ -346,7 +346,7 @@ exports.default = async function afterSign(context) {
     // apparently valid bundle that still crashes at launch while dyld loads
     // Electron Framework with library-validation/Team-ID errors.
     signTarget(appPath, identity, appSignOptions);
-    execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], {stdio: 'inherit'});
+    execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], { stdio: 'inherit' });
 
     // Final step: notarize the fully re-signed bundle and staple the ticket, so the
     // shipped app (and the DMG/ZIP built from it) passes Gatekeeper offline.

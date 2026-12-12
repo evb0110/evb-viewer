@@ -4,19 +4,19 @@
 // and neither is bounded by one wasm32 request. Its in-memory entry builds a PDF from one request that carries
 // the inputs, for small jobs and browsers without that store. Desktop runs the same module over file descriptors
 // (`packages/node-runtime/pdfImageCombineHostWasmRunner.ts`).
-import {BrowserWasmIdentityError, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {exifOrientationRotationDegrees, readRasterImageMetadataByRange} from '@pdf-core/rasterImageMetadata';
-import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
-import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {getErrorMessage} from '@app/utils/error';
+import { BrowserWasmIdentityError, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { PDF_IMAGE_COMBINE_HOST_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
+import { exifOrientationRotationDegrees, readRasterImageMetadataByRange } from '@pdf-core/rasterImageMetadata';
+import { getBrowserFileExtension } from '@app/platform/browser-api/browserPlatformHelpers';
+import { createNativeWasmToolLoader, type INativeWasmTool } from '@app/platform/browser/nativeWasmTool';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { getErrorMessage } from '@app/utils/error';
 import {
     BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
     type IBrowserPdfCombineFileInput,
     type TBrowserPdfCombineImageFilesResult,
 } from '@contracts/browserPdfCombineWorker';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
 import {
     parseHostBuildPdfResponseJson,
     PDF_IMAGE_COMBINE_HOST_ABI_VERSION,
@@ -28,10 +28,10 @@ import {
     type IImageCombineHostInputs,
     type IImageCombineHostSink,
 } from '@contracts/pdfImageCombineHostImports';
-import type {HostCombineRequest} from '@contracts/pdfImageCombineHostWire.generated';
-import {SerializableError} from '@contracts/serializableError';
+import type { HostCombineRequest } from '@contracts/pdfImageCombineHostWire.generated';
+import { SerializableError } from '@contracts/serializableError';
 
-export {PDF_IMAGE_COMBINE_HOST_WASM_PATH};
+export { PDF_IMAGE_COMBINE_HOST_WASM_PATH };
 
 const LIMITS = PDF_IMAGE_COMBINE_HOST_DEFAULT_LIMITS;
 // The engine reads an input whole into its own memory; one read call copies at most this much through JavaScript.
@@ -46,7 +46,7 @@ const IN_MEMORY_ENTRY = 'in-memory';
 
 /** The output file as the engine writes it: a `FileSystemSyncAccessHandle`. */
 export interface IImageCombineHostStoreSink {
-    write(buffer: Uint8Array, options: {at: number}): number;
+    write(buffer: Uint8Array, options: { at: number }): number;
     truncate(size: number): void;
     getSize(): number;
 }
@@ -54,7 +54,7 @@ export interface IImageCombineHostStoreSink {
 /** What one engine call reads and writes. */
 export interface IImageCombineHostSession {
     sources: readonly Blob[];
-    reader: {readAsArrayBuffer(blob: Blob): ArrayBuffer};
+    reader: { readAsArrayBuffer(blob: Blob): ArrayBuffer };
     /** Absent for calls that write nothing, such as a range read. */
     sink?: IImageCombineHostStoreSink;
     /** Inputs larger than this are refused at open; null leaves only the engine's own limits. */
@@ -103,7 +103,7 @@ function blobHostInputs(session: IImageCombineHostSession): IImageCombineHostInp
                 if (bytes.byteLength !== size) {
                     throw new Error(`Input ${sourceIndex} ended at ${blockOffset + bytes.byteLength} bytes, not ${blob.size}`);
                 }
-                return {blob, offset: blockOffset, bytes: new Uint8Array(bytes)};
+                return { blob, offset: blockOffset, bytes: new Uint8Array(bytes) };
             };
             return {
                 byteLength: blob.size,
@@ -130,7 +130,7 @@ function blobHostInputs(session: IImageCombineHostSession): IImageCombineHostInp
 /** The store file as the engine writes it: every byte stored, and a gap past its end a truncation. */
 function storeHostSink(sink: IImageCombineHostStoreSink): IImageCombineHostSink {
     const write = (bytes: Uint8Array, at: number) => {
-        const written = sink.write(bytes, {at});
+        const written = sink.write(bytes, { at });
         if (written !== bytes.byteLength) {
             throw storageFullError(`it stored ${written} of ${bytes.byteLength} bytes`);
         }
@@ -168,7 +168,7 @@ const imageCombineHostWasm = createNativeWasmToolLoader({
     maxRequestBytes: MAX_REQUEST_BYTES,
     maxOutputBytes: MAX_RESPONSE_BYTES,
     imports: () => host.imports,
-    abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
+    abiVersion: { export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION },
     trapErrorCode: 'too-large',
     entries: {
         [IN_MEMORY_ENTRY]: {
@@ -196,14 +196,14 @@ export const loadImageCombineHostWasm = (observeIdentity?: TObserveWasmIdentity)
  * `evb_host` import, and each would answer `invalid-request`.
  */
 export function callImageCombineInMemory(tool: INativeWasmTool, request: Uint8Array) {
-    return imageCombineHostWasm.callLoaded(tool, request, {entry: IN_MEMORY_ENTRY}, memoryObservation);
+    return imageCombineHostWasm.callLoaded(tool, request, { entry: IN_MEMORY_ENTRY }, memoryObservation);
 }
 
 export type TImageCombineHostCallResult =
-    | {status: 'succeeded'; output: Uint8Array}
-    | {status: 'failed'; error: INativeErrorEnvelope}
+    | { status: 'succeeded'; output: Uint8Array }
+    | { status: 'failed'; error: INativeErrorEnvelope }
     /** The output refused bytes; what the engine reports after that is its consequence. */
-    | {status: 'sink-failed'; error: unknown};
+    | { status: 'sink-failed'; error: unknown };
 
 /** Runs one JSON request on `tool` over `session`. The call's input handles end with it. */
 export function callImageCombineHost(
@@ -211,7 +211,7 @@ export function callImageCombineHost(
     request: HostCombineRequest,
     session: IImageCombineHostSession,
 ): TImageCombineHostCallResult {
-    const {value: result, sinkFailure} = host.run(
+    const { value: result, sinkFailure } = host.run(
         tool.memory,
         {
             inputs: blobHostInputs(session),
@@ -222,9 +222,9 @@ export function callImageCombineHost(
         () => imageCombineHostWasm.callLoaded(tool, new TextEncoder().encode(JSON.stringify(request)), undefined, memoryObservation),
     );
     if (sinkFailure) {
-        return {status: 'sink-failed', error: sinkFailure.error};
+        return { status: 'sink-failed', error: sinkFailure.error };
     }
-    return result.status === 'succeeded' ? {status: 'succeeded', output: result.output} : result;
+    return result.status === 'succeeded' ? { status: 'succeeded', output: result.output } : result;
 }
 
 export interface IImageCombineHostPdfItem {
@@ -238,7 +238,7 @@ export interface IImageCombineHostPdfItem {
  */
 export function buildImageCombineHostPdfRequest(
     items: readonly IImageCombineHostPdfItem[],
-    options: {sparseFiller?: {afterPageSpecs: number; byteLength: number}; imagePageWidthPoints?: number} = {},
+    options: { sparseFiller?: { afterPageSpecs: number; byteLength: number }; imagePageWidthPoints?: number } = {},
 ): HostCombineRequest {
     return {
         operation: {
@@ -253,11 +253,11 @@ export function buildImageCombineHostPdfRequest(
             maxOpenInputFds: LIMITS.maxOpenInputs,
             maxInFlightBytes: LIMITS.maxInFlightBytes,
             maxExclusivePageBytes: LIMITS.maxExclusivePageBytes,
-            ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
-            ...(options.sparseFiller ? {sparseFiller: options.sparseFiller} : {}),
+            ...(options.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
+            ...(options.sparseFiller ? { sparseFiller: options.sparseFiller } : {}),
             mode: {
                 kind: 'images',
-                items: items.map((item, sourceIndex) => ({sourceIndex, fileName: item.fileName, rotationDegrees: item.rotationDegrees})),
+                items: items.map((item, sourceIndex) => ({ sourceIndex, fileName: item.fileName, rotationDegrees: item.rotationDegrees })),
             },
         },
     };
@@ -271,14 +271,14 @@ function parseBuildPdfResponse(output: Uint8Array) {
         receipt = null;
     }
     if (!receipt || receipt.pageCount < 1 || receipt.bytesWritten < 1) {
-        throw new SerializableError({code: 'invalid-request', message: 'The file-backed image combine returned an invalid receipt'});
+        throw new SerializableError({ code: 'invalid-request', message: 'The file-backed image combine returned an invalid receipt' });
     }
     return receipt;
 }
 
 /** Each input's page transform: a JPEG's EXIF orientation, read by range as desktop reads it; others stay upright. */
 function readRotations(inputs: readonly IBrowserPdfCombineFileInput[], reader: IImageCombineHostSession['reader']) {
-    return inputs.map(({fileName, blob}) => {
+    return inputs.map(({ fileName, blob }) => {
         const extension = getBrowserFileExtension(fileName);
         if (extension !== '.jpg' && extension !== '.jpeg') {
             return 0;
@@ -292,7 +292,7 @@ function readRotations(inputs: readonly IBrowserPdfCombineFileInput[], reader: I
 }
 
 function unavailable(reason: string): TBrowserPdfCombineImageFilesResult {
-    return {status: 'unavailable', reason};
+    return { status: 'unavailable', reason };
 }
 
 export interface ICombineImageFilesOptions {
@@ -300,7 +300,7 @@ export interface ICombineImageFilesOptions {
     onProgress?: (processed: number, total: number) => void;
     imagePageWidthPoints?: number;
     /** Test hook: see `buildImageCombineHostPdfRequest`. */
-    sparseFiller?: {afterPageSpecs: number; byteLength: number};
+    sparseFiller?: { afterPageSpecs: number; byteLength: number };
 }
 
 /**
@@ -314,7 +314,7 @@ export async function combineImageFilesIntoStoreFile(
     output: string,
     options: ICombineImageFilesOptions = {},
 ): Promise<TBrowserPdfCombineImageFilesResult> {
-    const {FileReaderSync: SyncReader} = globalThis as {FileReaderSync?: new () => IImageCombineHostSession['reader']};
+    const { FileReaderSync: SyncReader } = globalThis as { FileReaderSync?: new () => IImageCombineHostSession['reader'] };
     if (SyncReader === undefined) {
         return unavailable('This browser cannot read files synchronously in a worker');
     }
@@ -341,23 +341,23 @@ export async function combineImageFilesIntoStoreFile(
     try {
         handle.truncate(0);
         const request = buildImageCombineHostPdfRequest(
-            inputs.map((input, index) => ({fileName: input.fileName, rotationDegrees: rotations[index]!})),
+            inputs.map((input, index) => ({ fileName: input.fileName, rotationDegrees: rotations[index]! })),
             {
-                ...(options.sparseFiller ? {sparseFiller: options.sparseFiller} : {}),
-                ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
+                ...(options.sparseFiller ? { sparseFiller: options.sparseFiller } : {}),
+                ...(options.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
             },
         );
         const called = callImageCombineHost(tool, request, {
             sources: inputs.map((input) => input.blob),
             reader,
             sink: handle,
-            ...(options.onProgress ? {onProgress: options.onProgress} : {}),
+            ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         });
         if (called.status === 'sink-failed') {
             if (isStorageFullError(called.error)) {
-                return {status: 'storage-full'};
+                return { status: 'storage-full' };
             }
-            throw new SerializableError({code: 'io', message: `Writing the combined PDF failed: ${getErrorMessage(called.error)}`});
+            throw new SerializableError({ code: 'io', message: `Writing the combined PDF failed: ${getErrorMessage(called.error)}` });
         }
         if (called.status === 'failed') {
             throw new SerializableError(called.error);
@@ -380,7 +380,7 @@ export async function combineImageFilesIntoStoreFile(
         };
     } catch (error) {
         if (isStorageFullError(error)) {
-            return {status: 'storage-full'};
+            return { status: 'storage-full' };
         }
         throw error;
     } finally {

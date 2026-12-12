@@ -1,9 +1,9 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import {clamp} from 'es-toolkit/math';
-import {resolveScrollForPageRect, type IPdfSemanticAnchor} from '@app/modules/document-viewer/public';
-import {getRequestAnchor} from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
+import { clamp } from 'es-toolkit/math';
+import { resolveScrollForPageRect, type IPdfSemanticAnchor } from '@app/modules/document-viewer/public';
+import { getRequestAnchor } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 
 type TViewportSize = Readonly<{
     width: number;

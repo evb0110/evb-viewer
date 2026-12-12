@@ -1,8 +1,8 @@
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {dirname, resolve} from 'node:path';
-import {sumBy} from 'es-toolkit/math';
-import {sendCommand} from '@scripts/electron-run/sendCommand';
-import {setCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { sumBy } from 'es-toolkit/math';
+import { sendCommand } from '@scripts/electron-run/sendCommand';
+import { setCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 
 interface IPdfTabPressureOptions {
     fixture: string;
@@ -476,7 +476,7 @@ const output = JSON.stringify(result, null, 2);
 
 if (options.out) {
     const outPath = resolve(options.out);
-    mkdirSync(dirname(outPath), {recursive: true});
+    mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, `${output}\n`);
     console.log(`Wrote PDF tab pressure diagnostics to ${outPath}`);
     if (result.warnings.length > 0) {

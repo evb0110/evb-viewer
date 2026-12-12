@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {getDocument, OPS, PDFDataRangeTransport} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type {PDFDocumentProxy} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { getDocument, OPS, PDFDataRangeTransport } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 const CHUNK_BYTES = 64 * 1024;
 const PAGE_IMAGE_SIDE = 256;
@@ -25,7 +25,7 @@ interface IRenderedPage {
 class RecordingRangeTransport extends PDFDataRangeTransport {
     private readonly segments: readonly IPdfSegment[];
     private requestedChunks = new Set<number>();
-    private heldRequest: {offset: number; requested: () => void; release: Promise<void>} | null = null;
+    private heldRequest: { offset: number; requested: () => void; release: Promise<void> } | null = null;
     public requestedBytes = 0;
 
     constructor(length: number, segments: readonly IPdfSegment[], initialData: Uint8Array | null) {
@@ -80,7 +80,7 @@ class RecordingRangeTransport extends PDFDataRangeTransport {
 
 /** Serves the packaged standard fonts to the PDF.js worker. */
 class StandardFontDataFactory {
-    async fetch({filename}: {kind: string; filename: string}) {
+    async fetch({ filename }: { kind: string; filename: string }) {
         return new Uint8Array(await readFile(join(STANDARD_FONTS_DIR, filename)));
     }
 }
@@ -242,7 +242,7 @@ async function renderPage(document: PDFDocumentProxy, pageNumber: number): Promi
             const objId = operatorList.argsArray[index][0] as string;
             return [
                 new Promise<string>((resolve) => {
-                    page.objs.get(objId, (image: {data: Uint8Array | Uint8ClampedArray} | null) => {
+                    page.objs.get(objId, (image: { data: Uint8Array | Uint8ClampedArray } | null) => {
                         resolve(image ? createHash('sha256').update(image.data).digest('hex') : 'missing');
                     });
                 }),
@@ -267,16 +267,16 @@ async function renderPages(document: PDFDocumentProxy, pageNumbers: readonly num
 
 describe('PDF.js idle range chunk release', () => {
     it('returns a range-backed document to its post-open chunks at each idle cleanup', async () => {
-        const {bytes} = buildScanPdf();
+        const { bytes } = buildScanPdf();
         const lastChunk = Math.floor((bytes.length - 1) / CHUNK_BYTES);
-        const {transport, document: documentPromise} = openSampleDocument(bytes);
+        const { transport, document: documentPromise } = openSampleDocument(bytes);
         const document = await documentPromise;
         try {
             // Opening reads the xref and page tree from the last chunk only.
             expect(transport.takeRequestedChunks()).toEqual([lastChunk]);
 
             const reference = await renderPages(document, [1, 2, 3, 4]);
-            const middleChunks = Array.from({length: lastChunk - 1}, (_, index) => index + 1);
+            const middleChunks = Array.from({ length: lastChunk - 1 }, (_, index) => index + 1);
             expect(transport.takeRequestedChunks()).toEqual(middleChunks);
             expect(reference.get(1)?.operators).toContain(OPS.beginAnnotation);
             expect(reference.get(3)?.text).toBe('Scan page 3');
@@ -305,9 +305,9 @@ describe('PDF.js idle range chunk release', () => {
     });
 
     it('keeps the chunks of a running page evaluation until an idle cleanup', async () => {
-        const {bytes, imageOffsets} = buildScanPdf();
+        const { bytes, imageOffsets } = buildScanPdf();
         const reference = await (async () => {
-            const {document: documentPromise} = openSampleDocument(bytes);
+            const { document: documentPromise } = openSampleDocument(bytes);
             const document = await documentPromise;
             try {
                 return await renderPage(document, 3);
@@ -316,7 +316,7 @@ describe('PDF.js idle range chunk release', () => {
             }
         })();
 
-        const {transport, document: documentPromise} = openSampleDocument(bytes);
+        const { transport, document: documentPromise } = openSampleDocument(bytes);
         const document = await documentPromise;
         let held: ReturnType<RecordingRangeTransport['holdRequestAt']> | null = null;
         try {

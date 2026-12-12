@@ -1,15 +1,15 @@
 import type * as TViMockOriginalModule from '@electron/utils/syncFileHandleForDurability';
 
-import {EventEmitter} from 'node:events';
-import {mkdtemp, readFile, readdir, rename, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import type {WebContents} from 'electron';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { WebContents } from 'electron';
 import type * as AtomicReplaceModule from '@electron/utils/atomicReplace';
-import {describe, expect, it, vi} from 'vitest';
-import {allowDocxWritePath} from '@electron/file-access/docxExportPaths';
-import {requireRevealPath} from '@electron/file-access/openPathCapabilities';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
+import { describe, expect, it, vi } from 'vitest';
+import { allowDocxWritePath } from '@electron/file-access/docxExportPaths';
+import { requireRevealPath } from '@electron/file-access/openPathCapabilities';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 
 const mocks = vi.hoisted(() => ({
     atomicReplace: vi.fn(
@@ -37,7 +37,7 @@ vi.mock('@electron/utils/syncFileHandleForDurability', async (importOriginal) =>
     syncFileHandleForDurability: (...args: unknown[]) => mocks.syncFileHandleForDurability(...args),
 }));
 
-const {beginDocxExportStream, cancelDocxExportStream, commitDocxExportStream, writeDocxExportStreamChunk} =
+const { beginDocxExportStream, cancelDocxExportStream, commitDocxExportStream, writeDocxExportStreamChunk } =
     await import('@electron/features/documents/main/docxExportStream');
 
 class FakeWebContents extends EventEmitter {
@@ -61,7 +61,7 @@ describe('DOCX export stream commit cancellation race', () => {
                 sender: senderWebContents,
                 senderId: sender.id,
             } satisfies IDocumentsSenderIdContext;
-            const {sessionId} = await beginDocxExportStream(context, targetPath);
+            const { sessionId } = await beginDocxExportStream(context, targetPath);
             await writeDocxExportStreamChunk(context, sessionId, Uint8Array.of(1, 2, 3));
 
             const syncStarted = Promise.withResolvers<undefined>();
@@ -78,7 +78,7 @@ describe('DOCX export stream commit cancellation race', () => {
             releaseSync.resolve(undefined);
             await expect(commitPromise).resolves.toBe(false);
             expect(mocks.atomicReplace).not.toHaveBeenCalled();
-            await expect(readFile(targetPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(readFile(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
             await expect(readdir(directory)).resolves.toEqual([]);
         } finally {
             await rm(directory, {
@@ -100,7 +100,7 @@ describe('DOCX export stream commit cancellation race', () => {
                 sender: senderWebContents,
                 senderId: sender.id,
             } satisfies IDocumentsSenderIdContext;
-            const {sessionId} = await beginDocxExportStream(context, targetPath);
+            const { sessionId } = await beginDocxExportStream(context, targetPath);
             await writeDocxExportStreamChunk(context, sessionId, Uint8Array.of(4, 5, 6));
 
             const replacementStarted = Promise.withResolvers<undefined>();
@@ -138,7 +138,7 @@ describe('DOCX export stream commit cancellation race', () => {
                 sender: senderWebContents,
                 senderId: sender.id,
             } satisfies IDocumentsSenderIdContext;
-            const {sessionId} = await beginDocxExportStream(context, targetPath);
+            const { sessionId } = await beginDocxExportStream(context, targetPath);
             await writeDocxExportStreamChunk(context, sessionId, Uint8Array.of(7, 8, 9));
 
             const replacementStarted = Promise.withResolvers<undefined>();

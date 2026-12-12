@@ -1,7 +1,7 @@
-import type {RouterConfig} from '@nuxt/schema';
-import type {HistoryState, RouterHistory} from 'vue-router';
-import {BROWSER_EXTENSION_VIEWER_PAGE} from '@contracts/browserExtensionLaunch';
-import {isBrowserExtensionPage} from '@app/utils/isBrowserExtensionPage';
+import type { RouterConfig } from '@nuxt/schema';
+import type { HistoryState, RouterHistory } from 'vue-router';
+import { BROWSER_EXTENSION_VIEWER_PAGE } from '@contracts/browserExtensionLaunch';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 
 const EXTENSION_VIEWER_PATH = `/${BROWSER_EXTENSION_VIEWER_PAGE}`;
 
@@ -23,7 +23,7 @@ type TExtensionHistoryState = HistoryState & IExtensionRouterStateFields;
 const ROUTER_HISTORY_STATE_KEYS = new Set(['back', 'current', 'forward', 'position', 'replaced', 'scroll']);
 
 function readHistoryStateRecord(state: unknown = window.history.state): HistoryState {
-    return typeof state === 'object' && state !== null ? {...(state as HistoryState)} : {};
+    return typeof state === 'object' && state !== null ? { ...(state as HistoryState) } : {};
 }
 
 function readForeignHistoryState(state: unknown = window.history.state): HistoryState {
@@ -131,7 +131,7 @@ function formatExtensionUrl(to: TExtensionHistoryLocation, search = ''): string 
  * packaged HTML shell, and reads those `#/` fragments on startup.
  */
 function createBrowserExtensionHistory(base = '/'): RouterHistory {
-    const currentLocation = {value: resolveExtensionFragmentLocation(window.location.hash)};
+    const currentLocation = { value: resolveExtensionFragmentLocation(window.location.hash) };
     const existingState = readHistoryStateRecord();
     const initialState: TExtensionHistoryState = isRouterHistoryState(existingState)
         ? existingState
@@ -139,7 +139,7 @@ function createBrowserExtensionHistory(base = '/'): RouterHistory {
               ...existingState,
               ...buildRouterHistoryState(null, currentLocation.value, null, true, Math.max(0, window.history.length - 1)),
           };
-    const historyState = {value: initialState};
+    const historyState = { value: initialState };
     let listeners: TExtensionNavigationCallback[] = [];
     let pauseState: TExtensionHistoryLocation | null = null;
 
@@ -192,7 +192,7 @@ function createBrowserExtensionHistory(base = '/'): RouterHistory {
         currentLocation.value = normalized;
     }
 
-    const popStateHandler = ({state}: PopStateEvent) => {
+    const popStateHandler = ({ state }: PopStateEvent) => {
         const to = resolveExtensionFragmentLocation(window.location.hash);
         const from = currentLocation.value;
         const fromState = historyState.value;

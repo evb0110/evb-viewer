@@ -1,4 +1,4 @@
-import {normalizePrintPageNumbers} from '@app/utils/pdfPrintShared';
+import { normalizePrintPageNumbers } from '@app/utils/pdfPrintShared';
 
 const DEFAULT_PDF_FILE_NAME = 'document.pdf';
 const DEFAULT_PDF_STEM = 'document';
@@ -99,7 +99,7 @@ function fingerprintPageSpec(pageSpec: string) {
 }
 
 function getTextSegments(value: string) {
-    return Array.from(new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(value), (segment) => segment.segment);
+    return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value), (segment) => segment.segment);
 }
 
 function truncateTextToBudget(value: string, maxLength: number, maxBytes: number) {

@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {ICropMargins} from '@app/types/crop';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentCommitReceipt} from '@contracts/documentRevision';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type { Ref } from 'vue';
+import type { ICropMargins } from '@app/types/crop';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentCommitReceipt } from '@contracts/documentRevision';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import {
     createAllPageSelection,
     createExplicitPageSelection,
@@ -13,14 +13,14 @@ import {
     pageMoveRangesSelectedPageCount,
     pageSelectionCount,
 } from '@pdf-core/pdfPageSelection';
-import {getPageIdentityDeltaNextPageCount, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import type {IPageMoveRangeSegment, TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
-import {usePageOperations, type IPdfSourceJob} from '@app/modules/pdf-viewer/public';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {runDetached} from '@app/utils/asyncGuard';
-import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {prepareDocumentViewsForRevisionSwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
+import { getPageIdentityDeltaNextPageCount, type IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import type { IPageMoveRangeSegment, TPageMoveOperation, TPageSelection } from '@pdf-core/pdfPageSelection';
+import { usePageOperations, type IPdfSourceJob } from '@app/modules/pdf-viewer/public';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { runDetached } from '@app/utils/asyncGuard';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import type { TDocumentViews } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { prepareDocumentViewsForRevisionSwap } from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
 
 type TPageSelectionInput = number[] | TPageSelection;
 type TPageRotationDelta = 90 | 180 | 270;
@@ -72,7 +72,7 @@ export interface IPageOpsHandlersDeps {
     /** Shows a rotation in every view before the rotated bytes load. */
     beginPageRotationPreview: (pages: readonly number[], rotationDelta: TPageRotationDelta) => Promise<unknown>;
     /** Redraws these pages' thumbnails in every view. */
-    invalidateThumbnailPages: (pages: number[], expectedDocumentRevision?: string, options?: {rotationOnly?: boolean}) => void;
+    invalidateThumbnailPages: (pages: number[], expectedDocumentRevision?: string, options?: { rotationOnly?: boolean }) => void;
     onExportPages: (pages: TPageSelectionInput) => void;
     canMutatePages?: Ref<boolean>;
     ensureHistoryBaselineForMutation: () => Promise<boolean>;
@@ -114,7 +114,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
     const cancelPageRotationPreview = (invalidatedPages: readonly number[]) =>
         Promise.all(
             [...views.viewPorts.value.values()].map((port) =>
-                port.view.pdfViewerRef.value?.cancelPageRotationPreview?.({invalidatedPages}),
+                port.view.pdfViewerRef.value?.cancelPageRotationPreview?.({ invalidatedPages }),
             ),
         );
     let pendingKeepFirstDeselect: {
@@ -149,13 +149,13 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         removeCrop: pageOpsRemoveCrop,
     } = usePageOperations({
         workingCopyPath,
-        ...(documentRevisionInfo !== undefined ? {documentRevisionInfo} : {}),
+        ...(documentRevisionInfo !== undefined ? { documentRevisionInfo } : {}),
         pageLabels,
-        ...(pageLabelRanges !== undefined ? {pageLabelRanges} : {}),
-        ...(pageLabelsResolved !== undefined ? {pageLabelsResolved} : {}),
-        ...(whenPageLabelsSettled !== undefined ? {whenPageLabelsSettled} : {}),
+        ...(pageLabelRanges !== undefined ? { pageLabelRanges } : {}),
+        ...(pageLabelsResolved !== undefined ? { pageLabelsResolved } : {}),
+        ...(whenPageLabelsSettled !== undefined ? { whenPageLabelsSettled } : {}),
         bookmarkItems,
-        ...(bookmarksResolved !== undefined ? {bookmarksResolved} : {}),
+        ...(bookmarksResolved !== undefined ? { bookmarksResolved } : {}),
         ensureHistoryBaselineForMutation,
         saveAnnotationsForPageMutation,
         // The operation stays busy until every view presents the new numbering.
@@ -189,19 +189,19 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         },
         clearOcrCache,
         resetSearchCache,
-        ...(ensureWorkingCopyFreshForRead !== undefined ? {ensureWorkingCopyFreshForRead} : {}),
-        ...(runWithDocumentOperationLease !== undefined ? {runWithDocumentOperationLease} : {}),
-        preparePageMutationRevisionSwap: async ({result, invalidatedPages}) => {
+        ...(ensureWorkingCopyFreshForRead !== undefined ? { ensureWorkingCopyFreshForRead } : {}),
+        ...(runWithDocumentOperationLease !== undefined ? { runWithDocumentOperationLease } : {}),
+        preparePageMutationRevisionSwap: async ({ result, invalidatedPages }) => {
             const rotationDelta =
                 pageOperationPresentation.value?.kind === 'rotate' ? pageOperationPresentation.value.rotationDelta : undefined;
-            deps.invalidateThumbnailPages(invalidatedPages, result.documentRevision.token, {rotationOnly: rotationDelta !== undefined});
+            deps.invalidateThumbnailPages(invalidatedPages, result.documentRevision.token, { rotationOnly: rotationDelta !== undefined });
             const delta = result.pageIdentityDelta;
             try {
                 const didPrepare = await prepareDocumentViewsForRevisionSwap(views, {
                     documentRevision: result.documentRevision.token,
                     invalidatedPages,
-                    ...(rotationDelta === undefined ? {} : {rotationDelta}),
-                    ...(delta ? {pageIdentityDelta: delta} : {}),
+                    ...(rotationDelta === undefined ? {} : { rotationDelta }),
+                    ...(delta ? { pageIdentityDelta: delta } : {}),
                 });
                 if (!didPrepare && rotationDelta !== undefined) {
                     await cancelPageRotationPreview(invalidatedPages);
@@ -227,8 +227,8 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         pageOperationPresentation.value = {
             kind,
             pageCount: Math.max(1, pageCount),
-            ...(direction === undefined ? {} : {direction}),
-            ...(rotationDelta === undefined ? {} : {rotationDelta}),
+            ...(direction === undefined ? {} : { direction }),
+            ...(rotationDelta === undefined ? {} : { rotationDelta }),
         };
         try {
             return await run();
@@ -491,7 +491,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
             void runPageOperationDetached('insert PDF pages', () => pageOpsInsertForView(totalPages.value, clickedPage - 1 + offset));
         }
 
-        function handlePageFileDrop(payload: {afterPage: number; filePaths: TDocumentRef[]}) {
+        function handlePageFileDrop(payload: { afterPage: number; filePaths: TDocumentRef[] }) {
             const cleanupDroppedFiles = async () => {
                 await Promise.allSettled(payload.filePaths.map((path) => getDocumentWorkingCopyCapability().cleanupFile(path)));
             };

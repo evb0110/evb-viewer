@@ -1,22 +1,22 @@
-import {describe, expect, it} from 'vitest';
-import {copyFileSync, readFileSync} from 'node:fs';
-import {execFileSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createCanvas} from '@napi-rs/canvas';
-import {decode} from 'fast-png';
+import { describe, expect, it } from 'vitest';
+import { copyFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
+import { decode } from 'fast-png';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {delay} from 'es-toolkit/promise';
-import type {Page} from 'puppeteer-core';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { delay } from 'es-toolkit/promise';
+import type { Page } from 'puppeteer-core';
 import {
     createForeignHighlightNoTextFixturePdf,
     createFixturePath,
     createTextMarkupAcceptanceFixturePdf,
     readPdfAnnotationSummary,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clearTextSelection,
     clickAnnotationTool,
@@ -33,7 +33,7 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {callWorkspaceCommand, type IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { callWorkspaceCommand, type IWorkspaceExposeProbeWindow } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 function countRedPixels(data: ArrayLike<number>, channels: number) {
     let count = 0;
@@ -70,7 +70,7 @@ async function countPdfJsRedPixels(filePath: string) {
     const document = await task.promise;
     try {
         const page = await document.getPage(1);
-        const viewport = page.getViewport({scale: 150 / 72});
+        const viewport = page.getViewport({ scale: 150 / 72 });
         const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
         const context = canvas.getContext('2d');
         const renderTask = Reflect.apply(page.render, page, [
@@ -117,12 +117,12 @@ interface ITextMarkupCommentShape {
 
 interface ITextMarkupComment extends Record<string, unknown>, ITextMarkupCommentShape {}
 
-type IInPageTextMarkupComment = ITextMarkupCommentShape & {pageIndex: number};
+type IInPageTextMarkupComment = ITextMarkupCommentShape & { pageIndex: number };
 
 async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number[]) {
     for (const pageNumber of pageNumbers) {
         await page.evaluate((targetPageNumber) => {
-            document.querySelector<HTMLElement>(`.page_container[data-page="${targetPageNumber}"]`)?.scrollIntoView({block: 'center'});
+            document.querySelector<HTMLElement>(`.page_container[data-page="${targetPageNumber}"]`)?.scrollIntoView({ block: 'center' });
         }, pageNumber);
         await page.waitForFunction(
             (targetPageNumber: number) => {
@@ -132,7 +132,7 @@ async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number
                 );
                 return spans.length >= 3;
             },
-            {timeout: 20_000},
+            { timeout: 20_000 },
             pageNumber,
         );
     }
@@ -141,7 +141,7 @@ async function waitForRenderedTextSpans(page: Page, pageNumbers: readonly number
 async function readTextMarkupComments(page: Page): Promise<ITextMarkupComment[]> {
     return page.evaluate((): ITextMarkupComment[] => {
         const api = (window as IWorkspaceExposeProbeWindow).__evbTestApi;
-        const values = api?.readActiveWorkspaceStateValues<{annotationComments?: IInPageTextMarkupComment[]}>(['annotationComments']);
+        const values = api?.readActiveWorkspaceStateValues<{ annotationComments?: IInPageTextMarkupComment[] }>(['annotationComments']);
         const comments: IInPageTextMarkupComment[] = values?.annotationComments ?? [];
         return comments.flatMap((comment): ITextMarkupComment[] => {
             const subtype = typeof comment.subtype === 'string' ? comment.subtype : null;
@@ -203,7 +203,7 @@ async function waitForTextMarkupProperty(page: Page, predicate: (comment: ITextM
 
 async function waitForSidebarMarkupPreview(page: Page, subtype: string, previewText: string) {
     await page.waitForFunction(
-        (expected: {subtype: string; previewText: string}) => {
+        (expected: { subtype: string; previewText: string }) => {
             const normalizedExpectedSubtype =
                 expected.subtype.trim().toLowerCase() === 'strikethrough' ? 'strikeout' : expected.subtype.trim().toLowerCase();
             return Array.from(document.querySelectorAll<HTMLElement>('.notes-list .note-item')).some((item) => {
@@ -213,7 +213,7 @@ async function waitForSidebarMarkupPreview(page: Page, subtype: string, previewT
                 return normalizedLabel === normalizedExpectedSubtype && text.includes(expected.previewText);
             });
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         {
             subtype,
             previewText,
@@ -303,7 +303,7 @@ async function expectMarkupHitTesting(page: Page) {
     await clickAnnotationTool(page, 'Select');
     const selector = '.editor-pane.is-active .pdf-annotation-editor-layer g[data-annotation-kind="text-markup"]';
     await page.$eval(selector, (group) => {
-        group.querySelector<SVGRectElement>('[data-annotation-hit-target]')?.scrollIntoView({block: 'center'});
+        group.querySelector<SVGRectElement>('[data-annotation-hit-target]')?.scrollIntoView({ block: 'center' });
     });
     const hits = await page.$eval(selector, (group) => {
         const targets = Array.from(group.querySelectorAll('[data-annotation-hit-target]'));
@@ -331,10 +331,10 @@ async function updateSelectedMarkupProperties(page: Page, opacityPercent = 65) {
     await clickAnnotationTool(page, 'Select');
     const markupTarget =
         '.editor-pane.is-active .pdf-annotation-editor-layer g[data-annotation-kind="text-markup"] [data-annotation-hit-target]';
-    await page.$eval(markupTarget, (target) => target.scrollIntoView({block: 'center'}));
+    await page.$eval(markupTarget, (target) => target.scrollIntoView({ block: 'center' }));
     await clickVisibleAnnotationControl(page, markupTarget);
     const inspector = '.editor-pane.is-active [data-annotation-inspector][data-target="selection"]';
-    await page.waitForSelector(inspector, {visible: true});
+    await page.waitForSelector(inspector, { visible: true });
     const originalColor = (await readTextMarkupComments(page))[0]?.color;
     await clickVisibleAnnotationControl(page, `${inspector} .swatch[aria-label="#ef4444"]`);
     await waitForTextMarkupProperty(
@@ -371,7 +371,7 @@ describe('Electron E2E - EVB text markup', () => {
 
     it.each<[string, string]>([['Highlight', 'Highlight']])('authors, saves, and reopens a %s annotation', async (tool, subtype) => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createTextMarkupAcceptanceFixturePdf(`evb-text-markup-${Date.now()}-${subtype}.pdf`, 1);
 
         await openPdfInApp(page, fixturePath);
@@ -492,18 +492,18 @@ describe('Electron E2E - EVB text markup', () => {
         await waitForEvbTextMarkupVisualCount(page, 1);
         const reopenedVisuals = await readEvbTextMarkupVisuals(page);
         expect(
-            reopenedVisuals.map(({pageNumber, subtype: kind, rects}) => ({
+            reopenedVisuals.map(({ pageNumber, subtype: kind, rects }) => ({
                 pageNumber,
                 subtype: kind,
-                rects: rects.map(({left, top, width, height}) =>
+                rects: rects.map(({ left, top, width, height }) =>
                     [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
                 ),
             })),
         ).toEqual(
-            visuals.map(({pageNumber, subtype: kind, rects}) => ({
+            visuals.map(({ pageNumber, subtype: kind, rects }) => ({
                 pageNumber,
                 subtype: kind,
-                rects: rects.map(({left, top, width, height}) =>
+                rects: rects.map(({ left, top, width, height }) =>
                     [left, top, width, height].map((value) => Math.round(value * 10_000) / 10_000),
                 ),
             })),
@@ -519,7 +519,7 @@ describe('Electron E2E - EVB text markup', () => {
 
     it('tolerates a foreign no-text highlight', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const foreignPath = await createForeignHighlightNoTextFixturePdf(`evb-text-markup-foreign-${Date.now()}.pdf`);
         await openPdfInApp(page, foreignPath);
         await waitForPdfLoaded(page);
@@ -527,7 +527,7 @@ describe('Electron E2E - EVB text markup', () => {
         await waitForViewerInteractive(page);
         const foreignComments = await waitForTextMarkupComments(page, 1);
         expect(foreignComments[0]?.previewText ?? null).toBeNull();
-        await page.waitForSelector('.notes-list', {timeout: 20_000});
+        await page.waitForSelector('.notes-list', { timeout: 20_000 });
         const foreignSidebarText = await page.$$eval('.notes-list .note-item-text', (elements) =>
             elements.map((element) => element.textContent ?? '').join(' '),
         );

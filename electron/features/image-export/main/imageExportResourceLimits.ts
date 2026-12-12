@@ -1,10 +1,10 @@
-import {stat, statfs} from 'fs/promises';
-import {clamp} from 'es-toolkit/math';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {IMAGE_EXPORT_MAX_NETPBM_READ_BYTES, type IExportPageSize} from '@pdf-core/imageExportResolution';
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
-export {IMAGE_EXPORT_MAX_NETPBM_READ_BYTES} from '@pdf-core/imageExportResolution';
-export type {IExportPageSize} from '@pdf-core/imageExportResolution';
+import { stat, statfs } from 'fs/promises';
+import { clamp } from 'es-toolkit/math';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import { IMAGE_EXPORT_MAX_NETPBM_READ_BYTES, type IExportPageSize } from '@pdf-core/imageExportResolution';
+import type { IJobResourceVector } from '@electron/resources/jobBroker';
+export { IMAGE_EXPORT_MAX_NETPBM_READ_BYTES } from '@pdf-core/imageExportResolution';
+export type { IExportPageSize } from '@pdf-core/imageExportResolution';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -262,7 +262,7 @@ export interface IImageExportVolumeBudgets {
  * <= raster scratch budget and <= 2 GiB render-window staged limit). Always
  * admits at least one page per sub-window.
  */
-export function splitPlannedPagesForRenderWindow<T extends {pnmBytes: number}>(
+export function splitPlannedPagesForRenderWindow<T extends { pnmBytes: number }>(
     pages: readonly T[],
     options: {
         maxWindowPages?: number;
@@ -322,7 +322,7 @@ export function estimateImageExportVolumeBudgets(input: IImageExportVolumeBudget
     let destinationOutputBytes: number;
     const maxPageOutputBytes = resolveMaxPageOutputBytes(input.renderDpi, input.pageSizes);
     if (input.pageSizes.length >= safePageCount && maxPageOutputBytes !== null) {
-        const plannedEntries = Array.from({length: safePageCount}, (_, index) => {
+        const plannedEntries = Array.from({ length: safePageCount }, (_, index) => {
             const size = input.pageSizes[index]!;
             return {
                 pnmBytes: estimateSinglePagePnmBytes(input.renderDpi, size) ?? peakPagePnmBytes,
@@ -403,7 +403,10 @@ export function estimateImageExportVolumeBudgets(input: IImageExportVolumeBudget
 
 async function areDirectoriesOnSameVolume(firstDirectory: string, secondDirectory: string): Promise<boolean> {
     try {
-        const [firstStat, secondStat] = await Promise.all([stat(firstDirectory, {bigint: true}), stat(secondDirectory, {bigint: true})]);
+        const [firstStat, secondStat] = await Promise.all([
+            stat(firstDirectory, { bigint: true }),
+            stat(secondDirectory, { bigint: true }),
+        ]);
         if (firstStat.dev === undefined || secondStat.dev === undefined) {
             return true;
         }

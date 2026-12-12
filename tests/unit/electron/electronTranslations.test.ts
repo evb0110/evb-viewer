@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     loadSettings: vi.fn(),
@@ -8,18 +8,18 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('@electron/settings', () => ({loadSettings: mocks.loadSettings}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/settings', () => ({ loadSettings: mocks.loadSettings }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
 describe('Electron translations', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.clearAllMocks();
-        mocks.loadSettings.mockResolvedValue({locale: 'en'});
+        mocks.loadSettings.mockResolvedValue({ locale: 'en' });
     });
 
     it('ignores a stale locale load that finishes after a newer request', async () => {
-        const {setElectronLocale, te} = await import('@electron/te');
+        const { setElectronLocale, te } = await import('@electron/te');
 
         const slowSwitch = setElectronLocale('ru');
         await setElectronLocale('en');
@@ -28,8 +28,8 @@ describe('Electron translations', () => {
     });
 
     it('loads the saved locale before startup and falls back to English on failure', async () => {
-        mocks.loadSettings.mockResolvedValueOnce({locale: 'ru'});
-        const {initializeElectronTranslations, te} = await import('@electron/te');
+        mocks.loadSettings.mockResolvedValueOnce({ locale: 'ru' });
+        const { initializeElectronTranslations, te } = await import('@electron/te');
 
         await initializeElectronTranslations();
         expect(te('assistant.open')).toBe('Открыть EVB Assistant');
@@ -37,6 +37,6 @@ describe('Electron translations', () => {
         mocks.loadSettings.mockRejectedValueOnce(new Error('settings unavailable'));
         await initializeElectronTranslations();
         expect(te('assistant.open')).toBe('Open EVB Assistant');
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to initialize Electron translations', {error: 'settings unavailable'});
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Failed to initialize Electron translations', { error: 'settings unavailable' });
     });
 });

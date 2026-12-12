@@ -1,8 +1,8 @@
-import {appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync} from 'node:fs';
-import {isAbsolute, join, relative} from 'node:path';
-import {stripVTControlCharacters} from 'node:util';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {getCurrentSessionName, sessionDir, sessionLogFilePath, validateSessionName} from '@scripts/electron-run/electronRunSessionPaths';
+import { appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { isAbsolute, join, relative } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { getCurrentSessionName, sessionDir, sessionLogFilePath, validateSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import {
     type IDevServerOutputRetentionPolicy,
     pruneDevServerOutputRuns,
@@ -139,11 +139,11 @@ function writeLatestRunPointers(options: {
         relativeRunDir: options.relativeRunDir,
     };
 
-    mkdirSync(options.baseDir, {recursive: true});
+    mkdirSync(options.baseDir, { recursive: true });
     writeJsonFile(join(options.baseDir, 'latest-run.json'), payload);
 
     const sessionPointerDir = join(options.baseDir, options.sessionName);
-    mkdirSync(sessionPointerDir, {recursive: true});
+    mkdirSync(sessionPointerDir, { recursive: true });
     writeJsonFile(join(sessionPointerDir, 'latest-run.json'), payload);
 }
 
@@ -191,7 +191,7 @@ class DevServerOutputTee implements IDevServerOutputTee {
             pid: options.pid,
             baseDir: options.baseDir,
             sessionName: this.sessionName,
-            ...(options.runDir ? {runDir: options.runDir} : {}),
+            ...(options.runDir ? { runDir: options.runDir } : {}),
         });
         this.relativeRunDir = createRelativeRunDir(this.runDir);
         const sessionArtifactsDir = options.sessionArtifactsDir || sessionDir(this.sessionName);
@@ -204,8 +204,8 @@ class DevServerOutputTee implements IDevServerOutputTee {
             ...retentionPolicy,
             maxFileBytes: Math.max(Buffer.byteLength(DEV_OUTPUT_TEE_TRUNCATION_MARKER), retentionPolicy.maxFileBytes),
         };
-        mkdirSync(this.runDir, {recursive: true});
-        mkdirSync(sessionArtifactsDir, {recursive: true});
+        mkdirSync(this.runDir, { recursive: true });
+        mkdirSync(sessionArtifactsDir, { recursive: true });
         openTeeRunDirs.add(this.runDir);
 
         const createdAt = options.now.toISOString();
@@ -433,10 +433,10 @@ class DevServerOutputTee implements IDevServerOutputTee {
     }
 }
 
-export function createDevServerOutputTee(options: ICreateDevServerOutputTeeOptions & {allowDisabled: true}): IDevServerOutputTee | null;
+export function createDevServerOutputTee(options: ICreateDevServerOutputTeeOptions & { allowDisabled: true }): IDevServerOutputTee | null;
 export function createDevServerOutputTee(options?: ICreateDevServerOutputTeeOptions): IDevServerOutputTee;
 export function createDevServerOutputTee(
-    options: ICreateDevServerOutputTeeOptions & {allowDisabled?: boolean} = {},
+    options: ICreateDevServerOutputTeeOptions & { allowDisabled?: boolean } = {},
 ): IDevServerOutputTee | null {
     const env = options.env ?? process.env;
     if (isTruthyEnvValue(env[DEV_OUTPUT_TEE_DISABLED_ENV])) {
@@ -462,7 +462,7 @@ export function createDevServerOutputTee(
     };
     return new DevServerOutputTee({
         ...createOptions,
-        ...(createOptions.runDir ? {runDir: createOptions.runDir} : {}),
+        ...(createOptions.runDir ? { runDir: createOptions.runDir } : {}),
     });
 }
 
@@ -471,7 +471,7 @@ export function installDevServerOutputTee() {
         return activeTee;
     }
 
-    const tee = createDevServerOutputTee({allowDisabled: true});
+    const tee = createDevServerOutputTee({ allowDisabled: true });
     if (!tee) {
         return null;
     }

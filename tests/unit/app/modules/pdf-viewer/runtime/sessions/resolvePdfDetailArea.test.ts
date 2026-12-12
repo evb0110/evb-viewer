@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 
-import {ref} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
-import {resolvePdfPagePixelGrid} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import {createPdfDetailRaster, resolvePdfDetailArea} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
-import {createPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
-import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import type {usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
-import {cast} from '@tests/helpers/cast';
+import { ref } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import { resolvePdfPagePixelGrid } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { createPdfDetailRaster, resolvePdfDetailArea } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
+import { createPdfPageResources } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
+import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import type { usePdfCanvasRenderer } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
+import { cast } from '@tests/helpers/cast';
 
 // An A4 page at 1000 % on a 2x display, with the default tier's detail budget.
 const page = {
@@ -153,7 +153,7 @@ describe('resolvePdfDetailArea', () => {
         // Tall page edge-clamped to 4,096 px: visible region is 3,200 x 800 device px,
         // so adding a full 0.5 X margin would exceed 4,096 px and degrade density.
         const area = resolvePdfDetailArea({
-            visible: {x0: 0.2, y0: 0.4, x1: 0.6, y1: 0.5},
+            visible: { x0: 0.2, y0: 0.4, x1: 0.6, y1: 0.5 },
             pageWidth: 8_000,
             pageHeight: 8_000,
             outputScale: 1,
@@ -173,7 +173,7 @@ describe('resolvePdfDetailArea', () => {
         // detail offers no sharpness gain and is skipped.
         expect(
             resolvePdfDetailArea({
-                visible: {x0: 0, y0: 0, x1: 1, y1: 0.5},
+                visible: { x0: 0, y0: 0, x1: 1, y1: 0.5 },
                 pageWidth: 8_000,
                 pageHeight: 1_000,
                 outputScale: 1,
@@ -199,27 +199,27 @@ describe('resolvePdfDetailArea', () => {
             maxDimension: 4_096,
         });
 
-        expect(at4x).toMatchObject({width: 1_024, height: 4_096, pixels: 4_194_304, wasClamped: true});
-        expect(at8x).toMatchObject({width: 1_024, height: 4_096, pixels: 4_194_304, wasClamped: true});
+        expect(at4x).toMatchObject({ width: 1_024, height: 4_096, pixels: 4_194_304, wasClamped: true });
+        expect(at8x).toMatchObject({ width: 1_024, height: 4_096, pixels: 4_194_304, wasClamped: true });
         expect(at8x.scale).toBeCloseTo(4_096 / 12_800, 6);
     });
 
     it('keeps viewport detail active for edge-clamped DjVu-derived PDFs and drops it once base covers source pixels', () => {
         const viewerContainer = document.createElement('div');
         Object.defineProperties(viewerContainer, {
-            clientLeft: {value: 0},
-            clientTop: {value: 0},
-            clientWidth: {value: 1_000},
-            clientHeight: {value: 1_000},
+            clientLeft: { value: 0 },
+            clientTop: { value: 0 },
+            clientWidth: { value: 1_000 },
+            clientHeight: { value: 1_000 },
             getBoundingClientRect: {
-                value: () => ({left: 0, top: 0, right: 1_000, bottom: 1_000, width: 1_000, height: 1_000}),
+                value: () => ({ left: 0, top: 0, right: 1_000, bottom: 1_000, width: 1_000, height: 1_000 }),
             },
         });
         const pageContainer = document.createElement('div');
         const pageCanvas = document.createElement('div');
         pageCanvas.className = 'page_canvas';
         Object.defineProperty(pageCanvas, 'getBoundingClientRect', {
-            value: () => ({left: 0, top: 0, right: 4_000, bottom: 10_000, width: 4_000, height: 10_000}),
+            value: () => ({ left: 0, top: 0, right: 4_000, bottom: 10_000, width: 4_000, height: 10_000 }),
         });
         const detailHost = document.createElement('div');
         pageContainer.append(pageCanvas, detailHost);
@@ -227,7 +227,7 @@ describe('resolvePdfDetailArea', () => {
         const pageNumber = requirePageNumber(1);
         const setDemand = vi.fn();
         const scheduler = cast<IPdfPageRasterScheduler>({
-            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: null},
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: null },
             setDemand,
             invalidate: vi.fn(),
             cancelSource: vi.fn(async () => {}),
@@ -259,7 +259,7 @@ describe('resolvePdfDetailArea', () => {
         // Source DjVu image is 2,000 x 5,000 = 10,000,000 px (below 16M settledMaxCanvasPixels),
         // but base was edge-clamped at 4,096 px (grantedPixels = 6,709,248 < 10,000,000).
         pageResources.publish(pageNumber, job!, {
-            render: cast({canvas: baseCanvas}),
+            render: cast({ canvas: baseCanvas }),
             quality: {
                 requestedPixels: 4_000 * 10_000,
                 grantedPixels: 1_638 * 4_096,
@@ -286,8 +286,8 @@ describe('resolvePdfDetailArea', () => {
             pageResources,
             viewerContainer: ref(viewerContainer),
             getScheduler: () => scheduler,
-            getDocument: () => ({id: 'doc'}),
-            getMountedTarget: () => ({container: pageContainer, detailHost}),
+            getDocument: () => ({ id: 'doc' }),
+            getMountedTarget: () => ({ container: pageContainer, detailHost }),
             getScale: () => 4,
             getOutputScale: () => 1,
             getRotation: () => 0,

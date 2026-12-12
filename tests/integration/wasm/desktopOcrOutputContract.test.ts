@@ -1,29 +1,29 @@
-import {execFileSync} from 'node:child_process';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
-import {PDFDocument} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
-import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
-import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
-import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
-import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
-import {resolveOcrExtractionDpi} from '@ocr-core/ocrRenderDpi';
-import {assertOcrPdfSemanticOutput} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {createScannedTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {addUnsupportedText} from '@tests/helpers/pdfWithUnsupportedText';
-import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
-import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
+import { encodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import { selectOcrPagesForSupersession } from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
+import { prepareOcrPageRaster } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
+import { writeSearchablePdf } from '@electron/features/ocr/pipeline/writeSearchablePdf';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { createTesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
+import { recognizeOcrPages } from '@ocr-core/recognizeOcrPages';
+import { resolveOcrExtractionDpi } from '@ocr-core/ocrRenderDpi';
+import { assertOcrPdfSemanticOutput } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { createScannedTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { addUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
+import { installPdfTextTestLane } from '@tests/helpers/pdfTextTestLane';
+import { installScanCleanupTestLane } from '@tests/helpers/scanCleanupTestLane';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
 
 const SCANNED_TEXT = 'Harbor lantern signal';
 const SCANNED_FONT = '60px EvbOcrJourneySans';
@@ -33,11 +33,11 @@ let scanPath: string;
 const readModel = (code: string) => readFile(join('resources/tesseract/tessdata', `${code}.traineddata`));
 const recognize = createTesseractEngine({
     loadEngine: async () => {
-        const {default: factory} = (await import(pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-tesseract.mjs')).href)) as {
+        const { default: factory } = (await import(pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-tesseract.mjs')).href)) as {
             default: TTesseractModuleFactory;
         };
-        const {module} = loadStagedWasmFixture('public/wasm/evb-tesseract.wasm');
-        return {factory, module};
+        const { module } = loadStagedWasmFixture('public/wasm/evb-tesseract.wasm');
+        return { factory, module };
     },
     loadModel: readModel,
 });
@@ -62,9 +62,9 @@ afterAll(async () => {
     uninstallPdfTextLane = null;
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
-    await rm(root, {recursive: true, force: true});
+    await rm(root, { recursive: true, force: true });
     if (scanPath) {
-        await rm(scanPath, {force: true});
+        await rm(scanPath, { force: true });
         scanPath = '';
     }
 });
@@ -75,9 +75,9 @@ async function writeRecognizedPdf(
     sessionId: string,
     supersessionPolicy: 'missing-only' | 'replace-all' = 'replace-all',
 ) {
-    const {path: pdfPageOpsBinary} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+    const { path: pdfPageOpsBinary } = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
     const signal = new AbortController().signal;
-    const requestedPages = [...sourceDpi.keys()].map((pageNumber) => ({pageNumber, languages: ['eng']}));
+    const requestedPages = [...sourceDpi.keys()].map((pageNumber) => ({ pageNumber, languages: ['eng'] }));
     const log = () => undefined;
     const selected = await selectOcrPagesForSupersession({
         sourcePdfPath: input,
@@ -93,7 +93,7 @@ async function writeRecognizedPdf(
     } else {
         expect(selected.warnings).toEqual([]);
     }
-    const layers: Array<{pageNumber: number; layerPath: string}> = [];
+    const layers: Array<{ pageNumber: number; layerPath: string }> = [];
     const poppler = resolveExternalPdfOracle('pdftoppm');
     const results = await recognizeOcrPages({
         pages: selected.pages,
@@ -111,12 +111,12 @@ async function writeRecognizedPdf(
             const prefix = join(root, `${sessionId}-${pageNumber}`);
             const page = String(pageNumber);
             execFileSync(poppler, ['-r', String(dpi), '-f', page, '-l', page, '-cropbox', '-singlefile', input, prefix]);
-            return prepareOcrPageRaster({renderedPath: `${prefix}.ppm`, pageNumber, dpi, cleanupMode: undefined, log, signal});
+            return prepareOcrPageRaster({ renderedPath: `${prefix}.ppm`, pageNumber, dpi, cleanupMode: undefined, log, signal });
         },
-        acceptPage: async ({pageNumber, layer}) => {
+        acceptPage: async ({ pageNumber, layer }) => {
             const layerPath = join(root, `${sessionId}-${pageNumber}.layer.json`);
             await writeFile(layerPath, encodeOcrStructuredPageLayer(layer));
-            layers.push({pageNumber, layerPath});
+            layers.push({ pageNumber, layerPath });
         },
     });
     expect(results.errors.items).toEqual([]);
@@ -156,7 +156,7 @@ describe('scanned text OCR assembly', () => {
     });
 
     it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {
-        const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', output, '-'], {encoding: 'utf8'});
+        const bbox = execFileSync(resolveExternalPdfOracle('pdftotext'), ['-bbox', output, '-'], { encoding: 'utf8' });
         const boxes = Array.from(bbox.matchAll(/<word ([^>]+)>(.*?)<\/word>/gu));
         expect(boxes.map((match) => match[2])).toEqual(SCANNED_TEXT.split(' '));
         const context = createCanvas(1200, 500).getContext('2d');
@@ -200,7 +200,7 @@ describe('hybrid OCR assembly', () => {
         [3, 203],
     ]);
     const assertExpectedCounts = async (pdf: string) => {
-        const {counts, pages} = await readHybridScannedFolioWordCounts(pdf);
+        const { counts, pages } = await readHybridScannedFolioWordCounts(pdf);
         expect(counts, JSON.stringify(pages)).toEqual({
             nativePageKeptOnce: 1,
             folioScanBodyRecognized: 1,

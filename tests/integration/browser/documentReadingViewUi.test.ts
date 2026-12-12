@@ -1,8 +1,8 @@
-import {resolve} from 'node:path';
-import {deflateSync} from 'node:zlib';
-import {PDFDocument, PDFName, type PDFRawStream} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { PDFDocument, PDFName, type PDFRawStream } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     installPickerHandleFixture,
     lifecycle,
@@ -14,14 +14,14 @@ import {
     readDownloadBytes,
     settleActiveOpen,
 } from './documentLifecycleTestHelpers';
-import {readReadingView, openReadingBook} from './documentReadingTestHelpers';
+import { readReadingView, openReadingBook } from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     it('paints only the scan used by each page of a book with shared image resources', async () => {
         const pdf = await PDFDocument.create();
         const images = pdf.context.obj({});
         const colors: number[][] = [];
-        pdf.catalog.Pages().set(PDFName.of('Resources'), pdf.context.obj({XObject: images}));
+        pdf.catalog.Pages().set(PDFName.of('Resources'), pdf.context.obj({ XObject: images }));
         function addScan(scan: PDFRawStream, color: number[]) {
             const name = PDFName.of('Scan' + colors.length);
             colors.push(color);
@@ -35,15 +35,15 @@ describe('browser document lifecycle UI', () => {
         }
         // The first three scans together exceed the per-page budget. The last
         // RGB scan also exceeds the ordinary 64 MiB per-stream limit on its own.
-        for (const {height, color} of [
-            {height: 3000, color: [180, 90, 60]},
-            {height: 3000, color: [60, 140, 200]},
-            {height: 3000, color: [80, 170, 90]},
-            {height: 5000, color: [130, 70, 190]},
+        for (const { height, color } of [
+            { height: 3000, color: [180, 90, 60] },
+            { height: 3000, color: [60, 140, 200] },
+            { height: 3000, color: [80, 170, 90] },
+            { height: 5000, color: [130, 70, 190] },
         ]) {
             const samples = Buffer.alloc(5000 * height * 3, Buffer.from(color));
             addScan(
-                pdf.context.stream(deflateSync(samples, {level: 1}), {
+                pdf.context.stream(deflateSync(samples, { level: 1 }), {
                     Type: 'XObject',
                     Subtype: 'Image',
                     Width: 5000,
@@ -66,14 +66,18 @@ describe('browser document lifecycle UI', () => {
                 ColorSpace: 'DeviceGray',
                 BitsPerComponent: 1,
                 Filter: 'CCITTFaxDecode',
-                DecodeParms: {K: -1, Columns: 10000, BlackIs1: true, EndOfBlock: false},
+                DecodeParms: { K: -1, Columns: 10000, BlackIs1: true, EndOfBlock: false },
             }),
             [0, 0, 0],
         );
-        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 900}});
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 900 } });
         const problems = collectConsoleProblems(page);
         try {
-            await openPdfFromChooser(page, {name: 'shared-scans.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save())});
+            await openPdfFromChooser(page, {
+                name: 'shared-scans.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await pdf.save()),
+            });
             for (const [index, color] of colors.entries()) {
                 const sheet = '.page_container[data-page="' + (index + 1) + '"]';
                 await page.locator(sheet).first().scrollIntoViewIfNeeded();
@@ -102,7 +106,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
 
@@ -141,7 +145,7 @@ describe('browser document lifecycle UI', () => {
                 buffer: Buffer.from('%PDF-1.7\ncorrupt and truncated'),
             });
 
-            await page.locator('.app-toast-failure').filter({hasText: 'Failed to open file'}).waitFor({
+            await page.locator('.app-toast-failure').filter({ hasText: 'Failed to open file' }).waitFor({
                 state: 'visible',
                 timeout: 30_000,
             });
@@ -190,15 +194,15 @@ describe('browser document lifecycle UI', () => {
                     // Chromium 153 traps when deserializing native OPFS handles.
                     Reflect.set(window, 'showSaveFilePicker', async () => new File([], 'reading-view.pdf'));
                 }, saveMode);
-                await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                 await waitForOpenFileReady(page);
                 keepFileChooserInterceptionEnabled(page);
-                await page.locator('.rail-item', {hasText: 'Settings'}).click();
-                await page.getByRole('switch', {name: 'Reopen documents where I left off'}).click();
+                await page.locator('.rail-item', { hasText: 'Settings' }).click();
+                await page.getByRole('switch', { name: 'Reopen documents where I left off' }).click();
                 await expect
-                    .poll(() => page.getByRole('switch', {name: 'Reopen documents where I left off'}).getAttribute('aria-checked'))
+                    .poll(() => page.getByRole('switch', { name: 'Reopen documents where I left off' }).getAttribute('aria-checked'))
                     .toBe('true');
-                await page.locator('.rail-item', {hasText: 'Recent Files'}).click();
+                await page.locator('.rail-item', { hasText: 'Recent Files' }).click();
                 await openFile('Reading');
                 const opened = await readView();
 
@@ -206,7 +210,7 @@ describe('browser document lifecycle UI', () => {
                 await page.locator('.page-controls-inline-input').fill('4');
                 await page.keyboard.press('Enter');
                 await page.locator('#editor-global-toolbar-host button[aria-label^="Zoom In"]:not([disabled])').first().click();
-                await expect.poll(async () => (await readView()).zoom, {timeout: 15_000}).not.toBe(opened.zoom);
+                await expect.poll(async () => (await readView()).zoom, { timeout: 15_000 }).not.toBe(opened.zoom);
                 await page
                     .getByRole('button', {
                         name: 'Menu',
@@ -263,7 +267,7 @@ describe('browser document lifecycle UI', () => {
                     );
                 }
                 await expect
-                    .poll(async () => [await save.getAttribute('aria-busy'), await save.isDisabled()], {timeout: 15_000})
+                    .poll(async () => [await save.getAttribute('aria-busy'), await save.isDisabled()], { timeout: 15_000 })
                     .toEqual(['false', true]);
                 if (saveMode === 'file-handle') {
                     const bytes = await page.evaluate(async () => {
@@ -273,45 +277,47 @@ describe('browser document lifecycle UI', () => {
                     });
                     expect(noteTexts(await PDFDocument.load(Uint8Array.from(bytes)))).toEqual(new Set(['Saved where I left off']));
                 }
-                await expect.poll(readView, {timeout: 15_000}).toMatchObject({
+                await expect.poll(readView, { timeout: 15_000 }).toMatchObject({
                     indicator: '4',
                     visibleText: 'Reading page 4',
                     landscape: true,
                 });
                 const left = await readView();
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-left.png`)});
+                await page.screenshot({ path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-left.png`) });
                 // A reload leaves nothing of the closed view but what Recent stored.
                 // Close remembers the view before its tab goes, so the reload waits for that.
                 const closeAndReload = async () => {
-                    await page.getByRole('button', {name: 'Close Tab'}).click();
+                    await page.getByRole('button', { name: 'Close Tab' }).click();
                     await expect
-                        .poll(() => page.locator('[data-tab-list] [role="tab"]').filter({hasText: '.pdf'}).count(), {timeout: 15_000})
+                        .poll(() => page.locator('[data-tab-list] [role="tab"]').filter({ hasText: '.pdf' }).count(), { timeout: 15_000 })
                         .toBe(0);
                     await page.locator('.workspace-host[data-workspace-active="true"] .workspace-host__start').waitFor();
-                    await page.reload({waitUntil: 'domcontentloaded'});
+                    await page.reload({ waitUntil: 'domcontentloaded' });
                     await waitForOpenFileReady(page);
                 };
                 const reopenFromRecent = async (name: string) => {
-                    await page.locator('[data-recent-open-actionable="true"] .recent-open').filter({hasText: name}).click();
+                    await page.locator('[data-recent-open-actionable="true"] .recent-open').filter({ hasText: name }).click();
                     await page
                         .locator('.workspace-host[data-workspace-active="true"] .page_container--rendered')
                         .first()
-                        .waitFor({timeout: 30_000});
+                        .waitFor({ timeout: 30_000 });
                     await settle();
                 };
                 await closeAndReload();
 
                 await reopenFromRecent('reading-view.pdf');
-                await expect.poll(readView, {timeout: 15_000}).toEqual(left);
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-restored.png`)});
+                await expect.poll(readView, { timeout: 15_000 }).toEqual(left);
+                await page.screenshot({ path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-restored.png`) });
                 await closeAndReload();
 
                 await openFile('Changed');
-                await expect.poll(readView, {timeout: 15_000}).toEqual({
+                await expect.poll(readView, { timeout: 15_000 }).toEqual({
                     ...opened,
                     visibleText: 'Changed page 1',
                 });
-                await page.screenshot({path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-changed-bytes.png`)});
+                await page.screenshot({
+                    path: resolve(process.cwd(), `.devkit/browser-recent-reading-view-${saveMode}-changed-bytes.png`),
+                });
                 expect(problems).toEqual([]);
             } finally {
                 await context.close();
@@ -345,12 +351,12 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
                 const sample = document.createElement('canvas');
                 sample.width = 64;
                 sample.height = 64;
-                const ctx = sample.getContext('2d', {willReadFrequently: true});
+                const ctx = sample.getContext('2d', { willReadFrequently: true });
                 if (!ctx) {
                     return null;
                 }
                 ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
-                const {data} = ctx.getImageData(0, 0, sample.width, sample.height);
+                const { data } = ctx.getImageData(0, 0, sample.width, sample.height);
                 let ink = 0;
                 for (let index = 0; index < data.length; index += 4) {
                     if (data[index + 3]! > 0 && Math.min(data[index]!, data[index + 1]!, data[index + 2]!) < 240) {
@@ -364,14 +370,14 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             await openReadingBook(page, 'InactiveTab', 'inactive-tab-blank.pdf');
 
             // Wait for page 1 (visible) and pre-rendered nearby page 3 to paint.
-            await expect.poll(() => countCanvasInkPixels(1), {timeout: 15_000}).toBeGreaterThan(0);
-            await expect.poll(() => countCanvasInkPixels(3), {timeout: 15_000}).toBeGreaterThan(0);
+            await expect.poll(() => countCanvasInkPixels(1), { timeout: 15_000 }).toBeGreaterThan(0);
+            await expect.poll(() => countCanvasInkPixels(3), { timeout: 15_000 }).toBeGreaterThan(0);
 
             // Simulate the browser tab going to the background and purging the
             // 2D canvas backing store of page 3 (with or without contextlost).
@@ -397,7 +403,7 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
                 const ctx = canvas.getContext('2d');
                 ctx?.clearRect(0, 0, canvas.width, canvas.height);
                 if (scenario === 'context-lost-while-hidden') {
-                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    canvas.dispatchEvent(new Event('contextlost', { cancelable: true }));
                     canvas.dispatchEvent(new Event('contextrestored'));
                 }
             }, mode);
@@ -427,9 +433,9 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
                 await page.mouse.wheel(0, 220);
                 await page.waitForTimeout(80);
             }
-            await expect.poll(async () => (await readReadingView(page)).indicator, {timeout: 10_000}).toBe('3');
+            await expect.poll(async () => (await readReadingView(page)).indicator, { timeout: 10_000 }).toBe('3');
             // L2: page 3 must have painted ink pixels, not a blank white surface.
-            await expect.poll(() => countCanvasInkPixels(3), {timeout: 10_000}).toBeGreaterThan(0);
+            await expect.poll(() => countCanvasInkPixels(3), { timeout: 10_000 }).toBeGreaterThan(0);
             expect(problems).toEqual([]);
         } finally {
             await context.close();
@@ -454,7 +460,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
             Reflect.set(window, 'showSaveFilePicker', undefined);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
         });
-        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await waitForOpenFileReady(page);
         keepFileChooserInterceptionEnabled(page);
 
@@ -498,7 +504,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         });
         await settleActiveOpen(page);
 
-        const dispatchPinch = async (steps: Array<{span: number; cx: number; cy: number}>) => {
+        const dispatchPinch = async (steps: Array<{ span: number; cx: number; cy: number }>) => {
             await page.evaluate(async (pinchSteps) => {
                 const viewport = document.querySelector<HTMLElement>(
                     '.workspace-host[data-workspace-active="true"] [data-document-viewer-chassis-viewport]',
@@ -515,13 +521,13 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                     new Promise<void>((resolve) => {
                         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
                     });
-                const makeTouches = (step: {span: number; cx: number; cy: number}) => {
+                const makeTouches = (step: { span: number; cx: number; cy: number }) => {
                     const x = rect.left + step.cx;
                     const y = rect.top + step.cy;
                     const half = step.span / 2;
                     return [
-                        new Touch({identifier: 1, target, clientX: x - half, clientY: y, pageX: x - half, pageY: y}),
-                        new Touch({identifier: 2, target, clientX: x + half, clientY: y, pageX: x + half, pageY: y}),
+                        new Touch({ identifier: 1, target, clientX: x - half, clientY: y, pageX: x - half, pageY: y }),
+                        new Touch({ identifier: 2, target, clientX: x + half, clientY: y, pageX: x + half, pageY: y }),
                     ];
                 };
                 const startTouches = makeTouches(pinchSteps[0]!);
@@ -569,7 +575,7 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
                     throw new Error('Expected active viewport');
                 }
                 const vpRect = viewport.getBoundingClientRect();
-                const pages: Record<number, {left: number; right: number; width: number; centerX: number}> = {};
+                const pages: Record<number, { left: number; right: number; width: number; centerX: number }> = {};
                 for (const el of viewport.querySelectorAll<HTMLElement>('.page_container[data-page]')) {
                     const num = Number(el.dataset.page);
                     const r = el.getBoundingClientRect();
@@ -595,10 +601,10 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
         // 1) Pinch in on narrow pages 1-2 with lateral finger drift while they still fit in 360px
         //    (off-screen page 5 already makes scrollWidth > clientWidth).
         await dispatchPinch([
-            {span: 80, cx: 180, cy: 260},
-            {span: 110, cx: 150, cy: 260},
-            {span: 140, cx: 130, cy: 260},
-            {span: 160, cx: 120, cy: 260},
+            { span: 80, cx: 180, cy: 260 },
+            { span: 110, cx: 150, cy: 260 },
+            { span: 140, cx: 130, cy: 260 },
+            { span: 160, cx: 120, cy: 260 },
         ]);
         await expect
             .poll(async () => {
@@ -616,9 +622,9 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
 
         // 2) Pinch further so page 2 overflows 360px while page 1 remains narrower and off-screen page 5 is much wider.
         await dispatchPinch([
-            {span: 100, cx: 180, cy: 280},
-            {span: 135, cx: 120, cy: 280},
-            {span: 165, cx: 80, cy: 280},
+            { span: 100, cx: 180, cy: 280 },
+            { span: 135, cx: 120, cy: 280 },
+            { span: 165, cx: 80, cy: 280 },
         ]);
         await expect
             .poll(async () => {
@@ -651,15 +657,15 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
             .toBe(true);
         // Pinch out back to minimum (25% / fit-width).
         await dispatchPinch([
-            {span: 240, cx: 180, cy: 300},
-            {span: 140, cx: 180, cy: 300},
-            {span: 60, cx: 180, cy: 300},
+            { span: 240, cx: 180, cy: 300 },
+            { span: 140, cx: 180, cy: 300 },
+            { span: 60, cx: 180, cy: 300 },
         ]);
         // Now pinch in on page 4 + page 5 so page 5 overflows while page 4 is narrower.
         await dispatchPinch([
-            {span: 80, cx: 180, cy: 300},
-            {span: 115, cx: 180, cy: 300},
-            {span: 145, cx: 180, cy: 300},
+            { span: 80, cx: 180, cy: 300 },
+            { span: 115, cx: 180, cy: 300 },
+            { span: 145, cx: 180, cy: 300 },
         ]);
         await expect
             .poll(async () => {
@@ -675,8 +681,8 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
 
         // Pinch partway back out and verify page 4 stays centered above page 5 (never stuck on the left edge).
         await dispatchPinch([
-            {span: 160, cx: 180, cy: 300},
-            {span: 120, cx: 180, cy: 300},
+            { span: 160, cx: 180, cy: 300 },
+            { span: 120, cx: 180, cy: 300 },
         ]);
         await expect
             .poll(async () => {
@@ -706,7 +712,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
         });
-        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await waitForOpenFileReady(page);
         keepFileChooserInterceptionEnabled(page);
 
@@ -723,13 +729,13 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         });
 
         // Switch Start section to Settings and confirm no nested <main> landmark is mounted.
-        await page.locator('.start-rail button', {hasText: 'Settings'}).click();
+        await page.locator('.start-rail button', { hasText: 'Settings' }).click();
         await page.locator('.settings-grid').waitFor({
             state: 'visible',
             timeout: 15_000,
         });
         expect(await page.evaluate(() => document.querySelectorAll('main main').length)).toBe(0);
-        await page.locator('.start-rail button', {hasText: 'Recent'}).click();
+        await page.locator('.start-rail button', { hasText: 'Recent' }).click();
 
         // Open a text PDF fixture on mobile.
         const chooserPromise = page.waitForEvent('filechooser');
@@ -830,8 +836,8 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         });
 
         // Mobile overlay sidebar exposes dialog semantics, traps Tab/Shift+Tab across visible stops only, and dismisses on Escape.
-        await page.getByRole('button', {name: 'More tools'}).click();
-        await page.getByRole('menuitem', {name: 'Toggle Sidebar'}).click();
+        await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'Toggle Sidebar' }).click();
         const sidebarDialog = page.locator('.sidebar-wrapper[role="dialog"][aria-modal="true"]');
         await sidebarDialog.waitFor({
             state: 'visible',
@@ -844,7 +850,7 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
             const active = document.activeElement as HTMLElement | null;
             return {
                 insideDialog: Boolean(dialog && active && dialog.contains(active)),
-                isVisible: Boolean(active?.checkVisibility({checkVisibilityCSS: true})),
+                isVisible: Boolean(active?.checkVisibility({ checkVisibilityCSS: true })),
                 isCloseButton: active?.classList.contains('sidebar-close') ?? false,
             };
         });
@@ -862,15 +868,15 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         });
 
         // Mobile crop overlay prevents scroll-hijacking (touch-action: none) and provides a tappable Cancel button.
-        await page.getByRole('button', {name: 'More tools'}).click();
-        await page.getByRole('menuitem', {name: 'Crop Pages'}).click();
+        await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
         const cropOverlay = page.locator('.crop-overlay.is-active');
         await cropOverlay.waitFor({
             state: 'visible',
             timeout: 10_000,
         });
         expect(await cropOverlay.evaluate((element) => getComputedStyle(element).touchAction)).toBe('none');
-        await cropOverlay.getByRole('button', {name: 'Cancel'}).click();
+        await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
         await cropOverlay.waitFor({
             state: 'hidden',
             timeout: 10_000,

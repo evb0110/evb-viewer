@@ -1,4 +1,4 @@
-import type {IAssistantInstanceStatus, IAssistantState} from '@contracts/assistant';
+import type { IAssistantInstanceStatus, IAssistantState } from '@contracts/assistant';
 
 export function createAssistantInstance(overrides: Partial<IAssistantInstanceStatus> = {}): IAssistantInstanceStatus {
     return {

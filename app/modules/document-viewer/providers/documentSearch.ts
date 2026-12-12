@@ -1,7 +1,7 @@
-import type {IResolvedSearchMatchOptions} from '@contracts/search';
-import {SEARCH_QUERY_MAX_LENGTH, SEARCH_REGEX_QUERY_MAX_LENGTH} from '@contracts/search';
-import {validateSearchQuery, SearchRegexLimitError} from '@pdf-core/pdfSearchCore';
-export type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import type { IResolvedSearchMatchOptions } from '@contracts/search';
+import { SEARCH_QUERY_MAX_LENGTH, SEARCH_REGEX_QUERY_MAX_LENGTH } from '@contracts/search';
+import { validateSearchQuery, SearchRegexLimitError } from '@pdf-core/pdfSearchCore';
+export type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 
 export const DEFAULT_DOCUMENT_SEARCH_OPTIONS: IResolvedSearchMatchOptions = Object.freeze({
     matchCase: false,

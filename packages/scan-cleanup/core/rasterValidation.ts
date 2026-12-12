@@ -7,13 +7,16 @@ import {
     type TScanCleanupRenderPage,
     type TScanCleanupRenderPageStructured,
 } from '@evb/scan-cleanup/core/types';
-import {readPpmDimensions, type TScanCleanupOpenFile} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { readPpmDimensions, type TScanCleanupOpenFile } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { SCAN_CLEANUP_RASTER_MAX_PIXELS } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 
-export {resolveScanCleanupRasterRenderLimits, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+export {
+    resolveScanCleanupRasterRenderLimits,
+    SCAN_CLEANUP_RASTER_MAX_PIXELS,
+} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 
 interface IScanCleanupRasterRenderDependencies {
-    fileSystem: {open: TScanCleanupOpenFile};
+    fileSystem: { open: TScanCleanupOpenFile };
     getPdftoppmBinary: () => string;
     renderPage: TScanCleanupRenderPage;
     renderPagePpm: TScanCleanupRenderPage;
@@ -94,26 +97,26 @@ export async function renderScanCleanupRasterToDisk(
     if (structuredRenderer !== undefined) {
         await structuredRenderer({
             sourcePdfPath,
-            ...(structuredOptions?.sourceRevision === undefined ? {} : {sourceRevision: structuredOptions.sourceRevision}),
-            ...(structuredOptions?.sourceWitness === undefined ? {} : {sourceWitness: structuredOptions.sourceWitness}),
+            ...(structuredOptions?.sourceRevision === undefined ? {} : { sourceRevision: structuredOptions.sourceRevision }),
+            ...(structuredOptions?.sourceWitness === undefined ? {} : { sourceWitness: structuredOptions.sourceWitness }),
             pageNumber,
             outputPath,
             format,
             physicalDpi: renderDpi,
             renderBox: renderBox === 'mediabox' ? 'mediabox' : 'cropbox',
-            ...(structuredOptions?.pageGeometry === undefined ? {} : {pageGeometry: structuredOptions.pageGeometry}),
-            ...(crop === undefined ? {} : {roi: crop}),
-            ...(limits === undefined ? {} : {limits}),
-            ...(structuredOptions?.limitPreset === undefined ? {} : {limitPreset: structuredOptions.limitPreset}),
+            ...(structuredOptions?.pageGeometry === undefined ? {} : { pageGeometry: structuredOptions.pageGeometry }),
+            ...(crop === undefined ? {} : { roi: crop }),
+            ...(limits === undefined ? {} : { limits }),
+            ...(structuredOptions?.limitPreset === undefined ? {} : { limitPreset: structuredOptions.limitPreset }),
             whiteRgb: [255, 255, 255],
             annotations: 'exclude',
             signal,
             log,
-            ...(structuredOptions?.onTerminationProof === undefined ? {} : {onTerminationProof: structuredOptions.onTerminationProof}),
+            ...(structuredOptions?.onTerminationProof === undefined ? {} : { onTerminationProof: structuredOptions.onTerminationProof }),
         });
     } else {
         await renderer(
-            {pdftoppmBinary: dependencies.getPdftoppmBinary()},
+            { pdftoppmBinary: dependencies.getPdftoppmBinary() },
             log,
             pageNumber,
             sourcePdfPath,
@@ -134,7 +137,7 @@ export async function renderScanCleanupRasterToDisk(
     const handle = await dependencies.fileSystem.open(outputPath, 'r');
     try {
         const header = Buffer.alloc(24);
-        const {bytesRead} = await handle.read(header, 0, header.byteLength, 0);
+        const { bytesRead } = await handle.read(header, 0, header.byteLength, 0);
         if (bytesRead !== header.byteLength) {
             throw new Error(`Scan cleanup ${errorContext} produced a truncated PNG`);
         }

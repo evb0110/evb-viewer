@@ -1,8 +1,8 @@
-import type {Page} from 'puppeteer-core';
+import type { Page } from 'puppeteer-core';
 
 export interface IRendererFrame {
     data: string;
-    metadata?: {timestamp?: number};
+    metadata?: { timestamp?: number };
     sessionId: number;
 }
 
@@ -24,7 +24,7 @@ export async function startRendererFrameStream(
             pending = pending.then(() => receive(frame));
         }
         // Acknowledge after consumption so a slow consumer cannot accumulate frames.
-        const ack = () => client.send('Page.screencastFrameAck', {sessionId: frame.sessionId}).catch(() => {});
+        const ack = () => client.send('Page.screencastFrameAck', { sessionId: frame.sessionId }).catch(() => {});
         void pending.then(ack, ack);
     };
     client.on('Page.screencastFrame', handleFrame);

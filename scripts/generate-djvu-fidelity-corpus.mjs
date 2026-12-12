@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, join, resolve} from 'node:path';
-import {spawn} from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
 
 const root = resolve(import.meta.dirname, '..');
 const corpusDirectory = join(root, 'tests/fixtures/djvu');
@@ -12,7 +12,7 @@ const workDirectory = await mkdtemp(join(tmpdir(), 'evb-djvu-corpus-'));
 
 function run(command, args) {
     return new Promise((resolveRun, rejectRun) => {
-        const child = spawn(command, args, {stdio: ['ignore', 'pipe', 'pipe']});
+        const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
         const stderr = [];
         child.stderr.on('data', (chunk) => stderr.push(chunk));
         child.on('error', rejectRun);
@@ -72,8 +72,8 @@ async function renderGolden(input, output, page = 1) {
     await run('ddjvu', ['-format=ppm', '-scale=72', `-page=${page}`, input, output]);
 }
 
-await mkdir(sourceDirectory, {recursive: true});
-await mkdir(goldenDirectory, {recursive: true});
+await mkdir(sourceDirectory, { recursive: true });
+await mkdir(goldenDirectory, { recursive: true });
 
 try {
     const bitonalPbm = join(workDirectory, 'bitonal.pbm');
@@ -170,9 +170,9 @@ try {
     const corruptSource = await readFile(join(sourceDirectory, 'photo-art.djvu'));
     await writeFile(join(sourceDirectory, 'corrupt-truncated.djvu'), corruptSource.subarray(0, 96));
 
-    await run('djvm', ['-create', join(sourceDirectory, 'browser-tiff-5-pages.djvu'), ...Array.from({length: 5}, () => bitonalPage)]);
+    await run('djvm', ['-create', join(sourceDirectory, 'browser-tiff-5-pages.djvu'), ...Array.from({ length: 5 }, () => bitonalPage)]);
 
-    const boundaryPages = Array.from({length: 501}, () => bitonalPage);
+    const boundaryPages = Array.from({ length: 501 }, () => bitonalPage);
     await run('djvm', ['-create', join(sourceDirectory, 'browser-boundary-501-pages.djvu'), ...boundaryPages]);
 
     const goldenJobs = [

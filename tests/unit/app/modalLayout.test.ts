@@ -1,28 +1,28 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, h, nextTick, type Component} from 'vue';
-import {expect, it, onTestFinished, vi} from 'vitest';
+import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import PdfCropDialog from '@app/modules/pdf-viewer/components/PdfCropDialog.vue';
 import PdfExportScopeDialog from '@app/modules/pdf-viewer/components/PdfExportScopeDialog.vue';
 import PdfPrintDialog from '@app/modules/pdf-viewer/components/PdfPrintDialog.vue';
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
-import {useDocumentPasswordPrompt} from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
+import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
 vi.mock('vue-i18n', async () => {
-    const {ref} = await import('vue');
-    const {default: messages} = await import('@i18n-app/messages/en');
-    return {useI18n: () => ({locale: ref('en'), getLocaleMessage: () => messages})};
+    const { ref } = await import('vue');
+    const { default: messages } = await import('@i18n-app/messages/en');
+    return { useI18n: () => ({ locale: ref('en'), getLocaleMessage: () => messages }) };
 });
 
 const modal = defineComponent({
-    setup(_, {slots}) {
+    setup(_, { slots }) {
         return () => h('div', [h('main', slots.body?.()), h('footer', slots.footer?.())]);
     },
 });
 
 const input = defineComponent({
-    props: {modelValue: [String, Number]},
-    setup(props, {emit}) {
+    props: { modelValue: [String, Number] },
+    setup(props, { emit }) {
         return () =>
             h('input', {
                 value: props.modelValue,
@@ -42,8 +42,8 @@ function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
     app.component(
         'UButton',
         defineComponent({
-            props: {label: String},
-            setup(button, {slots}) {
+            props: { label: String },
+            setup(button, { slots }) {
                 return () => h('button', slots.default?.() ?? button.label);
             },
         }),
@@ -51,28 +51,28 @@ function mountDialog(dialog: Component, props: Record<string, unknown> = {}) {
     app.component(
         'UFormField',
         defineComponent({
-            props: {label: String},
-            setup(field, {slots}) {
+            props: { label: String },
+            setup(field, { slots }) {
                 return () => h('label', [field.label, slots.default?.()]);
             },
         }),
     );
     app.component('UInput', input);
     app.component('UInputNumber', input);
-    app.component('URadioGroup', defineComponent({setup: () => () => null}));
-    app.component('UIcon', defineComponent({setup: () => () => null}));
+    app.component('URadioGroup', defineComponent({ setup: () => () => null }));
+    app.component('UIcon', defineComponent({ setup: () => () => null }));
     app.mount(host);
     onTestFinished(() => app.unmount());
     return host;
 }
 
-const pageProps = {open: true, totalPages: 2, currentPage: 1, selectedPages: []};
+const pageProps = { open: true, totalPages: 2, currentPage: 1, selectedPages: [] };
 
 it('uses a single column below the Crop layout threshold and lets the action group wrap', () => {
     const host = mountDialog(PdfCropDialog, {
         ...pageProps,
-        initialMargins: {top: 0, bottom: 0, left: 0, right: 0},
-        geometry: {rotation: 0, userUnit: 1, cropBox: null, mediaBox: {x: 0, y: 0, width: 612, height: 792}},
+        initialMargins: { top: 0, bottom: 0, left: 0, right: 0 },
+        geometry: { rotation: 0, userUnit: 1, cropBox: null, mediaBox: { x: 0, y: 0, width: 612, height: 792 } },
     });
     const preview = host.querySelector('.crop-preview-container');
     const margins = preview?.nextElementSibling;
@@ -88,10 +88,10 @@ it('uses a single column below the Crop layout threshold and lets the action gro
 });
 
 it.each([
-    ['print', PdfPrintDialog, {defaultViewMode: 'single', isPreparing: false, status: null}],
-    ['export', PdfExportScopeDialog, {mode: 'images'}],
+    ['print', PdfPrintDialog, { defaultViewMode: 'single', isPreparing: false, status: null }],
+    ['export', PdfExportScopeDialog, { mode: 'images' }],
 ] as const)('reserves two lines at narrow widths for the %s summary and its linked error', async (kind, dialog, props) => {
-    const host = mountDialog(dialog, {...pageProps, ...props});
+    const host = mountDialog(dialog, { ...pageProps, ...props });
     const rangeField = host.querySelector<HTMLInputElement>('input[aria-describedby]')!;
     const summaryId = rangeField.getAttribute('aria-describedby');
     const summary = host.querySelector(`[id="${summaryId}"]`);
@@ -123,7 +123,7 @@ it('wraps shared footer actions while preserving the fixed modal scroll gutter',
     onTestFinished(() => {
         vi.unstubAllGlobals();
     });
-    const {default: config} = await import('@app/app.config');
+    const { default: config } = await import('@app/app.config');
     expect(config.ui.modal.slots.footer.split(' ')).toEqual(expect.arrayContaining(['shrink-0', 'flex-wrap']));
     expect(config.ui.modal.variants.scrollable.false.footer.split(' ')).toEqual(
         expect.arrayContaining(['overflow-hidden', 'app-scroll-region--balanced']),

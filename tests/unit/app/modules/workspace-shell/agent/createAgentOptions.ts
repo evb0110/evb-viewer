@@ -1,9 +1,9 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {ref} from 'vue';
-import {vi} from 'vitest';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TPdfViewMode} from '@contracts/shared';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { ref } from 'vue';
+import { vi } from 'vitest';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TPdfViewMode } from '@contracts/shared';
 import type {
     IUseDocumentWorkspaceAgentOptions,
     TWorkspaceAgentFitMode,
@@ -14,9 +14,9 @@ import type {
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { IWorkspacePdfViewerAgentPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
 
 export function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions> = {}): IUseDocumentWorkspaceAgentOptions {
     const bookmarkItems = ref<IPdfBookmarkEntry[]>([]);
@@ -51,7 +51,7 @@ export function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgent
         handleActualSize: vi.fn(),
         handleAnnotationFocusComment: vi.fn(async () => undefined),
         handleAnnotationToolChange: vi.fn(),
-        handleBookmarksChange: vi.fn(({bookmarks}) => {
+        handleBookmarksChange: vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         }),
         getBookmarksRevision: () => 0,
@@ -87,8 +87,8 @@ export function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgent
         persistAnnotationNote: vi.fn(() => true),
         ocrPopupOpen: ref(false),
         ocr: {
-            runOcrForAgent: vi.fn(async () => ({ok: true})),
-            cancelOcrForAgent: vi.fn(async () => ({ok: true})),
+            runOcrForAgent: vi.fn(async () => ({ ok: true })),
+            cancelOcrForAgent: vi.fn(async () => ({ ok: true })),
             getAgentOcrSnapshot: vi.fn(() => ({})),
         },
         openConvertDialog: vi.fn(),

@@ -1,14 +1,14 @@
-import {readdirSync, rmSync, statSync} from 'node:fs';
-import {join} from 'node:path';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { readdirSync, rmSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     cleanupStaleSessionArtifacts,
     getSessionInfo,
     getSessionStartingInfo,
     type ICleanupStaleSessionArtifactsOptions,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import {sessionDir, sessionsBaseDir} from '@scripts/electron-run/electronRunSessionPaths';
-import {hasWorkspaceRecoveryEvidence} from '@scripts/electron-run/electronRunSessionCleanup';
+import { sessionDir, sessionsBaseDir } from '@scripts/electron-run/electronRunSessionPaths';
+import { hasWorkspaceRecoveryEvidence } from '@scripts/electron-run/electronRunSessionCleanup';
 
 const DEFAULT_STALE_E2E_SESSION_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -56,7 +56,7 @@ export function selectStaleE2ESessionDirs(candidates: IE2ESessionDirCandidate[],
 
 function listE2ESessionDirCandidates(): IE2ESessionDirCandidate[] {
     try {
-        return readdirSync(sessionsBaseDir, {withFileTypes: true})
+        return readdirSync(sessionsBaseDir, { withFileTypes: true })
             .filter((entry) => entry.isDirectory() && isE2ESessionName(entry.name))
             .map((entry) => {
                 const path = join(sessionsBaseDir, entry.name);

@@ -1,18 +1,18 @@
-import {existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {delimiter, join} from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import type {Browser, Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {sendCommand} from '@scripts/electron-run/sendCommand';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import type { Browser, Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { sendCommand } from '@scripts/electron-run/sendCommand';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 import {
     buildElectronE2EAutomationEnv,
     buildVisibleWindowElectronE2EAutomationEnv,
     resolveAutomationDeviceScaleFactor,
 } from '@scripts/electron-run/electronRunLaunchConfig';
-import {assertE2ESessionName} from '@scripts/electron-run/electronRunE2ESessionPrune';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {formatElectronStartupDiagnostics} from '@scripts/electron-run/electronRunStartupDiagnostics';
+import { assertE2ESessionName } from '@scripts/electron-run/electronRunE2ESessionPrune';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { formatElectronStartupDiagnostics } from '@scripts/electron-run/electronRunStartupDiagnostics';
 import {
     getSessionInfo,
     getSessionStartingInfo,
@@ -25,15 +25,15 @@ import {
     sessionDir,
     setCurrentSessionName,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import {buildE2ERunEnv, createE2ERunScopedSessionName} from '@scripts/electron-run/electronRunRunId';
-import type {TElectronRunCommand} from '@scripts/electron-run/electronRunProtocol';
-import {DEFAULT_SETTINGS, pickSettingsSavePatch} from '@contracts/settings';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {E2E_SESSION_START_TIMEOUT_MS, startSessionDetached} from '@scripts/electron-run/startSessionDetached';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
-import {cleanupSessionFixtures} from '@tests/e2e/electron/helpers/fixtures';
-import {createProductEnvWithoutPopplerOracle} from '@tests/helpers/externalPdfOracle';
-import {installPageEvaluationShims, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { buildE2ERunEnv, createE2ERunScopedSessionName } from '@scripts/electron-run/electronRunRunId';
+import type { TElectronRunCommand } from '@scripts/electron-run/electronRunProtocol';
+import { DEFAULT_SETTINGS, pickSettingsSavePatch } from '@contracts/settings';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { E2E_SESSION_START_TIMEOUT_MS, startSessionDetached } from '@scripts/electron-run/startSessionDetached';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
+import { cleanupSessionFixtures } from '@tests/e2e/electron/helpers/fixtures';
+import { createProductEnvWithoutPopplerOracle } from '@tests/helpers/externalPdfOracle';
+import { installPageEvaluationShims, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import {
     createElectronE2EHealthReadinessFailure,
     ElectronE2EInfrastructureError,
@@ -42,7 +42,7 @@ import {
     runElectronE2ETeardown,
     runWithElectronE2EDeadline,
 } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
-import {establishUserEnvironment, formatUserEnvironment} from '@tests/e2e/electron/helpers/userEnvironment';
+import { establishUserEnvironment, formatUserEnvironment } from '@tests/e2e/electron/helpers/userEnvironment';
 
 const SESSION_READY_TIMEOUT_MS = E2E_SESSION_START_TIMEOUT_MS;
 const RENDERER_READY_TIMEOUT_MS = 30_000;
@@ -106,7 +106,7 @@ function cleanupSessionArtifacts(sessionName: string) {
     rmSync(sessionDir(sessionName), sessionRemoveOptions);
 }
 
-export function prunePreservedSessionArtifacts(sessionName: string, options: {archiveForRestart?: boolean} = {}) {
+export function prunePreservedSessionArtifacts(sessionName: string, options: { archiveForRestart?: boolean } = {}) {
     assertE2ESessionName(sessionName);
     cleanupSessionFixtures(sessionName);
     for (const directoryName of ['automation-electron-app', 'automation-electron-app-entry', 'electron-user-data']) {
@@ -118,7 +118,7 @@ export function prunePreservedSessionArtifacts(sessionName: string, options: {ar
         );
         if (evidenceNames.length > 0) {
             const outputDir = join(FAILURE_ARTIFACTS_BASE_DIR, sessionName);
-            mkdirSync(outputDir, {recursive: true});
+            mkdirSync(outputDir, { recursive: true });
             const archiveDir = mkdtempSync(join(outputDir, 'restart-'));
             for (const name of evidenceNames) {
                 renameSync(join(sessionDir(sessionName), name), join(archiveDir, name));
@@ -161,7 +161,7 @@ function createSessionDiagnostics(sessionName: string) {
 async function captureFailureArtifacts(sessionName: string, page: Page, label: string): Promise<IElectronE2EFailureArtifacts> {
     setCurrentSessionName(sessionName);
     const outputDir = join(FAILURE_ARTIFACTS_BASE_DIR, sessionName);
-    mkdirSync(outputDir, {recursive: true});
+    mkdirSync(outputDir, { recursive: true });
     const basename = `${sanitizeArtifactLabel(label)}-${Date.now()}`;
     const screenshotPath = join(outputDir, `${basename}.png`);
     const diagnosticsPath = join(outputDir, `${basename}.txt`);
@@ -198,11 +198,11 @@ async function withSessionTimeout<T>(
     label: string,
     timeoutMs: number,
     task: (signal: AbortSignal) => Promise<T>,
-    options: {cleanupOnTimeout?: boolean} = {},
+    options: { cleanupOnTimeout?: boolean } = {},
 ): Promise<T> {
     return runWithElectronE2EDeadline(label, timeoutMs, task, {
         diagnostics: () => createSessionDiagnostics(sessionName),
-        ...(options.cleanupOnTimeout ? {onTimeout: () => stopSingleSession(sessionName)} : {}),
+        ...(options.cleanupOnTimeout ? { onTimeout: () => stopSingleSession(sessionName) } : {}),
     });
 }
 
@@ -212,11 +212,11 @@ export async function waitForRendererReady(page: Page, timeoutMs = RENDERER_READ
         () => {
             const nuxtRoot = document.querySelector('#__nuxt');
             const hasNuxt = Boolean(nuxtRoot && nuxtRoot.children.length > 0);
-            const hasOpenFile = typeof (window as IE2EWindow & {__openFileDirect?: unknown}).__openFileDirect === 'function';
-            const hasElectronApi = typeof (window as IE2EWindow & {electronAPI?: unknown}).electronAPI === 'object';
+            const hasOpenFile = typeof (window as IE2EWindow & { __openFileDirect?: unknown }).__openFileDirect === 'function';
+            const hasElectronApi = typeof (window as IE2EWindow & { electronAPI?: unknown }).electronAPI === 'object';
             return hasNuxt && hasOpenFile && hasElectronApi;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
     );
 }
 
@@ -232,7 +232,7 @@ async function waitForHealthReady(sessionName: string, timeoutMs: number, signal
             const health = (await sendCommand('health', [], undefined, {
                 signal,
                 retryOnTransportFailure: true,
-            })) as {ready?: boolean};
+            })) as { ready?: boolean };
             successfulResponseCount += 1;
             if (health?.ready) {
                 return;
@@ -287,7 +287,7 @@ async function getBrowserWsEndpoint(cdpPort: number) {
     if (!res.ok) {
         throw new Error(`Failed to fetch /json/version: HTTP ${res.status}`);
     }
-    const data = (await res.json()) as {webSocketDebuggerUrl?: string};
+    const data = (await res.json()) as { webSocketDebuggerUrl?: string };
     if (!data.webSocketDebuggerUrl) {
         throw new Error('/json/version missing webSocketDebuggerUrl');
     }
@@ -330,7 +330,7 @@ async function connectToSessionPage(sessionName: string, signal: AbortSignal) {
 }
 
 export async function startElectronE2ESession(sessionName: string, options?: IElectronE2ESessionStartOptions) {
-    return startElectronE2ESessionWithAutomationEnv(sessionName, options, buildElectronE2EAutomationEnv, {userEnvironment: true});
+    return startElectronE2ESessionWithAutomationEnv(sessionName, options, buildElectronE2EAutomationEnv, { userEnvironment: true });
 }
 
 interface IElectronE2ESessionStartOptions {
@@ -372,12 +372,12 @@ async function startElectronE2ESessionWithAutomationEnv(
 
     await runElectronE2EInfrastructureStage('session-runner', `Stopping stale Electron E2E session '${scopedSessionName}'`, async () =>
         withSessionTimeout(scopedSessionName, `Stopping stale Electron E2E session '${scopedSessionName}'`, SESSION_STOP_TIMEOUT_MS, () =>
-            stopSingleSession(scopedSessionName, {preserveWorkspaceCheckpoint: !clean}),
+            stopSingleSession(scopedSessionName, { preserveWorkspaceCheckpoint: !clean }),
         ),
     );
     if (clean) {
         if (shouldPreserveE2EArtifacts()) {
-            prunePreservedSessionArtifacts(scopedSessionName, {archiveForRestart: true});
+            prunePreservedSessionArtifacts(scopedSessionName, { archiveForRestart: true });
         }
         cleanupSessionArtifacts(scopedSessionName);
     }
@@ -394,14 +394,14 @@ async function startElectronE2ESessionWithAutomationEnv(
         rawEnv.FFMPEG_PATH ??= findExecutableInPath(rawEnv, 'ffmpeg');
         rawEnv.FFPROBE_PATH ??= findExecutableInPath(rawEnv, 'ffprobe');
     }
-    const requestedEnv = createProductEnvWithoutPopplerOracle(rawEnv, {shadowDirRoot: sessionDir(scopedSessionName)});
+    const requestedEnv = createProductEnvWithoutPopplerOracle(rawEnv, { shadowDirRoot: sessionDir(scopedSessionName) });
     const startOptions = {
         env: {
             ...buildAutomationEnv(requestedEnv),
             ...buildE2ERunEnv(process.env),
         },
         owner: 'e2e' as const,
-        ...(options?.initialOpenPaths ? {initialOpenPaths: options.initialOpenPaths} : {}),
+        ...(options?.initialOpenPaths ? { initialOpenPaths: options.initialOpenPaths } : {}),
     };
     const deviceScaleFactor = resolveAutomationDeviceScaleFactor(startOptions.env) ?? 1;
     let connection:
@@ -417,7 +417,7 @@ async function startElectronE2ESessionWithAutomationEnv(
                 `Starting Electron E2E session '${scopedSessionName}'`,
                 SESSION_READY_TIMEOUT_MS,
                 () => startSessionDetached(startOptions),
-                {cleanupOnTimeout: true},
+                { cleanupOnTimeout: true },
             ),
         );
 
@@ -430,7 +430,7 @@ async function startElectronE2ESessionWithAutomationEnv(
                     `Waiting for Electron E2E session '${scopedSessionName}' metadata`,
                     SESSION_READY_TIMEOUT_MS,
                     (signal) => waitForSessionReady(SESSION_READY_TIMEOUT_MS, signal),
-                    {cleanupOnTimeout: true},
+                    { cleanupOnTimeout: true },
                 );
                 if (!ready) {
                     throw new Error(
@@ -445,7 +445,7 @@ async function startElectronE2ESessionWithAutomationEnv(
             `Waiting for Electron E2E session '${scopedSessionName}' health`,
             SESSION_READY_TIMEOUT_MS + 5_000,
             (signal) => waitForHealthReady(scopedSessionName, SESSION_READY_TIMEOUT_MS, signal),
-            {cleanupOnTimeout: true},
+            { cleanupOnTimeout: true },
         );
         connection = await runElectronE2EInfrastructureStage(
             'cdp-connection',
@@ -456,7 +456,7 @@ async function startElectronE2ESessionWithAutomationEnv(
                     `Connecting to Electron E2E session '${scopedSessionName}' renderer`,
                     RENDERER_READY_TIMEOUT_MS + 20_000,
                     (signal) => connectToSessionPage(scopedSessionName, signal),
-                    {cleanupOnTimeout: true},
+                    { cleanupOnTimeout: true },
                 ),
         );
         await installPageEvaluationShims(connection.page);
@@ -484,7 +484,7 @@ async function startElectronE2ESessionWithAutomationEnv(
         }
         throw error;
     }
-    const {browser, page} = connection;
+    const { browser, page } = connection;
 
     const command = async <T = unknown>(nextCommand: TElectronRunCommand, args: unknown[] = [], timeoutMs?: number) => {
         setCurrentSessionName(scopedSessionName);
@@ -495,7 +495,7 @@ async function startElectronE2ESessionWithAutomationEnv(
         try {
             await runElectronE2EInfrastructureStage('session-runner', `Stopping Electron E2E session '${scopedSessionName}'`, async () =>
                 withSessionTimeout(scopedSessionName, `Stopping Electron E2E session '${scopedSessionName}'`, SESSION_STOP_TIMEOUT_MS, () =>
-                    stopSingleSession(scopedSessionName, {crashElectronBeforeStop: stopOptions.crashElectronBeforeStop ?? false}),
+                    stopSingleSession(scopedSessionName, { crashElectronBeforeStop: stopOptions.crashElectronBeforeStop ?? false }),
                 ),
             );
             if (stopOptions.preserveArtifacts || shouldPreserveE2EArtifacts()) {
@@ -523,7 +523,7 @@ async function startElectronE2ESessionWithAutomationEnv(
         }, pickSettingsSavePatch(DEFAULT_SETTINGS));
         let checkpointResumed = false;
         const restoreRendererAndResumeCheckpoint = async () => {
-            await page.goto(rendererUrl, {waitUntil: 'domcontentloaded'});
+            await page.goto(rendererUrl, { waitUntil: 'domcontentloaded' });
             await installPageEvaluationShims(page);
             await waitForRendererReady(page);
             await page.evaluate(async (discardToken) => {
@@ -538,7 +538,7 @@ async function startElectronE2ESessionWithAutomationEnv(
         };
 
         try {
-            await page.goto('about:blank', {waitUntil: 'domcontentloaded'});
+            await page.goto('about:blank', { waitUntil: 'domcontentloaded' });
             cleanupSessionFixtures(scopedSessionName);
             const client = await page.createCDPSession();
             try {
@@ -603,7 +603,7 @@ function suppressDefaultViewerPrompt(userDataPath: string) {
     if (existsSync(settingsPath)) {
         return;
     }
-    mkdirSync(userDataPath, {recursive: true});
+    mkdirSync(userDataPath, { recursive: true });
     writeFileSync(
         settingsPath,
         JSON.stringify(

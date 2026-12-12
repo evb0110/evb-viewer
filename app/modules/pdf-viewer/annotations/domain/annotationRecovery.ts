@@ -4,11 +4,11 @@ import {
     type AnnotationEntity,
     type AnnotationId,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {takeParsedFields, type AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
-import {isWorkspaceRecoveryRaster} from '@contracts/workspaceCheckpoint';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { takeParsedFields, type AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
+import { isWorkspaceRecoveryRaster } from '@contracts/workspaceCheckpoint';
 
 export const CANONICAL_ANNOTATION_RECOVERY_VERSION = 3 as const;
 const MAX_DRAFT_TEXT_CHARS = 1_000_000;
@@ -275,7 +275,7 @@ export function captureCanonicalAnnotationRecovery(
     const drafts = typeof draftInput === 'function' ? draftInput((id) => store.get(id)?.revision ?? null) : draftInput;
     drafts.forEach(validateDraft);
     const changes = store.pendingChanges().filter((change) => change.changedFields.length > 0);
-    const entities = new Map(changes.map(({entity}) => [entity.identity.id, entity]));
+    const entities = new Map(changes.map(({ entity }) => [entity.identity.id, entity]));
     drafts.forEach((draft) => {
         const entity = entities.has(draft.annotationId) ? null : store.get(draft.annotationId);
         if (entity) {
@@ -285,9 +285,9 @@ export function captureCanonicalAnnotationRecovery(
     return {
         version: CANONICAL_ANNOTATION_RECOVERY_VERSION,
         annotationReadRevision: store.readRevision,
-        changedFields: Object.fromEntries(changes.map(({entity, changedFields}) => [entity.identity.id, changedFields])),
+        changedFields: Object.fromEntries(changes.map(({ entity, changedFields }) => [entity.identity.id, changedFields])),
         heldFields: Object.fromEntries(
-            changes.flatMap(({entity, heldFields}) =>
+            changes.flatMap(({ entity, heldFields }) =>
                 heldFields
                     ? [
                           [
@@ -320,8 +320,8 @@ export function isAnnotationRecoveryWritten(recovery: ICanonicalAnnotationRecove
         }
         const edited =
             entity.kind === 'text-box'
-                ? {...entity, text: draft.text, rect: draft.geometry ?? entity.rect}
-                : {...entity, contents: draft.text};
+                ? { ...entity, text: draft.text, rect: draft.geometry ?? entity.rect }
+                : { ...entity, contents: draft.text };
         return semanticEntityFingerprint(edited) === semanticEntityFingerprint(entity);
     });
 }
@@ -331,7 +331,7 @@ export function validateCanonicalAnnotationRecovery(value: unknown): ICanonicalA
         throw new AnnotationRecoveryAdmissionError('Recovery state is not an object');
     }
     const candidate = value as Partial<ICanonicalAnnotationRecovery>;
-    const {version, annotationReadRevision, changedFields, heldFields} = candidate;
+    const { version, annotationReadRevision, changedFields, heldFields } = candidate;
     if (
         (version !== 1 && version !== 2 && version !== CANONICAL_ANNOTATION_RECOVERY_VERSION) ||
         (version !== 1 &&
@@ -378,8 +378,8 @@ export function validateCanonicalAnnotationRecovery(value: unknown): ICanonicalA
     });
     const recovery: ICanonicalAnnotationRecovery = {
         version,
-        ...(version === 1 ? {} : {annotationReadRevision, changedFields}),
-        ...(version === CANONICAL_ANNOTATION_RECOVERY_VERSION && heldFields !== undefined ? {heldFields} : {}),
+        ...(version === 1 ? {} : { annotationReadRevision, changedFields }),
+        ...(version === CANONICAL_ANNOTATION_RECOVERY_VERSION && heldFields !== undefined ? { heldFields } : {}),
         annotationMutationGeneration,
         entities: validatedEntities,
         drafts: validatedDrafts,
@@ -435,7 +435,7 @@ function probeRecoveryBucket(
     bucket: IRecoveryCandidateBucket,
     taken: ReadonlySet<string>,
 ): IUnboundRecoveryCandidate | 'none' | 'ambiguous' {
-    const {all} = bucket;
+    const { all } = bucket;
     while (bucket.cursor < all.length && taken.has(all[bucket.cursor]!.entity.identity.id)) {
         bucket.cursor += 1;
     }
@@ -623,7 +623,7 @@ function idsInStore(
                     (!activeHeld || activeHeld.every(([key, digest]) => candidateFieldDigest(candidate, key) === digest)),
             );
             const onPage =
-                matches.length > 1 ? matches.filter(({fields: candidate}) => sameField(candidate, fields, 'pageIndex')) : matches;
+                matches.length > 1 ? matches.filter(({ fields: candidate }) => sameField(candidate, fields, 'pageIndex')) : matches;
             if (onPage.length !== 1) {
                 return;
             }
@@ -666,7 +666,7 @@ function idsInStore(
         taken.add(resolved.entity.identity.id);
         ids.set(captured.identity.id, resolved.entity.identity.id);
     });
-    return {ids, directIds};
+    return { ids, directIds };
 }
 
 /**
@@ -693,7 +693,7 @@ export function restoreCanonicalAnnotationRecovery(
         recovery.annotationReadRevision !== store.readRevision;
     // Own entries only: an imported /NM such as `constructor` names no inherited value.
     const changedFields = new Map(Object.entries(recovery.changedFields ?? {}));
-    const {ids, directIds} = idsInStore(store, recovery, changedFields, reread);
+    const { ids, directIds } = idsInStore(store, recovery, changedFields, reread);
     const placedByRead = new Set<string>();
     const drafted = new Set<string>(recovery.drafts.map((draft) => draft.annotationId));
     store.importMany(() => {
@@ -702,7 +702,7 @@ export function restoreCanonicalAnnotationRecovery(
             const held =
                 mappedId !== undefined ? store.get(mappedId) : directIds.has(captured.identity.id) ? store.get(captured.identity.id) : null;
             const pdfRef = captured.identity.pdfRef;
-            const refHolder = !held && pdfRef?.trim() ? store.resolveExternal({pdfRef}) : null;
+            const refHolder = !held && pdfRef?.trim() ? store.resolveExternal({ pdfRef }) : null;
             const collidesWithOther = !held && store.get(captured.identity.id) !== null;
             const detachFromPdfObject =
                 !held &&
@@ -715,23 +715,23 @@ export function restoreCanonicalAnnotationRecovery(
             // that has no unique match in the recovered read is kept as a new annotation rather than written over an
             // object that may not be its own (or kept with a stale pdfRef that no longer exists).
             const entity = held
-                ? {...captured, identity: held.identity}
+                ? { ...captured, identity: held.identity }
                 : detachFromPdfObject
-                  ? {...captured, identity: {id: detachedId}, persistedRevision: -1}
+                  ? { ...captured, identity: { id: detachedId }, persistedRevision: -1 }
                   : captured;
             const changed = changedFields.get(captured.identity.id);
             const read = reread ? held : null;
             // The working bytes do not hold a changed entity, so Save writes it whatever revision it was captured at.
             const pending = changed?.length
-                ? {...entity, persistedRevision: Math.min(entity.persistedRevision, entity.revision - 1)}
+                ? { ...entity, persistedRevision: Math.min(entity.persistedRevision, entity.revision - 1) }
                 : entity;
             if (reread && !changed && (held || !drafted.has(captured.identity.id) || captured.deleted)) {
                 placedByRead.add(entity.identity.id);
             } else if (!changed || !read || read.kind !== entity.kind) {
-                store.import(pending, {preserveSavedBaseline: true});
+                store.import(pending, { preserveSavedBaseline: true });
             } else {
                 const unchanged = new Set(Object.keys(semanticFields(entity)).filter((key) => !changed.includes(key)));
-                store.import(takeParsedFields(pending, read, unchanged), {preserveSavedBaseline: true});
+                store.import(takeParsedFields(pending, read, unchanged), { preserveSavedBaseline: true });
                 if (unchanged.has('rect')) {
                     placedByRead.add(entity.identity.id);
                 }
@@ -741,9 +741,9 @@ export function restoreCanonicalAnnotationRecovery(
     // An open editor's rectangle on a label placed by the read was taken in the frame the read replaced; its text stays.
     return {
         ...recovery,
-        drafts: recovery.drafts.map(({geometry, ...draft}) => {
+        drafts: recovery.drafts.map(({ geometry, ...draft }) => {
             const annotationId = ids.get(draft.annotationId) ?? draft.annotationId;
-            return {...draft, annotationId, ...(geometry && !placedByRead.has(annotationId) ? {geometry} : {})};
+            return { ...draft, annotationId, ...(geometry && !placedByRead.has(annotationId) ? { geometry } : {}) };
         }),
     };
 }

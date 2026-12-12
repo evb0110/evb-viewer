@@ -1,10 +1,10 @@
-import type {TPdfSaveMode} from '@contracts/pdfConformance';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {ComputedRef, Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TRequestId} from '@contracts/shared';
+import type { TPdfSaveMode } from '@contracts/pdfConformance';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { ComputedRef, Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TRequestId } from '@contracts/shared';
 import type {
     IPdfNativeAnnotationIdentityBinding,
     IPdfNativeMutationSet,
@@ -13,7 +13,7 @@ import type {
     TPreparedPdfOptimizeCopy,
     IPdfSerializedCommitCallbacks,
 } from '@contracts/electronApiDocuments';
-import type {TPdfDateString} from '@contracts/pdfDateString';
+import type { TPdfDateString } from '@contracts/pdfDateString';
 import {
     NativePdfSaveRequiredError,
     type IPdfViewerSaveExpose,
@@ -21,13 +21,13 @@ import {
     type IPdfViewerSaveTransactionNativeCapabilities,
     type IPdfViewerNativeMaterializationRequest,
 } from '@app/modules/pdf-viewer/public';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IPdfPersistResult, IPdfSaveResult} from '@app/types/pdfUi';
-import type {TRunWithDocumentOperationLease} from '@app/types/documentOperationKind';
-import type {TWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
-import {collectDirtyState} from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveState';
-import {isNativeDocumentRef} from '@app/utils/documentRef';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IPdfPersistResult, IPdfSaveResult } from '@app/types/pdfUi';
+import type { TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
+import type { TWorkspaceFailureSurface } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import { collectDirtyState } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveState';
+import { isNativeDocumentRef } from '@app/utils/documentRef';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import {
     consumeNativePdfMutationProjection,
     type INativePdfSaveTransactionOptions,
@@ -37,13 +37,13 @@ import type {
     TWorkspaceSaveExecutionResult,
 } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionResult';
 export type TWorkspaceSaveRequest =
-    | {kind: 'save'}
+    | { kind: 'save' }
     | {
           kind: 'save-as';
           optimizeLossless: boolean;
       }
-    | {kind: 'repair'}
-    | {kind: 'optimize'}
+    | { kind: 'repair' }
+    | { kind: 'optimize' }
     | {
           kind: 'optimize-copy';
           options: IPdfOptimizeOptions;
@@ -104,22 +104,22 @@ export type TWorkspaceSavePlan =
       })
     | (IWorkspaceSavePlanCommon & {
           kind: 'native-working-copy';
-          request: Extract<TWorkspaceSaveRequest, {kind: 'repair' | 'optimize'}>;
+          request: Extract<TWorkspaceSaveRequest, { kind: 'repair' | 'optimize' }>;
           operation: 'repair' | 'optimize';
       })
     | (IWorkspaceSavePlanCommon & {
           kind: 'native-mutation';
-          request: Extract<TWorkspaceSaveRequest, {kind: 'save' | 'save-as'}>;
+          request: Extract<TWorkspaceSaveRequest, { kind: 'save' | 'save-as' }>;
           serializedFallback: IWorkspaceSerializedSaveBody;
       })
     | (IWorkspaceSavePlanCommon & {
           kind: 'staged-repair';
-          request: Extract<TWorkspaceSaveRequest, {kind: 'repair'}>;
+          request: Extract<TWorkspaceSaveRequest, { kind: 'repair' }>;
           serializedFallback: IWorkspaceSerializedSaveBody;
       })
     | (IWorkspaceSavePlanCommon & {
           kind: 'optimization';
-          request: Extract<TWorkspaceSaveRequest, {kind: 'optimize-copy'}>;
+          request: Extract<TWorkspaceSaveRequest, { kind: 'optimize-copy' }>;
       });
 
 export function createWorkspaceSavePlan(input: {
@@ -130,7 +130,7 @@ export function createWorkspaceSavePlan(input: {
     hasManagedShapes: boolean;
     canPersistNativeWorkingCopy: boolean;
 }): TWorkspaceSavePlan {
-    const {request, target, baseline, dirtyState} = input;
+    const { request, target, baseline, dirtyState } = input;
     const common = {
         request,
         target,
@@ -262,7 +262,7 @@ export interface IWorkspaceSaveDependencies {
                 getAnnotationDirtyEntityCount?: (() => number) | undefined;
             } | null>
         >;
-        commitEditorsForSave?: (options?: {joinRead?: true}) => Promise<void>;
+        commitEditorsForSave?: (options?: { joinRead?: true }) => Promise<void>;
         runSaveTransaction: IPdfViewerSaveExpose['runSaveTransaction'];
         getSourceData: () => Promise<Uint8Array | null>;
     };
@@ -347,7 +347,7 @@ export function buildSaveTransactionRequest(
     plan: TWorkspaceSavePlan,
     deps: IWorkspaceSaveDependencies,
     body: IWorkspaceSerializedSaveBody,
-    options: {allowNativeMutationPlan: boolean},
+    options: { allowNativeMutationPlan: boolean },
 ): IPdfViewerNativeMaterializationRequest {
     const documentStructure: IPdfViewerSaveTransactionDocumentStructure = {
         pageLabelsDirty: plan.dirtyState.pageLabels,
@@ -376,16 +376,16 @@ export function buildSaveTransactionRequest(
         },
         nativeCapabilities,
         documentStructure,
-        source: {getSourcePdfData: deps.pdf.getSourceData},
+        source: { getSourcePdfData: deps.pdf.getSourceData },
         workingPath: requiresNativePathBackedSave(plan) ? plan.target.expectedWorkingPath : null,
     };
 }
 
 export interface IWorkspaceSaveExecutionSupportDependencies {
     document: {
-        sessionKey: {value: string | null};
-        originalPath: {value: TDocumentRef | null};
-        workingCopyPath: {value: TDocumentRef | null};
+        sessionKey: { value: string | null };
+        originalPath: { value: TDocumentRef | null };
+        workingCopyPath: { value: TDocumentRef | null };
     };
 }
 
@@ -414,7 +414,7 @@ export interface IWorkspaceSaveCompletionDependencies {
 
 export function getCompletionBaseline(
     plan: TWorkspaceSavePlan,
-    result: Extract<TWorkspaceSaveExecutionResult, {status: 'saved'}>,
+    result: Extract<TWorkspaceSaveExecutionResult, { status: 'saved' }>,
     deps: IWorkspaceSaveCompletionDependencies,
 ): IWorkspaceSaveBaseline {
     if (result.annotationMaterializationBaseline === undefined) {
@@ -498,7 +498,7 @@ export function createPageMutationWriterSave(deps: {
     return async function saveAnnotationsForPageMutation() {
         const saveDeps = deps.save;
         // A rotation's pending read moves dirty geometry into the rotated page frame first.
-        await saveDeps.pdf.commitEditorsForSave?.({joinRead: true});
+        await saveDeps.pdf.commitEditorsForSave?.({ joinRead: true });
         if (!(await saveDeps.annotations.persistOpenNotes())) {
             return false;
         }
@@ -540,8 +540,8 @@ export function createPageMutationWriterSave(deps: {
             expectedDocumentRevisionToken: capturedDocumentRevisionToken,
             projection,
             operation: 'replace',
-            ...(transaction.verifyAnnotationSavePath ? {verifyPathBeforeExpose: transaction.verifyAnnotationSavePath} : {}),
-            ...(transaction.assertAnnotationSaveCurrent ? {assertBeforeExpose: transaction.assertAnnotationSaveCurrent} : {}),
+            ...(transaction.verifyAnnotationSavePath ? { verifyPathBeforeExpose: transaction.verifyAnnotationSavePath } : {}),
+            ...(transaction.assertAnnotationSaveCurrent ? { assertBeforeExpose: transaction.assertAnnotationSaveCurrent } : {}),
             onIdentityBindings: (bindings) => {
                 materializedIdentityBindings = bindings;
             },

@@ -1,8 +1,8 @@
-import {existsSync, readFileSync, readdirSync, rmSync, unlinkSync} from 'node:fs';
-import path, {join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {run} from './shared.mjs';
-import {RELEASE_BUILD_RECEIPT_ENV_VAR, validateReleaseBuildReceipt} from './build-receipt.mjs';
+import { existsSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import path, { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { run } from './shared.mjs';
+import { RELEASE_BUILD_RECEIPT_ENV_VAR, validateReleaseBuildReceipt } from './build-receipt.mjs';
 import {
     getReleaseCiEnv,
     expectsUpdaterMetadata,
@@ -12,7 +12,7 @@ import {
     parseUpdaterMetadataPath,
     shouldVerifyPackagedStartup,
 } from './policy.mjs';
-import {notarizeMacDmgArtifacts} from './notarize-macos-dmgs.mjs';
+import { notarizeMacDmgArtifacts } from './notarize-macos-dmgs.mjs';
 
 const RELEASE_DIR = 'release';
 
@@ -99,17 +99,17 @@ function verifyLocalPackageArtifacts(target) {
             process.cwd(),
             target.arch === 'x64' ? `${RELEASE_DIR}/mac/EVB Viewer.app` : `${RELEASE_DIR}/mac-${target.arch}/EVB Viewer.app`,
         );
-        run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appDir], {stdio: 'inherit'});
-        run('node', ['scripts/release/assert-packaged-app-contents.mjs'], {stdio: 'inherit'});
+        run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appDir], { stdio: 'inherit' });
+        run('node', ['scripts/release/assert-packaged-app-contents.mjs'], { stdio: 'inherit' });
         process.stdout.write(`Cross-arch local verification passed for ${target.platform}-${target.arch} packaging/signature path.\n`);
         return;
     }
 
-    run('bash', ['scripts/verify-packaged-native-tools.sh', target.platform, target.arch], {stdio: 'inherit'});
-    run('node', ['scripts/release/assert-packaged-app-contents.mjs'], {stdio: 'inherit'});
+    run('bash', ['scripts/verify-packaged-native-tools.sh', target.platform, target.arch], { stdio: 'inherit' });
+    run('node', ['scripts/release/assert-packaged-app-contents.mjs'], { stdio: 'inherit' });
 
     if (shouldVerifyPackagedStartup(target)) {
-        run('bash', ['scripts/verify-packaged-startup.sh', target.platform, target.arch], {stdio: 'inherit'});
+        run('bash', ['scripts/verify-packaged-startup.sh', target.platform, target.arch], { stdio: 'inherit' });
         // The packaged scan-cleanup CDP proof runs once per release, in the
         // CI verify_packaged_scan_cleanup job. For scan-cleanup development
         // invoke scripts/release/verifyPackagedScanCleanup.ts directly.
@@ -142,7 +142,7 @@ function main() {
     const buildCommand = getLocalReleaseBuildCommand();
     const receiptPath = releaseCiEnv[RELEASE_BUILD_RECEIPT_ENV_VAR];
     const receiptResult = receiptPath
-        ? validateReleaseBuildReceipt(receiptPath, {env: releaseCiEnv})
+        ? validateReleaseBuildReceipt(receiptPath, { env: releaseCiEnv })
         : {
               reason: 'not-requested',
               valid: false,
@@ -169,7 +169,7 @@ function main() {
             recursive: true,
         });
 
-        const env = {...releaseCiEnv};
+        const env = { ...releaseCiEnv };
         if (target.platform === 'linux') {
             env.USE_SYSTEM_FPM = 'true';
         }

@@ -1,12 +1,12 @@
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {runQpdfCommand} from '@electron/features/page-ops/main/qpdf';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {installPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { runQpdfCommand } from '@electron/features/page-ops/main/qpdf';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { installPageOpsQpdfTestLane } from '../../helpers/pageOpsQpdfTestLane';
 
 describe.runIf(process.platform !== 'win32')('desktop qpdf WASM virtual path seam', () => {
     let uninstallTestLane: (() => void) | null = null;
@@ -29,7 +29,7 @@ describe.runIf(process.platform !== 'win32')('desktop qpdf WASM virtual path sea
                 const document = await PDFDocument.create();
                 const font = await document.embedFont(StandardFonts.Helvetica);
                 for (let i = 0; i < count; i++) {
-                    document.addPage().drawText(word, {font});
+                    document.addPage().drawText(word, { font });
                 }
                 await writeFile(path, await document.save());
             }
@@ -46,17 +46,23 @@ describe.runIf(process.platform !== 'win32')('desktop qpdf WASM virtual path sea
             }
             try {
                 await runQpdfCommand(
-                    {command: 'page-subset', inputPath: operand, range: '1-z', outputPath: output},
-                    {commandLabel: 'qpdf(path-regression)'},
+                    { command: 'page-subset', inputPath: operand, range: '1-z', outputPath: output },
+                    { commandLabel: 'qpdf(path-regression)' },
                 );
                 const reopened = await PDFDocument.load(await readFile(output));
                 expect(reopened.getPageCount()).toBe(1);
-                const pages = await runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'pages', inputPath: output}});
+                const pages = await runDesktopQpdfWasm({ command: 'inspect', inspect: { kind: 'pages', inputPath: output } });
                 const content = /content:\s+(\d+) (\d+) R/u.exec(pages.stdout);
                 expect(content).not.toBeNull();
                 const stream = await runDesktopQpdfWasm({
                     command: 'inspect',
-                    inspect: {kind: 'object', inputPath: output, objectNumber: content![1]!, generation: content![2]!, stream: 'filtered'},
+                    inspect: {
+                        kind: 'object',
+                        inputPath: output,
+                        objectNumber: content![1]!,
+                        generation: content![2]!,
+                        stream: 'filtered',
+                    },
                 });
                 expect(stream.stdout.toUpperCase()).toContain(Buffer.from(sentinel).toString('hex').toUpperCase());
                 expect(existsSync(join(directory, 'output name.pdf'))).toBe(false);

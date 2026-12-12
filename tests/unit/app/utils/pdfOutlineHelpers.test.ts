@@ -1,7 +1,7 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {describe, expect, it, vi} from 'vitest';
-import type {IBookmarkItem} from '@app/types/pdfOutline';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import type { IBookmarkItem } from '@app/types/pdfOutline';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import {
     buildOutlineFromBookmarkEntries,
     createBookmarkPageIndex,
@@ -13,9 +13,9 @@ import {
     resolveBookmarkPageTargets,
     summarizeBookmarkStyles,
 } from '@app/utils/pdfOutlineHelpers';
-import {cast} from '@tests/helpers/cast';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import { cast } from '@tests/helpers/cast';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
 type TOutlinePdfDocumentStub = Pick<IPdfDocument, 'numPages' | 'getDestination' | 'getPageIndex' | 'getPage'>;
 type TPdfPageView = [number, number, number, number];
@@ -90,12 +90,12 @@ function createDeepBookmarkEntry(depth: number): IPdfBookmarkEntry {
     return entry!;
 }
 
-function countOutlineDepth(items: Array<{items?: readonly unknown[] | undefined}>) {
+function countOutlineDepth(items: Array<{ items?: readonly unknown[] | undefined }>) {
     let depth = 0;
     let current = items[0] ?? null;
     while (current) {
         depth += 1;
-        current = Array.isArray(current.items) ? ((current.items[0] as {items?: unknown[]} | undefined) ?? null) : null;
+        current = Array.isArray(current.items) ? ((current.items[0] as { items?: unknown[] } | undefined) ?? null) : null;
     }
     return depth;
 }
@@ -108,7 +108,7 @@ describe('pdfOutlineHelpers', () => {
     });
 
     it('projects more than ten thousand pending bookmark entries without truncation', () => {
-        const source = Array.from({length: 10_001}, (_, index) => ({
+        const source = Array.from({ length: 10_001 }, (_, index) => ({
             title: `entry-${index}`,
             pageIndex: requirePageIndex(index),
             namedDest: null,
@@ -201,8 +201,8 @@ describe('pdfOutlineHelpers', () => {
         [0, 0.25],
         [90, 0.25],
     ])('maps an imported bookmark through the cropped page view at %s degrees', async (rotation, expected) => {
-        const pdfDoc = createPdfDocumentStub({getPage: async () => createPdfPageStub([60, 80, 460, 320], rotation)});
-        const target = await resolveBookmarkDestinationTarget(pdfDoc, [0, {name: 'XYZ'}, 160, 260, null]);
+        const pdfDoc = createPdfDocumentStub({ getPage: async () => createPdfPageStub([60, 80, 460, 320], rotation) });
+        const target = await resolveBookmarkDestinationTarget(pdfDoc, [0, { name: 'XYZ' }, 160, 260, null]);
         expect(target?.pageYRatio).toBeCloseTo(expected!);
     });
 
@@ -213,7 +213,7 @@ describe('pdfOutlineHelpers', () => {
         });
         const lazyBookmark: IBookmarkItem = {
             ...createBookmark('lazy', null),
-            dest: [0, {name: 'XYZ'}, null, 600, null],
+            dest: [0, { name: 'XYZ' }, null, 600, null],
         };
 
         const targets = await resolveBookmarkPageTargets(pdfDoc, [lazyBookmark], new Map(), new Map());
@@ -245,7 +245,7 @@ describe('pdfOutlineHelpers', () => {
             },
         ]);
 
-        await expect(resolution).rejects.toMatchObject({name: 'AbortError'});
+        await expect(resolution).rejects.toMatchObject({ name: 'AbortError' });
         expect(getPageIndex).not.toHaveBeenCalled();
     });
 
@@ -256,7 +256,7 @@ describe('pdfOutlineHelpers', () => {
             getPage,
         });
 
-        await expect(resolveBookmarkDestinationTarget(pdfDoc, [2, {name: 'XYZ'}, null, 500, null])).resolves.toEqual({
+        await expect(resolveBookmarkDestinationTarget(pdfDoc, [2, { name: 'XYZ' }, null, 500, null])).resolves.toEqual({
             page: 3,
             pageYRatio: 0.5,
         });

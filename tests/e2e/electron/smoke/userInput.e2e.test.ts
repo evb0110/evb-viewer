@@ -1,14 +1,14 @@
 import type * as electronRunLaunchConfig from '@scripts/electron-run/electronRunLaunchConfig';
-import {join} from 'node:path';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {findFreePort} from '@scripts/electron-run/electronRunProcessTree';
-import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {openDocumentSidebarTab, openPdfInApp, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {afterAll, describe, expect, it, vi} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { findFreePort } from '@scripts/electron-run/electronRunProcessTree';
+import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { openDocumentSidebarTab, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 
 // This branch defaults Linux E2E to a mapped window on private Xvfb.
 // The diagnosis specifically requires an unmapped hidden window.
@@ -24,7 +24,7 @@ vi.mock('@scripts/electron-run/electronRunLaunchConfig', async (importOriginal) 
 });
 
 interface IInspectorResult {
-    result?: {value?: unknown};
+    result?: { value?: unknown };
     exceptionDetails?: unknown;
 }
 
@@ -36,7 +36,7 @@ interface IInspectorResponse {
 
 async function connectMain(port: number) {
     const response = await fetch(`http://127.0.0.1:${port}/json/list`);
-    const targets = (await response.json()) as Array<{webSocketDebuggerUrl: string}>;
+    const targets = (await response.json()) as Array<{ webSocketDebuggerUrl: string }>;
     const target = targets[0];
     if (!response.ok || !target) {
         throw new Error('The task-owned Electron main inspector is unavailable');
@@ -54,7 +54,7 @@ async function connectMain(port: number) {
             reject: (error: unknown) => void;
         }
     >();
-    socket.onmessage = ({data}) => {
+    socket.onmessage = ({ data }) => {
         const message = JSON.parse(String(data)) as IInspectorResponse;
         const callback = pending.get(message.id);
         if (!callback) {
@@ -114,7 +114,7 @@ describe('Select All input ordering', () => {
         },
     });
     it('keeps typing after a menu Select All in the focused page-label field', async () => {
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, await createMultiPageTextFixturePdf('select-all-ordering.pdf', 2));
         await waitForViewerInteractive(page);
         await openDocumentSidebarTab(page, 'Pages');
@@ -128,7 +128,7 @@ describe('Select All input ordering', () => {
         await page.$eval('#page-label-prefix-input', (element) => {
             const input = element as HTMLInputElement;
             input.value = 'Accepted-';
-            input.dispatchEvent(new Event('input', {bubbles: true}));
+            input.dispatchEvent(new Event('input', { bubbles: true }));
             input.setSelectionRange(input.value.length, input.value.length);
         });
 
@@ -136,7 +136,7 @@ describe('Select All input ordering', () => {
             // AppKit translates Control+A to line navigation on macOS. Keep
             // that native edit command available rather than treating it as Cmd+A.
             await page.keyboard.down('Control');
-            await page.keyboard.press('a', {commands: ['MoveToBeginningOfLine']});
+            await page.keyboard.press('a', { commands: ['MoveToBeginningOfLine'] });
             await page.keyboard.up('Control');
             const selection = await page.$eval('#page-label-prefix-input', (element) => {
                 const input = element as HTMLInputElement;

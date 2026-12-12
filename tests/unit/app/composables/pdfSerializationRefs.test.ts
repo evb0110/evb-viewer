@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import type {PDFObject} from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { PDFObject } from 'pdf-lib';
 import {
     parsePdfAnnotationStableKey,
     parsePdfAnnotationStableKeyRef,

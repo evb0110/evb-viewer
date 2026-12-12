@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {SHELL_PLATFORM_FEATURE} from '@contracts/shellPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { SHELL_PLATFORM_FEATURE } from '@contracts/shellPlatformFeature';
 
 describe('shell platform feature schemas', () => {
     const channels = SHELL_PLATFORM_FEATURE.invokeChannels;

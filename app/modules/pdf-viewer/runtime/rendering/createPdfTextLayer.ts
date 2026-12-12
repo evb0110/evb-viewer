@@ -116,7 +116,7 @@ function resolvePageBounds(viewport: IPdfViewport): IPageBounds {
         };
     }
 
-    const {totalScaleFactor} = resolveTotalScale(viewport);
+    const { totalScaleFactor } = resolveTotalScale(viewport);
     const rotation = normalizeQuarterRotation(viewport.rotation);
     const swapped = rotation === 90 || rotation === 270;
     const rawW = isFiniteNumber(viewport.width) && viewport.width > 0 ? viewport.width / totalScaleFactor : 1;
@@ -168,7 +168,7 @@ function measureCanvasTextWidth(
     text: string,
     fontHeight: number,
     fontFamily: string,
-    lastFontRef: {value: string},
+    lastFontRef: { value: string },
 ): number | null {
     if (!ctx || text.length === 0 || fontHeight <= 0) {
         return null;
@@ -189,7 +189,7 @@ function resolveFontAscentRatio(
     fontAscentCache: Map<string, number>,
     style: IPdfTextStyle | undefined,
     ctx: CanvasRenderingContext2D | null,
-    lastFontRef: {value: string},
+    lastFontRef: { value: string },
 ): number {
     const fontFamily = style?.fontFamily || DEFAULT_FONT_FAMILY;
 
@@ -292,7 +292,7 @@ function extractValidTransform(transform: readonly number[] | undefined): TMatri
  * selections or search highlight ranges.
  */
 export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTextLayer {
-    const {textContentSource, container} = options;
+    const { textContentSource, container } = options;
     const textDivs: HTMLElement[] = [];
     const textContentItemsStr: string[] = [];
 
@@ -311,7 +311,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         }
 
         if (ownsScaleCssVars) {
-            const {scaleFactor, userUnit, totalScaleFactor} = resolveTotalScale(viewport);
+            const { scaleFactor, userUnit, totalScaleFactor } = resolveTotalScale(viewport);
             container.style.setProperty('--scale-factor', String(scaleFactor));
             container.style.setProperty('--user-unit', String(userUnit));
             container.style.setProperty('--total-scale-factor', String(totalScaleFactor));
@@ -330,7 +330,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
             container.style.removeProperty('--min-font-size');
             return;
         }
-        const {totalScaleFactor} = resolveTotalScale(viewport);
+        const { totalScaleFactor } = resolveTotalScale(viewport);
         const smallestRenderedPx = minFontHeight * totalScaleFactor;
         if (smallestRenderedPx > 0 && smallestRenderedPx < browserMinFontSize) {
             const factor = Math.ceil((browserMinFontSize / smallestRenderedPx) * 100) / 100;
@@ -350,7 +350,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const pageMatrix = buildUnrotatedPageMatrix(bounds, currentViewport.dontFlip);
         const ctx = createMeasureContext(doc);
         const fontAscentCache = new Map<string, number>();
-        const lastFontRef = {value: ''};
+        const lastFontRef = { value: '' };
         const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
         const markedContentStack: HTMLSpanElement[] = [];
 
@@ -527,7 +527,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     if (cancelled) {
                         throw createCancellationError();
                     }
-                    const {value, done} = await reader.read();
+                    const { value, done } = await reader.read();
                     if (cancelled) {
                         throw createCancellationError();
                     }

@@ -1,16 +1,16 @@
-import {expect} from 'vitest';
-import {readFileSync, realpathSync} from 'node:fs';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString} from 'pdf-lib';
-import type {Page} from 'puppeteer-core';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {collectDescendantPidsUnix, isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { expect } from 'vitest';
+import { readFileSync, realpathSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString } from 'pdf-lib';
+import type { Page } from 'puppeteer-core';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 
 export const LARGE_PDF_TIMEOUT_MS = 360_000;
 
@@ -24,14 +24,14 @@ export const NOTE_TEXT_ENTRY_TIMEOUT_MS = 20_000;
 export const execFileAsync = promisify(execFile);
 
 interface IStagedArtifactCaptureWindow extends Window {
-    __largePdfStagedArtifactCapture?: {artifact: ITypedStagedArtifact | null};
+    __largePdfStagedArtifactCapture?: { artifact: ITypedStagedArtifact | null };
     __resumeLargePdfStagedArtifactCommit?: () => void;
 }
 
 export async function installStagedArtifactCapture(page: Page) {
     await page.evaluate(() => {
         const captureWindow = window as IStagedArtifactCaptureWindow;
-        captureWindow.__largePdfStagedArtifactCapture = {artifact: null};
+        captureWindow.__largePdfStagedArtifactCapture = { artifact: null };
         let resumeCommit = () => {};
         const commitBarrier = new Promise<void>((resolve) => {
             resumeCommit = resolve;
@@ -136,7 +136,7 @@ export async function waitForCrashCheckpointPath(sessionName: string, expectedPa
             () => {
                 try {
                     const stored = (readWorkspaceRecoveryRecords(sessionName)[0] ?? {}) as {
-                        checkpoint?: {tabs?: Array<{sourceRef?: string | null}>};
+                        checkpoint?: { tabs?: Array<{ sourceRef?: string | null }> };
                     };
                     return (
                         stored.checkpoint?.tabs?.some(
@@ -147,7 +147,7 @@ export async function waitForCrashCheckpointPath(sessionName: string, expectedPa
                     return false;
                 }
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
         )
         .toBe(true);
 }
@@ -157,10 +157,10 @@ export async function waitForRestoredDocument(page: Page, expectedPath: string) 
     await expect
         .poll(
             async () => {
-                const state = await readWorkspaceStateValues<{originalPath?: string | null}>(page, ['originalPath']);
+                const state = await readWorkspaceStateValues<{ originalPath?: string | null }>(page, ['originalPath']);
                 return typeof state.originalPath === 'string' ? realpathSync(state.originalPath) : null;
             },
-            {timeout: LARGE_PDF_TIMEOUT_MS},
+            { timeout: LARGE_PDF_TIMEOUT_MS },
         )
         .toBe(expectedRealPath);
     await waitForPdfLoaded(page, LARGE_PDF_TIMEOUT_MS);
@@ -172,9 +172,9 @@ export async function waitForWholeAnnotationInventory(page: Page) {
     await expect
         .poll(
             async () =>
-                (await readWorkspaceStateValues<{annotationInventory?: {complete: boolean} | null}>(page, ['annotationInventory']))
+                (await readWorkspaceStateValues<{ annotationInventory?: { complete: boolean } | null }>(page, ['annotationInventory']))
                     .annotationInventory?.complete ?? false,
-            {timeout: LARGE_PDF_TIMEOUT_MS},
+            { timeout: LARGE_PDF_TIMEOUT_MS },
         )
         .toBe(true);
 }
@@ -201,7 +201,7 @@ export async function expectCleanAnnotationHydration(page: Page) {
                     hasPendingUnsavedChanges: dirty?.hasPendingUnsavedChanges ?? null,
                 };
             },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+            { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
         )
         .toSatisfy(
             (state) =>
@@ -215,7 +215,7 @@ export async function expectCleanAnnotationHydration(page: Page) {
 
 export async function qpdfCheck(filePath: string) {
     await runDesktopQpdfWasm(
-        {command: 'check', inputPath: filePath},
+        { command: 'check', inputPath: filePath },
         {
             timeoutMs: 120_000,
             commandLabel: 'qpdf(e2e-large-check)',
@@ -231,7 +231,7 @@ export async function readQpdfObject(
     },
     streamData: 'filtered' | 'none' | 'raw' = 'raw',
 ) {
-    const {stdout} = await runDesktopQpdfWasm(
+    const { stdout } = await runDesktopQpdfWasm(
         {
             command: 'inspect',
             inspect: {
@@ -239,7 +239,7 @@ export async function readQpdfObject(
                 inputPath: filePath,
                 objectNumber: String(objectRef.objectNumber),
                 generation: String(objectRef.generationNumber),
-                ...(streamData === 'none' ? {} : {stream: streamData}),
+                ...(streamData === 'none' ? {} : { stream: streamData }),
             },
         },
         {
@@ -418,7 +418,7 @@ export function getPdfStringValue(value: unknown) {
 }
 
 export async function readPdfNoteContents(filePath: string) {
-    const doc = await PDFDocument.load(readFileSync(filePath), {updateMetadata: false});
+    const doc = await PDFDocument.load(readFileSync(filePath), { updateMetadata: false });
     const notes: Array<{
         contents: string;
         name: string;

@@ -1,12 +1,12 @@
-import type {EventEmitter as TEventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {createPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import type { EventEmitter as TEventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { createPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     assertExclusiveRendererPid,
     createBoundedPdfRangeReader,
@@ -22,10 +22,10 @@ import {
     resolveRasterAsset,
     verifyStagedNetpbmFile,
 } from '@electron/pdf/pdfRasterHost';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {computePnmByteLength, createPpmRaster, encodePnm, packRgbaRowToPnm, writePpmTile} from '@ocr-core/ppmRaster';
-import {type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage} from '@contracts/pdfRasterJob';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { computePnmByteLength, createPpmRaster, encodePnm, packRgbaRowToPnm, writePpmTile } from '@ocr-core/ppmRaster';
+import { type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage } from '@contracts/pdfRasterJob';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -53,7 +53,7 @@ interface IMockElectronState {
     nextWebContentsId: number;
     nextPid: number;
     sessionFromPathCalls: number;
-    sessionProxyConfigs: Array<{mode?: string}>;
+    sessionProxyConfigs: Array<{ mode?: string }>;
     browserWindowCalls: number;
     destroyedWindows: number;
     loadUrlImpl: ((url: string) => Promise<void>) | null;
@@ -94,9 +94,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 vi.mock('electron', async () => {
-    const {EventEmitter} = await import('node:events');
-    const {writeFile: mockWriteFile} = await import('node:fs/promises');
-    const {tmpdir: mockTmpdir} = await import('node:os');
+    const { EventEmitter } = await import('node:events');
+    const { writeFile: mockWriteFile } = await import('node:fs/promises');
+    const { tmpdir: mockTmpdir } = await import('node:os');
 
     class MockPort extends EventEmitter {
         peer: MockPort | null = null;
@@ -117,7 +117,7 @@ vi.mock('electron', async () => {
             const target = this.peer;
             queueMicrotask(() => {
                 if (!target.closed) {
-                    target.emit('message', {data});
+                    target.emit('message', { data });
                 }
             });
         }
@@ -136,7 +136,7 @@ vi.mock('electron', async () => {
     }
 
     class MockSession extends EventEmitter {
-        async setProxy(config: {mode?: string}) {
+        async setProxy(config: { mode?: string }) {
             mockState.sessionProxyConfigs.push(config);
         }
         setPermissionCheckHandler() {}
@@ -160,11 +160,11 @@ vi.mock('electron', async () => {
             isDestroyed: () => boolean;
             getOSProcessId: () => number;
             setWindowOpenHandler: () => void;
-            postMessage: (channel: string, message: {job: string; nonce: string}, ports: MockPort[]) => void;
+            postMessage: (channel: string, message: { job: string; nonce: string }, ports: MockPort[]) => void;
             downloadURL: (url: string) => void;
         };
 
-        constructor(options: {webPreferences?: {session?: MockSession}} = {}) {
+        constructor(options: { webPreferences?: { session?: MockSession } } = {}) {
             super();
             mockState.browserWindowCalls += 1;
             const wcId = mockState.nextWebContentsId++;
@@ -181,16 +181,16 @@ vi.mock('electron', async () => {
                 const rendererApi: IMockRendererPort = {
                     sendToMain: (msg) => rendererPort.postMessage(msg),
                 };
-                rendererPort.on('message', (event: {data: TPdfRasterMainToRendererMessage}) => {
+                rendererPort.on('message', (event: { data: TPdfRasterMainToRendererMessage }) => {
                     mockState.receivedMainMessages.push(event.data);
                     if (mockState.onMainMessage) {
                         mockState.onMainMessage(event.data, rendererApi);
                         return;
                     }
                     if (event.data.type === 'open') {
-                        rendererApi.sendToMain({type: 'opened', job: event.data.job, numPages: 2});
+                        rendererApi.sendToMain({ type: 'opened', job: event.data.job, numPages: 2 });
                     } else if (event.data.type === 'close' || event.data.type === 'cancel') {
-                        rendererApi.sendToMain({type: 'closed', job: event.data.job});
+                        rendererApi.sendToMain({ type: 'closed', job: event.data.job });
                     }
                 });
                 rendererPort.start();
@@ -234,7 +234,7 @@ vi.mock('electron', async () => {
                     });
                 };
 
-                const event = {preventDefault: () => {}};
+                const event = { preventDefault: () => {} };
                 this.sessionRef.emit('will-download', event, item, wc);
                 if (state !== 'progressing' || !payload || !savePath) {
                     return;
@@ -294,7 +294,7 @@ vi.mock('electron', async () => {
                 return new MockSession();
             },
         },
-        webContents: {getAllWebContents: () => []},
+        webContents: { getAllWebContents: () => [] },
     };
 });
 
@@ -312,10 +312,10 @@ async function makeMockHostFixtures() {
     const scratchRoot = join(root, 'scratch');
     const pdfPath = join(root, 'sample.pdf');
     await writeFile(pdfPath, new Uint8Array(2048).fill(0x25));
-    await mkdir(assetsDir, {recursive: true});
-    await mkdir(scratchRoot, {recursive: true});
+    await mkdir(assetsDir, { recursive: true });
+    await mkdir(scratchRoot, { recursive: true });
     await writeFile(join(assetsDir, 'preload.cjs'), '// mock preload\n', 'utf8');
-    return {root, assetsDir, scratchRoot, pdfPath};
+    return { root, assetsDir, scratchRoot, pdfPath };
 }
 
 function createTestBroker() {
@@ -344,7 +344,7 @@ afterEach(async () => {
     resetMockState();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     }
 });
 
@@ -378,16 +378,16 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
                 uniqueReadBytes: 1024,
             });
             // Exceeding maxRangeReadBytes fails closed.
-            await expect(reader.readRange(0, 1025)).rejects.toMatchObject({code: 'RANGE_OUT_OF_BOUNDS'});
+            await expect(reader.readRange(0, 1025)).rejects.toMatchObject({ code: 'RANGE_OUT_OF_BOUNDS' });
             // Exceeding aggregate cap fails closed.
-            await expect(reader.readRange(1024, 512)).rejects.toMatchObject({code: 'RANGE_LIMIT_EXCEEDED'});
+            await expect(reader.readRange(1024, 512)).rejects.toMatchObject({ code: 'RANGE_LIMIT_EXCEEDED' });
 
             // Replacing the file at sourcePath atomically triggers SOURCE_REPLACED!
             const replacementPath = join(dir, 'replacement.pdf');
             await writeFile(replacementPath, payload);
             await rename(replacementPath, pdfPath);
-            await expect(reader.assertSourceCurrent()).rejects.toMatchObject({code: 'SOURCE_REPLACED'});
-            await expect(reader.readRange(0, 100)).rejects.toMatchObject({code: 'SOURCE_REPLACED'});
+            await expect(reader.assertSourceCurrent()).rejects.toMatchObject({ code: 'SOURCE_REPLACED' });
+            await expect(reader.readRange(0, 100)).rejects.toMatchObject({ code: 'SOURCE_REPLACED' });
         } finally {
             await reader.close();
         }
@@ -400,25 +400,25 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
         const validP6 = encodePnm(4, 3, 3, pixels);
         await writeFile(p6Path, validP6);
 
-        const info = await verifyStagedNetpbmFile(p6Path, {width: 4, height: 3, channels: 3});
+        const info = await verifyStagedNetpbmFile(p6Path, { width: 4, height: 3, channels: 3 });
         expect(info.format).toBe('P6');
         expect(info.expectedTotalBytes).toBe(validP6.byteLength);
 
         // Wrong channel expectation fails.
-        await expect(verifyStagedNetpbmFile(p6Path, {width: 4, height: 3, channels: 1})).rejects.toMatchObject({
+        await expect(verifyStagedNetpbmFile(p6Path, { width: 4, height: 3, channels: 1 })).rejects.toMatchObject({
             code: 'VERIFICATION_FAILED',
         });
         // Truncated file fails.
         const shortPath = join(dir, 'short.ppm');
         await writeFile(shortPath, validP6.subarray(0, validP6.byteLength - 1));
-        await expect(verifyStagedNetpbmFile(shortPath, {width: 4, height: 3, channels: 3})).rejects.toMatchObject({
+        await expect(verifyStagedNetpbmFile(shortPath, { width: 4, height: 3, channels: 3 })).rejects.toMatchObject({
             code: 'VERIFICATION_FAILED',
         });
         // Garbage header with matching total byte length fails.
         const corruptPath = join(dir, 'corrupt.ppm');
         const corrupt = new Uint8Array(validP6.byteLength).fill(0x41);
         await writeFile(corruptPath, corrupt);
-        await expect(verifyStagedNetpbmFile(corruptPath, {width: 4, height: 3, channels: 3})).rejects.toMatchObject({
+        await expect(verifyStagedNetpbmFile(corruptPath, { width: 4, height: 3, channels: 3 })).rejects.toMatchObject({
             code: 'VERIFICATION_FAILED',
         });
     });
@@ -426,15 +426,15 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
     it('refuses a shared renderer PID (viewer exclusivity) and proves K1 exit escalation without signaling a recycled PID', async () => {
         expect(() =>
             assertExclusiveRendererPid(2, 4242, [
-                {id: 1, isDestroyed: () => false, getOSProcessId: () => 4242},
-                {id: 2, isDestroyed: () => false, getOSProcessId: () => 4242},
+                { id: 1, isDestroyed: () => false, getOSProcessId: () => 4242 },
+                { id: 2, isDestroyed: () => false, getOSProcessId: () => 4242 },
             ]),
         ).toThrow(PdfRasterHostError);
 
         expect(() =>
             assertExclusiveRendererPid(2, 4242, [
-                {id: 1, isDestroyed: () => false, getOSProcessId: () => 1111},
-                {id: 2, isDestroyed: () => false, getOSProcessId: () => 4242},
+                { id: 1, isDestroyed: () => false, getOSProcessId: () => 1111 },
+                { id: 2, isDestroyed: () => false, getOSProcessId: () => 4242 },
             ]),
         ).not.toThrow();
 
@@ -447,7 +447,7 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
             sigtermWaitMs: 50,
             sigkillWaitMs: 50,
             processOps: {
-                getAllWebContents: () => [{id: 1, isDestroyed: () => false, getOSProcessId: () => 1111}],
+                getAllWebContents: () => [{ id: 1, isDestroyed: () => false, getOSProcessId: () => 1111 }],
                 readProcessStartTime: async () => (alive ? '1000.000001' : ''),
                 isRecordedProcessRunning: async () => alive,
                 killPid: (_pid, signal) => {
@@ -516,7 +516,7 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
 describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification regressions', () => {
     it('S3: rejects Windows cross-drive, UNC, backslash, traversal, and absolute-relative paths in static file containment', () => {
         const assetsDir = join('local', 'pdf-raster');
-        const paths = {pageOps: '/wasm/by-content/page-ops/evb-pdf-page-ops.wasm', tile: '/wasm/by-content/tile/evb-pdf-tile.wasm'};
+        const paths = { pageOps: '/wasm/by-content/page-ops/evb-pdf-page-ops.wasm', tile: '/wasm/by-content/tile/evb-pdf-tile.wasm' };
         for (const file of ['entry.js', 'sink.worker.js', 'rangePdf.worker.js', 'index.html']) {
             expect(resolveRasterAsset('/' + file, assetsDir, paths)).toBe(join(assetsDir, file));
         }
@@ -622,12 +622,12 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
 
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 2});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 2 });
             } else if (msg.type === 'render') {
                 // Hold pageReady to simulate an active page render in the hidden renderer.
                 renderDispatched();
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
 
@@ -646,7 +646,7 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         const pageController = new AbortController();
         const renderPromise = job.renderPage({
             page: 1,
-            box: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100},
+            box: { xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100 },
             rotation: 0,
             userUnit: 1,
             dpi: 72,
@@ -656,7 +656,7 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         await renderDispatchedPromise;
         pageController.abort(new DOMException('Page canceled after dispatch', 'AbortError'));
 
-        await expect(renderPromise).rejects.toMatchObject({name: 'AbortError'});
+        await expect(renderPromise).rejects.toMatchObject({ name: 'AbortError' });
         // Full K1 teardown MUST already be complete before renderPage rejected!
         expect(mockState.receivedMainMessages.some((m) => m.type === 'cancel')).toBe(true);
         expect(mockState.destroyedWindows).toBe(1);
@@ -668,12 +668,12 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         await expect(
             job.renderPage({
                 page: 2,
-                box: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100},
+                box: { xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100 },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 72,
             }),
-        ).rejects.toMatchObject({code: 'CANCELED'});
+        ).rejects.toMatchObject({ code: 'CANCELED' });
     });
 
     it('S7: cleanupStagedOutputs refuses deletion while terminationProven is null or false and deletes only when true', async () => {
@@ -694,11 +694,11 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             },
         });
         expect(liveJob.getMetrics().terminationProven).toBeNull();
-        await expect(liveJob.cleanupStagedOutputs()).rejects.toMatchObject({code: 'INVALID_STATE'});
+        await expect(liveJob.cleanupStagedOutputs()).rejects.toMatchObject({ code: 'INVALID_STATE' });
         expect(existsSync(liveJob.stagedDir)).toBe(true);
 
         // After proven close with keepStagedOutputs: true, terminationProven === true -> cleanupStagedOutputs deletes jobDir.
-        const closed = await liveJob.close({keepStagedOutputs: true});
+        const closed = await liveJob.close({ keepStagedOutputs: true });
         expect(closed.terminationProven).toBe(true);
         expect(existsSync(liveJob.stagedDir)).toBe(true);
         await liveJob.cleanupStagedOutputs();
@@ -729,9 +729,9 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
                 })(),
             },
         });
-        await expect(unprovenJob.close({keepStagedOutputs: false})).rejects.toMatchObject({code: 'TERMINATION_UNPROVEN'});
+        await expect(unprovenJob.close({ keepStagedOutputs: false })).rejects.toMatchObject({ code: 'TERMINATION_UNPROVEN' });
         expect(unprovenJob.getMetrics().terminationProven).toBe(false);
-        await expect(unprovenJob.cleanupStagedOutputs()).rejects.toMatchObject({code: 'TERMINATION_UNPROVEN'});
+        await expect(unprovenJob.cleanupStagedOutputs()).rejects.toMatchObject({ code: 'TERMINATION_UNPROVEN' });
         expect(existsSync(unprovenJob.stagedDir)).toBe(true);
     });
 
@@ -759,7 +759,7 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         // Simulate Windows EBUSY on session/jobDir while stagedDir itself can be removed.
         mockState.failRmPredicate = (targetPath) => targetPath === sessionDir || targetPath === jobDir;
 
-        const closed = await job.close({keepStagedOutputs: true});
+        const closed = await job.close({ keepStagedOutputs: true });
         expect(closed.terminationProven).toBe(true);
         expect(existsSync(job.stagedDir)).toBe(true);
 
@@ -786,7 +786,7 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
         await writeFile(join(secondSessionDir, 'DIPS'), 'locked');
         mockState.failRmPredicate = (targetPath) => targetPath === secondSessionDir || targetPath === secondJobDir;
 
-        const secondClosed = await secondJob.close({keepStagedOutputs: false});
+        const secondClosed = await secondJob.close({ keepStagedOutputs: false });
         expect(secondClosed.terminationProven).toBe(true);
         expect(secondClosed.scratchRemoved).toBe(false);
         expect(existsSync(secondJob.stagedDir)).toBe(false);
@@ -810,10 +810,10 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
 
         // 1. Mixed batch (page 1 cheap known + page 2 omitted complexity): standalone lease sizes to max (~398 MiB),
         //    page 1 runs in shared flight, page 2 runs in exclusive flight (never inheriting page 1's cheap inventory!).
-        const observedFlightByPage = new Map<number, {sharedActive: number; exclusiveActive: boolean}>();
+        const observedFlightByPage = new Map<number, { sharedActive: number; exclusiveActive: boolean }>();
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 2});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 2 });
             } else if (msg.type === 'render') {
                 const snap = getPdfRasterHostFlightSnapshot();
                 observedFlightByPage.set(msg.page, {
@@ -832,9 +832,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                     bytes: tileBytes,
                 });
             } else if (msg.type === 'tileAck') {
-                port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes});
+                port.sendToMain({ type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes });
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
 
@@ -853,7 +853,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             pages: [
                 {
                     page: 1,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -861,7 +861,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 },
                 {
                     page: 2,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -872,8 +872,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             expect(acquireSpy).toHaveBeenCalledTimes(1);
             const reservedBytes = acquireSpy.mock.calls[0]![0].resources.estimatedResidentBytes;
             expect(reservedBytes).toBeGreaterThan(PDF_RASTER_COMPLEXITY_EXCLUSIVE_THRESHOLD_BYTES);
-            expect(observedFlightByPage.get(1)).toEqual({sharedActive: 1, exclusiveActive: false});
-            expect(observedFlightByPage.get(2)).toEqual({sharedActive: 0, exclusiveActive: true});
+            expect(observedFlightByPage.get(1)).toEqual({ sharedActive: 1, exclusiveActive: false });
+            expect(observedFlightByPage.get(2)).toEqual({ sharedActive: 0, exclusiveActive: true });
         } finally {
             await batch.cleanupStagedOutputs();
         }
@@ -887,7 +887,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 kind: 'test-parent',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 1, ioWeight: 2},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 1, ioWeight: 2 },
             },
             async (brokerRun) => {
                 await expect(
@@ -904,7 +904,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                         pages: [
                             {
                                 page: 1,
-                                box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                                box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                                 rotation: 0,
                                 userUnit: 1,
                                 dpi: 72,
@@ -912,14 +912,14 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                             },
                             {
                                 page: 2,
-                                box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                                box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                                 rotation: 0,
                                 userUnit: 1,
                                 dpi: 72,
                             },
                         ],
                     }),
-                ).rejects.toMatchObject({code: 'COMPLEXITY_BUDGET_EXCEEDED'});
+                ).rejects.toMatchObject({ code: 'COMPLEXITY_BUDGET_EXCEEDED' });
             },
         );
         expect(observedFlightByPage.has(1)).toBe(true);
@@ -944,7 +944,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             pages: [
                 {
                     page: 1,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -952,7 +952,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 },
                 {
                     page: 2,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -963,8 +963,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             expect(topLevelAcquireSpy).toHaveBeenCalledTimes(1);
             const reservedBytes = topLevelAcquireSpy.mock.calls[0]![0].resources.estimatedResidentBytes;
             expect(reservedBytes).toBeGreaterThan(PDF_RASTER_COMPLEXITY_EXCLUSIVE_THRESHOLD_BYTES);
-            expect(observedFlightByPage.get(1)).toEqual({sharedActive: 1, exclusiveActive: false});
-            expect(observedFlightByPage.get(2)).toEqual({sharedActive: 0, exclusiveActive: true});
+            expect(observedFlightByPage.get(1)).toEqual({ sharedActive: 1, exclusiveActive: false });
+            expect(observedFlightByPage.get(2)).toEqual({ sharedActive: 0, exclusiveActive: true });
         } finally {
             await mixedWithTopLevelCheap.cleanupStagedOutputs();
         }
@@ -999,13 +999,13 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
                 openRevision = msg.revision;
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 1 });
             } else if (msg.type === 'render') {
                 renderPort = port;
                 renderJobId = msg.job;
                 renderDispatched();
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
 
@@ -1025,7 +1025,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
 
             const renderPromise = job.renderPage({
                 page: 1,
-                box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 72,
@@ -1048,8 +1048,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 code: 'SOURCE_REPLACED',
             });
             const rangeErrorFrame = mockState.receivedMainMessages.find((m) => m.type === 'rangeError');
-            expect(rangeErrorFrame).toMatchObject({code: 'SOURCE_REPLACED'});
-            await job.close({keepStagedOutputs: false});
+            expect(rangeErrorFrame).toMatchObject({ code: 'SOURCE_REPLACED' });
+            await job.close({ keepStagedOutputs: false });
         } finally {
             await view.dispose();
         }
@@ -1089,7 +1089,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             },
         });
         onTestFinished(async () => {
-            await jobA.close({keepStagedOutputs: false});
+            await jobA.close({ keepStagedOutputs: false });
             await view.dispose();
             await shutdownPdfPageOpsWorkers();
         });
@@ -1133,7 +1133,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 kind: 'test-parent',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 1, ioWeight: 2},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 512 * MIB, nativeProcesses: 1, ioWeight: 2 },
             },
             async (brokerRun) => {
                 await expect(
@@ -1159,9 +1159,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         expect(existsSync(view.stageDir)).toBe(true);
 
         // Closing consumer A lets dispose() complete and remove the stage cleanly.
-        await jobA.close({keepStagedOutputs: false});
+        await jobA.close({ keepStagedOutputs: false });
         const disposed = await disposePromise;
-        expect(disposed).toEqual({removed: true, terminationProven: true});
+        expect(disposed).toEqual({ removed: true, terminationProven: true });
         expect(existsSync(view.stageDir)).toBe(false);
         expect(broker.getSnapshot()).toEqual(parkedSnapshot);
     });
@@ -1194,8 +1194,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         );
 
         // Currently queued waiters reject promptly with TERMINATION_UNPROVEN while the hold remains active.
-        await expect(queuedShared).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN'});
-        await expect(queuedExclusive).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN'});
+        await expect(queuedShared).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN' });
+        await expect(queuedExclusive).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN' });
         expect(gate.getSnapshot()).toEqual({
             sharedActive: 0,
             exclusiveActive: true,
@@ -1204,8 +1204,8 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         });
 
         // Future acquisitions also reject promptly instead of hanging.
-        await expect(gate.acquireShared()).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN'});
-        await expect(gate.acquireExclusive()).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN'});
+        await expect(gate.acquireShared()).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN' });
+        await expect(gate.acquireExclusive()).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'TERMINATION_UNPROVEN' });
 
         // Once the late exit proof resolves true, the held slot releases and the gate recovers cleanly!
         lateExitProof.resolve(true);
@@ -1254,7 +1254,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
 
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 2});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 2 });
             } else if (msg.type === 'render') {
                 if (msg.page === 1) {
                     port.sendToMain({
@@ -1279,9 +1279,9 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                     });
                 }
             } else if (msg.type === 'tileAck') {
-                port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes});
+                port.sendToMain({ type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalPnmBytes });
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
 
@@ -1307,7 +1307,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         // Page 1 stages cleanly on disk.
         const page1 = await job.renderPage({
             page: 1,
-            box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+            box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
             rotation: 0,
             userUnit: 1,
             dpi: 72,
@@ -1318,14 +1318,14 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         // BEFORE releasing the flight slot, while preserving page 1's staged file on disk!
         const page2Promise = job.renderPage({
             page: 2,
-            box: {xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4},
+            box: { xPoints: 0, yPoints: 0, widthPoints: 4, heightPoints: 4 },
             rotation: 0,
             userUnit: 1,
             dpi: 72,
         });
 
         await exitCheckEntered.promise;
-        expect(flightGate.getSnapshot()).toMatchObject({exclusiveActive: true, sharedActive: 0});
+        expect(flightGate.getSnapshot()).toMatchObject({ exclusiveActive: true, sharedActive: 0 });
         expect(mockState.destroyedWindows).toBe(1);
 
         releaseExitCheck.resolve();
@@ -1345,7 +1345,7 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
         expect(existsSync(page1.outputPath)).toBe(true);
 
         // Explicit close({keepStagedOutputs: false}) still cleans up the job scratch directory cleanly.
-        const closed = await job.close({keepStagedOutputs: false});
+        const closed = await job.close({ keepStagedOutputs: false });
         expect(closed.terminationProven).toBe(true);
         expect(closed.scratchRemoved).toBe(true);
         expect(existsSync(page1.outputPath)).toBe(false);
@@ -1371,7 +1371,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
 
         for (const channels of [3, 1] as const) {
             const targetPath = join(dir, `page-ch${channels}.${channels === 3 ? 'ppm' : 'pgm'}`);
-            const writer = await createStagedNetpbmTileWriter({targetPath, width, height, channels, tileCapPx});
+            const writer = await createStagedNetpbmTileWriter({ targetPath, width, height, channels, tileCapPx });
             let tileIndex = 0;
             for (let top = 0; top < height; top += tileCapPx) {
                 for (let left = 0; left < width; left += tileCapPx) {
@@ -1382,7 +1382,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                         const srcOffset = ((top + row) * width + left) * 4;
                         packRgbaRowToPnm(fullRgba, srcOffset, tileWidth, channels, packed, row * tileWidth * channels);
                     }
-                    await writer.writeTile({tileIndex, left, top, tileWidth, tileHeight, bytes: packed});
+                    await writer.writeTile({ tileIndex, left, top, tileWidth, tileHeight, bytes: packed });
                     tileIndex += 1;
                 }
             }
@@ -1393,7 +1393,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
 
             const actualBytes = new Uint8Array(await readFile(targetPath));
             expect(actualBytes).toEqual(expected.image);
-            const verified = await verifyStagedNetpbmFile(targetPath, {width, height, channels});
+            const verified = await verifyStagedNetpbmFile(targetPath, { width, height, channels });
             expect(verified.format).toBe(channels === 3 ? 'P6' : 'P5');
             expect(verified.expectedTotalBytes).toBe(expected.image.byteLength);
         }
@@ -1417,7 +1417,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             tileCapPx: 64,
         });
         expect(existsSync(incompletePath)).toBe(true);
-        await expect(incompleteWriter.finish()).rejects.toMatchObject({code: 'VERIFICATION_FAILED'});
+        await expect(incompleteWriter.finish()).rejects.toMatchObject({ code: 'VERIFICATION_FAILED' });
         expect(existsSync(incompletePath)).toBe(false);
 
         // 2. Out-of-order / mismatched tile geometry deletes the partial file.
@@ -1438,13 +1438,13 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                 tileHeight: 64,
                 bytes: new Uint8Array(64 * 64 * 3),
             }),
-        ).rejects.toMatchObject({code: 'INVALID_MESSAGE'});
+        ).rejects.toMatchObject({ code: 'INVALID_MESSAGE' });
         expect(existsSync(badTilePath)).toBe(false);
 
         // 3. Short write (bytesWritten === 0) fails with SHORT_WRITE and cleans up the partial file.
         const shortPath = join(dir, 'short.ppm');
         await writeFile(shortPath, new Uint8Array(0));
-        await rm(shortPath, {force: true});
+        await rm(shortPath, { force: true });
         let shortWrites = 0;
         let shortClosed = false;
         const shortWriter = await createStagedNetpbmTileWriter({
@@ -1458,9 +1458,9 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                 return {
                     write: async (_buf, _off, len) => {
                         shortWrites += 1;
-                        return {bytesWritten: shortWrites === 1 ? len : 0};
+                        return { bytesWritten: shortWrites === 1 ? len : 0 };
                     },
-                    stat: async () => ({size: 0}),
+                    stat: async () => ({ size: 0 }),
                     close: async () => {
                         shortClosed = true;
                     },
@@ -1476,7 +1476,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                 tileHeight: 16,
                 bytes: new Uint8Array(16 * 16 * 3),
             }),
-        ).rejects.toMatchObject({code: 'SHORT_WRITE'});
+        ).rejects.toMatchObject({ code: 'SHORT_WRITE' });
         expect(shortClosed).toBe(true);
         expect(existsSync(shortPath)).toBe(false);
 
@@ -1500,9 +1500,9 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                             err.code = 'ENOSPC';
                             throw err;
                         }
-                        return {bytesWritten: len};
+                        return { bytesWritten: len };
                     },
-                    stat: async () => ({size: 0}),
+                    stat: async () => ({ size: 0 }),
                     close: async () => {
                         enospcClosed = true;
                     },
@@ -1518,7 +1518,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
                 tileHeight: 16,
                 bytes: new Uint8Array(16 * 16 * 3),
             }),
-        ).rejects.toMatchObject({code: 'SCRATCH_BUDGET_EXCEEDED'});
+        ).rejects.toMatchObject({ code: 'SCRATCH_BUDGET_EXCEEDED' });
         expect(enospcClosed).toBe(true);
         expect(existsSync(enospcPath)).toBe(false);
     });
@@ -1537,28 +1537,28 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         const ackedIndices: number[] = [];
         const sentTiles: number[] = [];
         const tilePayloads = [
-            {tileIndex: 0, left: 0, top: 0, tileWidth: 64, tileHeight: 64, bytes: new Uint8Array(64 * 64 * 3).fill(10)},
-            {tileIndex: 1, left: 64, top: 0, tileWidth: 36, tileHeight: 64, bytes: new Uint8Array(36 * 64 * 3).fill(20)},
-            {tileIndex: 2, left: 0, top: 64, tileWidth: 64, tileHeight: 36, bytes: new Uint8Array(64 * 36 * 3).fill(30)},
-            {tileIndex: 3, left: 64, top: 64, tileWidth: 36, tileHeight: 36, bytes: new Uint8Array(36 * 36 * 3).fill(40)},
+            { tileIndex: 0, left: 0, top: 0, tileWidth: 64, tileHeight: 64, bytes: new Uint8Array(64 * 64 * 3).fill(10) },
+            { tileIndex: 1, left: 64, top: 0, tileWidth: 36, tileHeight: 64, bytes: new Uint8Array(36 * 64 * 3).fill(20) },
+            { tileIndex: 2, left: 0, top: 64, tileWidth: 64, tileHeight: 36, bytes: new Uint8Array(64 * 36 * 3).fill(30) },
+            { tileIndex: 3, left: 64, top: 64, tileWidth: 36, tileHeight: 36, bytes: new Uint8Array(36 * 36 * 3).fill(40) },
         ];
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 1 });
             } else if (msg.type === 'render') {
                 sentTiles.push(0);
-                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+                port.sendToMain({ type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]! });
             } else if (msg.type === 'tileAck') {
                 ackedIndices.push(msg.tileIndex);
                 const nextIndex = msg.tileIndex + 1;
                 if (nextIndex < expectedTileCount) {
                     sentTiles.push(nextIndex);
-                    port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[nextIndex]!});
+                    port.sendToMain({ type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[nextIndex]! });
                 } else {
-                    port.sendToMain({type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalBytes});
+                    port.sendToMain({ type: 'pageComplete', job: msg.job, seq: msg.seq, bytes: totalBytes });
                 }
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
 
@@ -1567,7 +1567,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
             broker,
-            limits: {maxTilePx: tileCapPx},
+            limits: { maxTilePx: tileCapPx },
             processOps: {
                 getAllWebContents: () => [],
                 readProcessStartTime: async () => '4000.0001',
@@ -1576,7 +1576,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         });
         const rendered = await job.renderPage({
             page: 1,
-            box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+            box: { xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height },
             rotation: 0,
             userUnit: 1,
             dpi: 72,
@@ -1585,7 +1585,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         expect(ackedIndices).toEqual([0, 1, 2, 3]);
         expect(rendered.bytes).toBe(totalBytes);
         expect(existsSync(rendered.outputPath)).toBe(true);
-        await job.close({keepStagedOutputs: false});
+        await job.close({ keepStagedOutputs: false });
         expect(existsSync(rendered.outputPath)).toBe(false);
 
         // 2. Mid-stream cancellation after tile 0 removes partial staged file and completes K1 teardown.
@@ -1593,11 +1593,11 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         let observedTargetPath = '';
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 1 });
             } else if (msg.type === 'render') {
-                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+                port.sendToMain({ type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]! });
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
         const cancelJob = await openPdfRasterJob({
@@ -1605,8 +1605,8 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
             broker,
-            limits: {maxTilePx: tileCapPx},
-            onPageTileWritten: ({targetPath}) => {
+            limits: { maxTilePx: tileCapPx },
+            onPageTileWritten: ({ targetPath }) => {
                 observedTargetPath = targetPath;
                 cancelController.abort(new DOMException('Cancel mid-tile-stream', 'AbortError'));
             },
@@ -1619,28 +1619,28 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         await expect(
             cancelJob.renderPage({
                 page: 1,
-                box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+                box: { xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 72,
                 signal: cancelController.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(observedTargetPath).not.toBe('');
         expect(existsSync(observedTargetPath)).toBe(false);
         expect(cancelJob.getMetrics().terminationProven).toBe(true);
         expect(broker.getSnapshot().active).toBe(0);
 
         // 3. Renderer crash mid-tile-stream rejects with RENDERER_CRASHED and cleans up partial staged file.
-        let crashWebContents: {emit: (event: string, ...args: unknown[]) => boolean} | null = null;
+        let crashWebContents: { emit: (event: string, ...args: unknown[]) => boolean } | null = null;
         let crashTargetPath = '';
         mockState.onMainMessage = (msg, port) => {
             if (msg.type === 'open') {
-                port.sendToMain({type: 'opened', job: msg.job, numPages: 1});
+                port.sendToMain({ type: 'opened', job: msg.job, numPages: 1 });
             } else if (msg.type === 'render') {
-                port.sendToMain({type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]!});
+                port.sendToMain({ type: 'tile', job: msg.job, seq: msg.seq, ...tilePayloads[0]! });
             } else if (msg.type === 'close' || msg.type === 'cancel') {
-                port.sendToMain({type: 'closed', job: msg.job});
+                port.sendToMain({ type: 'closed', job: msg.job });
             }
         };
         const crashJob = await openPdfRasterJob({
@@ -1648,14 +1648,14 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
             broker,
-            limits: {maxTilePx: tileCapPx},
-            onRendererReady: ({webContents}) => {
-                crashWebContents = webContents as unknown as {emit: (event: string, ...args: unknown[]) => boolean};
+            limits: { maxTilePx: tileCapPx },
+            onRendererReady: ({ webContents }) => {
+                crashWebContents = webContents as unknown as { emit: (event: string, ...args: unknown[]) => boolean };
             },
-            onPageTileWritten: ({targetPath}) => {
+            onPageTileWritten: ({ targetPath }) => {
                 crashTargetPath = targetPath;
                 queueMicrotask(() => {
-                    crashWebContents?.emit('render-process-gone', {}, {reason: 'crashed', exitCode: 139});
+                    crashWebContents?.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 139 });
                 });
             },
             processOps: {
@@ -1667,15 +1667,15 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         await expect(
             crashJob.renderPage({
                 page: 1,
-                box: {xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height},
+                box: { xPoints: 0, yPoints: 0, widthPoints: width, heightPoints: height },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 72,
             }),
-        ).rejects.toMatchObject({code: 'RENDERER_CRASHED'});
+        ).rejects.toMatchObject({ code: 'RENDERER_CRASHED' });
         expect(crashTargetPath).not.toBe('');
         expect(existsSync(crashTargetPath)).toBe(false);
-        await crashJob.close({keepStagedOutputs: false});
+        await crashJob.close({ keepStagedOutputs: false });
         expect(broker.getSnapshot().active).toBe(0);
     });
 
@@ -1685,7 +1685,7 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         const events: string[] = [];
         mockState.loadUrlImpl = async (url) => {
             events.push(`loadURL:${url}`);
-            expect(mockState.sessionProxyConfigs).toEqual([{mode: 'direct'}]);
+            expect(mockState.sessionProxyConfigs).toEqual([{ mode: 'direct' }]);
         };
         const fixtures = await makeMockHostFixtures();
         const broker = new JobBroker({
@@ -1707,8 +1707,8 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             },
         });
 
-        expect(mockState.sessionProxyConfigs).toEqual([{mode: 'direct'}]);
+        expect(mockState.sessionProxyConfigs).toEqual([{ mode: 'direct' }]);
         expect(events).toEqual(['loadURL:https://pdf-raster.invalid/index.html']);
-        await job.close({keepStagedOutputs: false});
+        await job.close({ keepStagedOutputs: false });
     });
 });

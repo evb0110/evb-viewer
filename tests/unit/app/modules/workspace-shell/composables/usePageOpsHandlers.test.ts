@@ -1,8 +1,8 @@
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPageIdentityDelta, TPageIdentityRangeOperation} from '@contracts/electronApiPageOps';
-import type {IPageMoveRangeSegment, TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPageIdentityDelta, TPageIdentityRangeOperation } from '@contracts/electronApiPageOps';
+import type { IPageMoveRangeSegment, TPageMoveOperation, TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createAllPageSelection,
     createExplicitPageSelection,
@@ -10,13 +10,13 @@ import {
     pageSelectionCount,
     requirePageNumber,
 } from '@pdf-core/pdfPageSelection';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import {createDocumentViews, type IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
-import {createPdfSourceJob, settlePdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {cast} from '@tests/helpers/cast';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { createDocumentViews, type IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { usePageOpsHandlers } from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import { createPdfSourceJob, settlePdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { cast } from '@tests/helpers/cast';
 
 type TPageOpsSpy = ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
 
@@ -32,7 +32,7 @@ interface IPageOpsHarnessControl {
     rotatePagesSpy: TPageOpsSpy;
 }
 
-const pageOpsControl = vi.hoisted((): {current: IPageOpsHarnessControl | null} => ({
+const pageOpsControl = vi.hoisted((): { current: IPageOpsHarnessControl | null } => ({
     current: null,
 }));
 
@@ -149,9 +149,9 @@ function buildInsertDelta(previousPageCount: number, afterPage: number, inserted
 
 function buildMoveDelta(move: TPageMoveOperation): IPageIdentityDelta {
     const mapAfter = createPageNumberAfterPageMove(move);
-    const pages: Array<{fromPageNumber: ReturnType<typeof requirePageNumber>}> = new Array(move.pageCount);
+    const pages: Array<{ fromPageNumber: ReturnType<typeof requirePageNumber> }> = new Array(move.pageCount);
     for (let oldPage = 1; oldPage <= move.pageCount; oldPage += 1) {
-        pages[mapAfter(oldPage) - 1] = {fromPageNumber: requirePageNumber(oldPage)};
+        pages[mapAfter(oldPage) - 1] = { fromPageNumber: requirePageNumber(oldPage) };
     }
     return {
         previousPageCount: move.pageCount,
@@ -160,14 +160,16 @@ function buildMoveDelta(move: TPageMoveOperation): IPageIdentityDelta {
 }
 
 vi.mock('@app/modules/pdf-viewer/public', () => ({
-    usePageOperations: (options: {reloadWorkingCopyIntoHistory: (opts?: {pageIdentityDelta?: IPageIdentityDelta}) => Promise<boolean>}) => {
+    usePageOperations: (options: {
+        reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
+    }) => {
         async function commit(delta: IPageIdentityDelta) {
             const control = pageOpsControl.current;
             if (!control || control.nextOutcome === 'fail' || control.nextOutcome === 'cancel') {
                 return false;
             }
             control.beforeCommit?.();
-            return options.reloadWorkingCopyIntoHistory({pageIdentityDelta: delta});
+            return options.reloadWorkingCopyIntoHistory({ pageIdentityDelta: delta });
         }
         return {
             isOperationInProgress: ref(false),
@@ -223,7 +225,7 @@ vi.mock('@app/modules/pdf-viewer/public', () => ({
                 pageOpsControl.current?.reorderPagesSpy(newOrder);
                 return commit({
                     previousPageCount: newOrder.length,
-                    pages: newOrder.map((page) => ({fromPageNumber: requirePageNumber(page)})),
+                    pages: newOrder.map((page) => ({ fromPageNumber: requirePageNumber(page) })),
                 });
             },
             movePages: (move: TPageMoveOperation) => {
@@ -255,7 +257,7 @@ function createHandlers(leftSelected: number[] | TPageSelection, totalPageCount:
     };
     pageOpsControl.current = control;
 
-    const controller = createWorkspaceDocumentController({tabId: 'left'});
+    const controller = createWorkspaceDocumentController({ tabId: 'left' });
     controller.addView('right');
     const views = scope.run(() => createDocumentViews(controller))!;
     const pageCount = ref(totalPageCount);
@@ -285,13 +287,13 @@ function createHandlers(leftSelected: number[] | TPageSelection, totalPageCount:
                     closeSearch: vi.fn(),
                     adoptPageRotation: vi.fn(),
                 },
-                pageContextMenu: {closePageContextMenu},
+                pageContextMenu: { closePageContextMenu },
                 closeAnnotationContextMenu: vi.fn(),
                 annotationTool: ref('none'),
             }),
         );
         onTestFinished(detach);
-        return {shell, closePageContextMenu};
+        return { shell, closePageContextMenu };
     };
 
     const left = mountShell('left', leftSelected);
@@ -325,7 +327,7 @@ function createHandlers(leftSelected: number[] | TPageSelection, totalPageCount:
                 }
                 afterPageIdentityMap?.();
                 const job = createPdfSourceJob('reload', {});
-                settlePdfSourceJob(job, {status: 'presented'});
+                settlePdfSourceJob(job, { status: 'presented' });
                 return job;
             },
             clearOcrCache: vi.fn(),
@@ -365,7 +367,7 @@ function createHandlers(leftSelected: number[] | TPageSelection, totalPageCount:
 
 describe('usePageOpsHandlers committed page identity selection remap', () => {
     it('removes deleted pages and shifts remaining pages accurately for unsorted deletion lists across both linked views', async () => {
-        const {control, leftShell, rightShell, leftHandlers} = createHandlers([1, 2, 4, 5, 8, 10], 10, [4, 9]);
+        const { control, leftShell, rightShell, leftHandlers } = createHandlers([1, 2, 4, 5, 8, 10], 10, [4, 9]);
 
         const didDelete = await leftHandlers.pageOpsDelete([7, 2, 5], 10);
 
@@ -379,7 +381,7 @@ describe('usePageOpsHandlers committed page identity selection remap', () => {
     });
 
     it('deselects the initiating pane on select-all keep-first delete while keeping a sibling leaf-1 selection and honoring mid-prep changes', async () => {
-        const {leftShell, rightShell, leftHandlers} = createHandlers(createAllPageSelection(6), 6, [1, 4]);
+        const { leftShell, rightShell, leftHandlers } = createHandlers(createAllPageSelection(6), 6, [1, 4]);
 
         const didDelete = await leftHandlers.pageOpsDelete(leftShell.selectedPageSelection.value!, 6);
         expect(didDelete).toBe(true);
@@ -413,7 +415,7 @@ describe('usePageOpsHandlers committed page identity selection remap', () => {
     });
 
     it('leaves selections untouched on failed, canceled, or stale edits and preserves identity on rotate', async () => {
-        const {control, leftShell, rightShell, leftHandlers} = createHandlers([2, 4], 6, [4]);
+        const { control, leftShell, rightShell, leftHandlers } = createHandlers([2, 4], 6, [4]);
         const leftBefore = leftShell.selectedPageSelection.value;
         const rightBefore = rightShell.selectedPageSelection.value;
 

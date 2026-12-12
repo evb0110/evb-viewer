@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import type {TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { describe, expect, it } from 'vitest';
+import type { TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     createScanCleanupActivePageTracker,
     createScanCleanupProgressEtaEstimator,
@@ -44,12 +44,12 @@ describe('scan cleanup progress ETA', () => {
 describe('scan cleanup activity', () => {
     it('never moves the toolbar count or fill backward across an analysis', () => {
         const frames = [
-            analysis({progress: progress({stage: 'queued'})}),
-            analysis({progress: progress({stage: 'rasterizing', completedUnits: 36, rasterizedUnits: 36})}),
-            analysis({analyzedPages: 1, progress: progress({completedUnits: 1, rasterizedUnits: 40})}),
-            analysis({analyzedPages: 30, progress: progress({completedUnits: 30, rasterizedUnits: 70})}),
-            analysis({analyzedPages: 148, progress: progress({completedUnits: 148, rasterizedUnits: 148})}),
-        ].map((detection) => resolveScanCleanupActivity({detection, run: null})!);
+            analysis({ progress: progress({ stage: 'queued' }) }),
+            analysis({ progress: progress({ stage: 'rasterizing', completedUnits: 36, rasterizedUnits: 36 }) }),
+            analysis({ analyzedPages: 1, progress: progress({ completedUnits: 1, rasterizedUnits: 40 }) }),
+            analysis({ analyzedPages: 30, progress: progress({ completedUnits: 30, rasterizedUnits: 70 }) }),
+            analysis({ analyzedPages: 148, progress: progress({ completedUnits: 148, rasterizedUnits: 148 }) }),
+        ].map((detection) => resolveScanCleanupActivity({ detection, run: null })!);
 
         const verdictCounts = frames.flatMap((frame) => (frame.count?.total === undefined ? [] : [frame.count.completed]));
         expect(verdictCounts).toEqual([1, 30]);
@@ -79,13 +79,13 @@ describe('scan cleanup activity', () => {
             ['detect', 'done'],
             ['compare', 'active'],
         ]);
-        expect(activity.steps.find((step) => step.id === 'compare')?.count).toEqual({completed: 12, bound: 148});
+        expect(activity.steps.find((step) => step.id === 'compare')?.count).toEqual({ completed: 12, bound: 148 });
     });
 
     it('maps every run stage onto a named run step with earlier steps done', () => {
         const activityFor = (stage: TScanCleanupProgress['stage'], committing = false) =>
             resolveScanCleanupActivity({
-                detection: analysis({pending: false}),
+                detection: analysis({ pending: false }),
                 run: {
                     waitingForDetection: false,
                     starting: false,
@@ -133,7 +133,7 @@ describe('scan cleanup active page tracker', () => {
 
         tracker.start(3);
         tracker.start(1);
-        expect(tracker.snapshot()).toEqual({activePageNumbers: [1, 3]});
+        expect(tracker.snapshot()).toEqual({ activePageNumbers: [1, 3] });
 
         tracker.setStage(3, 'deskew');
         tracker.setStage(1, 'render');

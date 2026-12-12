@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it} from 'vitest';
-import {getPageContainer} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/getPageContainer';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { getPageContainer } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/getPageContainer';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function createPageContainerRoot(pageNumbers: number[]) {
     const root = document.createElement('div');

@@ -1,11 +1,11 @@
-import {useOcrTextContent, type IPdfSourceJob, type TPdfSourceJobIntent} from '@app/modules/pdf-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {createDocumentConformance} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import type {IHistoryRevisionSwapOptions} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
-import {createDocumentHistory} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
-import {createDocumentOpenFlow} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import {createDocumentPersistence} from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
+import { useOcrTextContent, type IPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { createDocumentConformance } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
+import type { IHistoryRevisionSwapOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
+import { createDocumentHistory } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
+import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import { createDocumentPersistence } from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
 import {
     createDocumentSessionState,
     type TDocumentFileRecord,
@@ -21,20 +21,20 @@ export interface IPdfFileOptions extends IHistoryRevisionSwapOptions {
 }
 
 export const usePdfFile = (options: IPdfFileOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
 
-    const {clearCache: clearOcrCache} = useOcrTextContent();
+    const { clearCache: clearOcrCache } = useOcrTextContent();
 
-    const {isDesktopRuntime} = useRuntimeEnvironment();
+    const { isDesktopRuntime } = useRuntimeEnvironment();
     const sessionState = createDocumentSessionState({
         isDesktopRuntime,
         document: options.document,
         admitPdfSource: options.admitPdfSource,
     });
-    const {isDirty, workingCopyPath, openedWorkingCopyPath} = sessionState;
+    const { isDirty, workingCopyPath, openedWorkingCopyPath } = sessionState;
     // A file open, a replay or a close is current while the controller's open transaction is the one it started under.
     const readOpenTransactionId = () => options.document.snapshot.value.activeTransaction?.id ?? null;
-    const {clearPdfConformanceProfile, deferPdfConformanceProfile, notifyPdfInitialVisualReady, shouldForceSaveAsForWorkingCopy} =
+    const { clearPdfConformanceProfile, deferPdfConformanceProfile, notifyPdfInitialVisualReady, shouldForceSaveAsForWorkingCopy } =
         createDocumentConformance(sessionState);
     const history = createDocumentHistory(sessionState, {
         ...options,
@@ -120,10 +120,10 @@ export const usePdfFile = (options: IPdfFileOptions) => {
         reloadWorkingCopyIntoHistory: history.reloadWorkingCopyIntoHistory,
         mapHistoryPage: history.mapHistoryPage,
         setWorkspaceCommandSink: history.setWorkspaceCommandSink,
-        ...(typeof documentFiles.repairPdf === 'function' ? {repairWorkingCopy: persistence.repairWorkingCopy} : {}),
-        ...(typeof documentFiles.optimizePdfForInteraction === 'function' ? {optimizeWorkingCopy: persistence.optimizeWorkingCopy} : {}),
+        ...(typeof documentFiles.repairPdf === 'function' ? { repairWorkingCopy: persistence.repairWorkingCopy } : {}),
+        ...(typeof documentFiles.optimizePdfForInteraction === 'function' ? { optimizeWorkingCopy: persistence.optimizeWorkingCopy } : {}),
         ...(typeof documentFiles.optimizePdfAsCopy === 'function'
-            ? {optimizeWorkingCopyAsCopy: persistence.optimizeWorkingCopyAsCopy}
+            ? { optimizeWorkingCopyAsCopy: persistence.optimizeWorkingCopyAsCopy }
             : {}),
         saveWorkingCopy: persistence.saveWorkingCopy,
         trySavePdfNativeMutations: persistence.trySavePdfNativeMutations,

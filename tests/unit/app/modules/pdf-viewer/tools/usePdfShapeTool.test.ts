@@ -1,13 +1,13 @@
-import {describe, expect, it} from 'vitest';
-import {effectScope, shallowRef, watch} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {usePdfShapeTool} from '@app/modules/pdf-viewer/tools/usePdfShapeTool';
-import {beginShapeDrawing, finishDrawingShape} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
-import {AnnotationApplication, toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import type {IShapeAnnotation} from '@app/types/annotations';
-import {asAnnotationId, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {buildNativeShapesMutationForSave} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { effectScope, shallowRef, watch } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { usePdfShapeTool } from '@app/modules/pdf-viewer/tools/usePdfShapeTool';
+import { beginShapeDrawing, finishDrawingShape } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import { AnnotationApplication, toCanonicalShapeEntity } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { IShapeAnnotation } from '@app/types/annotations';
+import { asAnnotationId, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { buildNativeShapesMutationForSave } from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function createShapeProjection() {
     const application = shallowRef(new AnnotationApplication('doc-key'));
@@ -168,11 +168,11 @@ describe('usePdfShapeTool', () => {
         expect(projection.store.get(retiredId!)?.identity.pdfRef).toBeUndefined();
 
         expect(projection.store.undo()).toBe(true);
-        expect(projection.store.get(retiredId!)).toMatchObject({deleted: false});
+        expect(projection.store.get(retiredId!)).toMatchObject({ deleted: false });
         expect(projection.store.get(retiredId!)?.identity.pdfRef).toBeUndefined();
 
-        projection.store.updateShape(retiredId!, {strokeColor: '#dc2626'});
-        projection.store.updateShape(liveId!, {strokeColor: '#16a34a'});
+        projection.store.updateShape(retiredId!, { strokeColor: '#dc2626' });
+        projection.store.updateShape(liveId!, { strokeColor: '#16a34a' });
 
         const mutation = buildNativeShapesMutationForSave({
             shapeStateDirty: true,
@@ -314,7 +314,7 @@ describe('usePdfShapeTool', () => {
             source: 'embedded',
             annotationId: '52R',
         });
-        expect(shapeById(projection, localShape.id)).toMatchObject({id: localShape.id});
+        expect(shapeById(projection, localShape.id)).toMatchObject({ id: localShape.id });
         expect(projection.shapes.hasShapes.value).toBe(true);
     });
 

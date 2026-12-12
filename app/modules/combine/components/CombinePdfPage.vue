@@ -12,7 +12,7 @@
         <div
             class="combine-page"
             data-combine-page
-            :class="[files.length > 0 ? 'has-files' : 'is-empty', {'is-dragging': isDraggingOver && !queueMutationLocked}]"
+            :class="[files.length > 0 ? 'has-files' : 'is-empty', { 'is-dragging': isDraggingOver && !queueMutationLocked }]"
             @dragenter.prevent="handleDragEnter"
             @dragover.prevent="handleDragOver"
             @dragleave="handleDragLeave"
@@ -167,18 +167,18 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener} from '@vueuse/core';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
+import { useEventListener } from '@vueuse/core';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppToolPageShell from '@app/components/AppToolPageShell.vue';
-import {useFailureToast} from '@app/composables/useFailureToast';
+import { useFailureToast } from '@app/composables/useFailureToast';
 import CombinePdfFileList from '@app/modules/combine/components/CombinePdfFileList.vue';
-import type {ICombineFile} from '@app/modules/combine/combineFile';
-import {useCombinePdfQueue} from '@app/modules/combine/useCombinePdfQueue';
-import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
-import {getCombinePdfCapabilities} from '@app/modules/combine/combinePdfFiles';
-import {getDocumentKindFromPath} from '@app/utils/supportedDocumentPaths';
-import {createBrowserSafeId} from '@app/utils/browserSafe';
+import type { ICombineFile } from '@app/modules/combine/combineFile';
+import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
+import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
+import { getCombinePdfCapabilities } from '@app/modules/combine/combinePdfFiles';
+import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
+import { createBrowserSafeId } from '@app/utils/browserSafe';
 
 const emit = defineEmits<{
     close: [];
@@ -204,7 +204,7 @@ const {
     openResult?: ((result: TOpenFileResult) => Promise<boolean>) | undefined;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const listTitleId = useId();
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const files = ref<ICombineFile[]>([]);
@@ -215,7 +215,7 @@ const dragDepth = ref(0);
 const combineCapabilities = getCombinePdfCapabilities();
 const COMBINE_FILE_ACCEPT = combineCapabilities.supportedExtensions.join(',');
 
-const filesLabel = computed(() => t('combinePdf.fileCount', {count: files.value.length}));
+const filesLabel = computed(() => t('combinePdf.fileCount', { count: files.value.length }));
 
 function isSupportedCombineFile(file: File) {
     const extension = file.name.toLocaleLowerCase().match(/\.[a-z0-9]+$/u)?.[0] ?? '';
@@ -248,7 +248,7 @@ const {
 } = useCombinePdfOperation({
     files,
     matchImagePageWidths,
-    ...(openResult ? {openResult} : {}),
+    ...(openResult ? { openResult } : {}),
     emitOpenResult: (result) => emit('open-result', result),
     translate: t,
 });
@@ -260,7 +260,7 @@ const primaryActionLabel = computed(() => {
     if (phase.value === 'opening') {
         return t('combinePdf.opening');
     }
-    return pendingCombinedResult.value ? t('common.retry') : t('combinePdf.combineCountAction', {count: files.value.length});
+    return pendingCombinedResult.value ? t('common.retry') : t('combinePdf.combineCountAction', { count: files.value.length });
 });
 
 const queue = useCombinePdfQueue({
@@ -269,8 +269,8 @@ const queue = useCombinePdfQueue({
     isSupported: isSupportedCombineFile,
     toQueueItem: toCombineFile,
 });
-const {lastRejectedCount} = queue;
-const {presentFailureToast, presentNoticeToast} = useFailureToast();
+const { lastRejectedCount } = queue;
+const { presentFailureToast, presentNoticeToast } = useFailureToast();
 function addFiles(fileList: FileList | File[]) {
     combineError.value = null;
     queue.addFiles(fileList);
@@ -278,7 +278,7 @@ function addFiles(fileList: FileList | File[]) {
         presentNoticeToast({
             tone: 'warning',
             title: t('combinePdf.title'),
-            description: t('combinePdf.unsupportedFiles', {count: lastRejectedCount.value}),
+            description: t('combinePdf.unsupportedFiles', { count: lastRejectedCount.value }),
         });
     }
 }
@@ -433,7 +433,7 @@ function handleReorder(fromIndex: number, toIndex: number) {
 }
 
 const hasActiveOrPendingCombine = computed(() => isCombining.value || pendingCombinedResult.value !== null);
-watch(hasActiveOrPendingCombine, (busy) => emit('running-change', busy), {immediate: true});
+watch(hasActiveOrPendingCombine, (busy) => emit('running-change', busy), { immediate: true });
 onBeforeUnmount(() => {
     cancelCombine();
     emit('running-change', false);

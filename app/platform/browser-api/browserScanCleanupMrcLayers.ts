@@ -1,4 +1,4 @@
-import type {IScanCleanupWasmTrustedMrcLayers} from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import type { IScanCleanupWasmTrustedMrcLayers } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {
     isBrowserPageOpsWasmFailure,
     type IBrowserPageOpsWorkerRequestMap,
@@ -19,11 +19,11 @@ import {
     type TAdmittedPdfMrcRowSelection,
     type TPdfMrcMaskDecode,
 } from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
-import {resolveSourceMrcLayerRejection} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import type {TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
+import { resolveSourceMrcLayerRejection } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import type { TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
 
 /*
  * A compact MRC page's own layers, read from the revision's Blob by the
@@ -75,7 +75,7 @@ async function runOnSource<K extends 'inspectScanCleanupPdf' | 'extractMrcLayer'
             signal: options.signal,
             requireWorker: true,
             admissionPriority: options.admissionPriority ?? 'interactive',
-            ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
+            ...(options.onEngineIdentity === undefined ? {} : { onEngineIdentity: options.onEngineIdentity }),
         });
     try {
         return await run(source.source!);
@@ -113,7 +113,7 @@ export async function extractBrowserPreviewMrcLayers(
     }
     const layers = new Map<
         'selectionMask' | 'foreground' | 'background',
-        Extract<IBrowserPageOpsWorkerResultMap['extractMrcDecoded'], {report: unknown}>
+        Extract<IBrowserPageOpsWorkerResultMap['extractMrcDecoded'], { report: unknown }>
     >();
     for (const layer of ['selectionMask', 'foreground', 'background'] as const) {
         signal.throwIfAborted();
@@ -124,7 +124,7 @@ export async function extractBrowserPreviewMrcLayers(
                 'extractMrcDecoded',
                 (blob) => ({
                     source: blob,
-                    ...(source.sessionId === undefined ? {} : {sessionId: source.sessionId}),
+                    ...(source.sessionId === undefined ? {} : { sessionId: source.sessionId }),
                     request: {
                         pageNumber: pageSize.pageNumber,
                         layer,
@@ -133,7 +133,7 @@ export async function extractBrowserPreviewMrcLayers(
                         maxMemoryBytes: SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
                     },
                 }),
-                {signal},
+                { signal },
             );
         } catch (error) {
             if (isLayerDecline(error, signal)) {
@@ -203,7 +203,7 @@ export async function planBrowserMrcLayerExtraction(
                 source: blob,
                 data: new Uint8Array(0),
                 pages,
-                ...(source.sessionId === undefined ? {} : {sessionId: source.sessionId}),
+                ...(source.sessionId === undefined ? {} : { sessionId: source.sessionId }),
             }),
             options,
         );
@@ -248,7 +248,7 @@ export async function extractBrowserBatchMrcLayers(
     try {
         for (const request of plan.requests) {
             options.signal.throwIfAborted();
-            const result = await runOnSource(source, 'extractMrcLayer', (blob) => ({source: blob, request}), options);
+            const result = await runOnSource(source, 'extractMrcLayer', (blob) => ({ source: blob, request }), options);
             if (
                 isBrowserPageOpsWasmFailure(result) ||
                 result.report.status !== 'extracted' ||
@@ -265,7 +265,7 @@ export async function extractBrowserBatchMrcLayers(
             'extractMrcDecoded',
             (blob) => ({
                 source: blob,
-                ...(source.sessionId === undefined ? {} : {sessionId: source.sessionId}),
+                ...(source.sessionId === undefined ? {} : { sessionId: source.sessionId }),
                 request: {
                     pageNumber: plan.pageNumber,
                     layer: 'background',
@@ -311,7 +311,7 @@ export async function extractBrowserBatchMrcLayers(
 
 /** The bytes a page's layers hold while it is cleaned and combined, and the engine's decode of them. */
 export function estimateBrowserMrcLayerBytes(plan: IBrowserMrcLayerPlan) {
-    const {background, foreground, selection} = plan.selection;
+    const { background, foreground, selection } = plan.selection;
     const backgroundPixels = background.width * background.height;
     // The decoded background is held as P6 and decoded once more in the engine; the selection is unpacked there.
     return (

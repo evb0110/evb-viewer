@@ -1,4 +1,4 @@
-import {nativeImage} from 'electron';
+import { nativeImage } from 'electron';
 
 interface IRgbaColor {
     r: number;
@@ -46,7 +46,7 @@ export function createDevDockIcon(devDockIconPath: string) {
         return null;
     }
 
-    const {width, height} = baseIcon.getSize();
+    const { width, height } = baseIcon.getSize();
     if (width <= 0 || height <= 0) {
         return null;
     }

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentPageSourceRenderQueue} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentPageSourceRenderQueue } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
 
 describe('resolveDocumentPageSourceRenderQueue', () => {
     it('cancels work behind monotonic scrolling without overbooking worker lanes', () => {

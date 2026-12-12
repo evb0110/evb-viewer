@@ -1,13 +1,13 @@
-import type {IpcMainInvokeEvent} from 'electron';
-import {sanitizeSettings, type TSettingsSavePatch} from '@contracts/settings';
-import type {SETTINGS_PLATFORM_FEATURE} from '@contracts/settingsPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import type {ISettingsData} from '@contracts/shared';
-import {updateRecentFilesMenu} from '@electron/menu';
-import {consumeSettingsRecoveryNotice, loadSettings, recordMainDiagnosticsConsentIntent, updateSettings} from '@electron/settings';
-import {setElectronLocale} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import type { IpcMainInvokeEvent } from 'electron';
+import { sanitizeSettings, type TSettingsSavePatch } from '@contracts/settings';
+import type { SETTINGS_PLATFORM_FEATURE } from '@contracts/settingsPlatformFeature';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import type { ISettingsData } from '@contracts/shared';
+import { updateRecentFilesMenu } from '@electron/menu';
+import { consumeSettingsRecoveryNotice, loadSettings, recordMainDiagnosticsConsentIntent, updateSettings } from '@electron/settings';
+import { setElectronLocale } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 const logger = createLogger('ipc');
 const STARTUP_TRACE_ENABLED = runtimeConfig.startupTrace;
@@ -42,7 +42,7 @@ async function applySettingsSavePatch(
             shouldShutdownAssistant = currentSettings.assistantPanelEnabled && !incoming.assistantPanelEnabled;
             return settingsPayload;
         },
-        diagnosticsConsentRevision === undefined ? {} : {diagnosticsConsentRevision},
+        diagnosticsConsentRevision === undefined ? {} : { diagnosticsConsentRevision },
     );
     if (shouldShutdownAssistant) {
         await shutdownAssistant();
@@ -145,7 +145,7 @@ export function createSettingsMainBindings(shutdownAssistant: () => Promise<void
             const startedAt = Date.now();
             const settings = sanitizeSettings(await loadSettings());
             if (STARTUP_TRACE_ENABLED) {
-                logger.info('[startup] IPC settings:get resolved', {durationMs: Date.now() - startedAt});
+                logger.info('[startup] IPC settings:get resolved', { durationMs: Date.now() - startedAt });
             }
             return settings;
         },

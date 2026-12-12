@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireEpochMs} from '@contracts/timestamps';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const AlertStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('section', [slots.title?.(), slots.description?.()]),
 });
@@ -16,7 +16,7 @@ const AlertStub = defineComponent({
 const ButtonStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs, slots}) =>
+        (_props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -67,7 +67,7 @@ function mountDialog(
                         },
                     },
                     {
-                        default: () => [h('button', {'data-workspace-action': ''}, 'Workspace action')],
+                        default: () => [h('button', { 'data-workspace-action': '' }, 'Workspace action')],
                     },
                 ),
         }),

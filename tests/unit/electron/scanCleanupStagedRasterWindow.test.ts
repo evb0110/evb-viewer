@@ -1,10 +1,14 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createStagedRasterWindow} from '@evb/scan-cleanup/core/createStagedRasterWindow';
-import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createStagedRasterWindow } from '@evb/scan-cleanup/core/createStagedRasterWindow';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-function createRecordingWindow(pages: readonly number[], window: number, overrides: {stage?: (pageNumber: number) => Promise<void>} = {}) {
+function createRecordingWindow(
+    pages: readonly number[],
+    window: number,
+    overrides: { stage?: (pageNumber: number) => Promise<void> } = {},
+) {
     const resident = new Set<number>();
     const staged: number[] = [];
     const unstaged: number[] = [];
@@ -49,7 +53,7 @@ describe('createStagedRasterWindow', () => {
             },
             unstage: async (pageNumber) => {
                 if (refuseUnlink) {
-                    throw Object.assign(new Error('raster unlink denied'), {code: 'EACCES'});
+                    throw Object.assign(new Error('raster unlink denied'), { code: 'EACCES' });
                 }
                 await rm(join(root, `${pageNumber}.ppm`));
             },
@@ -62,7 +66,7 @@ describe('createStagedRasterWindow', () => {
                 } catch (error) {
                     // Failing admission with the filesystem cause is valid;
                     // admitting another raster over the physical bound is not.
-                    expect(error).toMatchObject({message: expect.stringContaining('unlink denied')});
+                    expect(error).toMatchObject({ message: expect.stringContaining('unlink denied') });
                     break;
                 }
                 expect(await readFile(join(root, `${pageNumber}.ppm`), 'utf8')).toBe(`raster-${pageNumber}`);
@@ -80,7 +84,7 @@ describe('createStagedRasterWindow', () => {
     });
 
     it('keeps at most one window of rasters on disk across a long document', async () => {
-        const pages = Array.from({length: 148}, (_, index) => index + 1);
+        const pages = Array.from({ length: 148 }, (_, index) => index + 1);
         const harness = createRecordingWindow(pages, 3);
         await harness.controller.prime();
         for (const pageNumber of pages) {
@@ -162,7 +166,7 @@ describe('createStagedRasterWindow', () => {
     });
 
     it('stops read-ahead at a page it could not stage so that page can still be leased', async () => {
-        const pages = Array.from({length: 6}, (_, index) => index + 1);
+        const pages = Array.from({ length: 6 }, (_, index) => index + 1);
         let failPageThree = true;
         const harness = createRecordingWindow(pages, 2, {
             stage: async (pageNumber) => {

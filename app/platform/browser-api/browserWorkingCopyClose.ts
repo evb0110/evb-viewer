@@ -1,4 +1,4 @@
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 type TBrowserWorkingCopyCloseListener = (ref: TDocumentRef) => Promise<void> | void;
 

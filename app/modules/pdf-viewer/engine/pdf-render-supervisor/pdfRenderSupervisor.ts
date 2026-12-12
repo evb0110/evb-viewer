@@ -1,4 +1,4 @@
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 /** The only watchdog: a render stage that made no progress for its window. */
 export type TPdfRenderSupervisorWatchdogCause = 'page-stage-timeout';
@@ -80,7 +80,7 @@ export function createPdfRenderSupervisor(options: ICreatePdfRenderSupervisorOpt
             ownerKey: timer.options.key,
             token: timer.token,
         };
-        logPdfRenderTrace('pdf-render-supervisor-watchdog', {...event});
+        logPdfRenderTrace('pdf-render-supervisor-watchdog', { ...event });
         options.onEvent?.(event);
         timer.options.onFire(event);
     }
@@ -106,5 +106,5 @@ export function createPdfRenderSupervisor(options: ICreatePdfRenderSupervisorOpt
         };
     }
 
-    return {armTimer};
+    return { armTimer };
 }

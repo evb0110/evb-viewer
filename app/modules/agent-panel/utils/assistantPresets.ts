@@ -1,4 +1,4 @@
-import type {TAgentAssistantPresetId} from '@contracts/agent';
+import type { TAgentAssistantPresetId } from '@contracts/agent';
 
 export interface IAssistantPreset {
     id: TAgentAssistantPresetId;

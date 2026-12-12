@@ -1,16 +1,16 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
     getCachedDjvuHasText: vi.fn(),
 }));
 
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => ({debug: vi.fn()})}));
-vi.mock('@electron/features/djvu/main/getCachedDjvuHasText', () => ({getCachedDjvuHasText: mocks.getCachedDjvuHasText}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => ({ debug: vi.fn() }) }));
+vi.mock('@electron/features/djvu/main/getCachedDjvuHasText', () => ({ getCachedDjvuHasText: mocks.getCachedDjvuHasText }));
 
-const {JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, JobBrokerLowMemoryAdmissionError} = await import('@electron/resources/jobBroker');
-const {getDjvuHasText, getDjvuPageCount, getDjvuOutlineBookmarks} = await import('@electron/features/djvu/main/metadata');
+const { JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, JobBrokerLowMemoryAdmissionError } = await import('@electron/resources/jobBroker');
+const { getDjvuHasText, getDjvuPageCount, getDjvuOutlineBookmarks } = await import('@electron/features/djvu/main/metadata');
 
 describe('DjVu metadata', () => {
     beforeEach(() => {

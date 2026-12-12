@@ -1,6 +1,6 @@
-import {type H3Event, getRequestURL} from 'h3';
-import {compact} from 'es-toolkit/array';
-import {firstNonEmptyStringPreservingWhitespace, getRuntimeEnv} from '@server/utils/getRuntimeEnv';
+import { type H3Event, getRequestURL } from 'h3';
+import { compact } from 'es-toolkit/array';
+import { firstNonEmptyStringPreservingWhitespace, getRuntimeEnv } from '@server/utils/getRuntimeEnv';
 
 const DEFAULT_PRODUCTION_SITE_URL = 'https://web.evb-viewer.com';
 

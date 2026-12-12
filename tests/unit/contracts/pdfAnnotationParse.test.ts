@@ -1,14 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {PDF_ANNOTATION_PARSE_MAX_ENTRIES} from '@contracts/pdfAnnotationParseTypes';
-import {DOCUMENT_WORKING_COPY_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { PDF_ANNOTATION_PARSE_MAX_ENTRIES } from '@contracts/pdfAnnotationParseTypes';
+import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 
 const token = requireDocumentRevisionToken('drt1:annotation-parse-test');
 const workingCopyParseCodec =
     DOCUMENT_WORKING_COPY_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_WORKING_COPY_PLATFORM_FEATURE.invokeChannels.parsePdfAnnotations]!;
 
 // Decodes each entry through the parsePdfAnnotations result codec, keeping entry order.
-function decodeEntries<T extends {entries: ReadonlyArray<{kind: string}>}>(chunk: T) {
+function decodeEntries<T extends { entries: ReadonlyArray<{ kind: string }> }>(chunk: T) {
     return {
         ...chunk,
         entries: chunk.entries.map((entry) => {
@@ -137,7 +137,7 @@ describe('PDF annotation parse IPC contracts', () => {
                 ],
             });
         expect(decode(entry.replies).entries).toEqual([entry]);
-        expect(() => decode(Array.from({length: 4_097}, () => entry.replies[0]))).toThrow(/4096/iu);
+        expect(() => decode(Array.from({ length: 4_097 }, () => entry.replies[0]))).toThrow(/4096/iu);
         expect(() =>
             decode([
                 {
@@ -188,7 +188,7 @@ describe('PDF annotation parse IPC contracts', () => {
             contents: 'An old note',
             createdAt: null,
             modifiedAt: 1_788_091_200_000,
-            replies: [{modifiedAt: null}],
+            replies: [{ modifiedAt: null }],
         });
     });
 
@@ -360,7 +360,7 @@ describe('WS-12a annotation parse contract extensions (L-56 transparent stroke &
             subtype: 'Text',
             reason: 'Inline annotation dictionary is read-only',
         };
-        const decoded = decodeEntries({entries: [indirect, inline]});
+        const decoded = decodeEntries({ entries: [indirect, inline] });
         expect(decoded.entries).toEqual([indirect, inline]);
 
         // Zero object number must be rejected on both foreign and entity records.

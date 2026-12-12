@@ -1,6 +1,6 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {narrowScanCleanupPreviewRequestToPage} from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
-import {getErrorMessage} from '@app/utils/error';
+import { isAbortError } from '@contracts/isAbortError';
+import { narrowScanCleanupPreviewRequestToPage } from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
+import { getErrorMessage } from '@app/utils/error';
 import {
     SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA,
     resolveScanCleanupEffectiveOutputMode,
@@ -15,32 +15,32 @@ import {
     type TScanCleanupErrorCode,
     type TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {findSerializableErrorEnvelope, SERIALIZABLE_ERROR_PREFIX} from '@contracts/serializableError';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {useTimeoutFn} from '@vueuse/core';
-import type {TScanCleanupPlacementAnchorsByPage} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { findSerializableErrorEnvelope, SERIALIZABLE_ERROR_PREFIX } from '@contracts/serializableError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { useTimeoutFn } from '@vueuse/core';
+import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     scanCleanupMatchedCanvasOverridesSignature,
     toScanCleanupLayoutByPage,
     usesScanCleanupInkAlignment,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import type {ComputedRef, Ref} from 'vue';
-import {isScanCleanupLifecycleIdentityPromotion} from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
-import type {IScanCleanupPreviewPageEvidence} from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
+import type { ComputedRef, Ref } from 'vue';
+import { isScanCleanupLifecycleIdentityPromotion } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
+import type { IScanCleanupPreviewPageEvidence } from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
 import {
     createScanCleanupDetailTileCacheKey,
     createScanCleanupPreviewCache,
     createScanCleanupPreviewCacheKey,
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
 } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
-import {formatScanCleanupErrorByCode} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
+import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
 import {
     createScanCleanupNaturalPageOrder,
     type TScanCleanupOrderedPages,
@@ -97,7 +97,7 @@ interface IUseScanCleanupPreviewSessionOptions {
     totalPages: ComputedRef<number>;
 }
 
-export {createScanCleanupDetailTileCacheKey, createScanCleanupPreviewCacheKey};
+export { createScanCleanupDetailTileCacheKey, createScanCleanupPreviewCacheKey };
 
 /**
  * The cleaned preview the session publishes: a result together with the key it
@@ -111,7 +111,7 @@ export interface IScanCleanupPreviewFrame {
     readonly result: IScanCleanupPreviewResult;
 }
 
-function isCanceledPreview(value: TScanCleanupPreviewWireResult): value is Extract<TScanCleanupPreviewWireResult, {canceled: true}> {
+function isCanceledPreview(value: TScanCleanupPreviewWireResult): value is Extract<TScanCleanupPreviewWireResult, { canceled: true }> {
     return value.canceled === true;
 }
 
@@ -127,7 +127,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     );
     const detected = (pageNumber: number) => options.getPreviewPageEvidence(pageNumber);
     const i18n = useTypedI18n();
-    const {t} = i18n;
+    const { t } = i18n;
     const frame = shallowRef<IScanCleanupPreviewFrame | null>(null);
     const result = computed(() => frame.value?.result ?? null);
     const rawResult = shallowRef<IScanCleanupRawPreviewResult | null>(null);
@@ -171,7 +171,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     const previewRequest = useTimeoutFn(
         (sendRequest: () => void) => sendRequest(),
         () => previewRequestDelayMs,
-        {immediate: false},
+        { immediate: false },
     );
     let scheduledPage: number | null = null;
     let scheduledKey: string | null = null;
@@ -397,7 +397,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const [identity = key, validity = '{}'] = key.split(SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR);
         // Another page's override is the user's edit too: the frame redrawn for
         // it is a new presentation, not a replan the pane may keep pinned.
-        const {canvasOverrides = ''} = JSON.parse(validity) as {canvasOverrides?: string};
+        const { canvasOverrides = '' } = JSON.parse(validity) as { canvasOverrides?: string };
         return (
             `${identity}${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}canvas:${canvasOverrides}` +
             SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR +
@@ -507,13 +507,13 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             documentRevision: options.documentRevision.value,
             pageNumber: requirePageNumber(pageNumber),
             options: previewOptions,
-            ...(documentPrior === undefined ? {} : {documentPrior}),
-            ...(outputModeRecommendation === undefined ? {} : {outputModeRecommendation}),
-            ...(softAlphaForegroundRecommendation === undefined ? {} : {softAlphaForegroundRecommendation}),
-            ...(pagePlanEvidence === undefined ? {} : {pagePlanEvidence}),
-            ...(placementAnchors === undefined ? {} : {placementAnchors}),
-            ...(detectionResultStoreId === undefined ? {} : {detectionResultStoreId}),
-            ...(pagePlanEvidenceByPage === undefined ? {} : {pagePlanEvidenceByPage}),
+            ...(documentPrior === undefined ? {} : { documentPrior }),
+            ...(outputModeRecommendation === undefined ? {} : { outputModeRecommendation }),
+            ...(softAlphaForegroundRecommendation === undefined ? {} : { softAlphaForegroundRecommendation }),
+            ...(pagePlanEvidence === undefined ? {} : { pagePlanEvidence }),
+            ...(placementAnchors === undefined ? {} : { placementAnchors }),
+            ...(detectionResultStoreId === undefined ? {} : { detectionResultStoreId }),
+            ...(pagePlanEvidenceByPage === undefined ? {} : { pagePlanEvidenceByPage }),
             layoutDetectionComplete: options.layoutDetectionComplete.value,
             layoutByPage: layoutByPage.value,
         };
@@ -913,7 +913,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             unregisterPdfPageBorrow?.();
             unregisterPdfPageBorrow = borrow ? registerDesktopScanCleanupPdfPageBorrow(options.ownerId, borrow) : null;
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     watch(
@@ -932,7 +932,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 cancel(false);
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     watch(options.lifecycleDocumentKey, (key, previousKey) => {
         if (

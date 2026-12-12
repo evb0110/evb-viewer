@@ -1,14 +1,14 @@
-import {shell} from 'electron';
-import {existsSync} from 'fs';
-import {resolve} from 'path';
-import {findWorkingCopyPathByOriginalPath} from '@electron/file-access/documentStore';
-import {requireRevealPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {resolveAllowedReadPath} from '@electron/utils/pathValidator';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import type {TOpenPathOwner} from '@electron/features/documents/main/openPathOwner';
-import type {IDocumentsOpenPathContext} from '@electron/features/documents/documentsContexts';
-export {handleSetWindowTitle} from '@electron/features/documents/main/windowTitleHandler';
+import { shell } from 'electron';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
+import { findWorkingCopyPathByOriginalPath } from '@electron/file-access/documentStore';
+import { requireRevealPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { resolveAllowedReadPath } from '@electron/utils/pathValidator';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import type { TOpenPathOwner } from '@electron/features/documents/main/openPathOwner';
+import type { IDocumentsOpenPathContext } from '@electron/features/documents/documentsContexts';
+export { handleSetWindowTitle } from '@electron/features/documents/main/windowTitleHandler';
 
 const logger = createLogger('documents-dialogs');
 
@@ -56,7 +56,7 @@ export async function handleShowItemInFolder(context: IDocumentsOpenPathContext,
                 code: 'MAIN_DOCUMENT_REVEAL_FAILED',
                 cause: error,
             },
-            {error: getErrorMessage(error)},
+            { error: getErrorMessage(error) },
         );
         return false;
     }

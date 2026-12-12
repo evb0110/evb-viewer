@@ -1,4 +1,4 @@
-import {vi} from 'vitest';
+import { vi } from 'vitest';
 import type * as TScanCleanupInputLimits from '@contracts/scan-cleanup/inputLimits';
 
 // Loads the conversion pipeline with another streaming batch size, so a test can

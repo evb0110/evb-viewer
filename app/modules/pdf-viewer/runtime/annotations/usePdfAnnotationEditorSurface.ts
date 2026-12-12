@@ -1,4 +1,4 @@
-import type {ComputedRef, InjectionKey, Ref, ShallowRef} from 'vue';
+import type { ComputedRef, InjectionKey, Ref, ShallowRef } from 'vue';
 import type {
     IAnnotationSettings,
     IAnnotationMarkerRect,
@@ -6,7 +6,7 @@ import type {
     TMarkupSubtype,
     IAnnotationPropertyUpdate,
 } from '@app/types/annotations';
-import type {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import type {
     AnnotationEntity,
     AnnotationId,
@@ -16,7 +16,7 @@ import type {
     ITextBoxEntity,
     ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {isReadOnlyAnnotation, mintAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { isReadOnlyAnnotation, mintAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     annotationPageDimensions,
     annotationRectsEqual,
@@ -24,11 +24,11 @@ import {
     rotatedAnnotationBounds,
     transformShapeToRect,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {textNotePosition} from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
-import {createEpochMs} from '@contracts/timestamps';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {INativeTextBoxAppearance, TNativeTextBoxFit} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
+import { textNotePosition } from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
+import { createEpochMs } from '@contracts/timestamps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { INativeTextBoxAppearance, TNativeTextBoxFit } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 
 type TAnnotationHistoryAction = () => boolean | Promise<boolean>;
 
@@ -111,7 +111,7 @@ export interface IAnnotationEditorSurface {
     fitTextBox(entity: ITextBoxEntity, proposal: ITextBoxEntity): TNativeTextBoxFit | Promise<TNativeTextBoxFit>;
     /** Paints the accepted text box, reusing the appearance its fit produced, before handing it off. */
     publishTextBoxAppearance(entity: ITextBoxEntity, handoff: () => void, appearance?: INativeTextBoxAppearance): void | Promise<void>;
-    select(ids: readonly AnnotationId[], options?: {additive?: boolean}): void;
+    select(ids: readonly AnnotationId[], options?: { additive?: boolean }): void;
     clearSelection(): void;
     commitPendingTextBoxDraftsForSave(): void | Promise<void>;
     getPendingTextCompletion(): undefined | Promise<unknown>;
@@ -162,11 +162,11 @@ export interface IAnnotationEditorSurface {
         overrides?: Partial<
             Omit<ITextMarkupEntity, 'kind' | 'identity' | 'pageIndex' | 'revision' | 'persistedRevision' | 'deleted' | 'quadPoints'>
         >,
-        options?: {resolveSelectedText?: TResolveTextMarkupPreview},
+        options?: { resolveSelectedText?: TResolveTextMarkupPreview },
     ): ITextMarkupEntity;
     createShape(entity: IShapeEntity): IShapeEntity;
     openNote(annotationId: AnnotationId): void;
-    openShapeContextMenu(payload: {shapeId: AnnotationId; clientX: number; clientY: number}): void;
+    openShapeContextMenu(payload: { shapeId: AnnotationId; clientX: number; clientY: number }): void;
 }
 
 export const annotationEditorSurfaceKey: InjectionKey<IAnnotationEditorSurface> = Symbol('annotationEditorSurface');
@@ -204,14 +204,14 @@ interface IUsePdfAnnotationEditorSurfaceOptions {
     runHistoryTransaction?: <T>(action: () => T) => T;
     undo?: TAnnotationHistoryAction;
     redo?: TAnnotationHistoryAction;
-    emitShapeContextMenu?: (payload: {shapeId: AnnotationId; clientX: number; clientY: number}) => void;
+    emitShapeContextMenu?: (payload: { shapeId: AnnotationId; clientX: number; clientY: number }) => void;
     getPageGeometry?: IAnnotationEditorSurface['getPageGeometry'];
 }
 
 function baseEntityFields(author: string | null) {
     const now = createEpochMs();
     return {
-        identity: {id: mintAnnotationId()},
+        identity: { id: mintAnnotationId() },
         revision: 0,
         persistedRevision: -1,
         deleted: false as const,
@@ -573,12 +573,12 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
             imageRotation?: number;
         }> = [];
         for (const entity of entities) {
-            const patch: {-readonly [K in keyof TAnnotationGesturePatch]: TAnnotationGesturePatch[K]} = {};
+            const patch: { -readonly [K in keyof TAnnotationGesturePatch]: TAnnotationGesturePatch[K] } = {};
             let imageRotation: number | undefined;
             if (includeTextDraft && entity.kind === 'text-box' && entity.identity.id === editingId.value) {
                 const draftRect = pageInteractions.get(entity.pageIndex)?.getTextBoxDraftRect?.(entity.identity.id);
                 if (draftRect) {
-                    patch.rect = {...draftRect};
+                    patch.rect = { ...draftRect };
                 }
             }
             if (updates.color !== undefined) {
@@ -637,7 +637,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
                 planned.push({
                     id: entity.identity.id,
                     patch,
-                    ...(imageRotation === undefined ? {} : {imageRotation}),
+                    ...(imageRotation === undefined ? {} : { imageRotation }),
                 });
             }
         }
@@ -645,7 +645,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
     }
 
     function canRotateSelectedAnnotations(delta: -90 | 90) {
-        const planned = planSelectedAnnotationProperties({rotationDelta: delta}, true);
+        const planned = planSelectedAnnotationProperties({ rotationDelta: delta }, true);
         return planned !== null && planned.length > 0;
     }
 
@@ -680,7 +680,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         }
         const commit = () => {
             (options.runHistoryTransaction ?? ((action: () => void) => action()))(() => {
-                for (const {id, patch, imageRotation} of planned) {
+                for (const { id, patch, imageRotation } of planned) {
                     if (imageRotation === undefined) {
                         commitGesture(id, patch);
                     } else {
@@ -840,7 +840,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
                 rect: geometry ?? entity.rect,
                 revision: entity.revision + 1,
             },
-            {preserveSavedBaseline: true},
+            { preserveSavedBaseline: true },
         );
         options.onTextBoxDraftChanged?.(annotationId, null);
     }
@@ -890,7 +890,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         }
     }
 
-    function select(ids: readonly AnnotationId[], selectionOptions: {additive?: boolean} = {}) {
+    function select(ids: readonly AnnotationId[], selectionOptions: { additive?: boolean } = {}) {
         if (editingId.value !== null && !ids.includes(editingId.value)) {
             void commitTextSession()?.catch((error) => BrowserLogger.debug('annotations', 'Selection handoff refused', error));
         }
@@ -942,14 +942,14 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         const patch = moved
             ? {
                   rect: moved.rect,
-                  ...(moved.points === undefined ? {} : {points: moved.points}),
-                  ...(moved.strokes === undefined ? {} : {strokes: moved.strokes}),
+                  ...(moved.points === undefined ? {} : { points: moved.points }),
+                  ...(moved.strokes === undefined ? {} : { strokes: moved.strokes }),
               }
             : entity.kind === 'text-markup'
-              ? {quadPoints: entity.quadPoints.map(moveRect)}
+              ? { quadPoints: entity.quadPoints.map(moveRect) }
               : entity.kind === 'note'
-                ? {position: moveRect(entity.position)}
-                : {rect: moveRect(entity.rect)};
+                ? { position: moveRect(entity.position) }
+                : { rect: moveRect(entity.rect) };
         commitGesture(entity.identity.id, patch);
     }
 
@@ -997,7 +997,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
             ];
         });
         let fraction = 1;
-        for (const {delta, bounds} of entries) {
+        for (const { delta, bounds } of entries) {
             for (const rect of bounds) {
                 if (delta.x > 0) {
                     fraction = Math.min(fraction, (1 - rect.left - rect.width) / delta.x);
@@ -1018,7 +1018,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
             return;
         }
         (options.runHistoryTransaction ?? ((action: () => void) => action()))(() => {
-            for (const {entity, delta} of entries) {
+            for (const { entity, delta } of entries) {
                 const dx = delta.x * fraction;
                 const dy = delta.y * fraction;
                 translateEntity(entity, dx, dy);
@@ -1103,7 +1103,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         position: IAnnotationMarkerRect,
         overrides: Partial<Omit<INoteEntity, 'kind' | 'identity' | 'pageIndex' | 'revision' | 'persistedRevision' | 'deleted'>> = {},
     ) {
-        const {replies, ...restOverrides} = overrides;
+        const { replies, ...restOverrides } = overrides;
         const entity: Omit<INoteEntity, 'replies'> = {
             kind: 'note',
             pageIndex: requirePageIndex(pageIndex),
@@ -1150,11 +1150,11 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         overrides: Partial<
             Omit<ITextMarkupEntity, 'kind' | 'identity' | 'pageIndex' | 'revision' | 'persistedRevision' | 'deleted' | 'quadPoints'>
         > = {},
-        creationOptions: {resolveSelectedText?: TResolveTextMarkupPreview} = {},
+        creationOptions: { resolveSelectedText?: TResolveTextMarkupPreview } = {},
     ): ITextMarkupEntity {
         const subtype = overrides.subtype ?? ('Highlight' satisfies TMarkupSubtype);
         const style = textMarkupStyle(options.settings.value, subtype);
-        const {selectedText, ...restOverrides} = overrides;
+        const { selectedText, ...restOverrides } = overrides;
         const entity: Omit<ITextMarkupEntity, 'selectedText'> = {
             kind: 'text-markup',
             pageIndex: requirePageIndex(pageIndex),
@@ -1272,7 +1272,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
         createTextBoxAt,
         createNoteAt,
         createStampAt,
-        ...(options.resolveStampImage ? {resolveStampImage: options.resolveStampImage} : {}),
+        ...(options.resolveStampImage ? { resolveStampImage: options.resolveStampImage } : {}),
         createHighlightFromSelection,
         createShape,
         openNote,

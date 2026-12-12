@@ -1,12 +1,12 @@
-import type {TPdfViewMode, TPrintOrientation} from '@contracts/shared';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
-import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {preparePdfPrintAppearances} from '@app/platform/browser-api/browserPageOpsCore';
+import type { TPdfViewMode, TPrintOrientation } from '@contracts/shared';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IBrowserPageOpsWorkerResultMap } from '@contracts/browserPageOpsWorker';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 
-type TPrintLayoutReport = Extract<IBrowserPageOpsWorkerResultMap['printLayoutFile'], {status: 'written'}>['report'];
+type TPrintLayoutReport = Extract<IBrowserPageOpsWorkerResultMap['printLayoutFile'], { status: 'written' }>['report'];
 
 export interface IBrowserPrintLayoutOptions {
     /** 1-based source pages; none lays out every page. */
@@ -29,7 +29,7 @@ export async function writeBrowserPrintLayoutDocument(fileName: string, source: 
         saveKind: 'pdf',
     });
     try {
-        let laidOut: {pageCount: number; report: TPrintLayoutReport} | null = null;
+        let laidOut: { pageCount: number; report: TPrintLayoutReport } | null = null;
         await browserDocumentStore.rewrite(
             ref,
             null,
@@ -43,7 +43,7 @@ export async function writeBrowserPrintLayoutDocument(fileName: string, source: 
                         orientation: options.orientation,
                         output,
                     },
-                    {dedicated: true, requireWorker: true, ...(options.signal ? {signal: options.signal} : {})},
+                    { dedicated: true, requireWorker: true, ...(options.signal ? { signal: options.signal } : {}) },
                 );
                 if (result.status === 'storage-full') {
                     throw new DOMException("The browser's storage is full. Free space for this site and try again.", 'QuotaExceededError');
@@ -52,16 +52,16 @@ export async function writeBrowserPrintLayoutDocument(fileName: string, source: 
                     throw new PdfPageOpsCapabilityError(
                         result.error.code === 'too-large' ? 'too-large' : 'native-failure',
                         result.error.message,
-                        {operation: 'print layout'},
+                        { operation: 'print layout' },
                     );
                 }
-                laidOut = {pageCount: result.pageCount, report: result.report};
+                laidOut = { pageCount: result.pageCount, report: result.report };
                 return result.data;
             },
-            {imported: true},
+            { imported: true },
         );
         options.signal?.throwIfAborted();
-        return {ref: ref as TDocumentRef, ...laidOut!};
+        return { ref: ref as TDocumentRef, ...laidOut! };
     } catch (error) {
         await browserDocumentStore.remove(ref).catch(() => undefined);
         throw error;
@@ -105,11 +105,11 @@ export type TPreparePdfForBrowserPrintRequest =
  */
 export async function prepareBrowserPdfForPrint(request: TPreparePdfForBrowserPrintRequest): Promise<TPreparedBrowserPrintPdf> {
     if (request.mode === 'original-size') {
-        const prepared = await preparePdfPrintAppearances(request.source, request.signal ? {signal: request.signal} : {});
+        const prepared = await preparePdfPrintAppearances(request.source, request.signal ? { signal: request.signal } : {});
         return {
             kind: 'source',
             blob: prepared.blob,
-            ...(request.pageNumbers ? {pageNumbers: request.pageNumbers} : {}),
+            ...(request.pageNumbers ? { pageNumbers: request.pageNumbers } : {}),
             pageCount: prepared.pageCount,
             report: prepared.report,
         };

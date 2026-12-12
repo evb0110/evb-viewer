@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope} from 'vue';
-import {useWindowDevicePixelRatio} from '@app/composables/useWindowDevicePixelRatio';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope } from 'vue';
+import { useWindowDevicePixelRatio } from '@app/composables/useWindowDevicePixelRatio';
 
 class FakeMediaQueryList extends EventTarget {
     listenerCount = 0;

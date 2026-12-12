@@ -47,10 +47,10 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useResizeObserver} from '@vueuse/core';
-import {isReadOnlyAnnotation, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TAnnotationResizeHandle} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
+import { isReadOnlyAnnotation, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { TAnnotationResizeHandle } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 
 const MOVE_HANDLE_OFFSET_UPDATE_THRESHOLD_PX = 0.25;
 
@@ -67,7 +67,7 @@ const emit = defineEmits<{
     'resize-start': [handle: TAnnotationResizeHandle, event: PointerEvent];
     'move-start': [event: PointerEvent];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // A read-only label explains itself where its move grip would be, and has no grips.
 const readOnly = computed(() => Boolean(entity && isReadOnlyAnnotation(entity)));
 const handlesRef = ref<HTMLElement | null>(null);
@@ -133,12 +133,12 @@ watch(
         await nextTick();
         positionMoveHandle();
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 const viewportRef = computed(() => handlesRef.value?.closest<HTMLElement>('.pdfViewer') ?? null);
 const resizeTargets = computed(() => (handlesRef.value && viewportRef.value ? [handlesRef.value, viewportRef.value] : []));
 useResizeObserver(resizeTargets, positionMoveHandle);
-useEventListener(viewportRef, 'scroll', positionMoveHandle, {passive: true});
+useEventListener(viewportRef, 'scroll', positionMoveHandle, { passive: true });
 useEventListener(() => (viewportRef.value && typeof window !== 'undefined' ? window : null), 'resize', positionMoveHandle);
 watch(
     handlesRef,
@@ -147,7 +147,7 @@ watch(
             positionMoveHandle();
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 function normalizeSelectionRect(value: IAnnotationMarkerRect): IAnnotationMarkerRect {

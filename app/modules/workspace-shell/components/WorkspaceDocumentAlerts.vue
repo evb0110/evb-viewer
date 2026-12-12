@@ -16,7 +16,7 @@
 </template>
 
 <script setup lang="ts">
-import {DjvuBanner} from '@app/modules/djvu-viewer/public/component-exports/djvuBanner';
+import { DjvuBanner } from '@app/modules/djvu-viewer/public/component-exports/djvuBanner';
 
 defineProps<{
     visible: boolean;

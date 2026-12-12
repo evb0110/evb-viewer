@@ -9,8 +9,8 @@ import {
     symlink,
     writeFile,
 } from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     PDFDocument,
     StandardFonts,
@@ -24,12 +24,12 @@ import {
     expect,
     it,
 } from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { copyFileAtomic } from '@electron/file-access/documentFileWriteAtomic';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -42,7 +42,7 @@ afterAll(async () => {
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
 });
-import type {TDesktopPageOpsMutations, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type { TDesktopPageOpsMutations, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 
 const NATIVE_INTEGRATION_TIMEOUT_MS = 120_000;
 
@@ -74,7 +74,7 @@ async function createTinyPdf(path: string) {
 async function expectPageOpsFailure(wasmPath: string, request: TDesktopPageOpsRequest) {
     await expect(runDesktopPageOpsWasm(wasmPath, request, {
         timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
-    })).rejects.toMatchObject({code: expect.anything()});
+    })).rejects.toMatchObject({ code: expect.anything() });
 }
 
 describe('native PDF save integration', () => {
@@ -100,7 +100,7 @@ describe('native PDF save integration', () => {
         expect(nativeBinaryPath).not.toBeNull();
         await access(nativeBinaryPath!);
         await createTinyPdf(inputPath);
-        const mutations = {freeTextNotes: [{
+        const mutations = { freeTextNotes: [{
             author: 'native-integration',
             color: null,
             createdAt: 1,
@@ -113,7 +113,7 @@ describe('native PDF save integration', () => {
             pageIndex: 0,
             stableKey: 'native-integration:note',
             text: 'native integration annotation',
-        }]} as TDesktopPageOpsMutations;
+        }] } as TDesktopPageOpsMutations;
 
         await runDesktopPageOpsWasm(nativeBinaryPath!, {
             kind: 'saveMutations',
@@ -126,46 +126,46 @@ describe('native PDF save integration', () => {
             timeoutMs: NATIVE_INTEGRATION_TIMEOUT_MS,
         });
         expect((await stat(nativeOutputPath)).size).toBeGreaterThan((await stat(inputPath)).size);
-        await expect(runQpdf({command: 'check', inputPath: nativeOutputPath})).resolves.toBeTruthy();
-        await expect(runQpdf({command: 'page-count', inputPath: nativeOutputPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
+        await expect(runQpdf({ command: 'check', inputPath: nativeOutputPath })).resolves.toBeTruthy();
+        await expect(runQpdf({ command: 'page-count', inputPath: nativeOutputPath })).resolves.toMatchObject({ stdout: expect.stringMatching(/^1\r?\n$/u) });
 
         await copyFileAtomic(nativeOutputPath, publishedPath);
-        await expect(runQpdf({command: 'check', inputPath: publishedPath})).resolves.toBeTruthy();
-        await expect(runQpdf({command: 'page-count', inputPath: publishedPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({getPageCount: expect.any(Function)});
+        await expect(runQpdf({ command: 'check', inputPath: publishedPath })).resolves.toBeTruthy();
+        await expect(runQpdf({ command: 'page-count', inputPath: publishedPath })).resolves.toMatchObject({ stdout: expect.stringMatching(/^1\r?\n$/u) });
+        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
         const publishedBeforeFailure = await readFile(publishedPath);
 
         await expectPageOpsFailure(nativeBinaryPath!, {
             kind: 'saveMutations',
             inputPath,
             outputPath: failedOutputPath,
-            mutations: {unknown: true} as never,
+            mutations: { unknown: true } as never,
             modifiedAt: 'D:20260829000000Z',
             mode: 'staged',
         });
-        await expect(access(failedOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(failedOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
-        await expect(copyFileAtomic(failedOutputPath, publishedPath, {durable: true})).rejects.toBeTruthy();
-        await expect(runQpdf({command: 'check', inputPath: publishedPath})).resolves.toBeTruthy();
-        await expect(runQpdf({command: 'page-count', inputPath: publishedPath})).resolves.toMatchObject({stdout: expect.stringMatching(/^1\r?\n$/u)});
+        await expect(copyFileAtomic(failedOutputPath, publishedPath, { durable: true })).rejects.toBeTruthy();
+        await expect(runQpdf({ command: 'check', inputPath: publishedPath })).resolves.toBeTruthy();
+        await expect(runQpdf({ command: 'page-count', inputPath: publishedPath })).resolves.toMatchObject({ stdout: expect.stringMatching(/^1\r?\n$/u) });
         await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
-        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({getPageCount: expect.any(Function)});
+        await expect(PDFDocument.load(await readFile(publishedPath))).resolves.toMatchObject({ getPageCount: expect.any(Function) });
 
         // Exclusive staging guard: copyFileAtomic must refuse an existing temporaryPath without deleting it.
         const existingTempPath = join(tempRoot, 'preexisting.tmp');
         await writeFile(existingTempPath, 'do-not-clobber', 'utf8');
-        await expect(copyFileAtomic(nativeOutputPath, publishedPath, {temporaryPath: existingTempPath})).rejects.toMatchObject({
+        await expect(copyFileAtomic(nativeOutputPath, publishedPath, { temporaryPath: existingTempPath })).rejects.toMatchObject({
             code: 'EEXIST',
         });
         await expect(readFile(existingTempPath, 'utf8')).resolves.toBe('do-not-clobber');
         await expect(readFile(publishedPath)).resolves.toEqual(publishedBeforeFailure);
 
         // Competing directory and symlink-to-directory guards on copyNewFile (including racing past initial lstat).
-        const {copyNewFile} = await import('@document-store/nodeStorePort');
+        const { copyNewFile } = await import('@document-store/nodeStorePort');
         const competingDir = join(tempRoot, 'competing-dir');
         await mkdir(competingDir);
         await expect(copyNewFile(nativeOutputPath, competingDir)).rejects.toMatchObject(
-            process.platform === 'win32' ? {code: expect.stringMatching(/^(?:EEXIST|EPERM)$/u)} : {code: 'EEXIST'},
+            process.platform === 'win32' ? { code: expect.stringMatching(/^(?:EEXIST|EPERM)$/u) } : { code: 'EEXIST' },
         );
         expect(await readdir(competingDir)).toEqual([]);
 
@@ -174,7 +174,7 @@ describe('native PDF save integration', () => {
             const competingSymlink = join(tempRoot, 'competing-symlink');
             await mkdir(symlinkTargetDir);
             await symlink(symlinkTargetDir, competingSymlink);
-            await expect(copyNewFile(nativeOutputPath, competingSymlink)).rejects.toMatchObject({code: 'EEXIST'});
+            await expect(copyNewFile(nativeOutputPath, competingSymlink)).rejects.toMatchObject({ code: 'EEXIST' });
             expect(await readdir(symlinkTargetDir)).toEqual([]);
         }
     }, NATIVE_INTEGRATION_TIMEOUT_MS);

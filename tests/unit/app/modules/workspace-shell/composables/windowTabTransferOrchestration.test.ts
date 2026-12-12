@@ -1,46 +1,46 @@
 // @vitest-environment happy-dom
-import {beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createApp, nextTick, ref, shallowRef} from 'vue';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import {useWorkspaceSplitPayload} from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
-import {requireTabId} from '@contracts/windowTabs';
-import type {IWindowTabIncomingTransfer} from '@contracts/windowTabs';
-import type {ITab} from '@app/types/tabs';
-import {collectMergeTabOrder} from '@app/modules/workspace-shell/window-tabs/collectMergeTabOrder';
-import {shouldCloseSourceWindowAfterTransfer} from '@app/modules/workspace-shell/window-tabs/shouldCloseSourceWindowAfterTransfer';
-import {useWindowTabTransfers} from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
-import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
-import {useAppShellToolPages} from '@app/modules/workspace-shell/composables/useAppShellToolPages';
-import type {TStartSection} from '@app/types/startSection';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createApp, nextTick, ref, shallowRef } from 'vue';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import { useWorkspaceSplitPayload } from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
+import { requireTabId } from '@contracts/windowTabs';
+import type { IWindowTabIncomingTransfer } from '@contracts/windowTabs';
+import type { ITab } from '@app/types/tabs';
+import { collectMergeTabOrder } from '@app/modules/workspace-shell/window-tabs/collectMergeTabOrder';
+import { shouldCloseSourceWindowAfterTransfer } from '@app/modules/workspace-shell/window-tabs/shouldCloseSourceWindowAfterTransfer';
+import { useWindowTabTransfers } from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
+import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import { useAppShellToolPages } from '@app/modules/workspace-shell/composables/useAppShellToolPages';
+import type { TStartSection } from '@app/types/startSection';
 import {
     createWorkspaceDocumentController,
     snapshotOccupiesTab,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {createDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { createDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import type { IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {cast} from '@tests/helpers/cast';
-import {createPdfReloadWaiter} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { cast } from '@tests/helpers/cast';
+import { createPdfReloadWaiter } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
 import * as pageOpsHandlers from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 
-const transferAckMock = vi.hoisted(() => vi.fn(async (_ack: {transferId: string; success: boolean; error?: string}) => true));
+const transferAckMock = vi.hoisted(() => vi.fn(async (_ack: { transferId: string; success: boolean; error?: string }) => true));
 const transferMock = vi.hoisted(() =>
-    vi.fn(async (_request: {payload: unknown}) => ({
+    vi.fn(async (_request: { payload: unknown }) => ({
         success: true,
         transferId: 'transfer-source',
         targetWindowId: 7,
@@ -72,12 +72,12 @@ vi.mock('@app/utils/platformWindowTabs', () => ({
 }));
 
 function createTab(id: string): ITab {
-    return {id};
+    return { id };
 }
 
 describe('window tab transfer orchestration helpers', () => {
     it.each(['left', 'right'])('invalidates thumbnail state in every linked view when %s is active', async (activeTab) => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         vi.stubGlobal('useToast', () => ({
             add: vi.fn(),
             remove: vi.fn(),
@@ -90,7 +90,7 @@ describe('window tab transfer orchestration helpers', () => {
             }
             return nuxtState.get(key);
         });
-        vi.stubGlobal('useCookie', (_key: string, options?: {default?: () => unknown}) => shallowRef(options?.default?.() ?? null));
+        vi.stubGlobal('useCookie', (_key: string, options?: { default?: () => unknown }) => shallowRef(options?.default?.() ?? null));
         vi.stubGlobal('useRuntimeConfig', () => ({
             public: {
                 analyticsEnabled: false,
@@ -98,7 +98,7 @@ describe('window tab transfer orchestration helpers', () => {
                 siteUrl: '',
             },
         }));
-        vi.stubGlobal('useRoute', () => ({path: '/'}));
+        vi.stubGlobal('useRoute', () => ({ path: '/' }));
         onTestFinished(() => {
             vi.unstubAllGlobals();
             vi.restoreAllMocks();
@@ -112,14 +112,14 @@ describe('window tab transfer orchestration helpers', () => {
             invalidate = deps.invalidateThumbnailPages;
             return createPageOpsHandlers(deps);
         });
-        const controller = createWorkspaceDocumentController({tabId: 'left'});
+        const controller = createWorkspaceDocumentController({ tabId: 'left' });
         controller.addView('right');
         let context!: ReturnType<typeof createDocumentContext>;
         const states: Array<ReturnType<typeof useWorkspaceViewerShellState>> = [];
         let detachPeer!: () => void;
         const app = createApp({
             setup() {
-                context = createDocumentContext({controller});
+                context = createDocumentContext({ controller });
                 for (const tabId of ['left', 'right']) {
                     const view = useWorkspaceViewerShellState(null, createDocumentOpenSurfaceSession());
                     view.djvuViewerRef.value = {
@@ -143,7 +143,7 @@ describe('window tab transfer orchestration helpers', () => {
                                 canUndo: ref(false),
                                 canRedo: ref(false),
                             },
-                            pageContextMenu: {closePageContextMenu: vi.fn()},
+                            pageContextMenu: { closePageContextMenu: vi.fn() },
                             closeAnnotationContextMenu: vi.fn(),
                             annotationTool: ref('none'),
                         }),
@@ -165,13 +165,13 @@ describe('window tab transfer orchestration helpers', () => {
         await nextTick();
 
         for (const rotationOnly of [false, true]) {
-            invalidate([2, 4], 'revision-after-crop', {rotationOnly});
+            invalidate([2, 4], 'revision-after-crop', { rotationOnly });
             for (const view of states) {
                 expect(view.thumbnailInvalidationRequest.value).toEqual({
                     id: rotationOnly ? 2 : 1,
                     pages: [2, 4],
                     expectedDocumentRevision: 'revision-after-crop',
-                    ...(rotationOnly ? {rotationOnly: true} : {}),
+                    ...(rotationOnly ? { rotationOnly: true } : {}),
                 });
             }
         }
@@ -227,20 +227,20 @@ describe('window tab transfer orchestration helpers', () => {
     });
 
     it('keeps Settings on a surviving tab when it opens during source transfer finalization', async () => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         vi.stubGlobal('useState', () => ref({}));
         onTestFinished(() => {
             vi.unstubAllGlobals();
         });
-        const source = createWorkspaceDocumentController({tabId: 'source'});
-        const survivor = createWorkspaceDocumentController({tabId: 'survivor'});
+        const source = createWorkspaceDocumentController({ tabId: 'source' });
+        const survivor = createWorkspaceDocumentController({ tabId: 'survivor' });
         const path = requireDocumentRef('/docs/source.djvu');
         source.commitFile({
             originalPath: path,
             isDjvu: true,
             revisionInfo: null,
         });
-        const sourcePresented = Promise.withResolvers<{status: 'presented'}>();
+        const sourcePresented = Promise.withResolvers<{ status: 'presented' }>();
         const sourceOpen = source.runOpen(
             {
                 kind: 'restore',
@@ -250,10 +250,10 @@ describe('window tab transfer orchestration helpers', () => {
                     isDjvu: true,
                 },
             },
-            async () => ({presentation: sourcePresented.promise}),
+            async () => ({ presentation: sourcePresented.promise }),
         );
         const presentSource = async () => {
-            sourcePresented.resolve({status: 'presented'});
+            sourcePresented.resolve({ status: 'presented' });
             await sourceOpen.finished;
         };
         // The source's first paint may arrive after the destination's ACK.
@@ -280,7 +280,7 @@ describe('window tab transfer orchestration helpers', () => {
                 },
             }),
         );
-        const tabs = ref<ITab[]>([{id: 'source'}, {id: 'survivor'}]);
+        const tabs = ref<ITab[]>([{ id: 'source' }, { id: 'survivor' }]);
         const pane = {
             paneId: 'pane-1',
             activeTabId: 'source',
@@ -334,7 +334,7 @@ describe('window tab transfer orchestration helpers', () => {
                 tabs.value = tabs.value.filter((tab) => tab.id !== id);
                 sections.delete(id);
             },
-            documentSessions: cast({getSession: (id: string) => sessions.get(id) ?? null}),
+            documentSessions: cast({ getSession: (id: string) => sessions.get(id) ?? null }),
             workspaceRestoreTracker: tracker,
             handleCloseTab: async () => undefined,
             handoffActiveTabBeforeClose: async () => {
@@ -355,7 +355,7 @@ describe('window tab transfer orchestration helpers', () => {
     });
 
     it('rejects each failed target without making another transfer wait for its mount', async () => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         onTestFinished(() => {
             vi.unstubAllGlobals();
         });
@@ -381,11 +381,11 @@ describe('window tab transfer orchestration helpers', () => {
             }),
             createTab: () => {
                 createdTabs += 1;
-                const tab = {id: `incoming-${createdTabs}`};
+                const tab = { id: `incoming-${createdTabs}` };
                 tabs.value = [...tabs.value, tab];
                 pane.tabIds.push(tab.id);
                 pane.activeTabId = tab.id;
-                const session = createWorkspaceDocumentController({tabId: tab.id});
+                const session = createWorkspaceDocumentController({ tabId: tab.id });
                 sessions.set(tab.id, session);
                 if (createdTabs === 1) {
                     const view = session.getView(tab.id)!;
@@ -398,7 +398,7 @@ describe('window tab transfer orchestration helpers', () => {
                 } else {
                     session.attachWorkspace(
                         tab.id,
-                        createWorkspaceExposeFixture({restoreSplitPayload: async () => ({status: 'cancelled'})}),
+                        createWorkspaceExposeFixture({ restoreSplitPayload: async () => ({ status: 'cancelled' }) }),
                     );
                 }
                 return tab;
@@ -478,7 +478,7 @@ describe('window tab transfer orchestration helpers', () => {
         'another document before presentation',
         'the same file reopened before presentation',
     ])('keeps view restoration and acknowledgement on the opened document with %s', async (replacement) => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         onTestFinished(() => {
             vi.unstubAllGlobals();
         });
@@ -488,7 +488,7 @@ describe('window tab transfer orchestration helpers', () => {
             tabIds: ['tab-1'],
             activeTabId: 'tab-1',
         };
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
         const a = requireDocumentRef('/docs/a.pdf');
         const beforePresentation = replacement.endsWith('before presentation');
         const b = replacement.startsWith('the same file reopened') ? a : requireDocumentRef('/docs/b.pdf');
@@ -504,7 +504,7 @@ describe('window tab transfer orchestration helpers', () => {
                 presentation: 'pending',
             }),
         );
-        const viewport = shallowRef(cast({lifecycle: 'empty'}));
+        const viewport = shallowRef(cast({ lifecycle: 'empty' }));
         let reload: Promise<void> | null = null;
         const prepareViewReload = (_view: IDocumentViewPort, pageToRestore: number) => {
             const waiter = createPdfReloadWaiter({
@@ -545,7 +545,7 @@ describe('window tab transfer orchestration helpers', () => {
                     const opened = await controller.runOpen(
                         {
                             kind: 'open',
-                            target: {originalPath: a},
+                            target: { originalPath: a },
                             transactionId,
                         },
                         async () => {
@@ -564,12 +564,12 @@ describe('window tab transfer orchestration helpers', () => {
                                 controller.commitFile(document);
                             }
                             return {
-                                presentation: beforePresentation ? new Promise<never>(() => {}) : Promise.resolve({status: 'presented'}),
+                                presentation: beforePresentation ? new Promise<never>(() => {}) : Promise.resolve({ status: 'presented' }),
                             };
                         },
                     ).finished;
                     aPresented.resolve(undefined);
-                    return {status: opened.status === 'presented' ? 'opened' : 'cancelled'};
+                    return { status: opened.status === 'presented' ? 'opened' : 'cancelled' };
                 },
             }),
         );
@@ -597,20 +597,20 @@ describe('window tab transfer orchestration helpers', () => {
         const transfers = useWindowTabTransfers({
             activePaneId: ref('pane-1'),
             panes: ref([pane]),
-            tabs: ref([{id: 'tab-1'}]),
+            tabs: ref([{ id: 'tab-1' }]),
             layout: ref(null),
             createTab: () => {
                 throw new Error('The incoming transfer must use the empty tab');
             },
             getPaneById: () => pane,
-            getTabById: () => ({id: 'tab-1'}),
+            getTabById: () => ({ id: 'tab-1' }),
             getPaneByTabId: () => pane,
             activatePane: () => undefined,
             activateTab: () => undefined,
             removeTabFromState: () => undefined,
             cleanupEmptyPanes: () => undefined,
             closeTabInState: () => undefined,
-            documentSessions: cast({getSession: () => controller}),
+            documentSessions: cast({ getSession: () => controller }),
             workspaceRestoreTracker: {
                 start: () => undefined,
                 finish: () => undefined,
@@ -662,7 +662,7 @@ describe('window tab transfer orchestration helpers', () => {
             await controller.runOpen(
                 {
                     kind: 'open',
-                    target: {originalPath: b},
+                    target: { originalPath: b },
                 },
                 async () => {
                     originalPath.value = b;
@@ -671,7 +671,7 @@ describe('window tab transfer orchestration helpers', () => {
                         originalPath: b,
                         revisionInfo: null,
                     });
-                    return {presentation: Promise.resolve({status: 'presented'})};
+                    return { presentation: Promise.resolve({ status: 'presented' }) };
                 },
             ).finished;
         }
@@ -686,15 +686,15 @@ describe('window tab transfer orchestration helpers', () => {
             },
             phase: 'ready',
             presentation: 'committed',
-            committedViewport: {pageNumber: 1},
+            committedViewport: { pageNumber: 1 },
         });
-        viewport.value = cast({lifecycle: 'ready'});
+        viewport.value = cast({ lifecycle: 'ready' });
         await incoming;
         await reload;
         expect(page.value).toBe(replacement === 'no replacement' ? 6 : 1);
         const superseded = replacement !== 'no replacement';
         expect(zoom.value).toBe(superseded ? 0.8 : 2);
-        expect(outcome).toMatchObject({status: superseded ? 'cancelled' : 'opened'});
+        expect(outcome).toMatchObject({ status: superseded ? 'cancelled' : 'opened' });
         expect(controller.snapshot.value.identity.originalPath).toBe(replacement.startsWith('another document') ? b : a);
         expect(originalPath.value).toBe(replacement.startsWith('another document') ? b : a);
         expect(
@@ -716,7 +716,7 @@ describe('window tab transfer orchestration helpers', () => {
         application.store.createNote(
             cast({
                 kind: 'note',
-                identity: {id: asAnnotationId('unsaved-note')},
+                identity: { id: asAnnotationId('unsaved-note') },
                 pageIndex: requirePageIndex(0),
                 revision: 0,
                 persistedRevision: -1,
@@ -735,7 +735,7 @@ describe('window tab transfer orchestration helpers', () => {
                 },
             }),
         );
-        const transaction = usePdfViewerSaveTransaction({annotationApplication: shallowRef(application)});
+        const transaction = usePdfViewerSaveTransaction({ annotationApplication: shallowRef(application) });
         const original = new TextEncoder().encode('%PDF-original-without-the-note');
         const split = useWorkspaceSplitPayload(
             cast({
@@ -750,7 +750,7 @@ describe('window tab transfer orchestration helpers', () => {
                 djvuSourcePath: ref(null),
                 totalPages: ref(1),
                 fileName: ref('source.pdf'),
-                pdfViewerRef: shallowRef({runSaveTransaction: transaction.runSaveTransaction}),
+                pdfViewerRef: shallowRef({ runSaveTransaction: transaction.runSaveTransaction }),
                 // No native writer: the transaction refuses to materialize the note.
                 getNativeSaveTransactionOptions: () => ({
                     nativeCapabilities: {
@@ -774,14 +774,14 @@ describe('window tab transfer orchestration helpers', () => {
             }),
         );
 
-        await expect(split.captureSplitPayload(1)).rejects.toMatchObject({name: 'NativePdfSaveRequiredError'});
+        await expect(split.captureSplitPayload(1)).rejects.toMatchObject({ name: 'NativePdfSaveRequiredError' });
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(true);
     });
 
     // Sweep #845 item 9: Merge This Window Into captures every tab without
     // activating it. Two linked views of one document each go at their own page.
     it('merges two linked views of one document at each view page', async () => {
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         vi.stubGlobal('useToast', () => ({
             add: vi.fn(),
             remove: vi.fn(),
@@ -794,7 +794,7 @@ describe('window tab transfer orchestration helpers', () => {
             }
             return nuxtState.get(key);
         });
-        vi.stubGlobal('useCookie', (_key: string, options?: {default?: () => unknown}) => shallowRef(options?.default?.() ?? null));
+        vi.stubGlobal('useCookie', (_key: string, options?: { default?: () => unknown }) => shallowRef(options?.default?.() ?? null));
         // The earlier case's unstubAllGlobals also removed tests/setupApp.ts's stubs.
         vi.stubGlobal('useRuntimeConfig', () => ({
             public: {
@@ -803,21 +803,21 @@ describe('window tab transfer orchestration helpers', () => {
                 siteUrl: '',
             },
         }));
-        vi.stubGlobal('useRoute', () => ({path: '/'}));
+        vi.stubGlobal('useRoute', () => ({ path: '/' }));
         onTestFinished(() => {
             vi.unstubAllGlobals();
         });
         transferMock.mockClear();
         const leftTab = 'tab-linked-left';
         const rightTab = 'tab-linked-right';
-        const controller = createWorkspaceDocumentController({tabId: leftTab});
+        const controller = createWorkspaceDocumentController({ tabId: leftTab });
         controller.addView(rightTab);
         // The document context runs where DocumentSessionHost creates it: in a
         // component's setup.
         let document!: ReturnType<typeof createDocumentContext>;
         const app = createApp({
             setup() {
-                document = createDocumentContext({controller});
+                document = createDocumentContext({ controller });
                 return () => null;
             },
         });
@@ -829,7 +829,7 @@ describe('window tab transfer orchestration helpers', () => {
             host.remove();
         });
         document.file.workingCopyPath.value = requireDocumentRef('/docs/linked.pdf');
-        document.file.pdfSrc.value = new Blob(['%PDF-1.7'], {type: 'application/pdf'});
+        document.file.pdfSrc.value = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
         await nextTick();
 
         const pages = new Map<string, ReturnType<typeof ref<number>>>();
@@ -864,7 +864,7 @@ describe('window tab transfer orchestration helpers', () => {
                         canUndo: ref(false),
                         canRedo: ref(false),
                     },
-                    pageContextMenu: {closePageContextMenu: vi.fn()},
+                    pageContextMenu: { closePageContextMenu: vi.fn() },
                     closeAnnotationContextMenu: vi.fn(),
                     annotationTool: ref('none'),
                 }),
@@ -943,14 +943,14 @@ describe('window tab transfer orchestration helpers', () => {
 
         await transfers.mergeWindowInto(7);
 
-        expect(transferMock.mock.calls.map(([request]) => (request.payload as {currentPage?: number}).currentPage)).toEqual([2, 4]);
+        expect(transferMock.mock.calls.map(([request]) => (request.payload as { currentPage?: number }).currentPage)).toEqual([2, 4]);
     });
 });
 
 it('#1608 reports a failed split reading-position restore', async () => {
     const messages: string[] = [];
     vi.stubGlobal('useToast', () => ({
-        add: (notice: {title: string; description?: string}) => {
+        add: (notice: { title: string; description?: string }) => {
             messages.push([notice.title, notice.description].filter(Boolean).join(' '));
         },
     }));
@@ -959,8 +959,8 @@ it('#1608 reports a failed split reading-position restore', async () => {
         cast<Parameters<typeof useWorkspaceSplitPayload>[0]>({
             totalPages: ref(12),
             originalPath: ref(requireDocumentRef('/docs/a.pdf')),
-            prepareViewReload: () => ({promise: Promise.reject(new Error('Reading-position staging failed')), cancel: () => {}}),
-            openFileWithViewerLifecycle: async () => ({status: 'opened'}),
+            prepareViewReload: () => ({ promise: Promise.reject(new Error('Reading-position staging failed')), cancel: () => {} }),
+            openFileWithViewerLifecycle: async () => ({ status: 'opened' }),
         }),
     );
     try {
@@ -990,5 +990,5 @@ it('#1608 reports a failed split reading-position restore', async () => {
 });
 
 beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

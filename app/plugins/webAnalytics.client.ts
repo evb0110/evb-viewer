@@ -1,4 +1,4 @@
-import {hasElectronAPI} from '@app/utils/platform';
+import { hasElectronAPI } from '@app/utils/platform';
 
 // Vercel Web Analytics for the hosted browser build only. The desktop app sends
 // no analytics. Query strings and fragments never leave the page. Nuxt applies
@@ -10,7 +10,7 @@ export default defineNuxtPlugin(() => {
     }
 
     void import('@vercel/analytics/nuxt/runtime')
-        .then(({injectAnalytics}) => {
+        .then(({ injectAnalytics }) => {
             injectAnalytics({
                 beforeSend: (event) => ({
                     ...event,

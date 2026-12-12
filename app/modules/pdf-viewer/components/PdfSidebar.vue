@@ -110,17 +110,17 @@
 </template>
 
 <script setup lang="ts">
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {whenever} from '@vueuse/core';
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { whenever } from '@vueuse/core';
+import type { IPdfDocument } from '@app/types/pdfDocument';
 
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IResolvedSearchMatchOptions} from '@contracts/search';
-import {PDF_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
-import type {TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
-import {pageSelectionCount} from '@pdf-core/pdfPageSelection';
-import type {IPdfBookmarkChangePayload, IPdfSearchMatch} from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IResolvedSearchMatchOptions } from '@contracts/search';
+import { PDF_SEARCH_MIN_QUERY_LENGTH } from '@contracts/search';
+import type { TPageMoveOperation, TPageSelection } from '@pdf-core/pdfPageSelection';
+import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
+import type { IPdfBookmarkChangePayload, IPdfSearchMatch } from '@app/types/pdfUi';
 import type {
     IAnnotationCommentSummary,
     IAnnotationInventoryCompleteness,
@@ -129,9 +129,9 @@ import type {
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import type {TPdfSidebarTab} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
-import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
+import type { TPdfSidebarTab } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
+import type { AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import PdfAnnotationsPanel from '@app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';
 import PdfPageSelectionBar from '@app/modules/pdf-viewer/components/PdfPageSelectionBar.vue';
@@ -140,10 +140,10 @@ import PdfSidebarPageNumbering from '@app/modules/pdf-viewer/components/PdfSideb
 import PdfThumbnails from '@app/modules/pdf-viewer/components/PdfThumbnails.vue';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
-import {createPdfDocumentSearchSession} from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
-import {SIDEBAR} from '@app/constants/pdfLayout';
-import type {IDocumentPageSource, TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
-import type {IPdfThumbnailPageGeometry} from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
+import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
+import { SIDEBAR } from '@app/constants/pdfLayout';
+import type { IDocumentPageSource, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import type { IPdfThumbnailPageGeometry } from '@app/modules/pdf-viewer/thumbnails/pdfThumbnailComponentContract';
 
 type TPageSelectionInput = number[] | TPageSelection;
 
@@ -207,7 +207,7 @@ interface IProps {
     thumbnailHiddenAnnotationIds?: string[] | undefined;
 }
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const {
     activeTab,
@@ -352,7 +352,7 @@ whenever(
     () => {
         hasActivatedBookmarksTab.value = true;
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function handleSelectedPagesUpdate(pages: number[]) {
@@ -379,7 +379,7 @@ function updateAnnotationKeepActive(value: boolean) {
     emit('update:annotation-keep-active', value);
 }
 
-function updateAnnotationSetting(payload: {key: keyof IAnnotationSettings; value: IAnnotationSettings[keyof IAnnotationSettings]}) {
+function updateAnnotationSetting(payload: { key: keyof IAnnotationSettings; value: IAnnotationSettings[keyof IAnnotationSettings] }) {
     emit('annotation-setting', payload);
 }
 
@@ -423,7 +423,13 @@ function goToPage(page: number, options?: IScrollToPageOptions) {
     emit('goToPage', page, options);
 }
 
-function openPageContextMenu(payload: {clientX: number; clientY: number; clickedPage: number; pages: number[]; selection: TPageSelection}) {
+function openPageContextMenu(payload: {
+    clientX: number;
+    clientY: number;
+    clickedPage: number;
+    pages: number[];
+    selection: TPageSelection;
+}) {
     emit('page-context-menu', payload);
 }
 
@@ -435,7 +441,7 @@ function movePages(move: TPageMoveOperation) {
     emit('page-move', move);
 }
 
-function dropPageFiles(payload: {afterPage: number; filePaths: TDocumentRef[]}) {
+function dropPageFiles(payload: { afterPage: number; filePaths: TDocumentRef[] }) {
     emit('page-file-drop', payload);
 }
 
@@ -468,7 +474,7 @@ watch(
             searchSession.cancel();
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 interface IPdfSidebarTabItem {

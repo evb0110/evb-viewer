@@ -1,16 +1,16 @@
-import {describe, expect, it} from 'vitest';
-import {computed, nextTick, ref} from 'vue';
-import type {TPdfViewMode} from '@contracts/shared';
+import { describe, expect, it } from 'vitest';
+import { computed, nextTick, ref } from 'vue';
+import type { TPdfViewMode } from '@contracts/shared';
 import {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     usePdfViewerVirtualization,
 } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
-import {getLeadingSpacerHeightForPage, getPageHeight, getPageTop} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import {applyPagePlaceholderStyles} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
-import {getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin} from '@app/modules/document-viewer/public';
-import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { getLeadingSpacerHeightForPage, getPageHeight, getPageTop } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
+import { applyPagePlaceholderStyles } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/setupPagePlaceholderSizes';
+import { getLayoutRowTop, getPageRowBoundsForViewMode, resolveLayoutPhysicalScrollOrigin } from '@app/modules/document-viewer/public';
+import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 const normalPerformancePolicy = resolvePdfRenderPerformancePolicy({
     lowCpu: false,
@@ -35,7 +35,7 @@ function createVirtualizationHarness(viewMode: TPdfViewMode) {
     const numPages = ref(20);
     const currentPage = ref(9);
     const pageMetrics = ref(
-        Array.from({length: 20}, () => ({
+        Array.from({ length: 20 }, () => ({
             width: 300,
             height: 100,
         })),
@@ -114,8 +114,8 @@ describe('usePdfViewerVirtualization', () => {
         expect(virtualization.virtualWindowStartPage.value).toBe(3);
         expect(virtualization.virtualWindowEndPage.value).toBe(16);
         expect(virtualization.pagesToRender.value).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-        expect(virtualization.topVirtualSpacerStyle.value).toMatchObject({height: '100px'});
-        expect(virtualization.bottomVirtualSpacerStyle.value).toMatchObject({height: '220px'});
+        expect(virtualization.topVirtualSpacerStyle.value).toMatchObject({ height: '100px' });
+        expect(virtualization.bottomVirtualSpacerStyle.value).toMatchObject({ height: '220px' });
     });
 
     it('places far navigation targets inside the session-owned bounded physical scroll segment', () => {
@@ -185,14 +185,14 @@ describe('usePdfViewerVirtualization', () => {
             basePageWidth: ref(600),
             basePageHeight: ref(800),
             pageMetrics: ref([
-                {width: 300, height: 400, userUnit: 1},
-                {width: 600, height: 800, userUnit: 1},
-                {width: 1_200, height: 800, userUnit: 1},
+                { width: 300, height: 400, userUnit: 1 },
+                { width: 600, height: 800, userUnit: 1 },
+                { width: 1_200, height: 800, userUnit: 1 },
             ]),
             pageMetricsVersion: ref(1),
             effectiveScale,
             scaledMargin: ref(20),
-            visibleRange: ref({start: 1, end: 3}),
+            visibleRange: ref({ start: 1, end: 3 }),
             navigationAnchorPage,
             getCommittedPageScale: (pageNumber) => (pageNumber === 1 ? committedPage1Scale : null),
         });
@@ -242,16 +242,16 @@ describe('usePdfViewerVirtualization', () => {
         // An imperative refresh must preserve the painted outgoing page too.
         const style: Record<string, string> = {};
         const page = {
-            dataset: {page: '1'},
+            dataset: { page: '1' },
             style: {
                 setProperty: (name: string, value: string) => {
                     style[name] = value;
                 },
             },
         };
-        const root = {querySelectorAll: () => [page]} as unknown as HTMLElement;
+        const root = { querySelectorAll: () => [page] } as unknown as HTMLElement;
         applyPagePlaceholderStyles(root, virtualization.getPagePlaceholderStyle);
-        expect(style).toMatchObject({width: '300px', height: '400px', '--scale-factor': '1'});
+        expect(style).toMatchObject({ width: '300px', height: '400px', '--scale-factor': '1' });
     });
 
     it('retains the painted pixel grid only on the outgoing page during a display change', async () => {
@@ -268,14 +268,14 @@ describe('usePdfViewerVirtualization', () => {
             basePageWidth: ref(803),
             basePageHeight: ref(1003),
             pageMetrics: ref([
-                {width: 803, height: 1003},
-                {width: 803, height: 1003},
+                { width: 803, height: 1003 },
+                { width: 803, height: 1003 },
             ]),
             pageMetricsVersion: ref(1),
             effectiveScale: ref(1),
             outputScale,
             scaledMargin: ref(20),
-            visibleRange: ref({start: 1, end: 2}),
+            visibleRange: ref({ start: 1, end: 2 }),
             navigationAnchorPage,
             getCommittedPageScale: () => 1,
         });
@@ -284,7 +284,7 @@ describe('usePdfViewerVirtualization', () => {
         navigationAnchorPage.value = 2;
         outputScale.value = 1.5;
         await nextTick();
-        expect(viewer.getPagePlaceholderStyle(first)).toMatchObject({width: '800px', height: '1000px'});
+        expect(viewer.getPagePlaceholderStyle(first)).toMatchObject({ width: '800px', height: '1000px' });
         expect(viewer.getPageScale(first)?.scaleRoundX).toBe(4);
         expect(viewer.getPagePlaceholderStyle(requirePageNumber(2))?.width).toBe('802px');
         navigationAnchorPage.value = null;
@@ -300,8 +300,8 @@ describe('usePdfViewerVirtualization', () => {
         // Raw PDF page 1: 300x400 points with userUnit=2 -> viewport@scale=1 is 600x800.
         // Page 2: 595.28x841.89 points with userUnit=1.
         const pageMetrics = ref<IPdfPageMetric[]>([
-            {width: 600, height: 800, userUnit: 2},
-            {width: 595.28, height: 841.89, userUnit: 1},
+            { width: 600, height: 800, userUnit: 2 },
+            { width: 595.28, height: 841.89, userUnit: 1 },
         ]);
         const virtualization = usePdfViewerVirtualization({
             physicalScrollOrigin: ref(0),
@@ -320,7 +320,7 @@ describe('usePdfViewerVirtualization', () => {
             effectiveScale,
             outputScale,
             scaledMargin: ref(20),
-            visibleRange: ref({start: 1, end: 2}),
+            visibleRange: ref({ start: 1, end: 2 }),
             navigationAnchorPage: ref(null),
         });
 
@@ -354,12 +354,12 @@ describe('usePdfViewerVirtualization', () => {
                 expect(style['--pdf-page-width']).toBe(style.width);
                 expect(style['--pdf-page-height']).toBe(style.height);
 
-                const domStyle: Record<string, string> & {setProperty?: (name: string, value: string) => void} = {};
+                const domStyle: Record<string, string> & { setProperty?: (name: string, value: string) => void } = {};
                 domStyle.setProperty = (name: string, value: string) => {
                     domStyle[name] = value;
                 };
                 const root = {
-                    querySelectorAll: () => [{dataset: {page: String(pageNum)}, style: domStyle}],
+                    querySelectorAll: () => [{ dataset: { page: String(pageNum) }, style: domStyle }],
                 } as unknown as HTMLElement;
                 applyPagePlaceholderStyles(root, virtualization.getPagePlaceholderStyle);
                 expect(domStyle.width).toBe(style.width);

@@ -1,7 +1,7 @@
 <template>
     <div
         class="app-resize-sash"
-        :class="{'is-active': active}"
+        :class="{ 'is-active': active }"
         role="separator"
         tabindex="0"
         aria-orientation="vertical"
@@ -15,13 +15,13 @@
 </template>
 
 <script setup lang="ts">
-import type {TResizablePanelEdge} from '@app/composables/useResizablePanelWidth';
-import {SIDEBAR} from '@app/constants/pdfLayout';
+import type { TResizablePanelEdge } from '@app/composables/useResizablePanelWidth';
+import { SIDEBAR } from '@app/constants/pdfLayout';
 
 // The sash of a panel the user resizes: it stands on the panel `edge` given
 // and reports width changes, so the arrow pointing away from the panel widens
 // it whichever side of the window the panel is docked on.
-const {edge, valueMax, valueMin, valueNow} = defineProps<{
+const { edge, valueMax, valueMin, valueNow } = defineProps<{
     edge: TResizablePanelEdge;
     label: string;
     active: boolean;

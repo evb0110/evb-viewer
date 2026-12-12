@@ -1,8 +1,8 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {readFileSync} from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {WORKER_BUNDLES} from '../packages/electron-worker-bundles/electronWorkerBundles.js';
+import { fileURLToPath } from 'node:url';
+import { WORKER_BUNDLES } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const builderConfigPath = path.join(projectRoot, 'electron-builder.yml');

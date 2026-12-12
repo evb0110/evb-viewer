@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox} from '@djvu-core/djvuSearchGeometry';
-import {resolveDocumentPageSourceSearchHighlights} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
+import { describe, expect, it } from 'vitest';
+import { djvuSearchPageGeometry, djvuSearchWord, hasUsableDjvuRawBox } from '@djvu-core/djvuSearchGeometry';
+import { resolveDocumentPageSourceSearchHighlights } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 
 const MEASURED_MARKER_EDGES = [
     {
@@ -56,7 +56,7 @@ const MEASURED_MARKER_EDGES = [
 describe('djvuSearchGeometry', () => {
     it.each(MEASURED_MARKER_EDGES)(
         'maps DjVu $djvuRotation° CCW to overlay $expectedOverlayRotation° CW and matches measured ink edges',
-        ({djvuRotation, expectedOverlayRotation, renderWidth, renderHeight, inkEdges}) => {
+        ({ djvuRotation, expectedOverlayRotation, renderWidth, renderHeight, inkEdges }) => {
             const geometry = djvuSearchPageGeometry({
                 rawWidth: 300,
                 rawHeight: 140,
@@ -158,15 +158,15 @@ describe('djvuSearchGeometry', () => {
         ['xmax at the left edge', -10, 10, 0, 30],
         ['ymax at the bottom edge', 10, -10, 30, 0],
     ])('rejects a raw box with %s', (_description, xmin, ymin, xmax, ymax) => {
-        const zone = {text: 'WORD', xmin, ymin, xmax, ymax};
-        expect(djvuSearchWord(zone, {pageWidth: 300, pageHeight: 140})).toBeNull();
+        const zone = { text: 'WORD', xmin, ymin, xmax, ymax };
+        expect(djvuSearchWord(zone, { pageWidth: 300, pageHeight: 140 })).toBeNull();
         expect(hasUsableDjvuRawBox(zone)).toBe(false);
     });
 
     it('rejects a raw box entirely above the page after clipping its height to zero', () => {
-        const zone = {text: 'WORD', xmin: 10, ymin: 140, xmax: 30, ymax: 160};
+        const zone = { text: 'WORD', xmin: 10, ymin: 140, xmax: 30, ymax: 160 };
         expect(hasUsableDjvuRawBox(zone)).toBe(true);
-        expect(djvuSearchWord(zone, {pageWidth: 300, pageHeight: 140})).toBeNull();
+        expect(djvuSearchWord(zone, { pageWidth: 300, pageHeight: 140 })).toBeNull();
     });
 
     it('intersects partly visible zones and skips nonfinite, invisible, or textless zones', () => {

@@ -1,4 +1,4 @@
-import type {IPoint2D} from '@contracts/geometry';
+import type { IPoint2D } from '@contracts/geometry';
 import {
     getRectCenter,
     toRadians,
@@ -42,7 +42,7 @@ function clampCenterToContainer(
 }
 
 export function moveImagePlacementRect(options: IImagePlacementMoveOptions): IImagePlacementRectPx {
-    const {originRectPx, containerRect, deltaX, deltaY, rotationDegrees = 0} = options;
+    const { originRectPx, containerRect, deltaX, deltaY, rotationDegrees = 0 } = options;
     const originCenter = getRectCenter(originRectPx);
     const nextCenter = clampCenterToContainer(
         {

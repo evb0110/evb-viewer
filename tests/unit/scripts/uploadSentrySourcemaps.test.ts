@@ -1,11 +1,11 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {createRequire} from 'node:module';
-import {tmpdir} from 'node:os';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {promisify} from 'node:util';
-import {describe, expect, it} from 'vitest';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
 
 import {
     findSourceMapsOutsideBuildAssets,
@@ -18,9 +18,9 @@ const execFileAsync = promisify(execFile);
 
 describe('Sentry source map uploads', () => {
     it.each([
-        {env: {}, publicRoot: 'nuxt-output/public'},
-        {env: {VERCEL: '1'}, publicRoot: '.vercel/output/static'},
-    ])('targets generated Nuxt assets in $publicRoot', ({env, publicRoot}) => {
+        { env: {}, publicRoot: 'nuxt-output/public' },
+        { env: { VERCEL: '1' }, publicRoot: '.vercel/output/static' },
+    ])('targets generated Nuxt assets in $publicRoot', ({ env, publicRoot }) => {
         expect(resolveSourcemapTargets([], env)).toEqual({
             directories: [path.join(publicRoot, '_nuxt')],
             publicRoots: [publicRoot],
@@ -29,7 +29,7 @@ describe('Sentry source map uploads', () => {
     });
 
     it('preserves explicit Electron directories and uses the CLI default URL prefix', () => {
-        expect(resolveSourcemapTargets(['dist-electron'], {VERCEL: '1'})).toEqual({
+        expect(resolveSourcemapTargets(['dist-electron'], { VERCEL: '1' })).toEqual({
             directories: ['dist-electron'],
             publicRoots: [],
             urlPrefix: null,
@@ -39,7 +39,7 @@ describe('Sentry source map uploads', () => {
     it('reports relative paths for source maps outside the Nuxt build assets', async () => {
         const publicRoot = await mkdtemp(path.join(tmpdir(), 'evb-sentry-maps-'));
         try {
-            await mkdir(path.join(publicRoot, '_nuxt', 'workers'), {recursive: true});
+            await mkdir(path.join(publicRoot, '_nuxt', 'workers'), { recursive: true });
             await writeFile(path.join(publicRoot, '_nuxt', 'app.js.map'), '{}');
             await writeFile(path.join(publicRoot, '_nuxt', 'workers', 'ocr.js.map'), '{}');
             expect(findSourceMapsOutsideBuildAssets(publicRoot)).toEqual([]);
@@ -52,7 +52,7 @@ describe('Sentry source map uploads', () => {
                 path.join('wasm', 'evb-tesseract.mjs.map'),
             ]);
         } finally {
-            await rm(publicRoot, {recursive: true, force: true});
+            await rm(publicRoot, { recursive: true, force: true });
         }
     });
 
@@ -65,18 +65,18 @@ describe('Sentry source map uploads', () => {
         const loaderSource = 'export default async function loadTesseract() {}\n';
         const loaderSha256 = createHash('sha256').update(loaderSource).digest('hex');
         try {
-            await mkdir(path.dirname(bundle), {recursive: true});
-            await mkdir(path.dirname(loader), {recursive: true});
+            await mkdir(path.dirname(bundle), { recursive: true });
+            await mkdir(path.dirname(loader), { recursive: true });
             await writeFile(bundle, `${source}\n//# sourceMappingURL=app.js.map\n`);
             await writeFile(
                 `${bundle}.map`,
-                JSON.stringify({version: 3, file: 'app.js', sources: ['app.ts'], sourcesContent: [source], names: [], mappings: 'AAAA'}),
+                JSON.stringify({ version: 3, file: 'app.js', sources: ['app.ts'], sourcesContent: [source], names: [], mappings: 'AAAA' }),
             );
             await writeFile(loader, loaderSource);
 
             const sentryCli = createRequire(import.meta.url).resolve('@sentry/cli/bin/sentry-cli');
-            const {directories} = resolveSourcemapTargets([], {});
-            await execFileAsync(process.execPath, [sentryCli, 'sourcemaps', 'inject', ...directories], {cwd: projectRoot});
+            const { directories } = resolveSourcemapTargets([], {});
+            await execFileAsync(process.execPath, [sentryCli, 'sourcemaps', 'inject', ...directories], { cwd: projectRoot });
 
             expect(await readFile(bundle, 'utf8')).toMatch(/^\/\/# debugId=[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/mu);
             expect(
@@ -85,7 +85,7 @@ describe('Sentry source map uploads', () => {
                     .digest('hex'),
             ).toBe(loaderSha256);
         } finally {
-            await rm(projectRoot, {recursive: true, force: true});
+            await rm(projectRoot, { recursive: true, force: true });
         }
     });
 
@@ -102,7 +102,7 @@ describe('Sentry source map uploads', () => {
             stageDir: null,
             urlPrefixOverride: '~/_nuxt',
         });
-        expect(parseSourcemapCliOptions([], {EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps'})).toEqual({
+        expect(parseSourcemapCliOptions([], { EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps' })).toEqual({
             directories: [],
             mode: 'inject-only',
             stageDir: '.tmp/sentry-renderer-maps',
@@ -121,7 +121,7 @@ describe('Sentry source map uploads', () => {
         const sourceDir = path.join(scratch, '_nuxt');
         const stageDir = path.join(scratch, 'staged-maps');
         try {
-            await mkdir(path.join(sourceDir, 'workers'), {recursive: true});
+            await mkdir(path.join(sourceDir, 'workers'), { recursive: true });
             await writeFile(path.join(sourceDir, 'entry.js'), 'console.log(1);\n//# debugId=abc\n');
             await writeFile(path.join(sourceDir, 'entry.js.map'), '{"version":3}');
             await writeFile(path.join(sourceDir, 'workers', 'ocr.mjs'), 'export const ok = true;\n');
@@ -137,7 +137,7 @@ describe('Sentry source map uploads', () => {
             await expect(readFile(path.join(sourceDir, 'entry.js.map'), 'utf8')).rejects.toThrow();
             await expect(readFile(path.join(sourceDir, 'workers', 'ocr.mjs.map'), 'utf8')).rejects.toThrow();
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 });

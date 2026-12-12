@@ -1,14 +1,14 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IOverlayTextInstructions, ISplitPagesInstructions} from '@contracts/browserPageOpsWriters';
-import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
-import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IOverlayTextInstructions, ISplitPagesInstructions } from '@contracts/browserPageOpsWriters';
+import type { IBrowserPageOpsWorkerResultMap } from '@contracts/browserPageOpsWorker';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
     runBrowserPageOpsWorkerRequest,
     type IRunBrowserPageOpsWorkerRequestOptions,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
-type TPageOpsFileResult = Extract<IBrowserPageOpsWorkerResultMap['splitPagesFile'], {status: 'written'}>;
+type TPageOpsFileResult = Extract<IBrowserPageOpsWorkerResultMap['splitPagesFile'], { status: 'written' }>;
 type TPageOpsFileOptions = Pick<IRunBrowserPageOpsWorkerRequestOptions, 'signal' | 'admissionPriority' | 'onEngineIdentity'>;
 
 export interface IBrowserScanCleanupScratchPdf {
@@ -52,7 +52,7 @@ export function createBrowserScanCleanupScratch() {
                 writesFiles ||= output !== null;
                 return writeOutput(output);
             },
-            {imported: true},
+            { imported: true },
         );
         return browserDocumentStore.readableBlob(ref);
     };
@@ -87,17 +87,17 @@ export function createBrowserScanCleanupScratch() {
         });
         const result = written as TPageOpsFileResult | null;
         if (result === null || (result.appendedTo !== 0 && result.appendedTo !== base.size)) {
-            throw new PdfPageOpsCapabilityError('native-failure', `The ${operation} reported an output it did not write`, {operation});
+            throw new PdfPageOpsCapabilityError('native-failure', `The ${operation} reported an output it did not write`, { operation });
         }
-        const pdf = new Blob(result.appendedTo === 0 ? [file] : [base, file], {type: 'application/pdf'});
+        const pdf = new Blob(result.appendedTo === 0 ? [file] : [base, file], { type: 'application/pdf' });
         if (pdf.size !== result.length) {
             throw new PdfPageOpsCapabilityError(
                 'native-failure',
                 `The ${operation} output holds ${String(pdf.size)} bytes, not the ${String(result.length)} it wrote`,
-                {operation},
+                { operation },
             );
         }
-        return {pdf, pageCount: result.pageCount, report: result.report};
+        return { pdf, pageCount: result.pageCount, report: result.report };
     };
 
     return {
@@ -112,7 +112,7 @@ export function createBrowserScanCleanupScratch() {
         /** Desktop's `split-pages` (op 38) over `source` by range. */
         splitPages(source: Blob, instructions: ISplitPagesInstructions, options: TPageOpsFileOptions) {
             return runPageOpsFile('scan-cleanup-split.pdf', source, 'page split', (output) =>
-                runBrowserPageOpsWorkerRequest('splitPagesFile', {source, instructions, output}, {...options, requireWorker: true}),
+                runBrowserPageOpsWorkerRequest('splitPagesFile', { source, instructions, output }, { ...options, requireWorker: true }),
             );
         },
         /** Desktop's `overlay-text` (op 39): the text of `source` laid over `target`, both read by range. */
@@ -120,8 +120,8 @@ export function createBrowserScanCleanupScratch() {
             return runPageOpsFile('scan-cleanup-overlay.pdf', target, 'text overlay', (output) =>
                 runBrowserPageOpsWorkerRequest(
                     'overlayTextFile',
-                    {target, source, instructions, output},
-                    {...options, requireWorker: true},
+                    { target, source, instructions, output },
+                    { ...options, requireWorker: true },
                 ),
             );
         },

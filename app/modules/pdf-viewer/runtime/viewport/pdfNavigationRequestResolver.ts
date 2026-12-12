@@ -1,6 +1,6 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {clamp} from 'es-toolkit/math';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { clamp } from 'es-toolkit/math';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import type {
     IPdfSemanticAnchor,
     IPdfViewportGeometry,
@@ -11,7 +11,7 @@ import {
     createTextLayerRangeForSearchMatch,
     createTextLayerRangeForSearchOccurrence,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {resolveBookmarkDestinationTarget} from '@app/utils/pdfOutlineHelpers';
+import { resolveBookmarkDestinationTarget } from '@app/utils/pdfOutlineHelpers';
 
 export interface IResolvedPdfNavigationTarget {
     page: number;
@@ -123,7 +123,7 @@ export function resolvePdfNavigationAnchor(
 
 export function resolveTextAnchorRect(
     container: HTMLElement,
-    target: Extract<TDocumentNavigationTarget, {kind: 'text-anchor'}>,
+    target: Extract<TDocumentNavigationTarget, { kind: 'text-anchor' }>,
 ): IAnnotationMarkerRect | null {
     const page = container.querySelector<HTMLElement>(`.page_container[data-page="${target.page}"]`);
     const textLayer = page?.querySelector<HTMLElement>('.text-layer, .textLayer');

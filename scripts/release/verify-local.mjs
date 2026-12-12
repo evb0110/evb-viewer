@@ -1,10 +1,10 @@
-import {rmSync} from 'node:fs';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {compact, difference} from 'es-toolkit/array';
-import {run} from './shared.mjs';
-import {RELEASE_BUILD_RECEIPT_ENV_VAR} from './build-receipt.mjs';
-import {getLocalReleaseVerifyGateCommands} from './policy.mjs';
+import { fileURLToPath } from 'node:url';
+import { compact, difference } from 'es-toolkit/array';
+import { run } from './shared.mjs';
+import { RELEASE_BUILD_RECEIPT_ENV_VAR } from './build-receipt.mjs';
+import { getLocalReleaseVerifyGateCommands } from './policy.mjs';
 
 const RELEASE_VERIFY_DIFF_BUFFER_BYTES = 128 * 1024 * 1024;
 
@@ -21,8 +21,8 @@ function splitGitOutput(output) {
 }
 
 /** @param {{runCommand?: TCommandRunner}} [options] @returns {IReleaseVerifySnapshot} */
-export function getReleaseVerifyMutationSnapshot({runCommand = run} = {}) {
-    const diffOptions = {maxBuffer: RELEASE_VERIFY_DIFF_BUFFER_BYTES};
+export function getReleaseVerifyMutationSnapshot({ runCommand = run } = {}) {
+    const diffOptions = { maxBuffer: RELEASE_VERIFY_DIFF_BUFFER_BYTES };
 
     return {
         stagedDiff: runCommand('git', ['diff', '--cached', '--binary', '--no-ext-diff'], diffOptions),
@@ -72,9 +72,9 @@ export function runLocalReleaseVerify({
     runCommand = run,
     snapshotGetter = getReleaseVerifyMutationSnapshot,
 } = {}) {
-    const before = snapshotGetter({runCommand});
+    const before = snapshotGetter({ runCommand });
     if (env.EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT !== '1') {
-        rmSync(receiptPath, {force: true});
+        rmSync(receiptPath, { force: true });
     }
     const releaseEnv = {
         ...env,
@@ -92,7 +92,7 @@ export function runLocalReleaseVerify({
         });
     }
 
-    const after = snapshotGetter({runCommand});
+    const after = snapshotGetter({ runCommand });
     assertReleaseVerifyDidNotMutateWorktree(before, after);
 }
 

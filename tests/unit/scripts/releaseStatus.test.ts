@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {formatReleaseStatus, summarizeReleaseStatus} from '@scripts/release/release-status.mjs';
+import { describe, expect, it } from 'vitest';
+import { formatReleaseStatus, summarizeReleaseStatus } from '@scripts/release/release-status.mjs';
 
-import {verifyMirrorObjects} from '@scripts/release/verifyReleaseMirror.mjs';
+import { verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
 
 const version = '1.2.3';
 const assets = [
@@ -18,7 +18,7 @@ const assets = [
     `EVB-Viewer-${version}-win-arm64-provenance.json`,
     'SHA256SUMS',
 ];
-const servedMirror = async ({tag}: {tag: string}) => ({
+const servedMirror = async ({ tag }: { tag: string }) => ({
     publicRoute: true,
     tag,
 });
@@ -30,7 +30,7 @@ const deps = (
         verifyMirrorObjectsFn = servedMirror,
     }: {
         conclusion?: string;
-        verifyMirrorObjectsFn?: (options: {tag: string}) => Promise<{
+        verifyMirrorObjectsFn?: (options: { tag: string }) => Promise<{
             publicRoute: boolean;
             tag: string;
         }>;
@@ -39,7 +39,7 @@ const deps = (
     env: {},
     runCommand: () =>
         JSON.stringify({
-            assets: releaseAssets.map((name) => ({name})),
+            assets: releaseAssets.map((name) => ({ name })),
             isDraft,
             publishedAt: null,
             tagName: 'v1.2.3',
@@ -95,7 +95,7 @@ describe('release status', () => {
     });
 
     it('reports complete when the served result is proven, even after a failed earlier run', async () => {
-        const status = await summarizeReleaseStatus('v1.2.3', deps(assets, false, {conclusion: 'failure'}));
+        const status = await summarizeReleaseStatus('v1.2.3', deps(assets, false, { conclusion: 'failure' }));
         expect(status.complete).toBe(true);
         expect(status.mirror).toBe('matches v1.2.3');
     });
@@ -109,15 +109,15 @@ describe('release status', () => {
                         fetchFn: async (url) => {
                             const requestUrl = String(url);
                             if (requestUrl.endsWith('/stable.json')) {
-                                return Response.json({release: {tag: 'v1.2.3'}});
+                                return Response.json({ release: { tag: 'v1.2.3' } });
                             }
                             if (requestUrl.endsWith('/manifest.json')) {
                                 return Response.json({
-                                    release: {tag: 'v1.2.3'},
-                                    assets: assets.map((name) => ({name})),
+                                    release: { tag: 'v1.2.3' },
+                                    assets: assets.map((name) => ({ name })),
                                 });
                             }
-                            return new Response(null, {status: requestUrl.endsWith(`/${assets[0]}`) ? 200 : 404});
+                            return new Response(null, { status: requestUrl.endsWith(`/${assets[0]}`) ? 200 : 404 });
                         },
                     }),
             }),
@@ -130,9 +130,9 @@ describe('release status', () => {
             runCommand: (command: string) =>
                 JSON.stringify(
                     command === 'aws'
-                        ? {release: {tag: 'v1.2.3'}}
+                        ? { release: { tag: 'v1.2.3' } }
                         : {
-                              assets: assets.map((name) => ({name})),
+                              assets: assets.map((name) => ({ name })),
                               isDraft: false,
                           },
                 ),

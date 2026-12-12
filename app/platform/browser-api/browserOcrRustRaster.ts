@@ -1,10 +1,10 @@
-import {BrowserOcrRasterTooLargeError} from '@app/platform/browser-api/browserOcrRaster';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {isStaleFileBlobError, type TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {BROWSER_OCR_MAX_RASTER_DIMENSION_PX, BROWSER_OCR_MAX_RASTER_PIXELS} from '@contracts/browserOcrEngine';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {isAbortError} from '@contracts/isAbortError';
+import { BrowserOcrRasterTooLargeError } from '@app/platform/browser-api/browserOcrRaster';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { isStaleFileBlobError, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { BROWSER_OCR_MAX_RASTER_DIMENSION_PX, BROWSER_OCR_MAX_RASTER_PIXELS } from '@contracts/browserOcrEngine';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { isAbortError } from '@contracts/isAbortError';
 
 /**
  * Copy lossless pixels at native resolution only. The scan-cleanup resampler
@@ -15,7 +15,7 @@ export async function tryRenderBrowserOcrRustRaster(
     source: TBrowserPdfRevision,
     pageNumber: number,
     dpi: number,
-    viewport: {width: number; height: number},
+    viewport: { width: number; height: number },
     signal: AbortSignal,
 ) {
     signal.throwIfAborted();
@@ -44,7 +44,7 @@ export async function tryRenderBrowserOcrRustRaster(
                         maxPixels: BROWSER_OCR_MAX_RASTER_PIXELS,
                     },
                 },
-                {signal, requireWorker: true, admissionPriority: 'batch'},
+                { signal, requireWorker: true, admissionPriority: 'batch' },
             );
             signal.throwIfAborted();
             if (
@@ -56,7 +56,7 @@ export async function tryRenderBrowserOcrRustRaster(
             ) {
                 return null;
             }
-            return {width, height, image: toTransferableUint8Array(result.data)};
+            return { width, height, image: toTransferableUint8Array(result.data) };
         } catch (error) {
             signal.throwIfAborted();
             if (isAbortError(error)) {

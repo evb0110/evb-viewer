@@ -1,7 +1,7 @@
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {IWorkspaceOpenFailure} from '@app/types/workspaceExpose';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { IWorkspaceOpenFailure } from '@app/types/workspaceExpose';
 
 /**
  * The tab's document lifecycle. `presented` means the tab owns a document the

@@ -1,7 +1,7 @@
 interface IClientNavigatorLike {
     platform?: string;
     userAgent?: string;
-    userAgentData?: {platform?: string};
+    userAgentData?: { platform?: string };
 }
 
 export function isMacPlatformHint(value: string) {

@@ -77,7 +77,7 @@
                             data-other-document-run
                         >
                             <span class="scan-cleanup-toolbar-estimate">{{
-                                t('scanCleanup.otherDocumentRun.label', {document: otherDocumentRun.documentName})
+                                t('scanCleanup.otherDocumentRun.label', { document: otherDocumentRun.documentName })
                             }}</span>
                             <UButton
                                 v-if="otherDocumentRun.showable"
@@ -86,7 +86,7 @@
                                 variant="link"
                                 size="xs"
                                 :label="t('scanCleanup.otherDocumentRun.show')"
-                                :aria-label="t('scanCleanup.otherDocumentRun.showLabel', {document: otherDocumentRun.documentName})"
+                                :aria-label="t('scanCleanup.otherDocumentRun.showLabel', { document: otherDocumentRun.documentName })"
                                 data-other-document-run-show
                                 @click="emit('show-other-document-run')"
                             />
@@ -102,7 +102,7 @@
                                           ? t('scanCleanup.canceling')
                                           : t('common.cancel')
                                 "
-                                :aria-label="t('scanCleanup.otherDocumentRun.cancelLabel', {document: otherDocumentRun.documentName})"
+                                :aria-label="t('scanCleanup.otherDocumentRun.cancelLabel', { document: otherDocumentRun.documentName })"
                                 :disabled="!otherDocumentRun.cancelable || otherDocumentRun.canceling || otherDocumentRun.finishing"
                                 data-other-document-run-cancel
                                 @click="emit('cancel-other-document-run')"
@@ -177,7 +177,7 @@
                         :class="[
                             SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_CLASS,
                             'scan-cleanup-toolbar-cancel-run',
-                            {'is-canceling': cancelRequested && !finishing},
+                            { 'is-canceling': cancelRequested && !finishing },
                         ]"
                         type="button"
                         color="neutral"
@@ -214,8 +214,8 @@
 
 <script setup lang="ts">
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
-import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
-import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
+import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
 interface IScanCleanupOtherDocumentRun {
     cancelable: boolean;
@@ -272,7 +272,7 @@ const emit = defineEmits<{
     run: [];
     'show-other-document-run': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // A failed run stays readable until dismissed, even while analysis restarts.
 const meterVisible = computed(() => activity !== null && (activity.run || runError === ''));
 // Cancelling detection is not destructive: pages already detected keep their

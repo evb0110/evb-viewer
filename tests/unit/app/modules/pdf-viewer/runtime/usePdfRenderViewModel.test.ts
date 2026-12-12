@@ -1,10 +1,10 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref, shallowRef} from 'vue';
-import {usePdfRenderViewModel} from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
-import type {IContentInsets, TPdfSource} from '@app/types/pdfUi';
-import {cast} from '@tests/helpers/cast';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, ref, shallowRef } from 'vue';
+import { usePdfRenderViewModel } from '@app/modules/pdf-viewer/runtime/rendering/usePdfRenderViewModel';
+import type { IContentInsets, TPdfSource } from '@app/types/pdfUi';
+import { cast } from '@tests/helpers/cast';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 
 function createHarness(options?: {
     hasMountedPageCanvas?: (page: number) => boolean;
@@ -64,7 +64,7 @@ describe('usePdfRenderViewModel', () => {
             shouldShowSkeleton: () => true,
         });
         try {
-            harness.src.value = new Blob([new Uint8Array([1])], {type: 'application/pdf'});
+            harness.src.value = new Blob([new Uint8Array([1])], { type: 'application/pdf' });
             const generation = harness.openSurface.begin({
                 documentId: 'linked-pages.pdf',
                 documentRevision: 'load:1',
@@ -121,7 +121,7 @@ describe('usePdfRenderViewModel', () => {
     });
 
     it('replaces the skeleton when render demand reaches a terminal error', () => {
-        const {scope, viewModel} = createHarness({
+        const { scope, viewModel } = createHarness({
             isPageRenderFailed: () => true,
             shouldShowSkeleton: () => true,
         });
@@ -135,7 +135,7 @@ describe('usePdfRenderViewModel', () => {
     it('keeps page skeletons visible when no final canvas is ready', () => {
         vi.useFakeTimers();
         try {
-            const {scope, viewModel} = createHarness({shouldShowSkeleton: () => true});
+            const { scope, viewModel } = createHarness({ shouldShowSkeleton: () => true });
 
             if (!viewModel) {
                 throw new Error('Failed to create PDF render view model');

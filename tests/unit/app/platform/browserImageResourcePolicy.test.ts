@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     ASSISTANT_IMAGE_RESOURCE_LIMITS,
     PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
@@ -95,7 +95,7 @@ describe('browser image resource policy', () => {
                 ASSISTANT_IMAGE_RESOURCE_LIMITS,
                 controller.signal,
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
 
         expect(construct).not.toHaveBeenCalled();
     });

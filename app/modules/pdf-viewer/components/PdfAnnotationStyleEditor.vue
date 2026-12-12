@@ -1,7 +1,7 @@
 <template>
     <div
         class="annotation-style-editor flex flex-col gap-2"
-        :class="{'is-idle': !hasStyleControls && selectedAnnotations.length === 0}"
+        :class="{ 'is-idle': !hasStyleControls && selectedAnnotations.length === 0 }"
     >
         <p
             v-if="readOnlySelection"
@@ -20,21 +20,21 @@
                     :key="swatch"
                     type="button"
                     class="swatch"
-                    :class="{'is-active': isSameColor(swatch, selectionColor)}"
-                    :style="{backgroundColor: swatch}"
+                    :class="{ 'is-active': isSameColor(swatch, selectionColor) }"
+                    :style="{ backgroundColor: swatch }"
                     :aria-label="swatch"
                     :aria-pressed="isSameColor(swatch, selectionColor)"
-                    @click="emit('update-properties', {color: swatch})"
+                    @click="emit('update-properties', { color: swatch })"
                 />
                 <button
                     v-if="selectionCustomColor"
                     type="button"
                     class="swatch is-active"
                     data-swatch-custom
-                    :style="{backgroundColor: selectionCustomColor}"
+                    :style="{ backgroundColor: selectionCustomColor }"
                     :aria-label="selectionCustomColor"
                     aria-pressed="true"
-                    @click="emit('update-properties', {color: selectionCustomColor})"
+                    @click="emit('update-properties', { color: selectionCustomColor })"
                 />
                 <span
                     v-else
@@ -92,11 +92,11 @@
                     type="color"
                     :aria-label="t('annotations.fillColor')"
                     :value="selectionFill ?? '#ffffff'"
-                    @change="emit('update-properties', {fill: inputValue($event)})"
+                    @change="emit('update-properties', { fill: inputValue($event) })"
                 />
                 <button
                     type="button"
-                    @click="emit('update-properties', {fill: null})"
+                    @click="emit('update-properties', { fill: null })"
                     >{{ t('annotations.noFill') }}</button
                 >
             </div>
@@ -106,7 +106,7 @@
             >
                 <span class="style-label">{{ t('annotations.rotation') }}</span>
                 <div class="style-rotation-control">
-                    <AppTooltip :text="t('annotations.rotateCounterclockwise', {degrees: 90})">
+                    <AppTooltip :text="t('annotations.rotateCounterclockwise', { degrees: 90 })">
                         <UButton
                             type="button"
                             class="style-step-button"
@@ -116,9 +116,9 @@
                             size="sm"
                             square
                             data-annotation-rotate="ccw"
-                            :aria-label="t('annotations.rotateCounterclockwise', {degrees: 90})"
+                            :aria-label="t('annotations.rotateCounterclockwise', { degrees: 90 })"
                             :disabled="!canRotate?.(-90)"
-                            @click="emit('update-properties', {rotationDelta: -90})"
+                            @click="emit('update-properties', { rotationDelta: -90 })"
                         />
                     </AppTooltip>
                     <output
@@ -129,7 +129,7 @@
                     >
                         {{ selectionRotationDisplay }}
                     </output>
-                    <AppTooltip :text="t('annotations.rotateClockwise', {degrees: 90})">
+                    <AppTooltip :text="t('annotations.rotateClockwise', { degrees: 90 })">
                         <UButton
                             type="button"
                             class="style-step-button"
@@ -139,9 +139,9 @@
                             size="sm"
                             square
                             data-annotation-rotate="cw"
-                            :aria-label="t('annotations.rotateClockwise', {degrees: 90})"
+                            :aria-label="t('annotations.rotateClockwise', { degrees: 90 })"
                             :disabled="!canRotate?.(90)"
-                            @click="emit('update-properties', {rotationDelta: 90})"
+                            @click="emit('update-properties', { rotationDelta: 90 })"
                         />
                     </AppTooltip>
                 </div>
@@ -158,8 +158,8 @@
                     <button
                         type="button"
                         class="swatch"
-                        :class="{'is-active': isSameColor(swatch, activeColorSwatch)}"
-                        :style="{backgroundColor: swatch}"
+                        :class="{ 'is-active': isSameColor(swatch, activeColorSwatch) }"
+                        :style="{ backgroundColor: swatch }"
                         :aria-label="swatch"
                         :aria-pressed="isSameColor(swatch, activeColorSwatch)"
                         @click="handleColorInput(swatch)"
@@ -174,7 +174,7 @@
                         type="button"
                         class="swatch is-active"
                         data-swatch-custom
-                        :style="{backgroundColor: customColorSwatch}"
+                        :style="{ backgroundColor: customColorSwatch }"
                         :aria-label="customColorSwatch"
                         aria-pressed="true"
                         @click="handleColorInput(customColorSwatch)"
@@ -274,7 +274,7 @@
                         :key="preset.id"
                         type="button"
                         class="draw-style-button"
-                        :class="{'is-active': activeDrawStyle === preset.id}"
+                        :class="{ 'is-active': activeDrawStyle === preset.id }"
                         @click="applyDrawStyle(preset.id)"
                     >
                         {{ preset.label }}
@@ -299,11 +299,11 @@
 </template>
 
 <script setup lang="ts">
-import type {IAnnotationSettings, IAnnotationPropertyUpdate, TAnnotationTool} from '@app/types/annotations';
-import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
-import {ANNOTATION_PROPERTY_RANGES} from '@app/constants/annotationDefaults';
-import {isAuthoringAnnotationTool, isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
-import {isReadOnlyAnnotation, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationSettings, IAnnotationPropertyUpdate, TAnnotationTool } from '@app/types/annotations';
+import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
+import { ANNOTATION_PROPERTY_RANGES } from '@app/constants/annotationDefaults';
+import { isAuthoringAnnotationTool, isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { isReadOnlyAnnotation, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 type TDrawStyle = 'pen' | 'pencil' | 'marker';
 
@@ -330,9 +330,9 @@ interface IProps {
     hasAnnotations?: boolean;
 }
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
-const {settings, tool, selectedAnnotations = [], canRotate = undefined, hasAnnotations = false} = defineProps<IProps>();
+const { settings, tool, selectedAnnotations = [], canRotate = undefined, hasAnnotations = false } = defineProps<IProps>();
 
 const emit = defineEmits<{
     'color-selected': [];
@@ -428,7 +428,7 @@ function updateSelectedNumber(key: 'fontSize' | 'strokeWidth' | 'opacity', event
         return;
     }
     const bounded = Math.max(min, Math.min(max, value)) / divisor;
-    emit('update-properties', {[key]: bounded});
+    emit('update-properties', { [key]: bounded });
 }
 async function updateSelectedWidth(event: Event) {
     const control = selectedWidthControl.value;

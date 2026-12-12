@@ -1,20 +1,20 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import type {
     AnnotationId,
     IShapeEntity,
     INoteEntity,
     ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function stickyNote(id: string, _legacyEditorId: string): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -37,7 +37,7 @@ function stickyNote(id: string, _legacyEditorId: string): INoteEntity {
 function textMarkup(id: string, _legacyEditorId: string): ITextMarkupEntity {
     return {
         kind: 'text-markup',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -90,7 +90,7 @@ function persistedShape(id: string, pdfRef: string, x: number): IShapeEntity {
 
 function authoredShape(id: string, x: number): IShapeEntity {
     const shape = persistedShape(id, '', x);
-    const {pdfRef: _pdfRef, ...identity} = shape.identity;
+    const { pdfRef: _pdfRef, ...identity } = shape.identity;
     return {
         ...shape,
         identity,
@@ -141,13 +141,13 @@ describe('AnnotationStore save identity rebase', () => {
         const store = new AnnotationStore();
         const note = stickyNote('typed-note', 'typed-editor');
         store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'first commit'});
-        store.updateNote(note.identity.id, {contents: 'second commit'});
+        store.updateNote(note.identity.id, { contents: 'first commit' });
+        store.updateNote(note.identity.id, { contents: 'second commit' });
 
         expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({contents: 'first commit'});
+        expect(store.get(note.identity.id)).toMatchObject({ contents: 'first commit' });
         expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({contents: ''});
+        expect(store.get(note.identity.id)).toMatchObject({ contents: '' });
         expect(store.canUndo).toBe(true);
     });
 
@@ -168,7 +168,7 @@ describe('AnnotationStore save identity rebase', () => {
         });
         expect(store.get(asAnnotationId('parser-shape'))).toBeNull();
         expect(store.undo()).toBe(true);
-        expect(store.get(authored.identity.id)).toMatchObject({deleted: true});
+        expect(store.get(authored.identity.id)).toMatchObject({ deleted: true });
     });
 
     it('refuses an ambiguous semantic match and retires neither identity by guess', () => {
@@ -183,7 +183,7 @@ describe('AnnotationStore save identity rebase', () => {
 
         expect(store.get(first.identity.id)).toBeNull();
         expect(store.get(second.identity.id)).toBeNull();
-        expect(store.get(asAnnotationId('parser-identical-shape'))).toMatchObject({identity: {pdfRef: '20R'}});
+        expect(store.get(asAnnotationId('parser-identical-shape'))).toMatchObject({ identity: { pdfRef: '20R' } });
     });
 
     it('matches a saved line when the parser omits rect-derived endpoints', () => {
@@ -192,7 +192,7 @@ describe('AnnotationStore save identity rebase', () => {
         store.createShape(authored);
         store.markPersisted(store.beginSave());
 
-        const {points: _parsedPoints, ...parsedLine} = authored;
+        const { points: _parsedPoints, ...parsedLine } = authored;
         store.replaceFromDocument(
             [
                 {
@@ -215,33 +215,33 @@ describe('AnnotationStore save identity rebase', () => {
         });
         expect(store.get(asAnnotationId('parser-line'))).toBeNull();
         expect(store.undo()).toBe(true);
-        expect(store.get(authored.identity.id)).toMatchObject({deleted: true});
+        expect(store.get(authored.identity.id)).toMatchObject({ deleted: true });
     });
 
     it('keeps the acknowledged persistence identity through undo and redo of an edit', () => {
         const store = new AnnotationStore();
         const note = stickyNote('edited-note', 'edited-editor');
         store.createNote(note);
-        store.updateNote(note.identity.id, {contents: 'saved text'});
+        store.updateNote(note.identity.id, { contents: 'saved text' });
 
         saveWithMaterializedRef(store, note.identity.id, '12R');
 
         expect(store.get(note.identity.id)).toMatchObject({
-            identity: {pdfRef: '12R'},
+            identity: { pdfRef: '12R' },
             persistedRevision: 1,
             contents: 'saved text',
         });
 
         expect(store.undo()).toBe(true);
         expect(store.get(note.identity.id)).toMatchObject({
-            identity: {pdfRef: '12R'},
+            identity: { pdfRef: '12R' },
             persistedRevision: 1,
             contents: '',
         });
 
         expect(store.redo()).toBe(true);
         expect(store.get(note.identity.id)).toMatchObject({
-            identity: {pdfRef: '12R'},
+            identity: { pdfRef: '12R' },
             persistedRevision: 3,
             contents: 'saved text',
         });
@@ -258,7 +258,7 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.undo()).toBe(true);
         expect(store.get(markup.identity.id)).toMatchObject({
             deleted: true,
-            identity: {pdfRef: '32R'},
+            identity: { pdfRef: '32R' },
             persistedRevision: 0,
         });
         // A read of the saved document that lands after the undo keeps it deleted.
@@ -277,14 +277,14 @@ describe('AnnotationStore save identity rebase', () => {
                 [],
             ),
         ).toBe(true);
-        expect(store.get(markup.identity.id)).toMatchObject({deleted: true});
+        expect(store.get(markup.identity.id)).toMatchObject({ deleted: true });
 
         const frontier = store.beginSave();
-        const plan = buildSerializationPlan(frontier, store.dirtyEntities(), store.list({includeDeleted: true}));
+        const plan = buildSerializationPlan(frontier, store.dirtyEntities(), store.list({ includeDeleted: true }));
         const deleteStep = plan.steps.find((step) => step.operation === 'delete-annotation');
 
         expect(deleteStep?.annotationId).toBe(markup.identity.id);
-        expect(deleteStep?.fields.identity).toMatchObject({pdfRef: '32R'});
+        expect(deleteStep?.fields.identity).toMatchObject({ pdfRef: '32R' });
     });
 
     it('retires the persisted identity when an acknowledged delete removes the object', () => {
@@ -322,12 +322,12 @@ describe('AnnotationStore save identity rebase', () => {
         const note = stickyNote('stale-note', 'stale-editor');
         store.createNote(note);
         const frontier = store.beginSave();
-        store.updateNote(note.identity.id, {contents: 'typed after the frontier'});
+        store.updateNote(note.identity.id, { contents: 'typed after the frontier' });
 
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow(/staleRevisionError/u);
 
         expect(store.undo()).toBe(true);
-        expect(store.get(note.identity.id)).toMatchObject({persistedRevision: -1});
+        expect(store.get(note.identity.id)).toMatchObject({ persistedRevision: -1 });
         expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
         expect(store.get(note.identity.id)?.identity.pdfRef).toBeUndefined();
     });
@@ -343,11 +343,11 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.redo()).toBe(true);
 
         const frontier = store.beginSave();
-        const plan = buildSerializationPlan(frontier, store.dirtyEntities(), store.list({includeDeleted: true}));
+        const plan = buildSerializationPlan(frontier, store.dirtyEntities(), store.list({ includeDeleted: true }));
         const deleteStep = plan.steps.find((step) => step.operation === 'delete-annotation');
 
         expect(deleteStep?.annotationId).toBe(note.identity.id);
-        expect(deleteStep?.fields.identity).toMatchObject({pdfRef: '9R'});
+        expect(deleteStep?.fields.identity).toMatchObject({ pdfRef: '9R' });
     });
 
     it('rebases each annotation independently across an interleaved history', () => {
@@ -356,8 +356,8 @@ describe('AnnotationStore save identity rebase', () => {
         const second = stickyNote('second-note', 'second-editor');
         store.createNote(first);
         store.createNote(second);
-        store.updateNote(first.identity.id, {contents: 'first text'});
-        store.updateNote(second.identity.id, {contents: 'second text'});
+        store.updateNote(first.identity.id, { contents: 'first text' });
+        store.updateNote(second.identity.id, { contents: 'second text' });
 
         store.markPersisted(store.beginSave(), [
             {
@@ -373,12 +373,12 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.undo()).toBe(true);
         expect(store.undo()).toBe(true);
         expect(store.get(first.identity.id)).toMatchObject({
-            identity: {pdfRef: '11R'},
+            identity: { pdfRef: '11R' },
             persistedRevision: 1,
             contents: '',
         });
         expect(store.get(second.identity.id)).toMatchObject({
-            identity: {pdfRef: '12R'},
+            identity: { pdfRef: '12R' },
             persistedRevision: 1,
             contents: '',
         });
@@ -386,12 +386,12 @@ describe('AnnotationStore save identity rebase', () => {
         expect(store.redo()).toBe(true);
         expect(store.redo()).toBe(true);
         expect(store.get(first.identity.id)).toMatchObject({
-            identity: {pdfRef: '11R'},
+            identity: { pdfRef: '11R' },
             persistedRevision: 3,
             contents: 'first text',
         });
         expect(store.get(second.identity.id)).toMatchObject({
-            identity: {pdfRef: '12R'},
+            identity: { pdfRef: '12R' },
             persistedRevision: 3,
             contents: 'second text',
         });
@@ -402,7 +402,7 @@ describe('AnnotationStore save identity rebase', () => {
         const store = new AnnotationStore();
         const shape = persistedShape('retired-shape', '7R', 0.1);
         importEntity(store, shape);
-        store.updateShape(shape.identity.id, {strokeColor: '#00ff00'});
+        store.updateShape(shape.identity.id, { strokeColor: '#00ff00' });
 
         const frontier = store.beginSave();
         store.replaceFromDocument([], []);

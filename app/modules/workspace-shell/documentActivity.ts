@@ -1,16 +1,16 @@
-import type {TTranslateFn} from '@i18n-app';
-import {useStageElapsedClock} from '@app/composables/useStageElapsedClock';
-import {describeScanCleanupTrigger, scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
-import type {IPageOperationPresentation, usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
-import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
-import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
-import type {InjectionKey, Ref} from 'vue';
-import type {IWorkspaceRunningExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
-import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {displayProcessedCount, formatEtaDuration} from '@app/utils/progressFormatting';
+import type { TTranslateFn } from '@i18n-app';
+import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
+import { describeScanCleanupTrigger, scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
+import type { IPageOperationPresentation, usePageOpsHandlers } from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import type { IPdfOptimizeDialogNotice } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
+import type { IOptimizedPdfCandidateSession } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
+import type { InjectionKey, Ref } from 'vue';
+import type { IWorkspaceRunningExport } from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import type { TOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { displayProcessedCount, formatEtaDuration } from '@app/utils/progressFormatting';
 
 export type TDocumentActivityKind =
     'ocr' | 'djvu-convert' | 'page-op' | 'raster-export' | 'docx-export' | 'print-prep' | 'optimize' | 'scan-cleanup';
@@ -171,7 +171,7 @@ export function createBlockingCloseToastOptions(blocking: IBlockingDocumentActiv
             ? {
                   actions: [
                       {
-                          label: t('notifications.cancelBlockingActivity', {activity: title}),
+                          label: t('notifications.cancelBlockingActivity', { activity: title }),
                           color: 'neutral',
                           variant: 'outline',
                           onClick: () => {
@@ -185,7 +185,7 @@ export function createBlockingCloseToastOptions(blocking: IBlockingDocumentActiv
 }
 
 interface IBlockingCloseToastUpdater {
-    update?: (id: string | number, options: IBlockingCloseToastOptions & {actions: IBlockingCloseToastAction[]}) => void;
+    update?: (id: string | number, options: IBlockingCloseToastOptions & { actions: IBlockingCloseToastAction[] }) => void;
 }
 
 /** Keeps an open close-wait toast aligned as the blocking job transitions phases or switches documents. */
@@ -210,7 +210,7 @@ export function syncBlockingCloseToast(
             if (!next.label || (next.label === previous.label && next.cancel === previous.cancel)) {
                 return;
             }
-            const options = createBlockingCloseToastOptions({label: next.label, ...(next.cancel ? {cancel: next.cancel} : {})}, t);
+            const options = createBlockingCloseToastOptions({ label: next.label, ...(next.cancel ? { cancel: next.cancel } : {}) }, t);
             toast.update?.(toastId, {
                 ...options,
                 actions: options.actions ?? [],
@@ -300,14 +300,14 @@ export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
         }
         const current = progress.value;
         if (!current) {
-            return elapsed.value ? t('pageOps.elapsed', {time: elapsed.value}) : '';
+            return elapsed.value ? t('pageOps.elapsed', { time: elapsed.value }) : '';
         }
         const count = t('activity.count', {
             completed: displayProcessedCount(current.processed, current.total),
             total: current.total,
         });
         const eta = formatEtaDuration(current.estimatedRemainingMs);
-        return eta ? `${count} · ${t('activity.timeLeft', {time: eta})}` : count;
+        return eta ? `${count} · ${t('activity.timeLeft', { time: eta })}` : count;
     }
 
     return computed<IDocumentActivity | null>(() => {
@@ -320,7 +320,7 @@ export function usePageOperationActivity(pageOps: TPageOps, t: TTranslateFn) {
             label: operation.value ? describePageOperationTitle(operation.value, t) : t('pageOps.operationInProgress'),
             detail: describeDetail(),
             percent: progress.value?.percent ?? null,
-            ...(canCancel.value && cancelState.value === 'idle' ? {cancel} : {}),
+            ...(canCancel.value && cancelState.value === 'idle' ? { cancel } : {}),
             surface: 'chip',
         };
     });
@@ -349,9 +349,9 @@ export function describeRasterExportActivity(
             surface: 'chip',
         };
     }
-    const pageCount = t('export.pageCount', {count: runningExport.pageCount});
+    const pageCount = t('export.pageCount', { count: runningExport.pageCount });
     const percent = runningExport.progressPercent;
-    const progress = typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', {percent: Math.round(percent)})}` : pageCount;
+    const progress = typeof percent === 'number' ? `${pageCount} · ${t('activity.percent', { percent: Math.round(percent) })}` : pageCount;
     if (runningExport.phase === 'committing') {
         return {
             id: 'raster-export',
@@ -368,7 +368,7 @@ export function describeRasterExportActivity(
         label,
         detail: runningExport.canceling ? t('export.canceling') : progress,
         percent: percent ?? null,
-        ...(runningExport.canceling ? {} : {cancel}),
+        ...(runningExport.canceling ? {} : { cancel }),
         surface: 'chip',
     };
 }
@@ -472,16 +472,16 @@ export function describeOcrActivity(ocr: TOcrPopupPresenter, t: TTranslateFn): I
     }
     const progress = ocr.progress.value;
     if (!progress.isRunning) {
-        return {...shared, detail: ocr.applyingStatusText.value, percent: null};
+        return { ...shared, detail: ocr.applyingStatusText.value, percent: null };
     }
     return {
         ...shared,
         detail:
             progress.phase === 'processing'
-                ? t('activity.count', {completed: progress.processedCount, total: progress.totalPages})
+                ? t('activity.count', { completed: progress.processedCount, total: progress.totalPages })
                 : ocr.progressStatusText.value,
         percent: ocr.progressPercent.value,
-        ...(progress.status === 'cancel-requested' ? {} : {cancel: () => void ocr.cancel()}),
+        ...(progress.status === 'cancel-requested' ? {} : { cancel: () => void ocr.cancel() }),
     };
 }
 
@@ -528,9 +528,9 @@ export function describeOptimizeActivity(optimize: IOptimizeActivitySource, t: T
             label,
             detail: cancelling
                 ? t('optimizePdf.cancelling')
-                : t('activity.percent', {percent: Math.round(Math.max(0, Math.min(100, percent ?? 0)))}),
+                : t('activity.percent', { percent: Math.round(Math.max(0, Math.min(100, percent ?? 0))) }),
             percent,
-            ...(cancelling ? {} : {cancel: optimize.handleCancelOptimize}),
+            ...(cancelling ? {} : { cancel: optimize.handleCancelOptimize }),
             open,
             surface: 'chip',
             immediate: true,

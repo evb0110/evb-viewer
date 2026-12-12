@@ -2,7 +2,7 @@
     <div
         ref="root"
         class="document-thumbnail-rail app-scrollbar app-scroll-region--balanced"
-        :class="{'is-scroll-suppressed': scrollSuppressed}"
+        :class="{ 'is-scroll-suppressed': scrollSuppressed }"
         data-document-thumbnail-rail
     >
         <slot />
@@ -10,7 +10,7 @@
 </template>
 
 <script setup lang="ts">
-const {scrollSuppressed = false, setRoot = undefined} = defineProps<{
+const { scrollSuppressed = false, setRoot = undefined } = defineProps<{
     scrollSuppressed?: boolean;
     setRoot?: ((element: HTMLElement | null) => void) | undefined;
 }>();

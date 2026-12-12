@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import {lstat, open, type FileHandle} from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { lstat, open, type FileHandle } from 'node:fs/promises';
 import {
     closeSync,
     constants as fsConstants,
@@ -70,9 +70,9 @@ export class AppendExtentUnsupportedError extends Error {
 function sampleRanges(size: number) {
     const bytes = 64 * 1024;
     if (size <= 3 * bytes) {
-        return [{position: 0, length: size}];
+        return [{ position: 0, length: size }];
     }
-    return [0, Math.floor((size - bytes) / 2), size - bytes].map((position) => ({position, length: bytes}));
+    return [0, Math.floor((size - bytes) / 2), size - bytes].map((position) => ({ position, length: bytes }));
 }
 
 function metadata(st: BigIntStats) {
@@ -126,12 +126,12 @@ function requireRegularFile(st: BigIntStats, path: string) {
 
 function readDescriptorWitness(fd: number, st: BigIntStats, path: string) {
     const hash = createHash('sha256');
-    for (const {position, length} of sampleRanges(requireRegularFile(st, path))) {
+    for (const { position, length } of sampleRanges(requireRegularFile(st, path))) {
         const bytes = Buffer.allocUnsafe(length);
         readFully(fd, bytes, 0, length, position, null);
         hash.update(bytes);
     }
-    return {...metadata(st), sampleSha256: hash.digest('hex')};
+    return { ...metadata(st), sampleSha256: hash.digest('hex') };
 }
 
 function assertMetadata(path: string, actual: BigIntStats, expected: IExtentWitness, label: string) {
@@ -143,8 +143,8 @@ function assertMetadata(path: string, actual: BigIntStats, expected: IExtentWitn
 export function readExtentWitness(path: string): IExtentWitness {
     const fd = openSync(path, READ_FLAGS);
     try {
-        const witness = readDescriptorWitness(fd, fstatSync(fd, {bigint: true}), path);
-        assertMetadata(path, lstatSync(path, {bigint: true}), witness, 'Optimize extent');
+        const witness = readDescriptorWitness(fd, fstatSync(fd, { bigint: true }), path);
+        assertMetadata(path, lstatSync(path, { bigint: true }), witness, 'Optimize extent');
         return witness;
     } finally {
         closeSync(fd);
@@ -155,13 +155,13 @@ export function readExtentWitness(path: string): IExtentWitness {
 export async function readExtentWitnessAsync(path: string, handle?: FileHandle): Promise<IExtentWitness> {
     const file = handle ?? (await open(path, READ_FLAGS));
     try {
-        const st = await file.stat({bigint: true});
+        const st = await file.stat({ bigint: true });
         const hash = createHash('sha256');
-        for (const {position, length} of sampleRanges(requireRegularFile(st, path))) {
+        for (const { position, length } of sampleRanges(requireRegularFile(st, path))) {
             const bytes = Buffer.allocUnsafe(length);
             let done = 0;
             while (done < length) {
-                const {bytesRead} = await file.read(bytes, done, length - done, position + done);
+                const { bytesRead } = await file.read(bytes, done, length - done, position + done);
                 if (!bytesRead) {
                     throw new AppendExtentError(`Optimize extent ended early: ${path}`);
                 }
@@ -169,8 +169,8 @@ export async function readExtentWitnessAsync(path: string, handle?: FileHandle):
             }
             hash.update(bytes);
         }
-        const witness = {...metadata(st), sampleSha256: hash.digest('hex')};
-        assertMetadata(path, await lstat(path, {bigint: true}), witness, 'Optimize extent');
+        const witness = { ...metadata(st), sampleSha256: hash.digest('hex') };
+        assertMetadata(path, await lstat(path, { bigint: true }), witness, 'Optimize extent');
         return witness;
     } finally {
         if (!handle) {
@@ -180,12 +180,12 @@ export async function readExtentWitnessAsync(path: string, handle?: FileHandle):
 }
 
 function assertWitness(fd: number, path: string, expected: IExtentWitness, label: string) {
-    const st = fstatSync(fd, {bigint: true});
+    const st = fstatSync(fd, { bigint: true });
     assertMetadata(path, st, expected, label);
     if (!sameExtentWitness(readDescriptorWitness(fd, st, path), expected)) {
         throw new AppendExtentError(`${label} changed on disk while Optimize was running: ${path}`);
     }
-    assertMetadata(path, lstatSync(path, {bigint: true}), expected, label);
+    assertMetadata(path, lstatSync(path, { bigint: true }), expected, label);
 }
 
 /** Opens `path` read-only without following a symlink and checks both the pathname and the descriptor against `expected`. */
@@ -194,7 +194,7 @@ export function openWitnessedFile(path: string, expected: IExtentWitness, label:
     try {
         fd = openSync(path, READ_FLAGS);
     } catch (error) {
-        throw new AppendExtentError(`Failed to open ${label}: ${path}`, {cause: error});
+        throw new AppendExtentError(`Failed to open ${label}: ${path}`, { cause: error });
     }
     try {
         assertWitness(fd, path, expected, label);
@@ -253,7 +253,7 @@ export interface IAppendExtentChain {
  * other and from the base.
  */
 export function openAppendExtentChain(manifest: IAppendExtentManifest): IAppendExtentChain {
-    const {segments} = manifest;
+    const { segments } = manifest;
     if (segments.length === 0 || segments.length > APPEND_EXTENT_MAX_TAILS + 1) {
         throw new AppendExtentError(`An append extent chain holds 1 to ${APPEND_EXTENT_MAX_TAILS + 1} segments`);
     }
@@ -270,8 +270,8 @@ export function openAppendExtentChain(manifest: IAppendExtentManifest): IAppendE
             }
             identities.add(identity);
             const fd = openWitnessedFile(segment.path, segment.witness, label);
-            opened.push({path: segment.path, fd, start: total, length, witness: segment.witness, label});
-            if (index > 0 && fstatSync(fd, {bigint: true}).nlink !== 1n) {
+            opened.push({ path: segment.path, fd, start: total, length, witness: segment.witness, label });
+            if (index > 0 && fstatSync(fd, { bigint: true }).nlink !== 1n) {
                 throw new AppendExtentError(`${label} must have exactly one link: ${segment.path}`);
             }
             total += length;
@@ -385,7 +385,7 @@ export class AppendExtentSink {
             try {
                 written = writeSync(fd, view, done, view.byteLength - done, tailAt + done);
             } catch (error) {
-                throw new AppendExtentError('Append extent write failed', {cause: error});
+                throw new AppendExtentError('Append extent write failed', { cause: error });
             }
             if (written <= 0) {
                 throw new AppendExtentError('Append extent write made no progress');
@@ -423,9 +423,9 @@ export class AppendExtentSink {
         let st: BigIntStats;
         try {
             fsyncSync(fd);
-            st = fstatSync(fd, {bigint: true});
+            st = fstatSync(fd, { bigint: true });
         } catch (error) {
-            throw new AppendExtentError('Append extent sync failed', {cause: error});
+            throw new AppendExtentError('Append extent sync failed', { cause: error });
         }
         if (st.size !== BigInt(this.tailLength) || st.nlink !== 1n) {
             throw new AppendExtentError('Append extent length or link count changed while it was written');
@@ -435,10 +435,10 @@ export class AppendExtentSink {
         try {
             closeSync(fd);
         } catch (error) {
-            throw new AppendExtentError('Append extent close failed', {cause: error});
+            throw new AppendExtentError('Append extent close failed', { cause: error });
         }
-        assertMetadata(this.tailPath, lstatSync(this.tailPath, {bigint: true}), witness, 'Optimize append extent');
-        return {path: this.tailPath, witness};
+        assertMetadata(this.tailPath, lstatSync(this.tailPath, { bigint: true }), witness, 'Optimize append extent');
+        return { path: this.tailPath, witness };
     }
 
     /** Closes and removes the tail this sink created, and proves its pathname is gone. */
@@ -459,12 +459,12 @@ export class AppendExtentSink {
             unlinkSync(this.tailPath);
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                throw new AppendExtentError(`Failed to remove an abandoned append extent: ${this.tailPath}`, {cause: error});
+                throw new AppendExtentError(`Failed to remove an abandoned append extent: ${this.tailPath}`, { cause: error });
             }
         }
         this.created = false;
         if (closeFailure !== undefined) {
-            throw new AppendExtentError('Abandoned append extent close failed', {cause: closeFailure});
+            throw new AppendExtentError('Abandoned append extent close failed', { cause: closeFailure });
         }
     }
 
@@ -480,7 +480,7 @@ export class AppendExtentSink {
                     0o600,
                 );
             } catch (error) {
-                throw new AppendExtentError(`Failed to create an append extent: ${this.tailPath}`, {cause: error});
+                throw new AppendExtentError(`Failed to create an append extent: ${this.tailPath}`, { cause: error });
             }
             this.created = true;
         }

@@ -1,7 +1,7 @@
 <template>
     <div
         class="cleaned-outputs"
-        :class="{'is-spread': outputs.length > 1}"
+        :class="{ 'is-spread': outputs.length > 1 }"
     >
         <div
             v-for="output in outputs"
@@ -16,7 +16,7 @@
                 <div
                     :ref="(element) => emit('set-canvas', output.metadata.half, element)"
                     class="uniform-canvas"
-                    :class="{'has-uniform-canvas': matchPageSize}"
+                    :class="{ 'has-uniform-canvas': matchPageSize }"
                     :style="output.canvasStyle"
                     :data-frame-width="output.placement.canvasWidthPx"
                     :data-frame-height="output.placement.canvasHeightPx"
@@ -51,7 +51,7 @@
                                 v-if="detailUrls[output.metadata.half]"
                                 class="cleaned-image preview-detail-pixel"
                                 :src="detailUrls[output.metadata.half]"
-                                :style="detailStyles?.[output.metadata.half] ?? {inset: '0'}"
+                                :style="detailStyles?.[output.metadata.half] ?? { inset: '0' }"
                                 alt=""
                                 aria-hidden="true"
                             />
@@ -74,9 +74,9 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance, CSSProperties} from 'vue';
-import type {TScanCleanupOutputHalf} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IRenderedScanCleanupOutput} from '@app/modules/scan-cleanup/runtime/scanCleanupPreviewPresentation';
+import type { ComponentPublicInstance, CSSProperties } from 'vue';
+import type { TScanCleanupOutputHalf } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IRenderedScanCleanupOutput } from '@app/modules/scan-cleanup/runtime/scanCleanupPreviewPresentation';
 
 defineProps<{
     activePlacementHalf: TScanCleanupOutputHalf | null;
@@ -91,7 +91,7 @@ const emit = defineEmits<{
     'set-canvas': [half: TScanCleanupOutputHalf, element: Element | ComponentPublicInstance | null];
     'set-fit-area': [half: TScanCleanupOutputHalf, element: Element | ComponentPublicInstance | null];
 }>();
-defineSlots<{'paper-overlay': (props: {output: IRenderedScanCleanupOutput}) => unknown}>();
+defineSlots<{ 'paper-overlay': (props: { output: IRenderedScanCleanupOutput }) => unknown }>();
 
 function hasAppliedMargins(output: IRenderedScanCleanupOutput) {
     const margins = output.metadata.appliedMargins;

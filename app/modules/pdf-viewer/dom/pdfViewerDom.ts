@@ -1,4 +1,4 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 // Preserve existing DOM IDs used by the text, structure and annotation layers.
 export const PDF_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';

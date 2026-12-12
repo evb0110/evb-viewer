@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { Ref } from 'vue';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
 /**
  * Runs `change`, which calls `fence` before it changes the panes' layout, and

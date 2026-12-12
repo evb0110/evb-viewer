@@ -1,8 +1,8 @@
-import {once} from 'node:events';
-import {createInterface} from 'node:readline';
-import {ChildProcess, spawn} from 'node:child_process';
-import {PassThrough} from 'node:stream';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { ChildProcess, spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     getNativeChildProcessMemoryLimitExceededBytes,
     getNativeChildProcessPid,
@@ -11,7 +11,7 @@ import {
     terminateDetachedChildProcess,
     type ISpawnNativeChildProcessOptions,
 } from '@electron/utils/nativeChildProcess';
-import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
+import { resolveNativeProcessSupervisorPath } from '@electron/native-tools/resolveNativeToolsBase';
 
 interface ITerminateProcessTreeOptions {
     graceMs: number;
@@ -24,9 +24,9 @@ const processTreeMocks = vi.hoisted(() => ({
     terminateProcessTree: vi.fn(async (_pid: number, _options: ITerminateProcessTreeOptions) => true),
 }));
 
-vi.mock('@electron/utils/processTree', () => ({terminateProcessTree: processTreeMocks.terminateProcessTree}));
-vi.mock('node:child_process', {spy: true});
-vi.mock('@electron/native-tools/resolveNativeToolsBase', {spy: true});
+vi.mock('@electron/utils/processTree', () => ({ terminateProcessTree: processTreeMocks.terminateProcessTree }));
+vi.mock('node:child_process', { spy: true });
+vi.mock('@electron/native-tools/resolveNativeToolsBase', { spy: true });
 
 describe('POSIX supervisor control protocol', () => {
     const launcher = '/tools/evb-process-supervisor';
@@ -34,7 +34,7 @@ describe('POSIX supervisor control protocol', () => {
     const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 
     beforeEach(() => {
-        Object.defineProperty(process, 'platform', {...originalPlatform, value: 'linux'});
+        Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' });
         vi.mocked(resolveNativeProcessSupervisorPath).mockReturnValue(launcher);
     });
 
@@ -58,17 +58,17 @@ describe('POSIX supervisor control protocol', () => {
             stdio: [null, stdout, stderr, eventPipe, commandPipe],
         });
         vi.mocked(spawn).mockReturnValueOnce(child);
-        return {child, eventPipe, commandPipe};
+        return { child, eventPipe, commandPipe };
     }
 
     function start(options?: Partial<ISpawnNativeChildProcessOptions>) {
         const pipes = childWithPipes();
-        const proc = spawnNativeChildProcess('/tools/renderer', ['--page', 'path with spaces.pdf'], {stdio: [...stdio], ...options});
-        return {...pipes, proc};
+        const proc = spawnNativeChildProcess('/tools/renderer', ['--page', 'path with spaces.pdf'], { stdio: [...stdio], ...options });
+        return { ...pipes, proc };
     }
 
     it('launches the supervisor with separate event and command pipes and preserves tool arguments', () => {
-        const {proc, child} = start({cwd: '/work', detached: true, memoryLimitBytes: Number.MAX_SAFE_INTEGER});
+        const { proc, child } = start({ cwd: '/work', detached: true, memoryLimitBytes: Number.MAX_SAFE_INTEGER });
 
         expect(proc).toBe(child);
         expect(spawn).toHaveBeenCalledWith(
@@ -85,23 +85,23 @@ describe('POSIX supervisor control protocol', () => {
                 '--page',
                 'path with spaces.pdf',
             ],
-            {cwd: '/work', detached: false, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']},
+            { cwd: '/work', detached: false, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] },
         );
     });
 
     it.each([undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])('omits an invalid memory cap (%s)', (memoryLimitBytes) => {
-        start({memoryLimitBytes});
+        start({ memoryLimitBytes });
 
         expect(spawn).toHaveBeenCalledWith(
             launcher,
             ['--posix-fd', '3', '--posix-command-fd', '4', '--', '/tools/renderer', '--page', 'path with spaces.pdf'],
-            expect.objectContaining({stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']}),
+            expect.objectContaining({ stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] }),
         );
     });
 
     it('uses a detached tool with its own PID when the development supervisor is absent', async () => {
         vi.mocked(resolveNativeProcessSupervisorPath).mockReturnValueOnce(null);
-        const {proc} = start();
+        const { proc } = start();
 
         expect(spawn).toHaveBeenCalledWith('/tools/renderer', ['--page', 'path with spaces.pdf'], {
             detached: true,
@@ -114,7 +114,7 @@ describe('POSIX supervisor control protocol', () => {
 
     it('reads fragmented PID and memory reports and accepts empty as termination proof', async () => {
         const onMemoryLimitExceeded = vi.fn();
-        const {proc, child, eventPipe, commandPipe} = start({memoryLimitBytes: 4096, onMemoryLimitExceeded});
+        const { proc, child, eventPipe, commandPipe } = start({ memoryLimitBytes: 4096, onMemoryLimitExceeded });
         expect(getNativeChildProcessMemoryLimitExceededBytes(proc)).toBeNull();
 
         eventPipe.write('pi');
@@ -134,7 +134,7 @@ describe('POSIX supervisor control protocol', () => {
 
     it.each(['0', '9007199254740992'])('ignores an inadmissible memory report (%s)', async (bytes) => {
         const onMemoryLimitExceeded = vi.fn();
-        const {proc, eventPipe} = start({onMemoryLimitExceeded});
+        const { proc, eventPipe } = start({ onMemoryLimitExceeded });
 
         eventPipe.write(`memory_limit=${bytes}\nempty\n`);
 
@@ -147,7 +147,7 @@ describe('POSIX supervisor control protocol', () => {
         ['trailing PID text', 'pid=731x\n'],
         ['empty record', '\n'],
     ])('rejects an invalid control message with %s', async (_kind, message) => {
-        const {proc, eventPipe} = start();
+        const { proc, eventPipe } = start();
 
         eventPipe.write(message);
 
@@ -157,7 +157,7 @@ describe('POSIX supervisor control protocol', () => {
     });
 
     it('allows exactly 512 bytes of an incomplete control message before disconnecting', async () => {
-        const {proc, eventPipe} = start();
+        const { proc, eventPipe } = start();
 
         eventPipe.write('x'.repeat(512));
         expect(eventPipe.destroyed).toBe(false);
@@ -168,7 +168,7 @@ describe('POSIX supervisor control protocol', () => {
     });
 
     it('reports a tool spawn error with its errno after receiving proof', async () => {
-        const {proc, eventPipe} = start();
+        const { proc, eventPipe } = start();
         const onError = vi.fn();
         proc.on('error', onError);
 
@@ -177,7 +177,7 @@ describe('POSIX supervisor control protocol', () => {
         eventPipe.write('empty\n');
 
         expect(onError).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({code: 'ENOENT', message: 'spawn /tools/renderer ENOENT: tool missing'}),
+            expect.objectContaining({ code: 'ENOENT', message: 'spawn /tools/renderer ENOENT: tool missing' }),
         );
         await expect(getNativeChildProcessTerminationProof(proc)).resolves.toBe(true);
         await expect(getNativeChildProcessPid(proc)).resolves.toBeNull();
@@ -188,21 +188,21 @@ describe('POSIX supervisor control protocol', () => {
         [Infinity, '0'],
         [-1, '0'],
     ])('sends the requested termination grace (%s ms)', async (grace, sent) => {
-        const {proc, eventPipe, commandPipe} = start();
+        const { proc, eventPipe, commandPipe } = start();
         const commands: string[] = [];
         commandPipe.on('data', (chunk: Buffer) => commands.push(chunk.toString()));
 
         const termination = terminateDetachedChildProcess(proc, grace);
         expect(commands).toEqual([`terminate ${sent}\n`]);
         // EPIPE from that write provides no evidence about whether the tree exited.
-        commandPipe.emit('error', Object.assign(new Error('broken pipe'), {code: 'EPIPE'}));
+        commandPipe.emit('error', Object.assign(new Error('broken pipe'), { code: 'EPIPE' }));
         eventPipe.write('empty\n');
 
         await expect(termination).resolves.toBe(true);
     });
 
     it('closes the command pipe on exit but still accepts proof buffered on the event pipe', async () => {
-        const {proc, eventPipe, commandPipe} = start();
+        const { proc, eventPipe, commandPipe } = start();
 
         proc.emit('exit', 7, null);
         expect(commandPipe.destroyed).toBe(true);
@@ -212,7 +212,7 @@ describe('POSIX supervisor control protocol', () => {
     });
 
     it('reports termination as unproven when the child closes without an empty message', async () => {
-        const {proc, commandPipe} = start();
+        const { proc, commandPipe } = start();
 
         proc.emit('close', 0, null);
 
@@ -222,24 +222,24 @@ describe('POSIX supervisor control protocol', () => {
     });
 
     it('kills a malformed supervisor spawn with a missing command pipe', () => {
-        const {child} = childWithPipes();
+        const { child } = childWithPipes();
         child.stdio.pop();
         const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
 
-        expect(() => spawnNativeChildProcess('/tools/renderer', [], {stdio: [...stdio]})).toThrow('control channels');
+        expect(() => spawnNativeChildProcess('/tools/renderer', [], { stdio: [...stdio] })).toThrow('control channels');
         expect(kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
     });
 
     it('checks both exit status and signal when terminating an unsupervised process group', async () => {
-        const child = Object.assign(new ChildProcess(), {pid: 42});
+        const child = Object.assign(new ChildProcess(), { pid: 42 });
         await expect(terminateDetachedChildProcess(child, 30)).resolves.toBe(true);
         const [pid, options] = processTreeMocks.terminateProcessTree.mock.calls[0]!;
         expect(pid).toBe(42);
-        expect(options).toMatchObject({graceMs: 30, preferProcessGroup: true});
+        expect(options).toMatchObject({ graceMs: 30, preferProcessGroup: true });
         expect(options.isTargetAlive()).toBe(true);
-        Object.assign(child, {signalCode: 'SIGTERM'});
+        Object.assign(child, { signalCode: 'SIGTERM' });
         expect(options.isTargetAlive()).toBe(false);
-        Object.assign(child, {signalCode: null, exitCode: 7});
+        Object.assign(child, { signalCode: null, exitCode: 7 });
         expect(options.isTargetAlive()).toBe(false);
     });
 });
@@ -268,7 +268,7 @@ describe.runIf(process.platform === 'win32')('Windows native Job Object ownershi
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
         });
-        const lines = createInterface({input: proc.stdout});
+        const lines = createInterface({ input: proc.stdout });
         const [line] = await once(lines, 'line');
         lines.close();
         const tree = JSON.parse(String(line)) as {
@@ -283,7 +283,7 @@ describe.runIf(process.platform === 'win32')('Windows native Job Object ownershi
         };
     }
     it('terminates the entire job before reporting proof', async () => {
-        const {proc, tree} = await startTree();
+        const { proc, tree } = await startTree();
         try {
             await expect(terminateDetachedChildProcess(proc, 1_000)).resolves.toBe(true);
             expect(alive(tree.root)).toBe(false);
@@ -317,7 +317,7 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
         const proc = spawnNativeChildProcess(process.execPath, ['-e', rootSource], {
             stdio: ['pipe', 'pipe', 'pipe'],
         });
-        const lines = createInterface({input: proc.stdout});
+        const lines = createInterface({ input: proc.stdout });
         const [line] = await once(lines, 'line');
         lines.close();
         const tree = JSON.parse(String(line)) as {
@@ -334,7 +334,7 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
     }
 
     it('terminates the entire process group before reporting proof', async () => {
-        const {proc, tree} = await startTree();
+        const { proc, tree } = await startTree();
         try {
             await expect(terminateDetachedChildProcess(proc, 100)).resolves.toBe(true);
             expect(alive(tree.root)).toBe(false);
@@ -369,7 +369,7 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
         const intermediateParent = spawn(process.execPath, ['-e', parentScript], {
             stdio: ['ignore', 'pipe', 'ignore'],
         });
-        const lines = createInterface({input: intermediateParent.stdout});
+        const lines = createInterface({ input: intermediateParent.stdout });
         const [line] = await once(lines, 'line');
         lines.close();
         const pids = JSON.parse(String(line)) as {
@@ -387,7 +387,7 @@ describe.runIf(hasPosixSupervisor)('POSIX kernel-bound process supervisor owners
                     expect(alive(pids.child)).toBe(false);
                     expect(alive(pids.supervisor)).toBe(false);
                 },
-                {timeout: 3_000},
+                { timeout: 3_000 },
             );
         } finally {
             for (const pid of [pids.child, pids.supervisor]) {

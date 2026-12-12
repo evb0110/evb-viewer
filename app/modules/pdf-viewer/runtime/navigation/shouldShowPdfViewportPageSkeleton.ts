@@ -1,8 +1,8 @@
-import {parsePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {TPdfViewMode} from '@contracts/shared';
-import {getPageRowBoundsForViewMode, type TDocumentViewportVisualOwner} from '@app/modules/document-viewer/public';
+import type { TPdfViewMode } from '@contracts/shared';
+import { getPageRowBoundsForViewMode, type TDocumentViewportVisualOwner } from '@app/modules/document-viewer/public';
 
 interface IPdfViewportVisualPage {
     pageNumber: TPageNumber;

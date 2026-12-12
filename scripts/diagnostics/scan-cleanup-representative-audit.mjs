@@ -7,14 +7,14 @@
 // coarse pixel-grid oracle (~50 DPI), augmented with bounded local component
 // sampling, not a replacement for the finer word-loss audit.
 
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {execFile} from 'node:child_process';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
-import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { isExternalPdfOracleTool, resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
 import {
     buildExpectationInfos as buildExpectationInfosImpl,
     buildSpreadLeafAlignment,
@@ -24,7 +24,7 @@ import {
     measureSpreadLeafVerticalAlignment as measureSpreadLeafVerticalAlignmentImpl,
 } from './scan-cleanup-representative-audit-leaf-alignment.mjs';
 
-export {buildExpectationInfosImpl as buildExpectationInfos};
+export { buildExpectationInfosImpl as buildExpectationInfos };
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -44,7 +44,7 @@ function resolveAuditTool(command) {
 
 async function run(command, args) {
     try {
-        const {stdout} = await execFileAsync(resolveAuditTool(command), args, {
+        const { stdout } = await execFileAsync(resolveAuditTool(command), args, {
             cwd: projectRoot,
             maxBuffer: 64 * 1024 * 1024,
         });
@@ -272,7 +272,7 @@ function pageNumberFromFileName(fileName) {
     return match ? Number(match[1]) : null;
 }
 
-async function renderPdfPagesGray({dpi, label, pageCount, pdfPath, workDirectory}) {
+async function renderPdfPagesGray({ dpi, label, pageCount, pdfPath, workDirectory }) {
     const prefix = join(workDirectory, label);
     await run('pdftoppm', ['-f', '1', '-l', String(pageCount), '-r', String(dpi), '-gray', pdfPath, prefix]);
     const entries = await readdir(workDirectory);
@@ -287,7 +287,7 @@ async function renderPdfPagesGray({dpi, label, pageCount, pdfPath, workDirectory
         }
         const filePath = join(workDirectory, entry);
         pages.set(pageNumber, parsePgm(await readFile(filePath)));
-        await rm(filePath, {force: true});
+        await rm(filePath, { force: true });
     }
     return pages;
 }
@@ -375,7 +375,7 @@ function measureTextBlockHorizontalMargins(bitmap) {
     };
 }
 
-export function measureFacingMarginAsymmetry({leftBitmap, rightBitmap}) {
+export function measureFacingMarginAsymmetry({ leftBitmap, rightBitmap }) {
     const left = measureTextBlockHorizontalMargins(leftBitmap);
     const right = measureTextBlockHorizontalMargins(rightBitmap);
     const result = {
@@ -400,7 +400,7 @@ export function measureFacingMarginAsymmetry({leftBitmap, rightBitmap}) {
     return result;
 }
 
-function buildFacingMarginAsymmetry({cleanedPages, entries}) {
+function buildFacingMarginAsymmetry({ cleanedPages, entries }) {
     const entriesBySource = new Map();
     for (const entry of entries) {
         if (entry.side !== 'left' && entry.side !== 'right') {
@@ -734,7 +734,7 @@ function isBetterAlignment(candidate, best) {
     return candidate.offsetX < best.offsetX;
 }
 
-function searchBitmapTranslation({centerX, centerY, cleanedBitmap, maxX, maxY, radiusX, radiusY, sourceGrid, step}) {
+function searchBitmapTranslation({ centerX, centerY, cleanedBitmap, maxX, maxY, radiusX, radiusY, sourceGrid, step }) {
     const startX = Math.max(-maxX, centerX - radiusX);
     const endX = Math.min(maxX, centerX + radiusX);
     const startY = maxY === 0 ? 0 : Math.max(-maxY, centerY - radiusY);
@@ -851,7 +851,7 @@ function componentVerticalBounds(components, rows) {
 }
 
 function groupComponentsByBand(components, bounds) {
-    const bands = Array.from({length: COMPONENT_SURVIVAL_BAND_COUNT}, () => []);
+    const bands = Array.from({ length: COMPONENT_SURVIVAL_BAND_COUNT }, () => []);
     for (const component of components) {
         const centerY = (component.minY + component.maxY) / 2;
         const band = Math.min(
@@ -967,7 +967,7 @@ function findMappedBandOffset(sourceComponents, cleanedGrid, sourceBounds, clean
     return best;
 }
 
-export function measureComponentSurvival({alignment = null, cleanedBitmap, sourceBitmap}) {
+export function measureComponentSurvival({ alignment = null, cleanedBitmap, sourceBitmap }) {
     const result = {
         bands: [],
         measuredBands: 0,
@@ -1005,7 +1005,7 @@ export function measureComponentSurvival({alignment = null, cleanedBitmap, sourc
         return result;
     }
 
-    const {cols, rows} = componentSamplingDimensions(sourceBitmap);
+    const { cols, rows } = componentSamplingDimensions(sourceBitmap);
     const sourceGrid = minPoolGrid(sourceBitmap, cols, rows, COMPONENT_SURVIVAL_INK_THRESHOLD);
     const cleanedGrid = minPoolGrid(
         cleanedBitmap,
@@ -1150,7 +1150,7 @@ function round(value) {
     return Math.round(value * 10_000) / 10_000;
 }
 
-function auditHalf({cleanedBitmap, cleanedPage, componentCleanedBitmap, componentSourceBitmap, side, sourceBitmap, sourcePage}) {
+function auditHalf({ cleanedBitmap, cleanedPage, componentCleanedBitmap, componentSourceBitmap, side, sourceBitmap, sourcePage }) {
     const sourceAnalysis = analyzeBitmap(sourceBitmap);
     const record = {
         cleanedPage,
@@ -1319,9 +1319,9 @@ function inferSourcePageLayout(bitmap) {
 
 function layoutForSourcePages(sourcePageCount, sourcePages) {
     if (!sourcePages || sourcePages.size === 0) {
-        return Array.from({length: sourcePageCount}, () => 'unknown');
+        return Array.from({ length: sourcePageCount }, () => 'unknown');
     }
-    return Array.from({length: sourcePageCount}, (_, index) => {
+    return Array.from({ length: sourcePageCount }, (_, index) => {
         const bitmap = sourcePages.get(index + 1);
         return bitmap ? inferSourcePageLayout(bitmap).layout : 'unknown';
     });
@@ -1380,28 +1380,28 @@ export function buildExpectedMapping(sourcePageCount, actualCleanedCount, source
         layouts = visualLayouts;
         reason = 'rendered-source-layout-and-output-count';
     } else if (actualCleanedCount === sourcePageCount) {
-        layouts = sourcePages ? visualLayouts : Array.from({length: sourcePageCount}, () => 'single');
+        layouts = sourcePages ? visualLayouts : Array.from({ length: sourcePageCount }, () => 'single');
         reason = 'one-output-page-per-source-page';
     } else if (actualCleanedCount >= sourcePageCount * 2) {
-        layouts = Array.from({length: sourcePageCount}, () => 'spread');
+        layouts = Array.from({ length: sourcePageCount }, () => 'spread');
         reason = 'two-output-pages-per-source-page';
     } else if (actualCleanedCount > sourcePageCount) {
         // A partial split is closer to the spread contract than the single
         // contract. Keep the complete inferred mapping so the missing output
         // is reported as one fixture-level page-count finding.
-        layouts = Array.from({length: sourcePageCount}, () => 'spread');
+        layouts = Array.from({ length: sourcePageCount }, () => 'spread');
         reason = 'partial-split-output';
     } else {
-        layouts = Array.from({length: sourcePageCount}, () => 'single');
+        layouts = Array.from({ length: sourcePageCount }, () => 'single');
         reason = 'short-output-count';
     }
-    ({entries, expectedCleanedCount} = buildEntriesForLayouts(layouts));
+    ({ entries, expectedCleanedCount } = buildEntriesForLayouts(layouts));
     if (actualCleanedCount === sourcePageCount && expectedCleanedCount !== actualCleanedCount) {
         // The output count still determines the page-to-page comparison when
         // a visually bilateral source was left unsplit. Preserve that whole
         // page for content/geometry checks, while retaining the visual
         // expected count so the missing split remains a page-count finding.
-        entries = buildEntriesForLayouts(Array.from({length: sourcePageCount}, () => 'single')).entries;
+        entries = buildEntriesForLayouts(Array.from({ length: sourcePageCount }, () => 'single')).entries;
     }
     return {
         entries,
@@ -1460,7 +1460,7 @@ async function main() {
             }),
         ]);
         const mapping = buildExpectedMapping(sourcePageCount, actualCleanedCount, sourcePages);
-        const {entries, expectedCleanedCount} = mapping;
+        const { entries, expectedCleanedCount } = mapping;
         const pageCountMismatch = actualCleanedCount !== expectedCleanedCount;
         pages = entries.map((entry) => {
             const sourceBitmap = sourcePages.get(entry.sourcePage);

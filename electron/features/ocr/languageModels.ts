@@ -1,26 +1,26 @@
-import {homedir} from 'os';
-import {createHash, randomUUID} from 'node:crypto';
-import {compact, uniq} from 'es-toolkit/array';
-import {createWriteStream, existsSync, openSync, readSync, closeSync, statSync} from 'fs';
-import {copyFile, mkdir, readdir, rename, rm, writeFile} from 'fs/promises';
-import {dirname, join} from 'path';
-import {Readable} from 'stream';
-import type {ReadableStream as NodeReadableStream} from 'node:stream/web';
-import {pipeline} from 'stream/promises';
-import {fileURLToPath} from 'url';
-import type {App} from 'electron';
+import { homedir } from 'os';
+import { createHash, randomUUID } from 'node:crypto';
+import { compact, uniq } from 'es-toolkit/array';
+import { createWriteStream, existsSync, openSync, readSync, closeSync, statSync } from 'fs';
+import { copyFile, mkdir, readdir, rename, rm, writeFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { Readable } from 'stream';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { pipeline } from 'stream/promises';
+import { fileURLToPath } from 'url';
+import type { App } from 'electron';
 import * as electron from 'electron';
-import {abortErrorFromSignal, createAbortError, isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {forEachConcurrent} from '@electron/utils/concurrency';
-import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {getErrorMessage} from '@electron/utils/error';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import {getOcrRuntimePolicy} from '@electron/features/ocr/main/ocrRuntimePolicy';
-import {resolveOcrResourcesBase} from '@electron/features/ocr/main/resolveOcrResourcesBase';
-import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
+import { abortErrorFromSignal, createAbortError, isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { forEachConcurrent } from '@electron/utils/concurrency';
+import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
+import { getErrorMessage } from '@electron/utils/error';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { hashFileSha256 } from '@electron/utils/hashFileSha256';
+import { getOcrRuntimePolicy } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import { resolveOcrResourcesBase } from '@electron/features/ocr/main/resolveOcrResourcesBase';
+import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 import {
     AVAILABLE_OCR_LANGUAGES,
     EVB_OCR_MODELS_REF,
@@ -88,7 +88,7 @@ let activeModelDownloads = 0;
 const verifiedModels = new Map<string, IVerifiedModel>();
 
 function getElectronApp(): Pick<App, 'isPackaged' | 'getPath'> | undefined {
-    return (electron as {app?: Pick<App, 'isPackaged' | 'getPath'>}).app;
+    return (electron as { app?: Pick<App, 'isPackaged' | 'getPath'> }).app;
 }
 
 function isElectronAppPackaged() {
@@ -161,11 +161,11 @@ function getErrorCode(error: unknown) {
 
     while (current && typeof current === 'object' && !visited.has(current)) {
         visited.add(current);
-        const code = (current as {code?: unknown}).code;
+        const code = (current as { code?: unknown }).code;
         if (typeof code === 'string' && code.length > 0) {
             return code;
         }
-        current = (current as {cause?: unknown}).cause;
+        current = (current as { cause?: unknown }).cause;
     }
 
     return null;
@@ -188,7 +188,7 @@ function createTimedAbortSignal(timeoutMs: number, signal?: AbortSignal) {
         if (signal.aborted) {
             onAbort();
         } else {
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
         }
     }
 
@@ -232,7 +232,7 @@ async function delayWithAbort(delayMs: number, signal?: AbortSignal) {
             signal?.removeEventListener('abort', onAbort);
         };
 
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -253,7 +253,7 @@ async function waitForPromiseOrAbort<T>(promise: Promise<T>, signal?: AbortSigna
             signal.removeEventListener('abort', onAbort);
         };
 
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         promise.then(
             (value) => {
                 cleanup();
@@ -444,7 +444,7 @@ export function validateTraineddataFile(path: string): {
             };
         }
 
-        return {valid: true};
+        return { valid: true };
     } catch (error) {
         return {
             valid: false,
@@ -468,13 +468,13 @@ async function ensureTessdataInventoryReadable(runtimeDir: string) {
         if (getErrorCode(error) === 'ENOENT') {
             return;
         }
-        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, {cause: error});
+        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, { cause: error });
     }
 
     try {
         await readdir(runtimeDir);
     } catch (error) {
-        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, {cause: error});
+        throw new Error(`Unable to check OCR language data availability in "${runtimeDir}": ${getErrorMessage(error)}`, { cause: error });
     }
 }
 
@@ -517,7 +517,7 @@ async function verifyInstalledLanguageModel(languageCode: string, modelPath: str
  * document, so no durability barrier and no working-copy mutation mark.
  */
 function promoteModelFile(stagedPath: string, modelPath: string) {
-    return atomicReplace(stagedPath, modelPath, {durable: false, markMutationCommitStarted: false});
+    return atomicReplace(stagedPath, modelPath, { durable: false, markMutationCommitStarted: false });
 }
 
 /** A reader holding the runtime model (Windows EPERM, EBUSY, EACCES) refuses its replacement. */
@@ -558,7 +558,7 @@ async function seedBundledModels(runtimeDir: string) {
         return true;
     }
 
-    await mkdir(runtimeDir, {recursive: true});
+    await mkdir(runtimeDir, { recursive: true });
     const bundledFiles = (await readdir(bundledDir)).filter((fileName) => fileName.endsWith('.traineddata')).sort();
     const bundledRegistryFingerprint = createHash('sha256')
         .update(
@@ -574,7 +574,7 @@ async function seedBundledModels(runtimeDir: string) {
     for (const fileName of bundledFiles) {
         const languageCode = fileName.slice(0, -'.traineddata'.length);
         if (!isOcrLanguageModelCode(languageCode)) {
-            log.warn('Skipping unsupported bundled OCR language model', {fileName});
+            log.warn('Skipping unsupported bundled OCR language model', { fileName });
             continue;
         }
         const sourcePath = join(bundledDir, fileName);
@@ -582,7 +582,7 @@ async function seedBundledModels(runtimeDir: string) {
         const stagingPath = `${destinationPath}.seed-${randomUUID()}`;
         try {
             if (!(await verifyInstalledLanguageModel(languageCode, sourcePath))) {
-                log.warn('Skipping invalid bundled OCR language model', {fileName});
+                log.warn('Skipping invalid bundled OCR language model', { fileName });
                 continue;
             }
             if (await verifyInstalledLanguageModel(languageCode, destinationPath)) {
@@ -592,9 +592,12 @@ async function seedBundledModels(runtimeDir: string) {
             await promoteVerifiedModel(languageCode, destinationPath, stagingPath);
         } catch (error) {
             complete = false;
-            log.warn('Could not seed bundled OCR language model, will retry on a later request', {fileName, error: getErrorMessage(error)});
+            log.warn('Could not seed bundled OCR language model, will retry on a later request', {
+                fileName,
+                error: getErrorMessage(error),
+            });
         } finally {
-            await rm(stagingPath, {force: true}).catch(() => {});
+            await rm(stagingPath, { force: true }).catch(() => {});
         }
     }
     if (!complete || existsSync(seedMarkerPath)) {
@@ -642,7 +645,7 @@ export async function ensureRuntimeTessdataSeeded(options: IEnsureTessdataLangua
     };
     const seedPromise: Promise<void> = measureElectronPerfAsync('ocr:seed-runtime-tessdata', () => seedBundledModels(runtimeDir), {
         thresholdMs: 25,
-        details: {runtimeDir},
+        details: { runtimeDir },
     }).then(
         (complete) => {
             if (!complete) {
@@ -685,7 +688,7 @@ async function precheckLanguageDownload(languageCode: string, languageUrl: strin
             throw classified;
         }
 
-        log.warn('OCR model precheck bypassed, continuing with download attempts', {languageCode, error: classified.message});
+        log.warn('OCR model precheck bypassed, continuing with download attempts', { languageCode, error: classified.message });
     } finally {
         timedSignal.cleanup();
     }
@@ -708,8 +711,8 @@ async function writeDownloadResponseBody(
                 yield chunk;
             }
         },
-        createWriteStream(tempPath, {flags: 'wx'}),
-        {signal: stallTimeout.signal},
+        createWriteStream(tempPath, { flags: 'wx' }),
+        { signal: stallTimeout.signal },
     );
 }
 
@@ -722,7 +725,7 @@ async function downloadLanguageModelAttempt(
     attempt: number,
     options: IEnsureTessdataLanguagesOptions,
 ) {
-    const {signal, onProgress} = options;
+    const { signal, onProgress } = options;
     throwIfAborted(signal);
     const progress = {
         languageCode,
@@ -735,7 +738,7 @@ async function downloadLanguageModelAttempt(
     onProgress?.(progress);
     const stallTimeout = createTimedAbortSignal(DOWNLOAD_STALL_TIMEOUT_MS, signal);
     try {
-        log.info('Downloading OCR model', {languageCode, attempt, maxAttempts: DOWNLOAD_RETRIES});
+        log.info('Downloading OCR model', { languageCode, attempt, maxAttempts: DOWNLOAD_RETRIES });
         const response = await fetch(languageUrl, {
             method: 'GET',
             signal: stallTimeout.signal,
@@ -747,7 +750,7 @@ async function downloadLanguageModelAttempt(
         }
 
         stallTimeout.restart();
-        await mkdir(runtimeDir, {recursive: true});
+        await mkdir(runtimeDir, { recursive: true });
         await writeDownloadResponseBody(response, tempPath, stallTimeout, (receivedBytes) =>
             onProgress?.({
                 ...progress,
@@ -787,7 +790,7 @@ async function downloadLanguageModelAttempt(
         throw classifyDownloadError(languageCode, stallTimeout.signal.aborted ? stallTimeout.signal.reason : err);
     } finally {
         stallTimeout.cleanup();
-        await rm(tempPath, {force: true}).catch(() => {});
+        await rm(tempPath, { force: true }).catch(() => {});
     }
 }
 
@@ -811,7 +814,7 @@ async function waitBeforeDownloadRetry(
         );
     }
 
-    log.warn('Download retry scheduled for OCR model', {languageCode, error: error.message});
+    log.warn('Download retry scheduled for OCR model', { languageCode, error: error.message });
     options.onProgress?.({
         languageCode,
         receivedBytes: 0,
@@ -844,7 +847,7 @@ async function downloadLanguageModel(languageCode: TOcrModelCode, runtimeDir: st
                 attempt,
                 options,
             );
-            log.info('Downloaded OCR model', {languageCode, sizeMiB: Math.round(downloadedSize / (1024 * 1024))});
+            log.info('Downloaded OCR model', { languageCode, sizeMiB: Math.round(downloadedSize / (1024 * 1024)) });
             return;
         } catch (err) {
             if (options.signal?.aborted) {
@@ -862,7 +865,7 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
 
     const bundledPath = getModelPath(getBundledTessdataDir(), languageCode);
     if (!(await verifyInstalledLanguageModel(languageCode, bundledPath, options.signal))) {
-        log.warn('Bundled OCR language model is unavailable for offline restore', {languageCode});
+        log.warn('Bundled OCR language model is unavailable for offline restore', { languageCode });
         return false;
     }
 
@@ -875,23 +878,23 @@ async function restoreBundledLanguageModel(languageCode: string, runtimeDir: str
     let promoting = false;
     try {
         throwIfAborted(options.signal);
-        await mkdir(runtimeDir, {recursive: true});
+        await mkdir(runtimeDir, { recursive: true });
         await stageVerifiedModel(languageCode, bundledPath, stagingPath, options.signal);
         promoting = true;
         await promoteVerifiedModel(languageCode, modelPath, stagingPath, options.signal);
-        log.info('Restored OCR language model from the packaged bundle', {languageCode});
+        log.info('Restored OCR language model from the packaged bundle', { languageCode });
         return true;
     } catch (error) {
         if (options.signal?.aborted) {
             throw abortErrorFromSignal(options.signal);
         }
-        log.warn('Could not restore bundled OCR language model', {languageCode, error: getErrorMessage(error)});
+        log.warn('Could not restore bundled OCR language model', { languageCode, error: getErrorMessage(error) });
         if (promoting && isModelDestinationLockError(error)) {
             throw error;
         }
         return false;
     } finally {
-        await rm(stagingPath, {force: true}).catch(() => {});
+        await rm(stagingPath, { force: true }).catch(() => {});
     }
 }
 
@@ -906,7 +909,7 @@ function notifyDownloadProgress(listener: IEnsureTessdataLanguagesOptions['onPro
     try {
         listener?.(progress);
     } catch (error) {
-        log.warn('OCR model download progress listener failed', {error: getErrorMessage(error)});
+        log.warn('OCR model download progress listener failed', { error: getErrorMessage(error) });
     }
 }
 
@@ -945,7 +948,7 @@ async function ensureLanguageModel(languageCode: TOcrModelCode, runtimeDir: stri
             if (await verifyInstalledLanguageModel(languageCode, modelPath, task.controller.signal)) {
                 return;
             }
-            const restored = await restoreBundledLanguageModel(languageCode, runtimeDir, {signal: task.controller.signal});
+            const restored = await restoreBundledLanguageModel(languageCode, runtimeDir, { signal: task.controller.signal });
             if (!restored && !(await verifyInstalledLanguageModel(languageCode, modelPath, task.controller.signal))) {
                 releaseSlot = await acquireGlobalModelDownloadSlot(task.controller.signal);
                 await downloadLanguageModel(languageCode, runtimeDir, {
@@ -1024,7 +1027,7 @@ function acquireGlobalModelDownloadSlot(signal?: AbortSignal): Promise<() => voi
                 }
                 reject(abortErrorFromSignal(signal));
             };
-            signal.addEventListener('abort', waiter.abortHandler, {once: true});
+            signal.addEventListener('abort', waiter.abortHandler, { once: true });
         }
 
         globalDownloadWaiters.push(waiter);
@@ -1074,7 +1077,7 @@ export async function getOcrLanguageModelStates() {
         ),
     );
     // A language is installed once every model file its run reads is.
-    return AVAILABLE_OCR_LANGUAGES.map(({code}) => {
+    return AVAILABLE_OCR_LANGUAGES.map(({ code }) => {
         const states = withOcrModelSublanguages([code]).map((model) => modelStates.get(model) ?? ('missing' as const));
         return {
             code,

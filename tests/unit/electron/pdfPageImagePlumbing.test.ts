@@ -1,18 +1,18 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IpcMainInvokeEvent} from 'electron';
-import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {DOCUMENT_FILES_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageImageRequest} from '@contracts/pdfPageImage';
-import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {CORE_IPC_SEND_CHANNELS, IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
-import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import {createRequestId} from '@contracts/shared';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IpcMainInvokeEvent } from 'electron';
+import { MAX_U32 } from '@contracts/browserPageOpsWasm.generated';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { DOCUMENT_FILES_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageImageRequest } from '@contracts/pdfPageImage';
+import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { CORE_IPC_SEND_CHANNELS, IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
+import { cancelIpcInvoke } from '@electron/platform-ipc/ipcInvokeCancellation';
+import { registerPlatformFeatureHandlers } from '@electron/platform-ipc/validatedIpcRegistrar';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
+import { createRequestId } from '@contracts/shared';
 import {
     createHarnessEvent,
     createValidatedRegistrarHarness,
@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-    app: {isPackaged: false},
+    app: { isPackaged: false },
     BrowserWindow: {
         fromWebContents: vi.fn(() => null),
         getAllWindows: vi.fn(() => []),
@@ -63,7 +63,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
 
     it('registers pdf:pageImage on DOCUMENT_FILES_PLATFORM_FEATURE and validates wire codecs', () => {
         const transportEntry = PLATFORM_FEATURE_TRANSPORTS.documentFiles.members.getPdfPageImage;
-        expect(transportEntry).toMatchObject({channel: 'pdf:pageImage'});
+        expect(transportEntry).toMatchObject({ channel: 'pdf:pageImage' });
         expect(DOCUMENT_FILES_PLATFORM_FEATURE.invokeChannels.getPdfPageImage).toBe('pdf:pageImage');
 
         const codec = DOCUMENT_FILES_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_FILES_PLATFORM_FEATURE.invokeChannels.getPdfPageImage];
@@ -103,18 +103,18 @@ describe('getPdfPageImage platform feature plumbing', () => {
             ]),
         ).toThrow();
         for (const badRequest of [
-            {...SAMPLE_REQUEST, pageNumber: 0},
-            {...SAMPLE_REQUEST, pageNumber: -1},
-            {...SAMPLE_REQUEST, pageNumber: 1.5},
-            {...SAMPLE_REQUEST, pageNumber: Number.NaN},
-            {...SAMPLE_REQUEST, pageNumber: MAX_U32 + 1},
-            {...SAMPLE_REQUEST, resource: ''},
-            {...SAMPLE_REQUEST, resource: 'x'.repeat(4097)},
-            {...SAMPLE_REQUEST, width: 0},
-            {...SAMPLE_REQUEST, height: 0},
-            {...SAMPLE_REQUEST, width: 32_769},
-            {...SAMPLE_REQUEST, width: 8192, height: 4096},
-            {...SAMPLE_REQUEST, extra: true},
+            { ...SAMPLE_REQUEST, pageNumber: 0 },
+            { ...SAMPLE_REQUEST, pageNumber: -1 },
+            { ...SAMPLE_REQUEST, pageNumber: 1.5 },
+            { ...SAMPLE_REQUEST, pageNumber: Number.NaN },
+            { ...SAMPLE_REQUEST, pageNumber: MAX_U32 + 1 },
+            { ...SAMPLE_REQUEST, resource: '' },
+            { ...SAMPLE_REQUEST, resource: 'x'.repeat(4097) },
+            { ...SAMPLE_REQUEST, width: 0 },
+            { ...SAMPLE_REQUEST, height: 0 },
+            { ...SAMPLE_REQUEST, width: 32_769 },
+            { ...SAMPLE_REQUEST, width: 8192, height: 4096 },
+            { ...SAMPLE_REQUEST, extra: true },
         ]) {
             expect(() =>
                 codec.decodeArgs([
@@ -128,17 +128,17 @@ describe('getPdfPageImage platform feature plumbing', () => {
         }
 
         // Accepts valid RGBA8 pixel buffers and null, rejects empty, unaligned, oversized, non-Uint8Array, and extra keys.
-        expect(codec.decodeResult({pixels: SAMPLE_PIXELS})).toEqual({pixels: SAMPLE_PIXELS});
-        expect(codec.decodeResult({pixels: null})).toEqual({pixels: null});
-        expect(() => codec.decodeResult({pixels: new Uint8Array(0)})).toThrow();
-        expect(() => codec.decodeResult({pixels: new Uint8Array(3)})).toThrow();
-        expect(() => codec.decodeResult({pixels: new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4 + 4)})).toThrow();
-        expect(() => codec.decodeResult({pixels: [255, 0, 0, 255]})).toThrow();
-        expect(() => codec.decodeResult({pixels: null, extra: true})).toThrow();
+        expect(codec.decodeResult({ pixels: SAMPLE_PIXELS })).toEqual({ pixels: SAMPLE_PIXELS });
+        expect(codec.decodeResult({ pixels: null })).toEqual({ pixels: null });
+        expect(() => codec.decodeResult({ pixels: new Uint8Array(0) })).toThrow();
+        expect(() => codec.decodeResult({ pixels: new Uint8Array(3) })).toThrow();
+        expect(() => codec.decodeResult({ pixels: new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4 + 4) })).toThrow();
+        expect(() => codec.decodeResult({ pixels: [255, 0, 0, 255] })).toThrow();
+        expect(() => codec.decodeResult({ pixels: null, extra: true })).toThrow();
     });
 
     it('dispatches pdf:pageImage through documentsMainBindings to handlePdfPageImage with sender context', async () => {
-        const {documentsMainBindings} = await import('@electron/features/documents/documentsMainBindings');
+        const { documentsMainBindings } = await import('@electron/features/documents/documentsMainBindings');
         const handlers = createValidatedRegistrarHarness({
             channels: DOCUMENT_FILES_PLATFORM_FEATURE.invokeChannels,
             codecs: DOCUMENT_FILES_PLATFORM_FEATURE.ipcCodecs,
@@ -153,7 +153,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
             service: documentsMainBindings,
         });
 
-        mocks.handlePdfPageImage.mockResolvedValueOnce({pixels: SAMPLE_PIXELS}).mockResolvedValueOnce({pixels: null});
+        mocks.handlePdfPageImage.mockResolvedValueOnce({ pixels: SAMPLE_PIXELS }).mockResolvedValueOnce({ pixels: null });
 
         const handler = getCapturedIpcHandler(handlers, 'pdf:pageImage');
         const event = createHarnessEvent(23) as IpcMainInvokeEvent;
@@ -163,7 +163,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
                 expectedDocumentRevisionToken: 'drt1:rev-2',
                 request: SAMPLE_REQUEST,
             }),
-        ).resolves.toEqual({pixels: SAMPLE_PIXELS});
+        ).resolves.toEqual({ pixels: SAMPLE_PIXELS });
         expect(mocks.handlePdfPageImage).toHaveBeenCalledWith(
             {
                 sender: event.sender,
@@ -180,13 +180,13 @@ describe('getPdfPageImage platform feature plumbing', () => {
         await expect(
             handler(event, '/managed/sample.pdf', {
                 expectedDocumentRevisionToken: 'drt1:rev-2',
-                request: {...SAMPLE_REQUEST, pageNumber: 3},
+                request: { ...SAMPLE_REQUEST, pageNumber: 3 },
             }),
-        ).resolves.toEqual({pixels: null});
+        ).resolves.toEqual({ pixels: null });
 
         // Canceling an active IPC invoke aborts the main-operation signal observed by handlePdfPageImage.
         const started = Promise.withResolvers<AbortSignal>();
-        mocks.handlePdfPageImage.mockImplementationOnce((context: {senderId: number}, filePath: string) => {
+        mocks.handlePdfPageImage.mockImplementationOnce((context: { senderId: number }, filePath: string) => {
             const operation = registerMainOperation({
                 kind: 'abortable-work',
                 ownerWebContentsId: context.senderId,
@@ -201,7 +201,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
                         operation.complete();
                         reject(operation.signal.reason);
                     },
-                    {once: true},
+                    { once: true },
                 );
             });
         });
@@ -213,13 +213,13 @@ describe('getPdfPageImage platform feature plumbing', () => {
                 expectedDocumentRevisionToken: 'drt1:rev-2',
                 request: SAMPLE_REQUEST,
             },
-            {[IPC_INVOKE_REQUEST_ID_FIELD]: requestId},
+            { [IPC_INVOKE_REQUEST_ID_FIELD]: requestId },
         );
         const signal = await started.promise;
         expect(signal.aborted).toBe(false);
         cancelIpcInvoke(event.sender, requestId);
         expect(signal.aborted).toBe(true);
-        await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('propagates AbortSignal cancellation across getDocumentFilesCapability, renderer bridge, and preload client', async () => {
@@ -237,11 +237,11 @@ describe('getPdfPageImage platform feature plumbing', () => {
             if (options.signal instanceof AbortSignal) {
                 throw new Error('AbortSignal cannot cross contextBridge');
             }
-            return preload.getPdfPageImage(path, {...options}).catch((error: unknown) => {
+            return preload.getPdfPageImage(path, { ...options }).catch((error: unknown) => {
                 throw new Error(error instanceof Error ? error.message : String(error));
             });
         });
-        vi.stubGlobal('window', {electronAPI: {documentFiles: {getPdfPageImage: bridgedGetPdfPageImage}}});
+        vi.stubGlobal('window', { electronAPI: { documentFiles: { getPdfPageImage: bridgedGetPdfPageImage } } });
 
         const documentFiles = getDocumentFilesCapability();
         const docRef = requireDocumentRef('/managed/sample.pdf');
@@ -256,7 +256,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
                 request: SAMPLE_REQUEST,
                 signal: preAborted.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(ipcRenderer.invoke).not.toHaveBeenCalled();
 
         // Active abort strips signal from wire options and sends ipcInvokeCanceled.
@@ -266,7 +266,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
             request: SAMPLE_REQUEST,
             signal: controller.signal,
         });
-        const aborted = expect(pending).rejects.toMatchObject({name: 'AbortError'});
+        const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         expect(ipcRenderer.invoke).toHaveBeenCalledOnce();
         expect(ipcRenderer.invoke.mock.calls[0]![0]).toBe('pdf:pageImage');
         expect(ipcRenderer.invoke.mock.calls[0]![1]).toBe(docRef);
@@ -275,7 +275,7 @@ describe('getPdfPageImage platform feature plumbing', () => {
             request: SAMPLE_REQUEST,
         });
         const metadata = ipcRenderer.invoke.mock.calls[0]!.at(-1);
-        expect(metadata).toEqual({[IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String)});
+        expect(metadata).toEqual({ [IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String) });
 
         controller.abort();
         await aborted;
@@ -283,12 +283,12 @@ describe('getPdfPageImage platform feature plumbing', () => {
         reply.reject(new Error('Main work aborted later'));
 
         // Normal invocation without abort resolves pixels cleanly.
-        ipcRenderer.invoke.mockResolvedValueOnce({pixels: SAMPLE_PIXELS});
+        ipcRenderer.invoke.mockResolvedValueOnce({ pixels: SAMPLE_PIXELS });
         await expect(
             documentFiles.getPdfPageImage(docRef, {
                 expectedDocumentRevisionToken: token,
                 request: SAMPLE_REQUEST,
             }),
-        ).resolves.toEqual({pixels: SAMPLE_PIXELS});
+        ).resolves.toEqual({ pixels: SAMPLE_PIXELS });
     });
 });

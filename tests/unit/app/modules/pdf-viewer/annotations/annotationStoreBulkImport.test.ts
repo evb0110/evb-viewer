@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { describe, expect, it } from 'vitest';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 
 function persistedNote(id: string, contents = id): INoteEntity {
     return {
@@ -36,7 +36,7 @@ describe('AnnotationStore bulk imports', () => {
         store.import(persistedNote(savedId));
         store.createNote({
             ...persistedNote('draft'),
-            identity: {id: asAnnotationId('draft')},
+            identity: { id: asAnnotationId('draft') },
             persistedRevision: -1,
         });
 
@@ -45,7 +45,7 @@ describe('AnnotationStore bulk imports', () => {
         });
 
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
-        expect(store.get(savedId)).toEqual(expect.objectContaining({persistedRevision: 0}));
+        expect(store.get(savedId)).toEqual(expect.objectContaining({ persistedRevision: 0 }));
     });
 
     it('disables the fast path after a generic authored mutation', () => {

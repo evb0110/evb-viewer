@@ -1,11 +1,11 @@
-import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
+import { NATIVE_ERROR_CODES } from '@contracts/nativeErrors';
 import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
     PDF_PAGE_IMAGE_RESULT_SCHEMA,
     type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
-import {PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
+import { PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
 import * as v from 'valibot';
 
 export interface IWasmJspiApi {
@@ -116,7 +116,7 @@ const tilePixelsResult = v.pipe(
             value.byteLength <= PDF_PAGE_IMAGE_MAX_PIXELS * 4 &&
             value.byteLength % 4 === 0,
     ),
-    v.check((pixels) => v.is(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels})),
+    v.check((pixels) => v.is(PDF_PAGE_IMAGE_RESULT_SCHEMA, { pixels })),
 );
 
 const nativeErrorCodeSchema = v.picklist(NATIVE_ERROR_CODES);
@@ -166,12 +166,12 @@ export const RANGE_PDF_WORKER_TO_MAIN_SCHEMA = v.variant('type', [
 export type TRangePdfWorkerToMainMessage = v.InferOutput<typeof RANGE_PDF_WORKER_TO_MAIN_SCHEMA>;
 
 export function parseRangePdfMainToWorkerMessage(raw: unknown): TRangePdfMainToWorkerMessage | null {
-    const parsed = v.safeParse(RANGE_PDF_MAIN_TO_WORKER_SCHEMA, raw, {abortEarly: true});
+    const parsed = v.safeParse(RANGE_PDF_MAIN_TO_WORKER_SCHEMA, raw, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
 export function parseRangePdfWorkerToMainMessage(raw: unknown): TRangePdfWorkerToMainMessage | null {
-    const parsed = v.safeParse(RANGE_PDF_WORKER_TO_MAIN_SCHEMA, raw, {abortEarly: true});
+    const parsed = v.safeParse(RANGE_PDF_WORKER_TO_MAIN_SCHEMA, raw, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 

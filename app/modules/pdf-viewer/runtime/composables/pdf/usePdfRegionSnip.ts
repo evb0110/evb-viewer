@@ -1,8 +1,8 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {ComputedRef, InjectionKey, Ref} from 'vue';
-import {useEventListener, useTimeoutFn} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import type {IClientPoint, IClientRect, ILocalRect, IOverlayRect} from '@app/modules/document-viewer/public';
+import { isAbortError } from '@contracts/isAbortError';
+import type { ComputedRef, InjectionKey, Ref } from 'vue';
+import { useEventListener, useTimeoutFn } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
 import {
     getRectHeight,
     getRectWidth,
@@ -22,17 +22,17 @@ import {
     capturePdfRegionAsPngBlob,
     freezePdfRegionCapture,
 } from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
-import type {ICapturePlan} from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
-import {writePngBlobToClipboard} from '@app/modules/pdf-viewer/engine/pdf-region-clipboard/writePngBlobToClipboard';
-import {getImageExportCapability} from '@app/utils/platformDocuments';
-import {hasElectronAPI} from '@app/utils/platform';
-import type {IPdfViewerProps} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {useFailureToast, isFailurePresentation} from '@app/composables/useFailureToast';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {SNIP_BADGE_EDGE_MARGIN_PX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
+import type { ICapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
+import { writePngBlobToClipboard } from '@app/modules/pdf-viewer/engine/pdf-region-clipboard/writePngBlobToClipboard';
+import { getImageExportCapability } from '@app/utils/platformDocuments';
+import { hasElectronAPI } from '@app/utils/platform';
+import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { useFailureToast, isFailurePresentation } from '@app/composables/useFailureToast';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { SNIP_BADGE_EDGE_MARGIN_PX } from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
 
 type TSnipState = 'idle' | 'selecting' | 'preparing' | 'confirming' | 'permission' | 'capturing' | 'copying' | 'success';
 interface IUsePdfRegionSnipOptions {
@@ -86,19 +86,19 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
     const badgePosition = ref<IBadgePosition | null>(null);
     const isActive = computed(() => state.value !== 'idle' && state.value !== 'success');
     const isCleanPaint = computed(() => state.value === 'capturing');
-    const {t} = useTypedI18n();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
     let dragStartPoint: IClientPoint | null = null;
     let keyboardSelection: IClientRect | null = null;
     let keyboardOverlayRect: IOverlayRect | null = null;
-    const {start: startSuccessTimer, stop: stopSuccessTimer} = useTimeoutFn(
+    const { start: startSuccessTimer, stop: stopSuccessTimer } = useTimeoutFn(
         () => {
             if (session.value?.state === 'success') {
                 finish(session.value, true);
             }
         },
         850,
-        {immediate: false},
+        { immediate: false },
     );
     const current = (value: ISnipSession) => session.value === value && !value.abort.signal.aborted;
     function setState(value: ISnipSession, next: ISnipSession['state']) {
@@ -153,7 +153,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                             code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
                         }),
                     title: t('toolbar.captureFailed'),
-                    description: t('toolbar.captureFailureReason', {message: getErrorMessage(error)}),
+                    description: t('toolbar.captureFailureReason', { message: getErrorMessage(error) }),
                     technicalDetails: getErrorMessage(error),
                 });
             }
@@ -169,7 +169,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                 void cancelCapture();
             }
         },
-        {capture: true},
+        { capture: true },
     );
     function updateSelectionFromPointer(payload: ISnipPointerPayload, startPoint: IClientPoint) {
         const selection = createSelectionRectFromPointerDrag(payload, startPoint);
@@ -292,7 +292,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         }
     }
     async function readSelection(value: ISnipSession, assertRequestCurrent: () => void = () => {}) {
-        const {plan, overlay, target} = value;
+        const { plan, overlay, target } = value;
         if (!options.viewerContainer.value || !plan?.outputRect || !overlay || !target || !value.assertCurrent) {
             throw new Error('The current capture target is unavailable');
         }
@@ -505,7 +505,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
                 void cancelCapture();
             }
         },
-        {passive: true},
+        { passive: true },
     );
     useEventListener(window, 'resize', () => {
         if (session.value?.plan) {

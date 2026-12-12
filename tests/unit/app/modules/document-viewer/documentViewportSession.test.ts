@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createEmptyDocumentViewportSession,
     reduceDocumentViewportSession,
@@ -160,7 +160,7 @@ describe('DocumentViewportSession', () => {
             pageNumber: 2,
             viewportIntentId: 'nav-canvas-first',
         });
-        const render = renderFence(harness.state, {requestId: 2});
+        const render = renderFence(harness.state, { requestId: 2 });
         harness.dispatch({
             type: 'render-started',
             fence: render,
@@ -227,7 +227,7 @@ describe('DocumentViewportSession', () => {
                 renderVersion: 2,
                 requestId: 2,
             });
-            const refinementViewport = viewportFence(harness.state, {geometryRevision: 2});
+            const refinementViewport = viewportFence(harness.state, { geometryRevision: 2 });
 
             expect(
                 harness.dispatch({
@@ -343,7 +343,7 @@ describe('DocumentViewportSession', () => {
             requestedPage: 1,
             committedPage: 1,
             observedPage: 8,
-            viewportIntent: {pageNumber: 1},
+            viewportIntent: { pageNumber: 1 },
             renderFence: null,
             stagedRenderFence: null,
             stagedViewportFence: null,
@@ -396,7 +396,7 @@ describe('DocumentViewportSession', () => {
         expect(
             harness.dispatch({
                 type: 'viewport-committed',
-                fence: viewportFence(harness.state, {viewportIntentId: 'old-intent'}),
+                fence: viewportFence(harness.state, { viewportIntentId: 'old-intent' }),
             }).accepted,
         ).toBe(false);
         expect(harness.state.committedRenderFence).toBeNull();

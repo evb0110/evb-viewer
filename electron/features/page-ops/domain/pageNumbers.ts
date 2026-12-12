@@ -1,14 +1,14 @@
-import {range} from 'es-toolkit/math';
-import type {IPageMoveRangeSegment, IPageMoveRanges} from '@pdf-core/pdfPageSelection';
+import { range } from 'es-toolkit/math';
+import type { IPageMoveRangeSegment, IPageMoveRanges } from '@pdf-core/pdfPageSelection';
 import {
     createPageMoveRange,
     createPageMoveRanges,
     pageMoveRangesRestInsertIndex,
     pageMoveRangesSelectedPageCount,
 } from '@pdf-core/pdfPageSelection';
-import {stringifyJson} from '@contracts/stringifyJson';
+import { stringifyJson } from '@contracts/stringifyJson';
 
-export type {IPageMoveRangeSegment, IPageMoveRanges} from '@pdf-core/pdfPageSelection';
+export type { IPageMoveRangeSegment, IPageMoveRanges } from '@pdf-core/pdfPageSelection';
 
 export function validatePageDeleteRanges(ranges: unknown, totalPages: unknown): asserts ranges is IPageMoveRangeSegment[] {
     if (typeof totalPages !== 'number' || !Number.isSafeInteger(totalPages) || totalPages < 1) {
@@ -22,14 +22,14 @@ export function validatePageDeleteRanges(ranges: unknown, totalPages: unknown): 
         if (
             !range ||
             typeof range !== 'object' ||
-            typeof (range as {startPage?: unknown}).startPage !== 'number' ||
-            !Number.isSafeInteger((range as {startPage: number}).startPage) ||
-            typeof (range as {endPage?: unknown}).endPage !== 'number' ||
-            !Number.isSafeInteger((range as {endPage: number}).endPage)
+            typeof (range as { startPage?: unknown }).startPage !== 'number' ||
+            !Number.isSafeInteger((range as { startPage: number }).startPage) ||
+            typeof (range as { endPage?: unknown }).endPage !== 'number' ||
+            !Number.isSafeInteger((range as { endPage: number }).endPage)
         ) {
             throw new Error('deletePageRanges: ranges must contain page numbers');
         }
-        const {startPage, endPage} = range as IPageMoveRangeSegment;
+        const { startPage, endPage } = range as IPageMoveRangeSegment;
         if (startPage < 1 || endPage < startPage || endPage > totalPages || startPage <= previousEnd) {
             throw new Error('deletePageRanges: ranges must be sorted, disjoint, and within the document');
         }

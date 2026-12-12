@@ -1,8 +1,8 @@
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {replayScanCleanupPublicationJournal} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { replayScanCleanupPublicationJournal } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 
 describe('scan-cleanup publication recovery journal replay', () => {
     it('finishes discarding backups when a committed publication journal was left behind', async () => {
@@ -32,8 +32,8 @@ describe('scan-cleanup publication recovery journal replay', () => {
 
             await expect(replayScanCleanupPublicationJournal(manifestPath)).resolves.toBe(true);
             await expect(readFile(original, 'utf8')).resolves.toBe('new destination');
-            await expect(readFile(backup)).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(readFile(journalPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(readFile(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             await rm(directory, {
                 recursive: true,
@@ -69,8 +69,8 @@ describe('scan-cleanup publication recovery journal replay', () => {
 
             await expect(replayScanCleanupPublicationJournal(manifestPath)).resolves.toBe(true);
             await expect(readFile(original, 'utf8')).resolves.toBe('previous destination');
-            await expect(readFile(backup)).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(readFile(journalPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(readFile(backup)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             await rm(directory, {
                 recursive: true,
@@ -103,8 +103,8 @@ describe('scan-cleanup publication recovery journal replay', () => {
             );
 
             await expect(replayScanCleanupPublicationJournal(manifestPath)).resolves.toBe(true);
-            await expect(readFile(output)).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(readFile(journalPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(readFile(output)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(journalPath)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             await rm(directory, {
                 recursive: true,

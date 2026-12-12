@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import type {TAnnotationTool} from '@app/types/annotations';
-import {createAnnotationSelectionInteractionController} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
-import {useAnnotationTextSelectionCache} from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import type { TAnnotationTool } from '@app/types/annotations';
+import { createAnnotationSelectionInteractionController } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
+import { useAnnotationTextSelectionCache } from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
 
 const cleanups: Array<() => void> = [];
 
@@ -31,7 +31,7 @@ function harness(initialTool: TAnnotationTool = 'highlight') {
             isActive: computed(() => active.value),
             annotationTool: computed(() => tool.value),
             selectionCache,
-            selectionLifecycle: {invalidateActiveRequests: invalidate},
+            selectionLifecycle: { invalidateActiveRequests: invalidate },
             applySelectionMarkup: apply,
         }),
     )!;

@@ -1,4 +1,4 @@
-import type {IPdfNavLogEntry, IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
+import type { IPdfNavLogEntry, IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;

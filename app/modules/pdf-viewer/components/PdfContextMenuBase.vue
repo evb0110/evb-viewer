@@ -19,7 +19,7 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useTimeoutFn} from '@vueuse/core';
+import { useEventListener, useTimeoutFn } from '@vueuse/core';
 
 type TVariant = 'grid' | 'panel';
 
@@ -54,18 +54,18 @@ const resolvedStyle = computed(() => {
     return style;
 });
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const documentTarget = typeof document === 'undefined' ? undefined : document;
 const menuElement = ref<HTMLElement | null>(null);
 let previouslyFocusedElement: HTMLElement | null = null;
 let pointerFocusPending = false;
 let lastInputWasKeyboard = false;
-const {start: startPointerFocusReset, stop: stopPointerFocusReset} = useTimeoutFn(
+const { start: startPointerFocusReset, stop: stopPointerFocusReset } = useTimeoutFn(
     () => {
         pointerFocusPending = false;
     },
     0,
-    {immediate: false},
+    { immediate: false },
 );
 
 function getMenuItems() {
@@ -80,13 +80,13 @@ function focusMenuEntry() {
     // Focus is the menu's only active-item marker. A pointer-opened menu starts
     // with no active item so Enter or Space cannot run an action nobody chose.
     const entry = lastInputWasKeyboard ? getMenuItems()[0] : null;
-    (entry ?? menuElement.value)?.focus({preventScroll: true});
+    (entry ?? menuElement.value)?.focus({ preventScroll: true });
 }
 
 function clearActiveItem() {
     const root = menuElement.value;
     if (root && root !== document.activeElement && root.contains(document.activeElement)) {
-        root.focus({preventScroll: true});
+        root.focus({ preventScroll: true });
     }
 }
 
@@ -101,7 +101,7 @@ function handleMenuPointerMove(event: PointerEvent) {
         return;
     }
     if (item !== document.activeElement) {
-        item.focus({preventScroll: true});
+        item.focus({ preventScroll: true });
     }
 }
 
@@ -113,7 +113,7 @@ function handleMenuKeydown(event: KeyboardEvent) {
     const items = getMenuItems();
     if (items.length === 0) {
         event.preventDefault();
-        menuElement.value?.focus({preventScroll: true});
+        menuElement.value?.focus({ preventScroll: true });
         return;
     }
 
@@ -127,7 +127,7 @@ function handleMenuKeydown(event: KeyboardEvent) {
               : (activeIndex < 0 ? 0 : activeIndex + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
     const item = items[nextIndex];
     if (item) {
-        item.focus({preventScroll: true});
+        item.focus({ preventScroll: true });
         revealMenuItem(item);
     }
 }
@@ -171,14 +171,14 @@ function markPointerFocus() {
     startPointerFocusReset();
 }
 
-useEventListener(documentTarget, 'keydown', markKeyboardInput, {capture: true});
+useEventListener(documentTarget, 'keydown', markKeyboardInput, { capture: true });
 useEventListener(
     documentTarget,
     'pointerdown',
     () => {
         lastInputWasKeyboard = false;
     },
-    {capture: true},
+    { capture: true },
 );
 
 function removeFocusListeners() {
@@ -201,7 +201,7 @@ function restoreFocus() {
             if (active && active !== document.body && active !== element) {
                 return;
             }
-            element.focus({preventScroll: true});
+            element.focus({ preventScroll: true });
         });
     }
 }

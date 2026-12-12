@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {checkLocaleParity, checkNoEnglishSchemaFallbackImport} from '@scripts/checkLocales';
+import { describe, expect, it } from 'vitest';
+import { checkLocaleParity, checkNoEnglishSchemaFallbackImport } from '@scripts/checkLocales';
 
 const schema = {
     actions: {
@@ -11,7 +11,7 @@ const schema = {
 
 describe('locale parity checker', () => {
     it('reports every missing key with its locale', () => {
-        expect(checkLocaleParity('desktop', schema, {de: {actions: {cancel: 'Abbrechen'}}})).toEqual([
+        expect(checkLocaleParity('desktop', schema, { de: { actions: { cancel: 'Abbrechen' } } })).toEqual([
             'desktop locale "de" missing key "actions.save"',
             'desktop locale "de" missing key "title"',
         ]);

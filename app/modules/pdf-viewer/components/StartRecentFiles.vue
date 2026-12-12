@@ -30,7 +30,7 @@
                     :disabled="recentFiles.length === 0"
                     :aria-label="t('emptyState.clearRecentFiles')"
                     :label="t('emptyState.clearHistory')"
-                    :ui="{label: 'recent-clear-label'}"
+                    :ui="{ label: 'recent-clear-label' }"
                     @click="requestClearRecent"
                 />
             </div>
@@ -39,7 +39,7 @@
         <div
             v-if="shouldShowRecentTable"
             class="recent-table app-scrollbar app-scroll-region--balanced"
-            :class="{'recent-table--compact': !shouldShowRecentLocationColumn}"
+            :class="{ 'recent-table--compact': !shouldShowRecentLocationColumn }"
             role="table"
             :aria-busy="!recentFilesResolved"
         >
@@ -120,7 +120,7 @@
                 :key="row.key"
                 class="recent-row recent-row--data"
                 role="row"
-                :class="{'is-disabled': row.disabled}"
+                :class="{ 'is-disabled': row.disabled }"
                 :aria-busy="row.disabled ? 'true' : undefined"
                 :data-recent-open-actionable="row.actionableAttr"
                 :data-recent-open-ready="row.readyAttr"
@@ -292,7 +292,7 @@
             </div>
         </template>
 
-        <template #footer="{close}">
+        <template #footer="{ close }">
             <UButton
                 :label="t('common.cancel')"
                 color="neutral"
@@ -309,13 +309,13 @@
 </template>
 
 <script setup lang="ts">
-import {useDocumentVisibility, useEventListener, useIntervalFn, useMounted} from '@vueuse/core';
-import type {IRecentFile} from '@contracts/shared';
-import {formatRelativeTime} from '@app/utils/formatters';
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {isBrowserPlatformActive} from '@app/utils/platform';
+import { useDocumentVisibility, useEventListener, useIntervalFn, useMounted } from '@vueuse/core';
+import type { IRecentFile } from '@contracts/shared';
+import { formatRelativeTime } from '@app/utils/formatters';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { isBrowserPlatformActive } from '@app/utils/platform';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
-import {getDocumentKindFromPath} from '@app/utils/supportedDocumentPaths';
+import { getDocumentKindFromPath } from '@app/utils/supportedDocumentPaths';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
 // Start's Recent Files list: search, rows and the clear-history confirmation.
@@ -343,7 +343,7 @@ const emit = defineEmits<{
     'clear-recent': [];
     'retry-recent': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // As many as the list can hold; the count the head script found shows that many.
 const recentSkeletonRows = 30;
 const RECENT_FILE_TAIL_LENGTH = 24;
@@ -351,7 +351,7 @@ const RECENT_FILE_TAIL_LENGTH = 24;
 const recentFilesHeadingId = useId();
 
 // Start owns the query, so it survives a visit to Combine or Settings.
-const recentSearch = defineModel<string>('search', {default: ''});
+const recentSearch = defineModel<string>('search', { default: '' });
 
 const clearHistoryDialogOpen = ref(false);
 const recentFilesBeforeOpen = shallowRef<readonly IRecentFile[] | null>(null);
@@ -383,7 +383,7 @@ const filteredRecentFiles = computed(() => {
 const shouldShowRecentTable = computed(() => !recentFilesResolved || filteredRecentFiles.value.length > 0);
 const shouldShowRecentLocationColumn = computed(() => !isBrowserPlatformActive());
 const recentItemsLabel = computed(() =>
-    recentFilesResolved ? t('emptyState.itemsCount', {count: filteredRecentFiles.value.length}) : t('common.loading'),
+    recentFilesResolved ? t('emptyState.itemsCount', { count: filteredRecentFiles.value.length }) : t('common.loading'),
 );
 
 // The Opened column is measured against this clock, not the time of the last
@@ -412,7 +412,7 @@ watch(
             relativeTimeClock.pause();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 useEventListener('focus', () => {
     if (isClockRunning.value) {
@@ -425,11 +425,11 @@ function formatRelativeTimeLocalized(timestamp: number, at: number) {
         timestamp,
         {
             yesterday: t('relativeTime.yesterday'),
-            daysAgo: (count: number) => t('relativeTime.daysAgo', {count}),
+            daysAgo: (count: number) => t('relativeTime.daysAgo', { count }),
             oneHourAgo: t('relativeTime.oneHourAgo'),
-            hoursAgo: (count: number) => t('relativeTime.hoursAgo', {count}),
+            hoursAgo: (count: number) => t('relativeTime.hoursAgo', { count }),
             oneMinuteAgo: t('relativeTime.oneMinuteAgo'),
-            minutesAgo: (count: number) => t('relativeTime.minutesAgo', {count}),
+            minutesAgo: (count: number) => t('relativeTime.minutesAgo', { count }),
             justNow: t('relativeTime.justNow'),
         },
         at,

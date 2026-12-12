@@ -1,6 +1,6 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {createKeyboardEventFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { createKeyboardEventFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 import {
     createPageShortcutDeps as createDeps,
     getCapturedKeyDown,
@@ -17,7 +17,7 @@ const mocks = getPageShortcutsMocks();
 async function mountShortcuts(
     deps: Parameters<(typeof import('@app/modules/workspace-shell/composables/usePageShortcuts'))['usePageShortcuts']>[0],
 ) {
-    const {usePageShortcuts} = await import('@app/modules/workspace-shell/composables/usePageShortcuts');
+    const { usePageShortcuts } = await import('@app/modules/workspace-shell/composables/usePageShortcuts');
     usePageShortcuts(deps);
 }
 
@@ -36,10 +36,10 @@ describe('usePageShortcuts', () => {
         capture?: boolean;
         argument?: 'width' | 'height';
     }>([
-        {name: 'web print', key: 'p', command: 'handlePrint'},
-        {name: 'Electron save ownership', key: 's', command: 'handleSave', renderer: false},
-        {name: 'web fit width', key: '1', code: 'Digit1', command: 'handleFitMode', argument: 'width'},
-        {name: 'capture save before editable control', key: 's', command: 'handleSave', capture: true},
+        { name: 'web print', key: 'p', command: 'handlePrint' },
+        { name: 'Electron save ownership', key: 's', command: 'handleSave', renderer: false },
+        { name: 'web fit width', key: '1', code: 'Digit1', command: 'handleFitMode', argument: 'width' },
+        { name: 'capture save before editable control', key: 's', command: 'handleSave', capture: true },
     ])(
         'routes $name',
         async ({
@@ -67,7 +67,7 @@ describe('usePageShortcuts', () => {
                     code,
                     metaKey: true,
                     stopPropagation,
-                    target: capture ? {nodeName: 'TEXTAREA'} : null,
+                    target: capture ? { nodeName: 'TEXTAREA' } : null,
                 },
                 capture ? getCapturedKeyDown() : getCapturedOnEventFired(),
             );
@@ -95,7 +95,7 @@ describe('usePageShortcuts', () => {
         vi.stubGlobal('HTMLElement', class HTMLElementStub {});
         Object.setPrototypeOf(fakeInput, HTMLElement.prototype);
 
-        const preventDefault = pressShortcut('s', {code: 'KeyS', metaKey: true, target: fakeInput});
+        const preventDefault = pressShortcut('s', { code: 'KeyS', metaKey: true, target: fakeInput });
 
         expect(preventDefault).toHaveBeenCalled();
         expect(deps.handleSave).toHaveBeenCalledOnce();
@@ -107,19 +107,19 @@ describe('usePageShortcuts', () => {
         await mountShortcuts(deps);
 
         for (const chord of [
-            {key: ')', code: 'Digit0', metaKey: true, shiftKey: true},
-            {key: '!', code: 'Digit1', metaKey: true, shiftKey: true},
-            {key: '@', code: 'Digit2', metaKey: true, shiftKey: true},
-            {key: '_', code: 'Minus', metaKey: true, shiftKey: true},
-            {key: '+', code: 'NumpadAdd', metaKey: true, shiftKey: true},
-            {key: '-', code: 'NumpadSubtract', metaKey: true, shiftKey: true},
-            {key: '=', code: 'Equal', ctrlKey: true, metaKey: true},
-            {key: 'P', code: 'KeyP', metaKey: true, shiftKey: true},
-            {key: 'O', code: 'KeyO', metaKey: true, shiftKey: true},
-            {key: 'S', code: 'KeyS', metaKey: true, shiftKey: true},
+            { key: ')', code: 'Digit0', metaKey: true, shiftKey: true },
+            { key: '!', code: 'Digit1', metaKey: true, shiftKey: true },
+            { key: '@', code: 'Digit2', metaKey: true, shiftKey: true },
+            { key: '_', code: 'Minus', metaKey: true, shiftKey: true },
+            { key: '+', code: 'NumpadAdd', metaKey: true, shiftKey: true },
+            { key: '-', code: 'NumpadSubtract', metaKey: true, shiftKey: true },
+            { key: '=', code: 'Equal', ctrlKey: true, metaKey: true },
+            { key: 'P', code: 'KeyP', metaKey: true, shiftKey: true },
+            { key: 'O', code: 'KeyO', metaKey: true, shiftKey: true },
+            { key: 'S', code: 'KeyS', metaKey: true, shiftKey: true },
         ]) {
             const captureStop = vi.fn();
-            const capturePrevent = pressShortcut(chord.key, {...chord, stopPropagation: captureStop}, getCapturedKeyDown());
+            const capturePrevent = pressShortcut(chord.key, { ...chord, stopPropagation: captureStop }, getCapturedKeyDown());
             expect(capturePrevent, `capture ${chord.code}`).not.toHaveBeenCalled();
             expect(captureStop, `capture stop ${chord.code}`).not.toHaveBeenCalled();
 
@@ -135,15 +135,15 @@ describe('usePageShortcuts', () => {
         expect(deps.handleSave).not.toHaveBeenCalled();
 
         // US/ANSI Cmd+Shift+= ('+' on Equal) still triggers Zoom In.
-        expect(pressShortcut('+', {code: 'Equal', metaKey: true, shiftKey: true})).toHaveBeenCalledOnce();
+        expect(pressShortcut('+', { code: 'Equal', metaKey: true, shiftKey: true })).toHaveBeenCalledOnce();
         expect(deps.handleZoomIn).toHaveBeenCalledOnce();
 
         // Capture leaves plain Cmd/Ctrl+O to the shell's open-file handler (which may reattach
         // behind this listener after KeepAlive navigation); bubble still suppresses browser Open.
         const openStop = vi.fn();
-        expect(pressShortcut('o', {code: 'KeyO', metaKey: true, stopPropagation: openStop}, getCapturedKeyDown())).not.toHaveBeenCalled();
+        expect(pressShortcut('o', { code: 'KeyO', metaKey: true, stopPropagation: openStop }, getCapturedKeyDown())).not.toHaveBeenCalled();
         expect(openStop).not.toHaveBeenCalled();
-        expect(pressShortcut('o', {code: 'KeyO', metaKey: true})).toHaveBeenCalledOnce();
+        expect(pressShortcut('o', { code: 'KeyO', metaKey: true })).toHaveBeenCalledOnce();
     });
 
     it('ignores modified Delete, Backspace, and Escape shortcuts', async () => {
@@ -151,24 +151,24 @@ describe('usePageShortcuts', () => {
         deps.annotationTool.value = 'draw';
         await mountShortcuts(deps);
 
-        for (const modifiers of [{shiftKey: true}, {altKey: true}, {ctrlKey: true}, {metaKey: true}]) {
-            expect(pressShortcut('Delete', {code: 'Delete', ...modifiers})).not.toHaveBeenCalled();
-            expect(pressShortcut('Backspace', {code: 'Backspace', ...modifiers})).not.toHaveBeenCalled();
-            expect(pressShortcut('Escape', {code: 'Escape', ...modifiers})).not.toHaveBeenCalled();
+        for (const modifiers of [{ shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+            expect(pressShortcut('Delete', { code: 'Delete', ...modifiers })).not.toHaveBeenCalled();
+            expect(pressShortcut('Backspace', { code: 'Backspace', ...modifiers })).not.toHaveBeenCalled();
+            expect(pressShortcut('Escape', { code: 'Escape', ...modifiers })).not.toHaveBeenCalled();
         }
         expect(deps.pdfViewerRef.value?.deleteSelectedShape).not.toHaveBeenCalled();
         expect(deps.handleAnnotationToolChange).not.toHaveBeenCalled();
     });
 
     it.each([
-        {layout: 'Cyrillic', key: 'а', code: 'KeyF', opens: true},
+        { layout: 'Cyrillic', key: 'а', code: 'KeyF', opens: true },
         // Dvorak types U on the F key, so Ctrl+F there is a letter of its own.
-        {layout: 'Dvorak', key: 'u', code: 'KeyF', opens: false},
-    ])('reads Ctrl+F from the $layout layout ($key on $code)', async ({key, code, opens}) => {
+        { layout: 'Dvorak', key: 'u', code: 'KeyF', opens: false },
+    ])('reads Ctrl+F from the $layout layout ($key on $code)', async ({ key, code, opens }) => {
         const deps = createDeps();
         await mountShortcuts(deps);
 
-        pressShortcut(key, {code, ctrlKey: true});
+        pressShortcut(key, { code, ctrlKey: true });
         expect(deps.openSearch).toHaveBeenCalledTimes(Number(opens));
     });
 
@@ -177,8 +177,8 @@ describe('usePageShortcuts', () => {
         deps.annotationTool.value = 'text';
         deps.annotationContextMenuVisible.value = true;
         await mountShortcuts(deps);
-        const event = createKeyboardEventFixture({key: 'Escape'});
-        Object.defineProperty(event, 'isComposing', {value: true});
+        const event = createKeyboardEventFixture({ key: 'Escape' });
+        Object.defineProperty(event, 'isComposing', { value: true });
         getCapturedOnEventFired()?.(event);
         expect(deps.closeAnnotationContextMenu).not.toHaveBeenCalled();
         expect(deps.handleAnnotationToolChange).not.toHaveBeenCalled();
@@ -188,7 +188,7 @@ describe('usePageShortcuts', () => {
         const deps = createDeps();
         deps.annotationTool.value = 'text';
         const handleAnnotationEscape = vi.fn(() => true);
-        const {usePageShortcuts} = await import('@app/modules/workspace-shell/composables/usePageShortcuts');
+        const { usePageShortcuts } = await import('@app/modules/workspace-shell/composables/usePageShortcuts');
         usePageShortcuts({
             ...deps,
             pdfViewerRef: ref({
@@ -212,7 +212,7 @@ describe('usePageShortcuts', () => {
         await mountShortcuts(deps);
 
         for (const key of ['Delete', 'Backspace']) {
-            const preventDefault = pressShortcut(key, {code: key, target: fakeInput});
+            const preventDefault = pressShortcut(key, { code: key, target: fakeInput });
 
             expect(preventDefault).not.toHaveBeenCalled();
         }
@@ -223,12 +223,12 @@ describe('usePageShortcuts', () => {
         mocks.isBrowserPlatformActive.mockReturnValue(true);
         const deps = createDeps();
         vi.stubGlobal('Element', class ElementStub {});
-        const dialogButton = {closest: (selector: string) => (selector.includes('dialog') ? dialogButton : null)};
+        const dialogButton = { closest: (selector: string) => (selector.includes('dialog') ? dialogButton : null) };
         Object.setPrototypeOf(dialogButton, Element.prototype);
         await mountShortcuts(deps);
 
         for (const key of ['Delete', 'PageDown']) {
-            const preventDefault = pressShortcut(key, {code: key, target: dialogButton});
+            const preventDefault = pressShortcut(key, { code: key, target: dialogButton });
             expect(preventDefault, key).not.toHaveBeenCalled();
         }
         const save = createKeyboardEventFixture({
@@ -240,7 +240,7 @@ describe('usePageShortcuts', () => {
             target: dialogButton,
         });
         getCapturedKeyDown()?.(save);
-        pressShortcut('b', {code: 'KeyB', metaKey: true, target: dialogButton});
+        pressShortcut('b', { code: 'KeyB', metaKey: true, target: dialogButton });
         expect(deps.handleToggleSidebar).not.toHaveBeenCalled();
         expect(deps.handleSave).not.toHaveBeenCalled();
         expect(deps.pdfViewerRef.value?.deleteSelectedShape).not.toHaveBeenCalled();
@@ -251,13 +251,13 @@ describe('usePageShortcuts', () => {
         const deps = createDeps();
         await mountShortcuts(deps);
 
-        const prevented = createKeyboardEventFixture({key: 'f', code: 'KeyF', ctrlKey: true});
-        Object.defineProperty(prevented, 'defaultPrevented', {value: true});
+        const prevented = createKeyboardEventFixture({ key: 'f', code: 'KeyF', ctrlKey: true });
+        Object.defineProperty(prevented, 'defaultPrevented', { value: true });
         getCapturedOnEventFired()?.(prevented);
         expect(deps.openSearch).not.toHaveBeenCalled();
 
-        const composing = createKeyboardEventFixture({key: 'PageDown', code: 'PageDown'});
-        Object.defineProperty(composing, 'isComposing', {value: true});
+        const composing = createKeyboardEventFixture({ key: 'PageDown', code: 'PageDown' });
+        Object.defineProperty(composing, 'isComposing', { value: true });
         getCapturedOnEventFired()?.(composing);
         expect(deps.handleGoToPage).not.toHaveBeenCalled();
 
@@ -270,9 +270,9 @@ describe('usePageShortcuts', () => {
             ctrlKey: true,
             preventDefault: composingSavePreventDefault,
             stopPropagation: composingSaveStopPropagation,
-            target: {nodeName: 'TEXTAREA'},
+            target: { nodeName: 'TEXTAREA' },
         });
-        Object.defineProperty(composingSave, 'isComposing', {value: true});
+        Object.defineProperty(composingSave, 'isComposing', { value: true });
         getCapturedKeyDown()?.(composingSave);
         getCapturedOnEventFired()?.(composingSave);
         expect(composingSavePreventDefault).not.toHaveBeenCalled();
@@ -280,7 +280,7 @@ describe('usePageShortcuts', () => {
         expect(deps.handleSave).not.toHaveBeenCalled();
 
         deps.isActive.value = false;
-        expect(pressShortcut('f', {code: 'KeyF', ctrlKey: true})).not.toHaveBeenCalled();
+        expect(pressShortcut('f', { code: 'KeyF', ctrlKey: true })).not.toHaveBeenCalled();
         expect(deps.openSearch).not.toHaveBeenCalled();
     });
 
@@ -314,7 +314,7 @@ describe('usePageShortcuts', () => {
         };
         vi.stubGlobal('HTMLElement', class HTMLElementStub {});
         Object.setPrototypeOf(fakeInput, HTMLElement.prototype);
-        pressShortcut('V', {...pastePlainText, target: fakeInput});
+        pressShortcut('V', { ...pastePlainText, target: fakeInput });
 
         expect(deps.handlePasteImageFromClipboard).not.toHaveBeenCalled();
     });
@@ -322,18 +322,18 @@ describe('usePageShortcuts', () => {
     it('places the image a paste event carries, except into an editable field', async () => {
         const deps = createDeps();
         await mountShortcuts(deps);
-        const image = new File([Uint8Array.of(1)], 'image.png', {type: 'image/png'});
+        const image = new File([Uint8Array.of(1)], 'image.png', { type: 'image/png' });
         const paste = (target: unknown, files: File[]) => {
-            const event = new Event('paste', {cancelable: true});
+            const event = new Event('paste', { cancelable: true });
             Object.defineProperties(event, {
-                target: {value: target},
-                clipboardData: {value: {files}},
+                target: { value: target },
+                clipboardData: { value: { files } },
             });
             getCapturedPaste()?.(event as ClipboardEvent);
             return event.defaultPrevented;
         };
 
-        expect(paste(null, [new File(['text'], 'note.txt', {type: 'text/plain'})])).toBe(false);
+        expect(paste(null, [new File(['text'], 'note.txt', { type: 'text/plain' })])).toBe(false);
         expect(deps.handlePasteImageFile).not.toHaveBeenCalled();
         const fakeEditor = {
             isContentEditable: true,

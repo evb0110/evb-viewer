@@ -1,14 +1,14 @@
-import type {IScanCleanupPreviewResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {Ref} from 'vue';
-import {whenever} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import {ZOOM} from '@app/constants/pdfLayout';
+import type { IScanCleanupPreviewResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { Ref } from 'vue';
+import { whenever } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import { ZOOM } from '@app/constants/pdfLayout';
 import {
     DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
     resolveDocumentWheelInteraction,
     resolveDocumentWheelZoomTarget,
 } from '@app/modules/document-viewer/public';
-import type {IScanCleanupDragRect} from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
+import type { IScanCleanupDragRect } from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
 
 interface IPreviewPanGesture {
     panX: number;

@@ -1,9 +1,9 @@
-import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
 import {
     commitDocumentMutation,
     documentRevisionToken,
@@ -11,10 +11,10 @@ import {
     requireOpenDocument,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {allowOpenPathForOwnerId, requireOpenPath} from '@electron/file-access/openPathCapabilities';
-import {getProtectedSignedOriginal, protectSignedOriginal} from '@electron/features/documents/main/signedOriginalProtection';
-import {savePdfAs} from '@electron/features/documents/main/documentSave.service';
-import {claimWorkspaceCheckpoint, clearWorkspaceCheckpoint} from '@electron/workspaceCheckpointStore';
+import { allowOpenPathForOwnerId, requireOpenPath } from '@electron/file-access/openPathCapabilities';
+import { getProtectedSignedOriginal, protectSignedOriginal } from '@electron/features/documents/main/signedOriginalProtection';
+import { savePdfAs } from '@electron/features/documents/main/documentSave.service';
+import { claimWorkspaceCheckpoint, clearWorkspaceCheckpoint } from '@electron/workspaceCheckpointStore';
 
 vi.mock('electron', () => ({
     app: {
@@ -36,7 +36,7 @@ vi.mock('@electron/menu', () => ({
 }));
 
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
-    validatePdfFile: vi.fn(async () => ({isValid: true, tool: 'qpdf', errors: [], warnings: []})),
+    validatePdfFile: vi.fn(async () => ({ isValid: true, tool: 'qpdf', errors: [], warnings: [] })),
 }));
 
 vi.mock('@electron/features/documents/public/pdfSaveAsOptimization', () => ({
@@ -54,7 +54,7 @@ describe('desktop signed-original protection across restart recovery', () => {
     let storeDir = '';
 
     beforeEach(async () => {
-        await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+        await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
         tempRoot = await mkdtemp(join(process.cwd(), '.devkit', 'signed-recovery-'));
         storeDir = join(tempRoot, 'store');
         await setDocumentStoreRootForTests(storeDir);
@@ -65,7 +65,7 @@ describe('desktop signed-original protection across restart recovery', () => {
         await clearWorkspaceCheckpoint().catch(() => undefined);
         await setDocumentStoreRootForTests(null);
         if (tempRoot) {
-            await rm(tempRoot, {recursive: true, force: true});
+            await rm(tempRoot, { recursive: true, force: true });
             tempRoot = '';
         }
     });
@@ -80,13 +80,13 @@ describe('desktop signed-original protection across restart recovery', () => {
         await symlink(originalPath, originalSymlink);
 
         allowOpenPathForOwnerId(originalPath, 101);
-        const entry = await openDocumentFromFile(requireOpenPath(originalPath, 101), {ownerWebContentsId: 101});
+        const entry = await openDocumentFromFile(requireOpenPath(originalPath, 101), { ownerWebContentsId: 101 });
         // Simulate open-time rewrite/protection + user edit without writing a layout checkpoint for this tab.
         await protectSignedOriginal(entry, originalPath, entry.admission);
         await commitDocumentMutation(
             entry,
             null,
-            {kind: 'rewrite', source: (file) => file.writeAt(0, editedBytes)},
+            { kind: 'rewrite', source: (file) => file.writeAt(0, editedBytes) },
             'replace-working-copy',
         );
         expect(getProtectedSignedOriginal(entry)).not.toBeNull();
@@ -106,7 +106,7 @@ describe('desktop signed-original protection across restart recovery', () => {
         expect(getProtectedSignedOriginal(recoveredEntry)).not.toBeNull();
 
         const dialogContext: IDocumentsDialogContext = {
-            sender: {id: 202} as IDocumentsDialogContext['sender'],
+            sender: { id: 202 } as IDocumentsDialogContext['sender'],
             senderId: 202,
             parentWindow: null,
         };

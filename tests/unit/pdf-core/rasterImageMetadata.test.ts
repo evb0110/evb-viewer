@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     exifOrientationRotationDegrees,
     readRasterImageMetadata,
@@ -6,7 +6,7 @@ import {
     readRasterImageMetadataByRangeAsync,
     type TExifOrientation,
 } from '@pdf-core/rasterImageMetadata';
-import {createTiffBytes} from './createTiffBytes';
+import { createTiffBytes } from './createTiffBytes';
 
 const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0));
 const u16be = (value: number) => [(value >>> 8) & 0xff, value & 0xff];
@@ -50,7 +50,7 @@ function png(chunks: Array<[string, number[]]>, colorType = 2) {
 }
 
 function trackedReader(bytes: Uint8Array) {
-    const reads = {bytes: 0};
+    const reads = { bytes: 0 };
     return {
         reads,
         read: (offset: number, length: number) => {
@@ -76,7 +76,7 @@ describe('readRasterImageMetadata', () => {
                     orientation,
                 });
             }
-            const transforms: Record<TExifOrientation, number> = {1: 0, 2: 360, 3: 180, 4: 540, 5: 450, 6: 90, 7: 630, 8: 270};
+            const transforms: Record<TExifOrientation, number> = { 1: 0, 2: 360, 3: 180, 4: 540, 5: 450, 6: 90, 7: 630, 8: 270 };
             expect(exifOrientationRotationDegrees(orientation)).toBe(transforms[orientation]);
         },
     );
@@ -142,25 +142,25 @@ describe('readRasterImageMetadata', () => {
             channels: 3,
             bitsPerSample: 8,
         });
-        expect(readRasterImageMetadata(netpbm('P5 4#c\n2 65535\n'))).toMatchObject({width: 4, height: 2, channels: 1, bitsPerSample: 16});
-        expect(readRasterImageMetadata(netpbm('P4\n9 3\n'))).toMatchObject({width: 9, height: 3, channels: 1, bitsPerSample: 1});
+        expect(readRasterImageMetadata(netpbm('P5 4#c\n2 65535\n'))).toMatchObject({ width: 4, height: 2, channels: 1, bitsPerSample: 16 });
+        expect(readRasterImageMetadata(netpbm('P4\n9 3\n'))).toMatchObject({ width: 9, height: 3, channels: 1, bitsPerSample: 1 });
         expect(readRasterImageMetadata(netpbm('P6\n12 16\n70000\n'))).toBeNull();
         expect(readRasterImageMetadata(netpbm('P6\n12 16'))).toBeNull();
     });
 
     it('reads the first frame of a multipage classic or BigTIFF and returns null for a damaged chain', async () => {
         const frames = [
-            {width: 2550, height: 3300},
-            {width: 1700, height: 2200},
+            { width: 2550, height: 3300 },
+            { width: 1700, height: 2200 },
         ];
-        for (const options of [{}, {bigTiff: true, bigEndian: true}]) {
-            const bytes = createTiffBytes(frames, {...options, pixelBytesPerFrame: 4096});
-            expect(readRasterImageMetadata(bytes)).toMatchObject({format: 'tiff', width: 2550, height: 3300});
+        for (const options of [{}, { bigTiff: true, bigEndian: true }]) {
+            const bytes = createTiffBytes(frames, { ...options, pixelBytesPerFrame: 4096 });
+            expect(readRasterImageMetadata(bytes)).toMatchObject({ format: 'tiff', width: 2550, height: 3300 });
             await expect(
                 readRasterImageMetadataByRangeAsync(bytes.length, async (offset, length) => bytes.slice(offset, offset + length)),
-            ).resolves.toMatchObject({width: 2550, height: 3300});
+            ).resolves.toMatchObject({ width: 2550, height: 3300 });
         }
-        expect(readRasterImageMetadata(createTiffBytes(frames, {loopLastDirectoryToFirst: true}))).toBeNull();
+        expect(readRasterImageMetadata(createTiffBytes(frames, { loopLastDirectoryToFirst: true }))).toBeNull();
     });
 
     it('reads GIF, WebP, BMP and JPEG 2000 sizes and rejects unknown or zero-sized headers', () => {
@@ -172,10 +172,10 @@ describe('readRasterImageMetadata', () => {
         const webp = new Uint8Array(30);
         webp.set([...ascii('RIFF'), 0, 0, 0, 0, ...ascii('WEBPVP8X')]);
         webp.set([0xff, 0x03, 0x00, 0xff, 0x01, 0x00], 24);
-        expect(readRasterImageMetadata(webp)).toMatchObject({format: 'webp', width: 1024, height: 512});
+        expect(readRasterImageMetadata(webp)).toMatchObject({ format: 'webp', width: 1024, height: 512 });
         const bmp = new Uint8Array(54);
         bmp.set([...ascii('BM'), ...u32le(54), 0, 0, 0, 0, ...u32le(54), ...u32le(40), ...u32le(16), ...u32le(0xfffffff6)]);
-        expect(readRasterImageMetadata(bmp)).toMatchObject({format: 'bmp', width: 16, height: 10});
+        expect(readRasterImageMetadata(bmp)).toMatchObject({ format: 'bmp', width: 16, height: 10 });
         const jp2 = new Uint8Array([
             ...[0, 0, 0, 12, 0x6a, 0x50, 0x20, 0x20, 13, 10, 0x87, 10],
             ...u32be(30),
@@ -191,7 +191,7 @@ describe('readRasterImageMetadata', () => {
             0,
             0,
         ]);
-        expect(readRasterImageMetadata(jp2)).toMatchObject({format: 'jp2', width: 640, height: 480});
+        expect(readRasterImageMetadata(jp2)).toMatchObject({ format: 'jp2', width: 640, height: 480 });
         expect(readRasterImageMetadata(new Uint8Array(ascii('%PDF-1.7\n')))).toBeNull();
         expect(readRasterImageMetadata(new Uint8Array([...ascii('GIF89a'), 0, 0, 0, 0]))).toBeNull();
     });

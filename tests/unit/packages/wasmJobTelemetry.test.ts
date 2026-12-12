@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createWasmJobTelemetryRing, parseWasmTrapLocation, WasmJob, WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createWasmJobTelemetryRing, parseWasmTrapLocation, WasmJob, WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const phases = {
     queueMs: null,
@@ -28,7 +28,7 @@ const record = {
     outcome: 'trap',
     phases,
     io: counts,
-    trap: {functionIndex: 0, moduleOffset: 32},
+    trap: { functionIndex: 0, moduleOffset: 32 },
 };
 
 function trap(name = ''): WebAssembly.RuntimeError {
@@ -39,7 +39,7 @@ function trap(name = ''): WebAssembly.RuntimeError {
     const names = [1, 0, ...size(nameBytes.length), ...nameBytes];
     const custom = [4, 110, 97, 109, 101, 1, ...size(names.length), ...names];
     const section = name ? [0, ...size(custom.length), ...custom] : [];
-    const {run} = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([...body, ...section]))).exports;
+    const { run } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([...body, ...section]))).exports;
     try {
         if (typeof run === 'function') {
             run();
@@ -60,25 +60,25 @@ describe('local WASM telemetry ring', () => {
         const ring = createWasmJobTelemetryRing();
         const insert = (start: number, count: number) => {
             for (let sequence = start; sequence < start + count; sequence += 1) {
-                ring.record({...record, phases: {...phases, queueMs: sequence}});
+                ring.record({ ...record, phases: { ...phases, queueMs: sequence } });
             }
         };
         insert(0, 129);
         const snapshot = ring.snapshot();
-        expect(snapshot.map(({phases: value}) => value.queueMs)).toEqual(Array.from({length: 128}, (_, index) => index + 1));
+        expect(snapshot.map(({ phases: value }) => value.queueMs)).toEqual(Array.from({ length: 128 }, (_, index) => index + 1));
         snapshot[0]!.phases.queueMs = 888;
         snapshot[0]!.io!.hostReadCalls = 888;
         snapshot[0]!.trap!.moduleOffset = 888;
         snapshot.pop();
-        expect(ring.snapshot()[0]).toEqual({...record, phases: {...phases, queueMs: 1}});
+        expect(ring.snapshot()[0]).toEqual({ ...record, phases: { ...phases, queueMs: 1 } });
         expect(ring.snapshot()).toHaveLength(128);
 
         insert(129, 128);
-        expect(ring.snapshot().map(({phases: value}) => value.queueMs)).toEqual(Array.from({length: 128}, (_, index) => index + 129));
+        expect(ring.snapshot().map(({ phases: value }) => value.queueMs)).toEqual(Array.from({ length: 128 }, (_, index) => index + 129));
         ring.clear();
         expect(ring.snapshot()).toEqual([]);
         insert(257, 1);
-        expect(ring.snapshot()).toEqual([{...record, phases: {...phases, queueMs: 257}}]);
+        expect(ring.snapshot()).toEqual([{ ...record, phases: { ...phases, queueMs: 257 } }]);
     });
 
     it('keeps only allowlisted values at insertion and discards hostile objects', () => {
@@ -99,16 +99,16 @@ describe('local WASM telemetry ring', () => {
         const input = {
             ...record,
             ...unknownFields,
-            phases: {...phases, queueMs: 86_400_001, password: unknownFields.password},
-            io: {...counts, hostReadCalls: NaN, path: unknownFields.posix},
-            trap: {...record.trap, selector: unknownFields.selector},
+            phases: { ...phases, queueMs: 86_400_001, password: unknownFields.password },
+            io: { ...counts, hostReadCalls: NaN, path: unknownFields.posix },
+            trap: { ...record.trap, selector: unknownFields.selector },
         };
-        ring.record(Object.defineProperty(input, 'stack', {get: getter}));
-        ring.record(Object.assign(Object.create({infected: unknownFields}), record));
-        ring.record({...record, outcome: unknownFields.reason});
+        ring.record(Object.defineProperty(input, 'stack', { get: getter }));
+        ring.record(Object.assign(Object.create({ infected: unknownFields }), record));
+        ring.record({ ...record, outcome: unknownFields.reason });
         input.trap.moduleOffset = 99;
 
-        expect(ring.snapshot()).toEqual([{...record, phases: {...phases, queueMs: 86_400_000}, io: null}]);
+        expect(ring.snapshot()).toEqual([{ ...record, phases: { ...phases, queueMs: 86_400_000 }, io: null }]);
         expect(JSON.stringify(ring.snapshot())).not.toContain('PW02b');
         expect(getter).not.toHaveBeenCalled();
     });
@@ -118,7 +118,7 @@ describe('V8 WASM trap coordinates', () => {
     it.each(['', 'named_trap.$'])('extracts only the index and offset for a real trap named %j', (name) => {
         const error = trap(name);
         expect(error.stack?.split('\n')[1]).toMatch(name ? /at named_trap\.\$ \(wasm:\/\/wasm\//u : /at wasm:\/\/wasm\//u);
-        expect(parseWasmTrapLocation(error)).toEqual({functionIndex: 0, moduleOffset: 32});
+        expect(parseWasmTrapLocation(error)).toEqual({ functionIndex: 0, moduleOffset: 32 });
     });
 
     it.each(['hostile path', 'C:\\secret', 'unsafe(selector)', 'x'.repeat(257)])(
@@ -132,10 +132,10 @@ describe('V8 WASM trap coordinates', () => {
         const frame = '    at wasm://wasm/abc:wasm-function[0]:0x20';
         const fake = new WebAssembly.RuntimeError(`pretend\n${frame}`);
         expect(parseWasmTrapLocation(fake)).toBeNull();
-        expect(parseWasmTrapLocation({stack: `RuntimeError: unreachable\n${frame}`})).toBeNull();
+        expect(parseWasmTrapLocation({ stack: `RuntimeError: unreachable\n${frame}` })).toBeNull();
         const error = trap();
         const getter = vi.fn(() => `RuntimeError: unreachable\n${frame}`);
-        Object.defineProperty(error, 'stack', {get: getter});
+        Object.defineProperty(error, 'stack', { get: getter });
         expect(parseWasmTrapLocation(error)).toBeNull();
         expect(getter).not.toHaveBeenCalled();
     });
@@ -223,7 +223,7 @@ describe('WASM job timing and counters', () => {
                 engine: 'qpdf',
                 host: 'desktop',
                 outcome: 'worker-exit',
-                phases: {...phases, queueMs: 2, releaseMs: proved ? 4 : null},
+                phases: { ...phases, queueMs: 2, releaseMs: proved ? 4 : null },
                 io: null,
                 trap: null,
             },

@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, effectScope, h, nextTick, provide, ref, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, effectScope, h, nextTick, provide, ref, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
-import type {TAnnotationTool} from '@app/types/annotations';
+import type { TAnnotationTool } from '@app/types/annotations';
 import {
     annotationEditorSurfaceKey,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import {
     createApp,
     createCreationSurface,
@@ -30,7 +30,7 @@ describe('PdfAnnotationEditorLayer placement interactions', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, harness.surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(25) });
             },
         });
         app.mount(host);
@@ -135,7 +135,7 @@ describe('PdfAnnotationEditorLayer placement interactions', () => {
                   ? surface.createNoteAt(0, initialRect)
                   : surface.createShape({
                         kind: 'shape',
-                        identity: {id: createdTextBox.identity.id},
+                        identity: { id: createdTextBox.identity.id },
                         pageIndex: requirePageIndex(0),
                         revision: 0,
                         persistedRevision: -1,
@@ -165,7 +165,7 @@ describe('PdfAnnotationEditorLayer placement interactions', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);
@@ -235,7 +235,7 @@ describe('PdfAnnotationEditorLayer placement interactions', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);

@@ -1,4 +1,4 @@
-export {pdfSearchDocument, prepareSearchMainBindings, resolveSearchablePdfPath, searchService} from '@electron/features/search/main/ipc';
+export { pdfSearchDocument, prepareSearchMainBindings, resolveSearchablePdfPath, searchService } from '@electron/features/search/main/ipc';
 export {
     ensureSearchIndex,
     getSearchIndexPath,
@@ -13,6 +13,6 @@ export {
     readPdfPageTexts,
     streamPdfPageTexts,
 } from '@electron/features/search/pdfPageTexts';
-export type {IPdfOcrProbeBatch} from '@electron/features/search/pdfTextExtraction';
-export {streamItems} from '@electron/features/search/streamItems';
-export type {IPageText} from '@electron/features/search/pageText';
+export type { IPdfOcrProbeBatch } from '@electron/features/search/pdfTextExtraction';
+export { streamItems } from '@electron/features/search/streamItems';
+export type { IPageText } from '@electron/features/search/pageText';

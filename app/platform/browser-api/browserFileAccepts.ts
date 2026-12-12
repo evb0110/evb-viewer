@@ -1,5 +1,5 @@
-import {IMAGE_EXPORT_FORMATS, type TImageExportFormat} from '@pdf-core/imageExportFileName';
-import type {IFilePickerAcceptType} from '@app/platform/browser/browserCapabilityTier';
+import { IMAGE_EXPORT_FORMATS, type TImageExportFormat } from '@pdf-core/imageExportFileName';
+import type { IFilePickerAcceptType } from '@app/platform/browser/browserCapabilityTier';
 
 const SUPPORTED_IMAGE_EXTENSIONS = [
     '.apng',
@@ -77,7 +77,7 @@ function buildImagePickerTypes(): IFilePickerAcceptType[] {
     return [
         {
             description: getFilePickerDescription('images'),
-            accept: {'image/*': [...SUPPORTED_IMAGE_EXTENSIONS]},
+            accept: { 'image/*': [...SUPPORTED_IMAGE_EXTENSIONS] },
         },
     ];
 }
@@ -86,7 +86,7 @@ function buildPdfSaveTypes(): IFilePickerAcceptType[] {
     return [
         {
             description: getFilePickerDescription('pdfDocuments'),
-            accept: {'application/pdf': ['.pdf']},
+            accept: { 'application/pdf': ['.pdf'] },
         },
     ];
 }
@@ -95,7 +95,7 @@ function buildDocxSaveTypes(): IFilePickerAcceptType[] {
     return [
         {
             description: getFilePickerDescription('wordDocuments'),
-            accept: {'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx']},
+            accept: { 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'] },
         },
     ];
 }
@@ -104,11 +104,11 @@ function buildImageExportPickerTypes(format?: TImageExportFormat): IFilePickerAc
     const types: IFilePickerAcceptType[] = [
         {
             description: getFilePickerDescription('jpegImages'),
-            accept: {'image/jpeg': ['.jpg', '.jpeg']},
+            accept: { 'image/jpeg': ['.jpg', '.jpeg'] },
         },
         {
             description: getFilePickerDescription('pngImages'),
-            accept: {'image/png': ['.png']},
+            accept: { 'image/png': ['.png'] },
         },
         ...buildTiffSaveTypes(),
     ];
@@ -119,7 +119,7 @@ function buildTiffSaveTypes(): IFilePickerAcceptType[] {
     return [
         {
             description: getFilePickerDescription('tiffImages'),
-            accept: {'image/tiff': ['.tif', '.tiff']},
+            accept: { 'image/tiff': ['.tif', '.tiff'] },
         },
     ];
 }
@@ -137,5 +137,5 @@ export {
     buildTiffSaveTypes,
     configureBrowserFilePickerDescriptions,
 };
-export type {TBrowserFilePickerDescriptionKey};
-export type {IFilePickerAcceptType} from '@app/platform/browser/browserCapabilityTier';
+export type { TBrowserFilePickerDescriptionKey };
+export type { IFilePickerAcceptType } from '@app/platform/browser/browserCapabilityTier';

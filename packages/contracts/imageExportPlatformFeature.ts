@@ -1,9 +1,9 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap} from '@contracts/platformFeature';
-import {isRecord} from '@contracts/runtimeGuards';
-import {parseRequestId, requireRequestId, type TRequestId} from '@contracts/shared';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
+import { isRecord } from '@contracts/runtimeGuards';
+import { parseRequestId, requireRequestId, type TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const MAX_COLLECTION_ITEMS = 100_000;
@@ -145,7 +145,7 @@ const cancelExportArgs = v.strictTuple([
         v.transform((value) => requireRequestId(value)),
     ),
 ]);
-const cancelExportResult = v.object({canceled: v.boolean()});
+const cancelExportResult = v.object({ canceled: v.boolean() });
 
 /** Renderer-local export options. These values never cross IPC. */
 export interface IImageExportLocal {
@@ -185,10 +185,10 @@ const imageExportResultSchema = v.pipe(
         },
         'invalid image export result',
     ),
-    v.transform(({success, canceled, outputPaths}) => ({
+    v.transform(({ success, canceled, outputPaths }) => ({
         success,
-        ...(canceled === undefined ? {} : {canceled}),
-        ...(outputPaths === undefined ? {} : {outputPaths}),
+        ...(canceled === undefined ? {} : { canceled }),
+        ...(outputPaths === undefined ? {} : { outputPaths }),
     })),
 );
 const multiPageTiffResultSchema = v.pipe(
@@ -200,10 +200,10 @@ const multiPageTiffResultSchema = v.pipe(
         return value;
     }),
     v.transform((value) => {
-        const result = v.parse(imageExportResultSchema, value, {abortEarly: true});
+        const result = v.parse(imageExportResultSchema, value, { abortEarly: true });
         return {
             ...result,
-            ...(value.outputPath === undefined ? {} : {outputPath: value.outputPath as string}),
+            ...(value.outputPath === undefined ? {} : { outputPath: value.outputPath as string }),
         };
     }),
 );
@@ -237,15 +237,15 @@ const imageExportProgressSchema = v.pipe(
         },
         INVALID_PROGRESS,
     ),
-    v.transform(({requestId, format, phase, processed, total, percent, status, error}) => ({
+    v.transform(({ requestId, format, phase, processed, total, percent, status, error }) => ({
         requestId,
         format,
         phase,
         processed,
         total,
         percent,
-        ...(status === undefined ? {} : {status}),
-        ...(error === undefined ? {} : {error}),
+        ...(status === undefined ? {} : { status }),
+        ...(error === undefined ? {} : { error }),
     })),
 );
 
@@ -278,12 +278,12 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                 args: v.strictTuple([captureRegionSchema]),
                 result: capturePngSchema,
             },
-            client: {mapArgs: (region: ICurrentViewCaptureRegion, _local?: ICurrentViewCaptureLocal) => [region] as const},
+            client: { mapArgs: (region: ICurrentViewCaptureRegion, _local?: ICurrentViewCaptureLocal) => [region] as const },
             main: {
                 method: 'captureCurrentView',
                 context: 'sender',
             },
-            browser: {method: 'captureCurrentView'},
+            browser: { method: 'captureCurrentView' },
             lazy: 'forwarded',
         },
         exportPdfToImages: {
@@ -305,7 +305,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'exportImages',
                 context: 'sender',
             },
-            browser: {method: 'exportPdfToImages'},
+            browser: { method: 'exportPdfToImages' },
             lazy: 'forwarded',
         },
         exportPdfToMultiPageTiff: {
@@ -327,7 +327,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'exportMultiPageTiff',
                 context: 'sender',
             },
-            browser: {method: 'exportPdfToMultiPageTiff'},
+            browser: { method: 'exportPdfToMultiPageTiff' },
             lazy: 'forwarded',
         },
         /** Cancels this window's export `requestId`; a browser export ends through its signal instead. */
@@ -365,7 +365,7 @@ export const IMAGE_EXPORT_PLATFORM_FEATURE = definePlatformFeature({
                 },
                 replay,
             },
-            browser: {method: 'onProgress'},
+            browser: { method: 'onProgress' },
             lazy: 'forwarded',
         },
     },

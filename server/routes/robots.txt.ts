@@ -1,5 +1,5 @@
-import {defineEventHandler, setHeader} from 'h3';
-import {resolveSiteUrl} from '@server/utils/normalizeSiteUrl';
+import { defineEventHandler, setHeader } from 'h3';
+import { resolveSiteUrl } from '@server/utils/normalizeSiteUrl';
 
 const AI_CRAWLERS = [
     'GPTBot',

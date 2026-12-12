@@ -1,18 +1,18 @@
-import {copyFileSync, readdirSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
-import {createTestTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
+import { copyFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { createTestTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
 
 interface IWindowsPeDependenciesModule {
     bundleWindowsMsvcRuntime: (options: {
         directories: string[];
         sourceDirectories: Partial<Record<keyof typeof machineCodes, string>>;
     }) => string[];
-    verifyWindowsPeDependencies: (options: {allowedMachines: string[]; files: string[]; systemDllPattern: RegExp}) => string[];
+    verifyWindowsPeDependencies: (options: { allowedMachines: string[]; files: string[]; systemDllPattern: RegExp }) => string[];
 }
 
-const {bundleWindowsMsvcRuntime, verifyWindowsPeDependencies} = (await import(
+const { bundleWindowsMsvcRuntime, verifyWindowsPeDependencies } = (await import(
     pathToFileURL(join(process.cwd(), 'scripts/release/windows-pe-dependencies.mjs')).href
 )) as IWindowsPeDependenciesModule;
 
@@ -137,7 +137,7 @@ describe('Windows PE dependency helpers', () => {
 
         bundleWindowsMsvcRuntime({
             directories: [launcherBin, helperBin],
-            sourceDirectories: {x64: sourceDirectory},
+            sourceDirectories: { x64: sourceDirectory },
         });
 
         expect(readdirSync(launcherBin).sort()).toEqual([
@@ -171,7 +171,7 @@ describe('Windows PE dependency helpers', () => {
         expect(() =>
             bundleWindowsMsvcRuntime({
                 directories: [toolBin],
-                sourceDirectories: {x64: sourceDirectory},
+                sourceDirectories: { x64: sourceDirectory },
             }),
         ).toThrow(/vcruntime140\.dll 14\.44 is older than the MSVC 14\.51 toolset/u);
         const arm64ToolBin = createTestTemporaryDirectorySync('evb-pe-arm64-');
@@ -179,7 +179,7 @@ describe('Windows PE dependency helpers', () => {
         expect(() =>
             bundleWindowsMsvcRuntime({
                 directories: [arm64ToolBin],
-                sourceDirectories: {arm64: sourceDirectory},
+                sourceDirectories: { arm64: sourceDirectory },
             }),
         ).toThrow(/vcruntime140\.dll is x64; .* needs arm64/u);
     });

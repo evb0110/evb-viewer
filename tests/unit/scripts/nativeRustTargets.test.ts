@@ -1,6 +1,6 @@
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 interface INativeRustTarget {
     arch: string;
@@ -22,7 +22,7 @@ interface INativeRustTargetsModule {
     ) => INativeRustTarget;
 }
 
-const {getRequestedNativeRustTarget} = (await import(
+const { getRequestedNativeRustTarget } = (await import(
     pathToFileURL(path.join(process.cwd(), 'scripts/native-rust-targets.mjs')).href
 )) as INativeRustTargetsModule;
 

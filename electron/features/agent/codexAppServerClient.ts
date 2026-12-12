@@ -1,15 +1,15 @@
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import {spawn, type ChildProcess} from 'child_process';
-import {app} from 'electron';
-import {isRecord} from '@contracts/runtimeGuards';
-import {getErrorMessage} from '@electron/utils/error';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {createTextChunkAccumulator} from '@electron/native-tools/createTextChunkAccumulator';
-import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
-import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
+import { spawn, type ChildProcess } from 'child_process';
+import { app } from 'electron';
+import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@electron/utils/error';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { createTextChunkAccumulator } from '@electron/native-tools/createTextChunkAccumulator';
+import { createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess } from '@electron/utils/nativeChildProcess';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
+import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
 
 const logger = createLogger('agent-codex-assistant');
 const APP_SERVER_REQUEST_TIMEOUT_MS = 30_000;
@@ -170,7 +170,7 @@ export class CodexAppServerClient {
                         title: 'EVB Viewer',
                         version: app.getVersion(),
                     },
-                    capabilities: {experimentalApi: true},
+                    capabilities: { experimentalApi: true },
                 },
                 timeoutMs,
             );
@@ -179,7 +179,7 @@ export class CodexAppServerClient {
                 throw error;
             }
             const detail = this.diagnostic();
-            const message = te('dialogs.agentAssistant.startTimeout', {seconds: Math.round(timeoutMs / 1000)});
+            const message = te('dialogs.agentAssistant.startTimeout', { seconds: Math.round(timeoutMs / 1000) });
             throw new Error(
                 detail
                     ? `${message} ${te('dialogs.agentAssistant.providerReported', {
@@ -187,7 +187,7 @@ export class CodexAppServerClient {
                           detail,
                       })}`
                     : message,
-                {cause: error},
+                { cause: error },
             );
         }
         this.notify('initialized');
@@ -408,7 +408,7 @@ export class CodexAppServerClient {
             .map((line) => line.trim())
             .filter(Boolean);
         for (const line of lines) {
-            logger.info('Codex app-server stderr', {line: sanitizeAssistantProviderText(line)});
+            logger.info('Codex app-server stderr', { line: sanitizeAssistantProviderText(line) });
         }
     }
 
@@ -426,7 +426,7 @@ export class CodexAppServerClient {
         try {
             parsed = JSON.parse(line);
         } catch (error) {
-            logger.warn('Ignoring non-JSON app-server output', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Ignoring non-JSON app-server output', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
             return;
         }
 
@@ -468,7 +468,7 @@ export class CodexAppServerClient {
                     new Error(
                         response.error.message && response.error.message.length > 0 ? response.error.message : `${pending.method} failed.`,
                     ),
-                    {cause: response.error},
+                    { cause: response.error },
                 ),
             );
             return;
@@ -478,13 +478,13 @@ export class CodexAppServerClient {
 
     private handleServerRequest(request: Record<string, unknown>) {
         const method = typeof request.method === 'string' ? request.method : '';
-        logger.warn('Denying unexpected Codex app-server request', {method: sanitizeAssistantProviderText(method)});
+        logger.warn('Denying unexpected Codex app-server request', { method: sanitizeAssistantProviderText(method) });
         if (method === 'item/commandExecution/requestApproval') {
-            this.respond(request.id, {decision: 'denied'});
+            this.respond(request.id, { decision: 'denied' });
             return;
         }
         if (method === 'item/fileChange/requestApproval') {
-            this.respond(request.id, {decision: 'denied'});
+            this.respond(request.id, { decision: 'denied' });
             return;
         }
         if (method === 'item/tool/call') {
@@ -500,7 +500,7 @@ export class CodexAppServerClient {
             return;
         }
         if (method === 'mcpServer/elicitation/request') {
-            this.respond(request.id, {action: 'decline'});
+            this.respond(request.id, { action: 'decline' });
             return;
         }
         this.respond(request.id, null);

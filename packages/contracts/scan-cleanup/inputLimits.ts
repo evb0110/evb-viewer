@@ -1,4 +1,4 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 // IPC payloads are renderer-controlled. These ceilings are intentionally far
 // above legitimate document/UI sizes while keeping validation work and native

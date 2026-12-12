@@ -1,10 +1,10 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {ref} from 'vue';
-import {usePdfScale} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
-import {ZOOM} from '@app/constants/pdfLayout';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode} from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { ref } from 'vue';
+import { usePdfScale } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
+import { ZOOM } from '@app/constants/pdfLayout';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode } from '@contracts/shared';
 
 function createContainer(width: number, height: number, physicalHeight = height) {
     return {
@@ -76,7 +76,7 @@ function createScaleComposable(options: {
 
 describe('usePdfScale', () => {
     it('seeds the canonical first render from the prepared opening frame scale', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 612,
             height: 792,
             mode: 'width',
@@ -88,7 +88,7 @@ describe('usePdfScale', () => {
     });
 
     it('fits inside the fractional viewport height without rounding up into overflow', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 338,
             height: 593.3,
             mode: 'height',
@@ -101,7 +101,7 @@ describe('usePdfScale', () => {
     });
 
     it('fits the projected page width after a quarter-turn view rotation', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 600,
             height: 800,
             mode: 'width',
@@ -114,7 +114,7 @@ describe('usePdfScale', () => {
     });
 
     it('fits the current page width instead of the widest page in single-page mode', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 400,
             height: 500,
             pageMetrics: [
@@ -160,7 +160,7 @@ describe('usePdfScale', () => {
                 height: 500,
             },
         ] satisfies IPdfPageMetric[];
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 300,
             height: 500,
             pageMetrics,
@@ -190,7 +190,7 @@ describe('usePdfScale', () => {
                 height: 1_000,
             },
         ] satisfies IPdfPageMetric[];
-        const {scale, currentPage} = createScaleComposable({
+        const { scale, currentPage } = createScaleComposable({
             width: 320,
             height: 500,
             pageMetrics,
@@ -199,14 +199,14 @@ describe('usePdfScale', () => {
         });
         const container = createContainer(1536, 900);
 
-        scale.computeFitWidthScale(container, {page: 3});
+        scale.computeFitWidthScale(container, { page: 3 });
 
         expect(currentPage.value).toBe(1);
         expect(scale.effectiveScale.value * pageMetrics[2]!.height).toBeCloseTo(860, 6);
     });
 
     it('keeps custom zoom absolute after fit scale recomputes', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 500,
             height: 700,
             mode: 'width',
@@ -222,7 +222,7 @@ describe('usePdfScale', () => {
     });
 
     it('preserves the BHS fit-height scale when switching to manual zoom', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 4_766.9,
             height: 6_355.86,
             mode: 'height',
@@ -247,7 +247,7 @@ describe('usePdfScale', () => {
     });
 
     it('clamps fit-height scale to the fit minimum zoom level', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 10_000,
             height: 10_000,
             mode: 'height',
@@ -261,7 +261,7 @@ describe('usePdfScale', () => {
     });
 
     it('keeps continuous fit-width stable across mixed-width pages', () => {
-        const {scale, currentPage} = createScaleComposable({
+        const { scale, currentPage } = createScaleComposable({
             width: 300,
             height: 500,
             continuousScroll: true,
@@ -291,7 +291,7 @@ describe('usePdfScale', () => {
     });
 
     it('includes the extra gutter when a facing spread is narrower than the cover', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 1000,
             height: 500,
             continuousScroll: true,
@@ -332,7 +332,7 @@ describe('usePdfScale', () => {
             width: 1200,
             height: 800,
         };
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 300,
             height: 500,
             pageMetrics,
@@ -343,13 +343,13 @@ describe('usePdfScale', () => {
     });
 
     it('computes per-row continuous Fit Height scales and track-wide overflow reservation (D1)', () => {
-        const {scale, currentPage} = createScaleComposable({
+        const { scale, currentPage } = createScaleComposable({
             width: 180,
             height: 260,
             pageMetrics: [
-                {width: 180, height: 260}, // small cover
-                {width: 438, height: 632}, // 2.43x body
-                {width: 1100, height: 500}, // wide fold-out
+                { width: 180, height: 260 }, // small cover
+                { width: 438, height: 632 }, // 2.43x body
+                { width: 1100, height: 500 }, // wide fold-out
             ],
             mode: 'height',
             zoomMode: 'fit-height',
@@ -378,8 +378,8 @@ describe('usePdfScale', () => {
             offsetWidth: 900,
             clientHeight: 640,
             offsetHeight: 640,
-            style: {overflow: 'hidden'},
-            getBoundingClientRect: () => ({width: 900, height: 640}),
+            style: { overflow: 'hidden' },
+            getBoundingClientRect: () => ({ width: 900, height: 640 }),
         } as unknown as HTMLElement;
         scale.invalidateScaleCache();
         expect(scale.computeFitWidthScale(openingContainer)).toBe(true);
@@ -387,12 +387,12 @@ describe('usePdfScale', () => {
     });
 
     it('returns false on unusable dimensions and checks explicit continuous width-fit for auto-snap (D6)', () => {
-        const {scale} = createScaleComposable({
+        const { scale } = createScaleComposable({
             width: 300,
             height: 600,
             pageMetrics: [
-                {width: 300, height: 600},
-                {width: 600, height: 600},
+                { width: 300, height: 600 },
+                { width: 600, height: 600 },
             ],
             mode: 'height',
             zoomMode: 'custom',
@@ -412,9 +412,9 @@ describe('usePdfScale', () => {
             width: 600,
             height: 600,
             pageMetrics: [
-                {width: 300, height: 600},
-                {width: 600, height: 600},
-                {width: 1_200, height: 600},
+                { width: 300, height: 600 },
+                { width: 600, height: 600 },
+                { width: 1_200, height: 600 },
             ],
             mode: 'width',
             zoomMode: 'fit-width',
@@ -436,9 +436,9 @@ describe('usePdfScale', () => {
             width: 600,
             height: 600,
             pageMetrics: [
-                {width: 600, height: 600},
-                {width: 300, height: 600},
-                {width: 600, height: 600},
+                { width: 600, height: 600 },
+                { width: 300, height: 600 },
+                { width: 600, height: 600 },
             ],
             mode: 'width',
             zoomMode: 'fit-width',
@@ -459,11 +459,11 @@ describe('usePdfScale', () => {
             width: 595,
             height: 842,
             pageMetrics: [
-                {width: 595, height: 842}, // A4 portrait
-                {width: 595, height: 842}, // A4 portrait
-                {width: 358, height: 505}, // narrow scan portrait
-                {width: 933, height: 1_280}, // oversized portrait scan
-                {width: 1_280, height: 906}, // oversized landscape scan
+                { width: 595, height: 842 }, // A4 portrait
+                { width: 595, height: 842 }, // A4 portrait
+                { width: 358, height: 505 }, // narrow scan portrait
+                { width: 933, height: 1_280 }, // oversized portrait scan
+                { width: 1_280, height: 906 }, // oversized landscape scan
             ],
             mode: 'height',
             zoomMode: 'fit-height',

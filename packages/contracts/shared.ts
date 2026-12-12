@@ -1,12 +1,12 @@
-import {createBrandedId, isBrandedString, parseBranded} from '@contracts/brand';
-import type {TBrand} from '@contracts/brand';
-import type {TLocale} from '@i18n-core';
-import type {TClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import type {TDocumentBackend, TDocumentRef} from '@contracts/documentRef';
-import type {IPdfBox as IPdfGeometryBox} from '@contracts/geometry';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {TEpochMs} from '@contracts/timestamps';
+import { createBrandedId, isBrandedString, parseBranded } from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
+import type { TLocale } from '@i18n-core';
+import type { TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import type { TDocumentBackend, TDocumentRef } from '@contracts/documentRef';
+import type { IPdfBox as IPdfGeometryBox } from '@contracts/geometry';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { TEpochMs } from '@contracts/timestamps';
 
 export type TRequestId = TBrand<string, 'RequestId'>;
 export type TSessionId = TBrand<string, 'SessionId'>;
@@ -98,7 +98,7 @@ export function createLeaseId(prefix = 'lease'): TLeaseId {
     return createBrandedId(prefix, isLeaseId);
 }
 
-export type {IPageGeometry, IPdfBox} from '@contracts/geometry';
+export type { IPageGeometry, IPdfBox } from '@contracts/geometry';
 
 export function normalizeNonEmptyStringPaths(paths: readonly unknown[]): string[] {
     const normalizedPaths: string[] = [];
@@ -128,7 +128,7 @@ export interface IRecentFile {
     modifiedAt?: TEpochMs;
 }
 
-export type {IOcrLanguage} from '@contracts/ocrLanguages';
+export type { IOcrLanguage } from '@contracts/ocrLanguages';
 
 export interface IOcrWord extends IPdfGeometryBox {
     text: string;
@@ -264,7 +264,7 @@ export function normalizeCropMargins(value: unknown): ICropMargins {
     }
 
     return {
-        ...(value.physical === undefined ? {} : {physical: value.physical}),
+        ...(value.physical === undefined ? {} : { physical: value.physical }),
         top: value.top,
         bottom: value.bottom,
         left: value.left,

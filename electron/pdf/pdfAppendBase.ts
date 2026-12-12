@@ -1,15 +1,15 @@
-import {rename, rm} from 'fs/promises';
-import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
-import {isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { rename, rm } from 'fs/promises';
+import type { TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
+import { isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('pdf-append-base');
 
@@ -29,7 +29,7 @@ export async function rewritePdfWithQpdf(
     },
 ) {
     await runDesktopQpdfWasm(
-        {command: 'rewrite', inputPath, outputPath},
+        { command: 'rewrite', inputPath, outputPath },
         {
             allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(rewrite)',
@@ -38,7 +38,7 @@ export async function rewritePdfWithQpdf(
                 ? {}
                 : {
                       signal: operation.signal,
-                      ...(operation.cancelGroup === undefined ? {} : {cancelGroup: operation.cancelGroup}),
+                      ...(operation.cancelGroup === undefined ? {} : { cancelGroup: operation.cancelGroup }),
                   }),
         },
     );
@@ -51,12 +51,12 @@ export async function rewritePdfWithQpdf(
 function readPdfAppendAdmission(binaryPath: string, filePath: string, signal?: AbortSignal): Promise<TPdfAppendAdmission> {
     return runDesktopPageOpsWasm(
         binaryPath,
-        {kind: 'appendAdmission', inputPath: filePath},
+        { kind: 'appendAdmission', inputPath: filePath },
         {
             timeoutMs: APPEND_ADMISSION_TIMEOUT_MS,
             maxResponseBytes: APPEND_ADMISSION_MAX_OUTPUT_BYTES,
             commandLabel: 'evb-pdf-page-ops(append-admission)',
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         },
     );
 }
@@ -83,11 +83,11 @@ export interface INormalizePdfAppendBaseOptions {
 async function repairPdfPageTree(binaryPath: string, inputPath: string, outputPath: string, signal?: AbortSignal) {
     await runDesktopPageOpsWasm(
         binaryPath,
-        {kind: 'repairPageTree', inputPath, outputPath},
+        { kind: 'repairPageTree', inputPath, outputPath },
         {
             timeoutMs: QPDF_REWRITE_TIMEOUT_MS,
             commandLabel: 'evb-pdf-page-ops(repair-page-tree)',
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         },
     );
 }
@@ -110,7 +110,7 @@ function isNoPagesNativeError(error: unknown) {
  * Returns whether `workingPath` now holds a rewritten or repaired base.
  */
 export async function normalizePdfAppendBase(sourcePath: string, workingPath: string, options: INormalizePdfAppendBaseOptions = {}) {
-    const {signal} = options;
+    const { signal } = options;
     const binaryPath = resolveNativePageOpsPath();
     if (!binaryPath) {
         return false;
@@ -128,7 +128,7 @@ export async function normalizePdfAppendBase(sourcePath: string, workingPath: st
         let ranNativeRepair = false;
 
         if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
-            await rewritePdfWithQpdf(currentPath, rewrittenPath, signal === undefined ? undefined : {signal});
+            await rewritePdfWithQpdf(currentPath, rewrittenPath, signal === undefined ? undefined : { signal });
             currentPath = rewrittenPath;
             currentAdmission = await readPdfAppendAdmission(binaryPath, currentPath, signal);
             if (currentAdmission.verdict === 'repairable' && currentAdmission.repairKind === 'xref') {
@@ -155,15 +155,15 @@ export async function normalizePdfAppendBase(sourcePath: string, workingPath: st
             throw error;
         }
         if (isNoPagesNativeError(error)) {
-            throw new DocumentOpenRefusalError('no-pages', 'This PDF has no pages', {cause: error});
+            throw new DocumentOpenRefusalError('no-pages', 'This PDF has no pages', { cause: error });
         }
-        throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, {cause: error});
+        throw new DocumentOpenRefusalError('invalid-pdf', `PDF rewrite failed: ${getErrorMessage(error)}`, { cause: error });
     } finally {
         // Leftovers sit in the working-copy directory, which is removed with
         // the copy; a failed removal must not replace the outcome above.
         for (const scratchPath of [rewrittenPath, pageTreePath]) {
-            await rm(scratchPath, {force: true}).catch((error: unknown) => {
-                logger.warn('Could not remove a PDF rewrite leftover', {error: getErrorMessage(error)});
+            await rm(scratchPath, { force: true }).catch((error: unknown) => {
+                logger.warn('Could not remove a PDF rewrite leftover', { error: getErrorMessage(error) });
             });
         }
     }

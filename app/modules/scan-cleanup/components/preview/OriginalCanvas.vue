@@ -11,7 +11,7 @@
             v-if="pixelSwap.currentUrl"
             :key="pixelSwap.currentUrl"
             class="preview-pixel"
-            :class="{'is-entering': pixelSwap.entering}"
+            :class="{ 'is-entering': pixelSwap.entering }"
             :src="pixelSwap.currentUrl"
             :alt="alt"
             @transitionend="emit('complete', pixelSwap.currentUrl)"
@@ -36,8 +36,8 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties} from 'vue';
-import type {IScanCleanupPreviewImageSwap} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
+import type { CSSProperties } from 'vue';
+import type { IScanCleanupPreviewImageSwap } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
 
 defineProps<{
     alt: string;

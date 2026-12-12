@@ -1,5 +1,5 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPdfSearchProgress, IPdfSearchResponse, IResolvedSearchMatchOptions, TSearchResultOffset} from '@contracts/search';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPdfSearchProgress, IPdfSearchResponse, IResolvedSearchMatchOptions, TSearchResultOffset } from '@contracts/search';
 
 export type TDocumentPageSourceKind = 'pdf' | 'djvu';
 export type TDocumentRenderPriority = 'navigation' | 'visible' | 'nearby' | 'thumbnail' | 'prefetch';

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     applyAnnotationHandleResize,
     rotateAnnotationPoint,
@@ -12,7 +12,7 @@ import {
     createDefaultTextBoxRect,
     expandTextBoxRectToContentSize,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 
 const rect: IAnnotationMarkerRect = {
     left: 0.2,

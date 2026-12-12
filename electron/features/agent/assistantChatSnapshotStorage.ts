@@ -1,9 +1,9 @@
-import {createHash, randomBytes} from 'node:crypto';
-import {closeSync, constants as fsConstants, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync} from 'fs';
-import {mkdir, readFile, rename, writeFile} from 'fs/promises';
-import {basename, dirname, join} from 'path';
-import {fsyncParentDirectory} from '@electron/utils/atomicReplace';
-import {fsyncFile, fsyncFileSync} from '@electron/utils/fsyncPath';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, constants as fsConstants, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { mkdir, readFile, rename, writeFile } from 'fs/promises';
+import { basename, dirname, join } from 'path';
+import { fsyncParentDirectory } from '@electron/utils/atomicReplace';
+import { fsyncFile, fsyncFileSync } from '@electron/utils/fsyncPath';
 
 type TSnapshotRecord<TSession, TVersion extends number> =
     | {
@@ -28,8 +28,8 @@ type TSnapshotRecord<TSession, TVersion extends number> =
           sha256: string;
           sizeBytes: number;
       };
-type TSnapshotPayloadRecord<TSession, TVersion extends number> = Extract<TSnapshotRecord<TSession, TVersion>, {type: 'session-snapshot'}>;
-type TSnapshotReference<TSession, TVersion extends number> = Extract<TSnapshotRecord<TSession, TVersion>, {type: 'session-snapshot-ref'}>;
+type TSnapshotPayloadRecord<TSession, TVersion extends number> = Extract<TSnapshotRecord<TSession, TVersion>, { type: 'session-snapshot' }>;
+type TSnapshotReference<TSession, TVersion extends number> = Extract<TSnapshotRecord<TSession, TVersion>, { type: 'session-snapshot-ref' }>;
 
 interface IAssistantChatSnapshotStorageOptions<TSession, TVersion extends number> {
     blobsDir: string;
@@ -73,7 +73,7 @@ function fsyncParentDirectorySync(filePath: string) {
 }
 
 async function atomicWriteJsonLineFile(filePath: string, payload: unknown) {
-    await mkdir(dirname(filePath), {recursive: true});
+    await mkdir(dirname(filePath), { recursive: true });
     const tempPath = join(dirname(filePath), `.${basename(filePath)}.${randomSuffix()}.tmp`);
     await writeFile(tempPath, typeof payload === 'string' ? payload : `${JSON.stringify(payload)}\n`, 'utf8');
     await fsyncFile(tempPath);
@@ -82,7 +82,7 @@ async function atomicWriteJsonLineFile(filePath: string, payload: unknown) {
 }
 
 function atomicWriteJsonLineFileSync(filePath: string, payload: unknown) {
-    mkdirSync(dirname(filePath), {recursive: true});
+    mkdirSync(dirname(filePath), { recursive: true });
     const tempPath = join(dirname(filePath), `.${basename(filePath)}.${randomSuffix()}.tmp`);
     try {
         writeFileSync(tempPath, typeof payload === 'string' ? payload : `${JSON.stringify(payload)}\n`, 'utf8');
@@ -90,7 +90,7 @@ function atomicWriteJsonLineFileSync(filePath: string, payload: unknown) {
         renameSync(tempPath, filePath);
         fsyncParentDirectorySync(filePath);
     } finally {
-        rmSync(tempPath, {force: true});
+        rmSync(tempPath, { force: true });
     }
 }
 
@@ -103,7 +103,7 @@ function snapshotBlobPayload<TSession, TVersion extends number>(record: TSnapsho
 }
 
 function snapshotContentDigest<TSession, TVersion extends number>(record: TSnapshotPayloadRecord<TSession, TVersion>) {
-    const {writtenAt: _writtenAt, ...content} = record;
+    const { writtenAt: _writtenAt, ...content } = record;
     return createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
@@ -118,7 +118,7 @@ export class AssistantChatSnapshotStorage<TSession, TVersion extends number> {
         this.maxSessionBytes = options.maxSessionBytes;
         this.createTooLargeError = options.createTooLargeError;
         this.parseRecord = options.parseRecord;
-        mkdirSync(this.blobsDir, {recursive: true});
+        mkdirSync(this.blobsDir, { recursive: true });
     }
 
     private getSnapshotBlobPath(blobFile: string) {
@@ -215,12 +215,12 @@ export class AssistantChatSnapshotStorage<TSession, TVersion extends number> {
         if (reusable.reference) {
             return reusable.reference;
         }
-        const {reference} = this.createSnapshotReference(
+        const { reference } = this.createSnapshotReference(
             record,
             payload,
             reusable.exists ? `${createHash('sha256').update(payload).digest('hex')}.json` : `${contentDigest}.json`,
         );
-        await mkdir(this.blobsDir, {recursive: true});
+        await mkdir(this.blobsDir, { recursive: true });
         await atomicWriteJsonLineFile(this.getSnapshotBlobPath(reference.blobFile), payload);
         if (Buffer.byteLength(payload, 'utf8') !== reference.sizeBytes) {
             throw this.createTooLargeError(key, `Assistant chat snapshot for "${key}" changed while writing its bounded payload.`);
@@ -239,12 +239,12 @@ export class AssistantChatSnapshotStorage<TSession, TVersion extends number> {
         if (reusable.reference) {
             return reusable.reference;
         }
-        const {reference} = this.createSnapshotReference(
+        const { reference } = this.createSnapshotReference(
             record,
             payload,
             reusable.exists ? `${createHash('sha256').update(payload).digest('hex')}.json` : `${contentDigest}.json`,
         );
-        mkdirSync(this.blobsDir, {recursive: true});
+        mkdirSync(this.blobsDir, { recursive: true });
         atomicWriteJsonLineFileSync(this.getSnapshotBlobPath(reference.blobFile), payload);
         if (Buffer.byteLength(payload, 'utf8') !== reference.sizeBytes) {
             throw this.createTooLargeError(key, `Assistant chat snapshot for "${key}" changed while writing its bounded payload.`);

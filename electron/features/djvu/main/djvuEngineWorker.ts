@@ -1,12 +1,12 @@
-import {closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync} from 'node:fs';
-import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {parentPort, workerData} from 'node:worker_threads';
-import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
-import {createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
-import type {IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat} from '@djvu-core/djvuLibreTypes';
-import {buildDjvuPageComponentMap} from '@djvu-core/djvuOutline';
-import {convertRgb24ToPgm8, encodePbmP4Header, encodePgmP5Header, encodePpmP6Header} from '@djvu-core/djvuPnm';
+import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, writeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parentPort, workerData } from 'node:worker_threads';
+import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
+import { createDjvuLibreEngine, type IDjvuLibreDocument, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import type { IDjvuComponentDirectory, IDjvuDocInfo, IDjvuPageStructure, TDjvuPixelFormat } from '@djvu-core/djvuLibreTypes';
+import { buildDjvuPageComponentMap } from '@djvu-core/djvuOutline';
+import { convertRgb24ToPgm8, encodePbmP4Header, encodePgmP5Header, encodePpmP6Header } from '@djvu-core/djvuPnm';
 import {
     DJVU_MAX_COMPONENT_BYTES,
     parseDjvuPageHead,
@@ -34,7 +34,7 @@ if (
 ) {
     throw new Error('DjVu engine worker requires engineDir and a precompiled WebAssembly.Module');
 }
-const {engineDir, wasmModule} = rawWorkerData as IDjvuEngineWorkerData;
+const { engineDir, wasmModule } = rawWorkerData as IDjvuEngineWorkerData;
 const MAX_CACHED_DOCS = 2;
 const MAX_WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_CANCELED_REQUEST_IDS = 128;
@@ -42,12 +42,12 @@ const DIRM_TYPE_MASK = 0x3f;
 const DIRM_PAGE_FLAG = 1;
 const CHUNK_HEADER_BYTES = 8;
 
-let cachedEnginePromise: Promise<{factory: TDjvuLibreModuleFactory; module: WebAssembly.Module}> | null = null;
+let cachedEnginePromise: Promise<{ factory: TDjvuLibreModuleFactory; module: WebAssembly.Module }> | null = null;
 
 function loadCachedDjvuEngine() {
     if (!cachedEnginePromise) {
         const pending = (
-            import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{default: TDjvuLibreModuleFactory}>
+            import(pathToFileURL(join(engineDir, 'evb-djvulibre.mjs')).href) as Promise<{ default: TDjvuLibreModuleFactory }>
         ).then((imported) => ({
             factory: imported.default,
             module: wasmModule,
@@ -115,7 +115,7 @@ function resolveSafeSiblingComponentPath(djvuPath: string, name: string): string
     }
 }
 
-function formatFileRevision(info: {dev?: number; ino?: number; size: number; mtimeMs: number}) {
+function formatFileRevision(info: { dev?: number; ino?: number; size: number; mtimeMs: number }) {
     return `${info.dev ?? 0}:${info.ino ?? 0}:${info.size}:${info.mtimeMs}`;
 }
 
@@ -286,7 +286,7 @@ async function openDiskDjvuDocument(djvuPath: string): Promise<IOpenDiskDjvuDoc>
 
         doc = await engine.openDocument({
             initBytes: layout.documentBytes,
-            ...(layout.hasComponents ? {readComponentSync} : {}),
+            ...(layout.hasComponents ? { readComponentSync } : {}),
         });
         const docInfo = await doc.getDocInfo();
         const directory = await doc.getComponentDirectory();
@@ -358,7 +358,7 @@ async function readPageSizesFast(entry: IOpenDiskDjvuDoc, pageNumbers?: readonly
                     ]
                   : [],
           )
-        : Array.from({length: Math.max(1, entry.docInfo.pageCount)}, (_, index) => ({
+        : Array.from({ length: Math.max(1, entry.docInfo.pageCount) }, (_, index) => ({
               index,
               name: '',
           }));
@@ -456,7 +456,7 @@ async function renderPageToNetpbmFile(
                 : {}),
         },
         (rendered) => {
-            const {width, height, present, bytes} = rendered;
+            const { width, height, present, bytes } = rendered;
             const fd = openSync(outputPath, 'w');
             try {
                 let filePosition = 0;
@@ -527,7 +527,7 @@ async function handleRequest(request: TDjvuEngineWorkerRequest): Promise<unknown
         case 'getPageSizes':
             return readPageSizesFast(entry, request.pageNumbers);
         case 'getPageStructures': {
-            const pages = request.pageNumbers ? [...request.pageNumbers] : Array.from({length: entry.docInfo.pageCount}, (_, i) => i + 1);
+            const pages = request.pageNumbers ? [...request.pageNumbers] : Array.from({ length: entry.docInfo.pageCount }, (_, i) => i + 1);
             const structures: IDjvuPageStructure[] = [];
             for (const pageNumber of pages) {
                 structures.push(await entry.doc.getPageStructure(pageNumber));
@@ -547,7 +547,7 @@ async function handleRequest(request: TDjvuEngineWorkerRequest): Promise<unknown
         case 'hasText':
             return entry.doc.hasText();
         case 'getPageText':
-            return entry.doc.getPageText(request.pageNumber, {includeZones: request.includeZones});
+            return entry.doc.getPageText(request.pageNumber, { includeZones: request.includeZones });
         case 'renderPageToFile':
             return renderPageToNetpbmFile(entry, request.pageNumber, request.outputPath, request.options);
     }
@@ -567,7 +567,7 @@ function writeStagedJsonResponse(responsePath: string, payloadBytes: Uint8Array,
     } finally {
         closeSync(fd);
     }
-    const fileStat = lstatSync(responsePath, {bigint: true});
+    const fileStat = lstatSync(responsePath, { bigint: true });
     return {
         path: responsePath,
         bytes: payloadBytes.byteLength,
@@ -584,13 +584,13 @@ function maybeStageResponse(
     result: unknown,
     responsePath: string | undefined,
     responseMaxBytes: number | undefined,
-): {result?: unknown; stagedResult?: IDjvuEngineStagedResponse} {
+): { result?: unknown; stagedResult?: IDjvuEngineStagedResponse } {
     if (responsePath === undefined) {
-        return {result};
+        return { result };
     }
     const serialized = Buffer.from(JSON.stringify(result), 'utf8');
     if (serialized.byteLength <= DJVU_ENGINE_INLINE_RESPONSE_MAX_BYTES) {
-        return {result};
+        return { result };
     }
     const maxBytes =
         typeof responseMaxBytes === 'number' && Number.isSafeInteger(responseMaxBytes) && responseMaxBytes > 0
@@ -653,11 +653,11 @@ parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
             parentPort!.postMessage({
                 id: request.id,
                 ok: false,
-                ...(isWasmIntegrityErrorLike(error) ? {errorCode: 'wasm-integrity' as const} : {}),
+                ...(isWasmIntegrityErrorLike(error) ? { errorCode: 'wasm-integrity' as const } : {}),
                 heapBytes: memory.retainedLinearBytes,
                 memory,
                 error: error instanceof Error ? error.message : String(error),
-                ...(error instanceof Error && error.name ? {errorName: error.name} : {}),
+                ...(error instanceof Error && error.name ? { errorName: error.name } : {}),
             } satisfies TDjvuEngineWorkerReply);
         }
     });

@@ -1,5 +1,5 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {resolveExportRenderDpi, selectDpiProbePages} from '@pdf-core/imageExportResolution';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { resolveExportRenderDpi, selectDpiProbePages } from '@pdf-core/imageExportResolution';
 
 /** Plan the selected document just as desktop plans its prepared PDF subset. */
 export async function browserImageExportConfig(pdfDocument: Pick<IPdfDocument, 'getPage'>, pageNumbers: readonly number[]) {
@@ -9,7 +9,7 @@ export async function browserImageExportConfig(pdfDocument: Pick<IPdfDocument, '
     for (const pageNumber of pageNumbers) {
         const page = await pdfDocument.getPage(pageNumber);
         try {
-            const viewport = page.getViewport({scale: 1});
+            const viewport = page.getViewport({ scale: 1 });
             longestSidePts = Math.max(longestSidePts, viewport.width, viewport.height);
             if (probePages.has(pageNumber)) {
                 const dpi = await page.getSourceDpi().catch(() => undefined);

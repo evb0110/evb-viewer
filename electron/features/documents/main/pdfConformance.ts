@@ -1,6 +1,6 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {stat} from 'fs/promises';
-import type {IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { stat } from 'fs/promises';
+import type { IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
 import {
     extractQpdfWarnings,
     parseQpdfPageCount,
@@ -9,15 +9,15 @@ import {
     QPDF_VALIDATE_MAX_TIMEOUT_MS,
     QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
 } from '@pdf-core/qpdfCommands';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
 import {
     analyzePdfConformancePath,
     validatePdfStructureFromPath,
@@ -30,7 +30,7 @@ const QPDF_VALIDATE_TIMEOUT_PATTERN = /^qpdf\(validate-pdf\) timed out after \d+
 const QPDF_OPENING_VALIDATE_COMMAND_LABEL = 'qpdf(validate-pdf-opening)';
 const QPDF_SAVE_VALIDATE_COMMAND_LABEL = 'qpdf(validate-pdf-structure)';
 
-export type {IPdfConformancePathAnalysisOptions};
+export type { IPdfConformancePathAnalysisOptions };
 
 type TPdfFileStat = Awaited<ReturnType<typeof stat>>;
 
@@ -76,13 +76,13 @@ export async function analyzePdfConformanceFile(
                     brokerRun,
                 }),
         );
-        logger.debug('PDF conformance analysis completed', {filePath});
+        logger.debug('PDF conformance analysis completed', { filePath });
         return result;
     } catch (error) {
         if (isAbortError(error) || options.signal?.aborted) {
-            logger.info('PDF conformance analysis canceled', {filePath});
+            logger.info('PDF conformance analysis canceled', { filePath });
         } else {
-            logger.warn('PDF conformance analysis failed', {filePath, error: getErrorMessage(error)});
+            logger.warn('PDF conformance analysis failed', { filePath, error: getErrorMessage(error) });
         }
         throw error;
     } finally {
@@ -142,13 +142,13 @@ export async function validatePdfFile(filePath: string, options: IPdfConformance
     const validationTimeoutMs = resolveQpdfValidationTimeoutMs(fileStat?.size);
     try {
         const result = await runDesktopQpdfWasm(
-            {command: 'check', inputPath: filePath},
+            { command: 'check', inputPath: filePath },
             {
                 timeoutMs: validationTimeoutMs,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel: QPDF_VALIDATE_COMMAND_LABEL,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
             },
         );
 
@@ -185,13 +185,13 @@ async function validatePdfFileWithPageCount(
 ): Promise<IPdfValidationResult> {
     try {
         const result = await runDesktopQpdfWasm(
-            {command: 'page-count', inputPath: filePath},
+            { command: 'page-count', inputPath: filePath },
             {
                 timeoutMs: QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
             },
         );
         const pageCount = parseQpdfPageCount(result.stdout);

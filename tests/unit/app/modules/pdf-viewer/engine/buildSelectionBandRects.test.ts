@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     buildSelectionBandRects,
     buildSelectionBandsSvgPath,
@@ -244,7 +244,7 @@ describe('buildSelectionBandRects', () => {
         );
 
         expect(bands).toHaveLength(2);
-        expect(bands[0]).toEqual({left: 0, top: 0, width: 1, height: 1});
+        expect(bands[0]).toEqual({ left: 0, top: 0, width: 1, height: 1 });
         expect(bands[1]).toEqual({
             left: 0,
             top: 0.1,

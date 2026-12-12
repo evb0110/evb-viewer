@@ -8,24 +8,24 @@ import type {
     TOcrErrorCode,
     TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
-import {isAbortError} from '@contracts/isAbortError';
-import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-import {AVAILABLE_OCR_LANGUAGES, type IOcrLanguage, withOcrModelSublanguages} from '@contracts/ocrLanguages';
-import {createJobId, type TRequestId} from '@contracts/shared';
-import {isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createEpochMs} from '@contracts/timestamps';
-import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
-import {getOcrPageSelectionCount} from '@ocr-core/ocrPageSelection';
-import {isOcrFatalJobError} from '@ocr-core/recognizeOcrPages';
-import {hasCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
-import {onBrowserWorkingCopyClose} from '@app/platform/browser-api/browserWorkingCopyClose';
-import {canUseBrowserOcr, findBrowserOcrUnsupportedReason} from '@app/utils/browserOcrSupport';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {getErrorMessage} from '@app/utils/error';
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
+import { isAbortError } from '@contracts/isAbortError';
+import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
+import { AVAILABLE_OCR_LANGUAGES, type IOcrLanguage, withOcrModelSublanguages } from '@contracts/ocrLanguages';
+import { createJobId, type TRequestId } from '@contracts/shared';
+import { isBrowserLegacyDocumentRef, requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createEpochMs } from '@contracts/timestamps';
+import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
+import { getOcrPageSelectionCount } from '@ocr-core/ocrPageSelection';
+import { isOcrFatalJobError } from '@ocr-core/recognizeOcrPages';
+import { hasCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import { onBrowserWorkingCopyClose } from '@app/platform/browser-api/browserWorkingCopyClose';
+import { canUseBrowserOcr, findBrowserOcrUnsupportedReason } from '@app/utils/browserOcrSupport';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { getErrorMessage } from '@app/utils/error';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 
-export {canUseBrowserOcr};
+export { canUseBrowserOcr };
 
 type TProgressListener = (progress: IOcrProgress) => void;
 type TCompleteListener = (result: IOcrCompleteResult) => void;
@@ -67,7 +67,7 @@ function errorEnvelope(code: TOcrErrorCode, message: string, retryable = false):
         code,
         message: LOCALIZED_BROWSER_ERROR_CODES.has(code) ? code : message,
         retryable,
-        details: {timestamp: createEpochMs()},
+        details: { timestamp: createEpochMs() },
     };
 }
 
@@ -143,7 +143,7 @@ function nothingWrittenResult(
     },
 ): IOcrCompleteResult {
     const warned = outcome.diagnostics.some((diagnostic) => diagnostic.severity === 'warning');
-    const omittedReport = outcome.omittedCount > 0 ? {omittedCount: outcome.omittedCount} : {};
+    const omittedReport = outcome.omittedCount > 0 ? { omittedCount: outcome.omittedCount } : {};
     if (!outcome.targeted && outcome.errors.length === 0 && !warned) {
         return {
             requestId,
@@ -158,7 +158,7 @@ function nothingWrittenResult(
         requestId,
         success: false,
         errors: outcome.errors.length > 0 || warned ? outcome.errors : ['No page was recognized'],
-        ...(outcome.diagnostics.length > 0 ? {diagnostics: outcome.diagnostics} : {}),
+        ...(outcome.diagnostics.length > 0 ? { diagnostics: outcome.diagnostics } : {}),
         ...omittedReport,
     };
 }
@@ -179,7 +179,7 @@ async function runJob(
     let terminal: IOcrCompleteResult;
     try {
         // The job brings PDF rendering and the engine client; load them on first use.
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
         const outcome = await runBrowserOcrJob({
             sourceRef,
             selection,
@@ -226,8 +226,8 @@ async function runJob(
                 resultSha256: outcome.sha256,
                 requiresCleanupAck: true,
                 errors: outcome.errors,
-                ...(outcome.diagnostics.length > 0 ? {diagnostics: outcome.diagnostics} : {}),
-                ...(outcome.omittedCount > 0 ? {omittedCount: outcome.omittedCount} : {}),
+                ...(outcome.diagnostics.length > 0 ? { diagnostics: outcome.diagnostics } : {}),
+                ...(outcome.omittedCount > 0 ? { omittedCount: outcome.omittedCount } : {}),
             };
         }
     } catch (error) {
@@ -250,7 +250,7 @@ async function runJob(
             requestId,
             success: false,
             errors: [message],
-            ...(canceled ? {} : {errorEnvelope: errorEnvelope(code, message, code === 'OCR_MODEL_DOWNLOAD_FAILED')}),
+            ...(canceled ? {} : { errorEnvelope: errorEnvelope(code, message, code === 'OCR_MODEL_DOWNLOAD_FAILED') }),
         };
     } finally {
         activeRequests.delete(requestId);
@@ -316,7 +316,7 @@ export const browserOcrCapability: IOcrCapability = {
             });
         }
         controller.abort(new DOMException('OCR was canceled', 'AbortError'));
-        return Promise.resolve({canceled: true});
+        return Promise.resolve({ canceled: true });
     },
     async getLanguages() {
         if (findBrowserOcrUnsupportedReason() !== null) {
@@ -337,13 +337,13 @@ export const browserOcrCapability: IOcrCapability = {
     },
     resolveDocumentTextCatalog(workingCopyPath, documentRevision, pageCount?: number, requestId?: TRequestId) {
         return readCatalog(requestId, async (signal) => {
-            const {readBrowserDocumentTextSnapshot} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+            const { readBrowserDocumentTextSnapshot } = await import('@app/platform/browser-api/browserOcrTextCatalog');
             return readBrowserDocumentTextSnapshot(workingCopyPath, documentRevision, pageCount, signal);
         });
     },
     resolveDocumentTextCatalogWindow(workingCopyPath, documentRevision, firstPage, lastPage, pageCount = lastPage, requestId?: TRequestId) {
         return readCatalog(requestId, async (signal) => {
-            const {readBrowserDocumentTextWindow} = await import('@app/platform/browser-api/browserOcrTextCatalog');
+            const { readBrowserDocumentTextWindow } = await import('@app/platform/browser-api/browserOcrTextCatalog');
             return readBrowserDocumentTextWindow(
                 workingCopyPath,
                 documentRevision,
@@ -376,10 +376,10 @@ export const browserOcrCapability: IOcrCapability = {
             staged.requestId !== requestId ||
             (documentRef !== undefined && staged.sourceRef !== documentRef)
         ) {
-            return {cleaned: false};
+            return { cleaned: false };
         }
         await discardStagedResult(staged.sourceRef);
-        return {cleaned: true};
+        return { cleaned: true };
     },
     createSearchablePdf(sourcePdfPath, selection, requestId, renderDpiOrOptions?: number | IOcrSearchablePdfOptions) {
         const unsupported = findBrowserOcrUnsupportedReason();

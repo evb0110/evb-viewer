@@ -7,8 +7,8 @@ import {
     type TWorkspaceViewerChunkTarget,
     workspaceViewerChunkLoaders,
 } from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
-import {scheduleIdleWork, type TCancelIdleWork} from '@app/utils/scheduleIdleWork';
-import type {TDesktopViewerWarmupStrategy} from '@app/utils/startupWorkProfile';
+import { scheduleIdleWork, type TCancelIdleWork } from '@app/utils/scheduleIdleWork';
+import type { TDesktopViewerWarmupStrategy } from '@app/utils/startupWorkProfile';
 
 export interface IDesktopViewerChunkWarmupOptions {
     isDesktopRuntime: boolean;
@@ -120,7 +120,7 @@ export function scheduleDesktopViewerWarmup(options: IScheduleDesktopViewerWarmu
 
     const scheduleIdle = options.scheduleIdle ?? scheduleIdleWork;
     let cancelScheduled: TCancelIdleWork = () => {};
-    const lifecycle: {cancelled: boolean} = {cancelled: false};
+    const lifecycle: { cancelled: boolean } = { cancelled: false };
     let stageRunning = false;
     let settled = false;
     let resolveCompletion: () => void = () => {};
@@ -163,7 +163,7 @@ export function scheduleDesktopViewerWarmup(options: IScheduleDesktopViewerWarmu
                 if (target) {
                     await warmupDesktopViewerChunkTargets({
                         targets: [target],
-                        ...(options.loaderOverrides ? {loaderOverrides: options.loaderOverrides} : {}),
+                        ...(options.loaderOverrides ? { loaderOverrides: options.loaderOverrides } : {}),
                     });
                 }
                 stageRunning = false;

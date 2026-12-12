@@ -1,6 +1,6 @@
-import {beforeSendSentryEvent} from '@contracts/diagnostics/scrubSentryEvent';
-import {readWasmJobIoRatios, sanitizeWasmJobTelemetry, sanitizeWasmJobWorkerSummary} from '@contracts/diagnostics/wasmJobTelemetry';
-import {describe, expect, it, vi} from 'vitest';
+import { beforeSendSentryEvent } from '@contracts/diagnostics/scrubSentryEvent';
+import { readWasmJobIoRatios, sanitizeWasmJobTelemetry, sanitizeWasmJobWorkerSummary } from '@contracts/diagnostics/wasmJobTelemetry';
+import { describe, expect, it, vi } from 'vitest';
 
 const counts = {
     hostReadCalls: 2,
@@ -20,27 +20,27 @@ const record = {
     engine: 'page-ops',
     host: 'desktop',
     outcome: 'trap',
-    phases: {queueMs: 1, downloadMs: null, compileReadyMs: 0, instantiateMs: 2, executeMs: 3, releaseMs: null},
+    phases: { queueMs: 1, downloadMs: null, compileReadyMs: 0, instantiateMs: 2, executeMs: 3, releaseMs: null },
     io: counts,
-    trap: {functionIndex: 4, moduleOffset: 32},
+    trap: { functionIndex: 4, moduleOffset: 32 },
 };
 
 describe('WASM telemetry value contract', () => {
-    it.each([{version: '1'}, {engine: 'ocr'}, {host: 'renderer'}, {outcome: 'panic'}, {phases: []}])(
+    it.each([{ version: '1' }, { engine: 'ocr' }, { host: 'renderer' }, { outcome: 'panic' }, { phases: [] }])(
         'rejects malformed identity or phase envelopes (%j)',
         (override) => {
-            expect(sanitizeWasmJobTelemetry({...record, ...override})).toBeNull();
+            expect(sanitizeWasmJobTelemetry({ ...record, ...override })).toBeNull();
         },
     );
 
     it('reads only own data properties and never invokes a supplied getter', () => {
         const getter = vi.fn(() => 42);
-        const polluted = Object.create({queueMs: 42});
-        expect(sanitizeWasmJobTelemetry({...record, phases: polluted})).toBeNull();
-        expect(sanitizeWasmJobTelemetry(Object.assign(Object.create({version: 1}), record))).toBeNull();
+        const polluted = Object.create({ queueMs: 42 });
+        expect(sanitizeWasmJobTelemetry({ ...record, phases: polluted })).toBeNull();
+        expect(sanitizeWasmJobTelemetry(Object.assign(Object.create({ version: 1 }), record))).toBeNull();
 
-        const phases = Object.defineProperty({...record.phases}, 'queueMs', {get: getter});
-        expect(sanitizeWasmJobTelemetry({...record, phases})?.phases.queueMs).toBeNull();
+        const phases = Object.defineProperty({ ...record.phases }, 'queueMs', { get: getter });
+        expect(sanitizeWasmJobTelemetry({ ...record, phases })?.phases.queueMs).toBeNull();
         expect(getter).not.toHaveBeenCalled();
     });
 
@@ -68,21 +68,21 @@ describe('WASM telemetry value contract', () => {
     });
 
     it.each([-1, NaN, Infinity, 0.5, '1'])('drops I/O with invalid counter %j', (hostReadCalls) => {
-        expect(sanitizeWasmJobTelemetry({...record, io: {...counts, hostReadCalls}})?.io).toBeNull();
+        expect(sanitizeWasmJobTelemetry({ ...record, io: { ...counts, hostReadCalls } })?.io).toBeNull();
     });
 
     it('saturates overflow counters and strips overrange trap coordinates', () => {
         expect(
             sanitizeWasmJobTelemetry({
                 ...record,
-                io: {...counts, physicalReadBytes: 2 ** 60},
-                trap: {functionIndex: 0, moduleOffset: 2 ** 32},
+                io: { ...counts, physicalReadBytes: 2 ** 60 },
+                trap: { functionIndex: 0, moduleOffset: 2 ** 32 },
             }),
-        ).toEqual({...record, io: {...counts, physicalReadBytes: Number.MAX_SAFE_INTEGER}, trap: null});
+        ).toEqual({ ...record, io: { ...counts, physicalReadBytes: Number.MAX_SAFE_INTEGER }, trap: null });
     });
 
     it('rebuilds the terminal worker envelope and rejects malformed phases', () => {
-        const {phases, io, trap} = record;
+        const { phases, io, trap } = record;
         expect(
             sanitizeWasmJobWorkerSummary({
                 phases,
@@ -92,36 +92,36 @@ describe('WASM telemetry value contract', () => {
                 requestId: 2,
                 payload: 'secret',
             }),
-        ).toEqual({phases, io, trap, trapped: true});
-        expect(sanitizeWasmJobWorkerSummary({phases: false, io, trap})).toBeNull();
+        ).toEqual({ phases, io, trap, trapped: true });
+        expect(sanitizeWasmJobWorkerSummary({ phases: false, io, trap })).toBeNull();
     });
 
     it('computes each ratio from its own denominator and preserves missing I/O', () => {
-        expect(readWasmJobIoRatios({io: counts})).toEqual({
+        expect(readWasmJobIoRatios({ io: counts })).toEqual({
             physicalPerHostRead: 2,
             physicalPerHostWrite: 2,
             readAheadPerPhysicalRead: 0.75,
             overlapPerHostRead: 0.25,
         });
-        expect(readWasmJobIoRatios({io: {...counts, hostReadBytes: 0, hostWriteBytes: 0, physicalReadBytes: 0}})).toEqual({
+        expect(readWasmJobIoRatios({ io: { ...counts, hostReadBytes: 0, hostWriteBytes: 0, physicalReadBytes: 0 } })).toEqual({
             physicalPerHostRead: null,
             physicalPerHostWrite: null,
             readAheadPerPhysicalRead: null,
             overlapPerHostRead: null,
         });
-        expect(readWasmJobIoRatios({io: null})).toBeNull();
+        expect(readWasmJobIoRatios({ io: null })).toBeNull();
     });
 
     it('keeps local telemetry and its source text out of a Sentry event', () => {
         const canary = 'PW02b-remote-canary';
-        const original = {event_id: '0123456789abcdef0123456789abcdef', level: 'error'};
+        const original = { event_id: '0123456789abcdef0123456789abcdef', level: 'error' };
         const baseline = beforeSendSentryEvent(original, {});
         const event = beforeSendSentryEvent(
             {
                 ...original,
-                extra: {telemetry: record, path: `/Users/${canary}/contract.pdf`},
-                breadcrumbs: [{message: canary}],
-                request: {url: `https://example.test/${canary}`},
+                extra: { telemetry: record, path: `/Users/${canary}/contract.pdf` },
+                breadcrumbs: [{ message: canary }],
+                request: { url: `https://example.test/${canary}` },
             },
             {},
         );

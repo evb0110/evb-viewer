@@ -1,10 +1,13 @@
-import type {ComputedRef} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import {DETACHED_ZOOM_ACCESS, type IZoomStateAccess} from '@contracts/shared';
-import {projectPdfPageMetricForView} from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import {createDocumentWheelZoomHandler, type IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import type { ComputedRef } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import { DETACHED_ZOOM_ACCESS, type IZoomStateAccess } from '@contracts/shared';
+import { projectPdfPageMetricForView } from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import {
+    createDocumentWheelZoomHandler,
+    type IDocumentWheelInteraction,
+} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
 import {
     isDocumentOpenEmptySurfaceTransition,
     type IDocumentOpenSurfacePageGeometry,
@@ -19,8 +22,8 @@ import {
     type IDocumentOpeningPageFramePolicy,
     type IResolvedOpeningPageFrame,
 } from '@app/modules/document-viewer/layout/resolvePdfOpeningPageFrame';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { readScrollbarGutterThickness } from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
 
 /** The opening skeleton as the viewport draws it: the page the open presents, at its size and place. */
 export interface IDocumentOpeningPageShell {
@@ -96,7 +99,7 @@ function resolveOpeningPageFrameStyle(
         zoom: policy.zoom,
         zoomMode: policy.zoomMode,
     });
-    return resolved ? {style: resolved.style} : null;
+    return resolved ? { style: resolved.style } : null;
 }
 
 export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPageFrameOptions): IDocumentOpeningPageFrame {
@@ -187,7 +190,7 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
         },
         options.readZoom ?? (() => DETACHED_ZOOM_ACCESS),
         {
-            beforeZoom: ({event}) => {
+            beforeZoom: ({ event }) => {
                 const shellRect = readShell()?.getBoundingClientRect();
                 const viewport = options.readViewport?.();
                 const page = options.openSurface.viewportSession.value.requestedPage;
@@ -248,10 +251,10 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
                 ownerId,
                 pageNumber: geometry.pageNumber,
                 intentKey: `${policy.zoomMode}:${String(policy.zoom)}${dimensionRoundStep > 1 ? `:step=${String(dimensionRoundStep)}` : ''}${anchor ? `:${JSON.stringify(anchor)}` : ''}`,
-                style: Object.freeze({...resolved.style}),
-                ...(resolved.scale !== undefined ? {scale: resolved.scale} : {}),
-                ...(resolved.targetRowHeight !== undefined ? {targetRowHeight: resolved.targetRowHeight} : {}),
-                ...(resolved.trailingSpacerHeight !== undefined ? {trailingSpacerHeight: resolved.trailingSpacerHeight} : {}),
+                style: Object.freeze({ ...resolved.style }),
+                ...(resolved.scale !== undefined ? { scale: resolved.scale } : {}),
+                ...(resolved.targetRowHeight !== undefined ? { targetRowHeight: resolved.targetRowHeight } : {}),
+                ...(resolved.trailingSpacerHeight !== undefined ? { trailingSpacerHeight: resolved.trailingSpacerHeight } : {}),
             });
         },
     });

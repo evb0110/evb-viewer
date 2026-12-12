@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 
-import {afterAll, afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef} from 'vue';
-import {usePdfCropSelection} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {cast} from '@tests/helpers/cast';
-import {usePdfViewerFeatureController} from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
-import {createPdfDocumentSessionSlot, pdfDocumentSessionSlotKey} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {createDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import type {TDocumentPageSourceKind} from '@app/modules/document-viewer/source/documentPageSource';
-import type {IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
-import type {IPdfViewerEmit, IPdfViewerProps} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef } from 'vue';
+import { usePdfCropSelection } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { cast } from '@tests/helpers/cast';
+import { usePdfViewerFeatureController } from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
+import { createPdfDocumentSessionSlot, pdfDocumentSessionSlotKey } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import type { TDocumentPageSourceKind } from '@app/modules/document-viewer/source/documentPageSource';
+import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/input/documentWheelInteraction';
+import type { IPdfViewerEmit, IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
 
 // Nuxt supplies these globals when the renderer owns its failure presenter.
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
+vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
 afterAll(() => vi.unstubAllGlobals());
 
 type TFeatureController = ReturnType<typeof usePdfViewerFeatureController>;
@@ -23,7 +23,7 @@ function createWheelInteraction(
     intent: IDocumentWheelInteraction['intent'],
     deltaPx: number,
     timeStamp = 0,
-): IDocumentWheelInteraction & {event: {preventDefault: ReturnType<typeof vi.fn>}} {
+): IDocumentWheelInteraction & { event: { preventDefault: ReturnType<typeof vi.fn> } } {
     const preventDefault = vi.fn();
     return {
         deltaPx,
@@ -73,7 +73,7 @@ function mountFeatureController(props: Partial<IPdfViewerProps> = {}) {
     const documentScope = effectScope();
     app.provide(
         pdfDocumentSessionSlotKey,
-        documentScope.run(() => createPdfDocumentSessionSlot({src: computed(() => viewerProps.src)}))!,
+        documentScope.run(() => createPdfDocumentSessionSlot({ src: computed(() => viewerProps.src) }))!,
     );
     const host = document.createElement('div');
     document.body.append(host);
@@ -105,7 +105,7 @@ describe('usePdfViewerFeatureController wiring', () => {
     });
 
     it('routes a modifier wheel packet into the zoom path', () => {
-        const harness = mountFeatureController({src: new Blob([], {type: 'application/pdf'})});
+        const harness = mountFeatureController({ src: new Blob([], { type: 'application/pdf' }) });
         harness.controller.handleViewerContainerRef(document.createElement('div'));
         const interaction = createWheelInteraction('zoom', -120);
 
@@ -123,7 +123,7 @@ describe('usePdfViewerFeatureController wiring', () => {
 
 describe('public annotation requests and document replacement', () => {
     it('creates no shape when the document is replaced while its page renders', async () => {
-        const {usePdfViewerPublicApiController} = await import('@app/modules/pdf-viewer/runtime/usePdfViewerPublicApiController');
+        const { usePdfViewerPublicApiController } = await import('@app/modules/pdf-viewer/runtime/usePdfViewerPublicApiController');
         const releaseRender = Promise.withResolvers<undefined>();
         const renderStarted = Promise.withResolvers<undefined>();
         const viewer = document.createElement('div');
@@ -153,13 +153,13 @@ describe('public annotation requests and document replacement', () => {
                 },
                 viewportSession: {
                     currentPage: ref(1),
-                    scale: {effectiveScale: ref(1)},
-                    singlePageScroll: {scrollToPage: vi.fn()},
+                    scale: { effectiveScale: ref(1) },
+                    singlePageScroll: { scrollToPage: vi.fn() },
                 },
                 annotationSession: {
                     annotationSettings: ref(null),
-                    commentCrud: {focusAnnotationComment: vi.fn()},
-                    shapeTool: {createShape: (shape: object) => application.value.shapes.push(shape)},
+                    commentCrud: { focusAnnotationComment: vi.fn() },
+                    shapeTool: { createShape: (shape: object) => application.value.shapes.push(shape) },
                     annotationApplication: application,
                     appAnnotationHistory: {},
                     annotationEditorSurface: {},
@@ -191,7 +191,7 @@ describe('public annotation requests and document replacement', () => {
         application.value = replacement;
         releaseRender.resolve(undefined);
 
-        await expect(creation).resolves.toMatchObject({created: false});
+        await expect(creation).resolves.toMatchObject({ created: false });
         expect(original.shapes).toHaveLength(0);
         expect(replacement.shapes).toHaveLength(0);
         viewer.remove();

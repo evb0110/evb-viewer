@@ -1,14 +1,14 @@
-import {DJVU_ENGINE_REVISION} from '@contracts/djvuEngine';
-import {getErrorMessage} from '@electron/utils/error';
-import {createHash, randomUUID} from 'node:crypto';
-import type {Stats} from 'node:fs';
-import {chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
-import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {getDjvuIndirectComponentPaths} from '@electron/features/djvu/main/metadata';
-import {getPdfImageCombineHostWasmIdentity} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { DJVU_ENGINE_REVISION } from '@contracts/djvuEngine';
+import { getErrorMessage } from '@electron/utils/error';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
+import { chmod, lstat, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hashFileSha256 } from '@electron/utils/hashFileSha256';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { getDjvuIndirectComponentPaths } from '@electron/features/djvu/main/metadata';
+import { getPdfImageCombineHostWasmIdentity } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import * as v from 'valibot';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -30,12 +30,12 @@ const djvuArtifactRangeSchema = v.pipe(
         endPage: range.endPage,
         outputPath: range.outputPath,
         status: range.status,
-        ...(typeof range.size === 'number' ? {size: range.size} : {}),
-        ...(typeof range.sha256 === 'string' ? {sha256: range.sha256} : {}),
+        ...(typeof range.size === 'number' ? { size: range.size } : {}),
+        ...(typeof range.sha256 === 'string' ? { sha256: range.sha256 } : {}),
         ...(typeof range.accountedSize === 'number' && Number.isSafeInteger(range.accountedSize) && range.accountedSize > 0
-            ? {accountedSize: range.accountedSize}
+            ? { accountedSize: range.accountedSize }
             : {}),
-        ...(typeof range.error === 'string' ? {error: range.error} : {}),
+        ...(typeof range.error === 'string' ? { error: range.error } : {}),
     })),
 );
 type IDjvuArtifactRange = v.InferOutput<typeof djvuArtifactRangeSchema>;
@@ -55,7 +55,7 @@ export interface IDjvuSourceIdentity extends IDjvuFileStats {
     /** The document's bytes, an indirect document's component files included. */
     sourceSha256: string;
     /** An indirect document's component files, which its pages are read from. */
-    components: ReadonlyArray<IDjvuFileStats & {path: string}>;
+    components: ReadonlyArray<IDjvuFileStats & { path: string }>;
 }
 
 const djvuArtifactManifestSchema = v.object({
@@ -80,7 +80,7 @@ export interface IDjvuArtifactJob {
     updateRange(
         index: number,
         update: TDjvuArtifactRangeUpdate,
-        verification?: {additionalArtifacts?: readonly IDjvuArtifactVerification[]},
+        verification?: { additionalArtifacts?: readonly IDjvuArtifactVerification[] },
     ): Promise<void>;
 }
 
@@ -136,7 +136,7 @@ async function measurePathBytes(path: string): Promise<number> {
     if (!info.isDirectory()) {
         return info.size;
     }
-    const entries = await readdir(path, {withFileTypes: true});
+    const entries = await readdir(path, { withFileTypes: true });
     const sizes = await Promise.all(entries.map((entry) => measurePathBytes(join(path, entry.name))));
     return sizes.reduce((total, size) => total + size, 0);
 }
@@ -240,8 +240,8 @@ function sourceStatsMatch(left: IDjvuFileStats, right: IDjvuFileStats) {
 
 export async function assertDjvuSourceIdentity(sourcePath: string, identity: IDjvuSourceIdentity, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const source = await stat(sourcePath, {bigint: true});
-    const components = await Promise.all(identity.components.map((component) => stat(component.path, {bigint: true})));
+    const source = await stat(sourcePath, { bigint: true });
+    const components = await Promise.all(identity.components.map((component) => stat(component.path, { bigint: true })));
     if (
         !sourceStatsMatch(identity, source) ||
         identity.components.some((component, index) => !sourceStatsMatch(component, components[index]!))
@@ -252,9 +252,9 @@ export async function assertDjvuSourceIdentity(sourcePath: string, identity: IDj
 
 async function captureFileIdentity(path: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    const before = await stat(path, {bigint: true});
+    const before = await stat(path, { bigint: true });
     const sha256 = await hashFileSha256(path, signal);
-    const after = await stat(path, {bigint: true});
+    const after = await stat(path, { bigint: true });
     const stats = {
         size: after.size,
         mtimeNs: after.mtimeNs,
@@ -275,8 +275,8 @@ async function captureFileIdentity(path: string, signal?: AbortSignal) {
 // shared dictionary changes the document, so each joins the fingerprint.
 async function captureDjvuSourceIdentity(sourcePath: string, signal?: AbortSignal): Promise<IDjvuSourceIdentity> {
     const source = await captureFileIdentity(sourcePath, signal);
-    const componentPaths = await getDjvuIndirectComponentPaths(sourcePath, signal ? {signal} : {});
-    const components: Array<Awaited<ReturnType<typeof captureFileIdentity>> & {path: string}> = [];
+    const componentPaths = await getDjvuIndirectComponentPaths(sourcePath, signal ? { signal } : {});
+    const components: Array<Awaited<ReturnType<typeof captureFileIdentity>> & { path: string }> = [];
     for (const path of componentPaths) {
         components.push({
             path,
@@ -315,7 +315,7 @@ const artifactDirectoryConsumers = new Map<string, number>();
  */
 const artifactDirectoryRemoveOnLastRelease = new Set<string>();
 
-export async function releaseDjvuArtifactConsumer(directory: string, options: {remove: boolean}) {
+export async function releaseDjvuArtifactConsumer(directory: string, options: { remove: boolean }) {
     const releaseFingerprintLock = await acquireFingerprintLock(basename(directory));
     try {
         const remaining = (artifactDirectoryConsumers.get(directory) ?? 1) - 1;
@@ -364,7 +364,7 @@ async function writeManifest(path: string, manifest: IDjvuArtifactManifest) {
         await writeFile(tempPath, JSON.stringify(manifest), 'utf8');
         await rename(tempPath, path);
     } finally {
-        await rm(tempPath, {force: true}).catch(() => undefined);
+        await rm(tempPath, { force: true }).catch(() => undefined);
     }
 }
 
@@ -408,7 +408,7 @@ export async function openDjvuArtifactJob(
 ): Promise<IDjvuArtifactJob> {
     const sourceIdentity = options.sourceIdentity ?? (await captureDjvuSourceIdentity(sourcePath, options.signal));
     await assertDjvuSourceIdentity(sourcePath, sourceIdentity, options.signal);
-    const {sourceSha256} = sourceIdentity;
+    const { sourceSha256 } = sourceIdentity;
     const fingerprint = createHash('sha256')
         .update(
             JSON.stringify({
@@ -446,7 +446,7 @@ export async function openDjvuArtifactJob(
         artifactDirectoryConsumers.set(directory, (artifactDirectoryConsumers.get(directory) ?? 0) + 1);
     }
     try {
-        await mkdir(directory, {recursive: true});
+        await mkdir(directory, { recursive: true });
         const fileSystem = await statfs(directory).catch(() => null);
         const availableBytes = fileSystem ? Number(fileSystem.bavail) * Number(fileSystem.bsize) : Number.POSITIVE_INFINITY;
         if (availableBytes <= DJVU_ARTIFACT_FREE_SPACE_RESERVE_BYTES) {
@@ -456,11 +456,11 @@ export async function openDjvuArtifactJob(
             availableBytes - DJVU_ARTIFACT_FREE_SPACE_RESERVE_BYTES,
             options.maxTotalBytesForTests ?? Number.POSITIVE_INFINITY,
         );
-        const rangeOutputPath = (range: {startPage: number; endPage: number}) =>
+        const rangeOutputPath = (range: { startPage: number; endPage: number }) =>
             join(directory, `pages-${range.startPage}-${range.endPage}${outputExtension}`);
         const existingManifest = await readFile(manifestPath, 'utf8')
             .then((value) => {
-                const parsed = v.safeParse(djvuArtifactManifestSchema, JSON.parse(value), {abortEarly: true});
+                const parsed = v.safeParse(djvuArtifactManifestSchema, JSON.parse(value), { abortEarly: true });
                 return parsed.success ? parsed.output : null;
             })
             .catch(() => null);
@@ -594,7 +594,7 @@ export async function openDjvuArtifactJob(
                                 0,
                             );
                             if (otherVerifiedBytes + accountedSize > maxTotalBytes) {
-                                await Promise.all(allPaths.map((path) => rm(path, {force: true}).catch(() => undefined)));
+                                await Promise.all(allPaths.map((path) => rm(path, { force: true }).catch(() => undefined)));
                                 Object.assign(range, {
                                     status: 'failed',
                                     size: undefined,
@@ -641,9 +641,9 @@ export async function openDjvuArtifactJob(
 }
 
 export async function pruneStaleDjvuArtifactJobs(now = Date.now()) {
-    const {readdir} = await import('node:fs/promises');
+    const { readdir } = await import('node:fs/promises');
     const jobRoot = await ensureJobRoot();
-    const entries = await readdir(jobRoot, {withFileTypes: true}).catch(() => []);
+    const entries = await readdir(jobRoot, { withFileTypes: true }).catch(() => []);
     const jobDirectories = entries.filter((entry) => entry.isDirectory());
     const retained: Array<{
         directory: string;

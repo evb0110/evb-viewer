@@ -1,9 +1,9 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {existsSync, mkdtempSync, rmSync} from 'fs';
-import {chmod, lstat, mkdir, readFile, rename, writeFile} from 'fs/promises';
-import {spawn} from 'child_process';
-import {tmpdir} from 'os';
-import {join} from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync } from 'fs';
+import { chmod, lstat, mkdir, readFile, rename, writeFile } from 'fs/promises';
+import { spawn } from 'child_process';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import type * as FsPromises from 'fs/promises';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
     largeIdPath: '',
 }));
 
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof FsPromises>();
     return {
@@ -24,7 +24,7 @@ vi.mock('fs/promises', async (importOriginal) => {
         lstat: async (...args: Parameters<typeof actual.lstat>) => {
             const fileStat = await actual.lstat(...args);
             return String(args[0]) === mocks.largeIdPath
-                ? Object.assign(fileStat, {ino: typeof fileStat.ino === 'bigint' ? 9_007_199_254_740_992n : 2 ** 53})
+                ? Object.assign(fileStat, { ino: typeof fileStat.ino === 'bigint' ? 9_007_199_254_740_992n : 2 ** 53 })
                 : fileStat;
         },
     };
@@ -38,7 +38,7 @@ const {
     sweepStaleManagedScratchTempDirs,
     usingManagedScratchScope,
 } = await import('@electron/utils/managedScratchTemp');
-const {readFileIdentity} = await import('@electron/utils/fileIdentity');
+const { readFileIdentity } = await import('@electron/utils/fileIdentity');
 
 describe('managed scratch temp cleanup', () => {
     beforeEach(() => {
@@ -86,13 +86,13 @@ describe('managed scratch temp cleanup', () => {
         expect(existsSync(deadMarkedPath)).toBe(false);
         expect(existsSync(unmarkedManagedPath)).toBe(true);
         expect(existsSync(unrelatedPath)).toBe(true);
-        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale managed scratch directories', {deletedCount: 1});
+        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale managed scratch directories', { deletedCount: 1 });
     });
 
     it('puts back an original whose record names a pid an unrelated live process now holds', async () => {
         // Records survive a reboot, and a pid is reused: a live process with
         // the recorded pid but another start time is not the export that wrote the record.
-        const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {stdio: 'ignore'});
+        const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
         try {
             const target = join(mocks.appTempDir, 'page.png');
             const backup = join(mocks.appTempDir, '.0000000000000001.tmp');
@@ -168,7 +168,7 @@ describe('managed scratch temp cleanup', () => {
             'utf8',
         );
         // The export published a new file here with ID 2^53 + 1; the file there now has ID 2^53 and the same size and time.
-        const published = recordIdentity(await lstat(target), (await lstat(target, {bigint: true})).mtimeNs);
+        const published = recordIdentity(await lstat(target), (await lstat(target, { bigint: true })).mtimeNs);
         await writeFile(
             join(ownerPath, '.evb-scratch-record'),
             `{"kind":"publish","target":${JSON.stringify(target)},"published":${published}}\n`,
@@ -181,7 +181,7 @@ describe('managed scratch temp cleanup', () => {
     });
 
     it('keeps nested managed scratch until its native owner is gone and the sweep can reclaim it', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         let retainedPath = '';
         let pagePath = '';
         await expect(
@@ -216,7 +216,7 @@ describe('managed scratch temp cleanup', () => {
     });
 
     it('removes scratch retained for unproven termination once registered exit proofs resolve true, and keeps it when unprovable', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const provenExit = Promise.withResolvers<boolean>();
         let outerPath = '';
         let innerPath = '';
@@ -418,7 +418,7 @@ describe('managed scratch temp cleanup', () => {
     });
 
     it('cleans managed scratch when a registered exit proof resolves true while error unwinding is still in progress', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const provenExit = Promise.withResolvers<boolean>();
         let retainedPath = '';
         let filePath = '';

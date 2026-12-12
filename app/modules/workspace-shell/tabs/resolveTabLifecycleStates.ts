@@ -1,9 +1,9 @@
-import type {TTabMemoryPolicy} from '@contracts/shared';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import {parseTabId} from '@contracts/windowTabs';
-import type {THostResourceTier} from '@contracts/hostResourceProfile';
-import type {ITab} from '@app/types/tabs';
-import type {ITabLifecycleState, TTabTemperature} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { TTabMemoryPolicy } from '@contracts/shared';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import { parseTabId } from '@contracts/windowTabs';
+import type { THostResourceTier } from '@contracts/hostResourceProfile';
+import type { ITab } from '@app/types/tabs';
+import type { ITabLifecycleState, TTabTemperature } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 
 export function resolveTabLifecycleStates(options: {
     tabs: ITab[];
@@ -65,8 +65,8 @@ export function resolveTabLifecycleStates(options: {
 }
 
 export interface IDocumentHostRetentionContext {
-    file: {conversionState: {value: {isConverting: boolean}}};
-    documentActivity: {value: readonly unknown[]};
+    file: { conversionState: { value: { isConverting: boolean } } };
+    documentActivity: { value: readonly unknown[] };
 }
 
 /**
@@ -76,7 +76,7 @@ export interface IDocumentHostRetentionContext {
  * converts, while it holds an operation lease, or while any running job or
  * settled outcome awaiting dismissal remains in `documentActivity`.
  */
-export function resolveHostedDocumentControllers<TController extends {operationLease: {isBusy: {value: boolean}}}>(options: {
+export function resolveHostedDocumentControllers<TController extends { operationLease: { isBusy: { value: boolean } } }>(options: {
     documentSessionsByTabId: Record<string, TController>;
     tabLifecycleById: Record<string, ITabLifecycleState>;
     documentContexts: ReadonlyMap<TController, IDocumentHostRetentionContext>;

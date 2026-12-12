@@ -1,6 +1,6 @@
-import type {IOcrErrorEnvelope, IOcrDiagnostic, TOcrSearchablePdfPages, TOcrCompletionOutcome} from '@contracts/electronApiOcr';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
+import type { IOcrErrorEnvelope, IOcrDiagnostic, TOcrSearchablePdfPages, TOcrCompletionOutcome } from '@contracts/electronApiOcr';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
 
 export interface IOcrPipelinePaths {
     tessdataPath: string;

@@ -1,14 +1,14 @@
-import {parentPort, workerData} from 'node:worker_threads';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {createPdfSearchWasmRunner} from '@electron/features/search/pdfSearchWasmRunner';
+import { parentPort, workerData } from 'node:worker_threads';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { createPdfSearchWasmRunner } from '@electron/features/search/pdfSearchWasmRunner';
 import {
     createPdfSearchWorkerIndexCache,
     executePdfSearchWorkerCommand,
     type IWorkerIndexFileStamp,
     type TPdfSearchWorkerDirectCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
-import {getErrorMessage} from '@electron/utils/error';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { getErrorMessage } from '@electron/utils/error';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 interface IPdfSearchWorkerData {
     wasmModule: WebAssembly.Module;
@@ -45,7 +45,7 @@ if (
     !workerData ||
     typeof workerData !== 'object' ||
     !('wasmModule' in workerData) ||
-    !((workerData as {wasmModule?: unknown}).wasmModule instanceof WebAssembly.Module)
+    !((workerData as { wasmModule?: unknown }).wasmModule instanceof WebAssembly.Module)
 ) {
     throw new Error('Invalid PDF search worker startup payload');
 }
@@ -70,12 +70,12 @@ port.on('message', async (message: TWorkerMessage) => {
     if ('type' in message) {
         return;
     }
-    const {id, command} = message;
+    const { id, command } = message;
     const telemetry = new WasmJobCollector();
     runner.beginRequest(telemetry);
     telemetry.begin('executeMs');
     try {
-        const data = await executePdfSearchWorkerCommand(runner, command, {indexCache, telemetry});
+        const data = await executePdfSearchWorkerCommand(runner, command, { indexCache, telemetry });
         telemetry.end('executeMs');
         port.postMessage({
             id,
@@ -92,7 +92,7 @@ port.on('message', async (message: TWorkerMessage) => {
             error: getErrorMessage(error),
             ...runner.finishRequest(),
             telemetry: telemetry.summary(),
-            ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
+            ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
         });
     }
 });

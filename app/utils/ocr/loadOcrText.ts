@@ -1,9 +1,9 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IDocumentTextCatalogPage, IDocumentTextCatalogWindow} from '@contracts/documentTextCatalog';
-import {getOcrCapability} from '@app/utils/getOcrCapability';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IDocumentTextCatalogPage, IDocumentTextCatalogWindow } from '@contracts/documentTextCatalog';
+import { getOcrCapability } from '@app/utils/getOcrCapability';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
 
 function throwIfAborted(signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -51,7 +51,7 @@ async function withAbort<T>(
             reject(abortErrorFromSignal(signal));
         };
         const cleanup = () => signal.removeEventListener('abort', handleAbort);
-        signal.addEventListener('abort', handleAbort, {once: true});
+        signal.addEventListener('abort', handleAbort, { once: true });
         let promise: Promise<T>;
         try {
             promise = start(requestId);
@@ -218,7 +218,7 @@ export async function prepareDocumentTextCatalogTextPages(
                 if (text) {
                     yield {
                         text,
-                        ...(page.layout === undefined ? {} : {layout: page.layout}),
+                        ...(page.layout === undefined ? {} : { layout: page.layout }),
                     };
                 }
             }

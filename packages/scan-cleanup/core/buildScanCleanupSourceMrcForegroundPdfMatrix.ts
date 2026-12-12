@@ -1,6 +1,6 @@
-import type {INativeScanCleanupOutputMetadataV3} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveScanCleanupMatchedCanvasPlacement} from '@evb/scan-cleanup/core/policy/documentCanvas';
-import type {IPdfMrcLayers} from '@evb/scan-cleanup/core/types';
+import type { INativeScanCleanupOutputMetadataV3 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { resolveScanCleanupMatchedCanvasPlacement } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import type { IPdfMrcLayers } from '@evb/scan-cleanup/core/types';
 
 /**
  * Maps a trusted source-MRC foreground from source pixels into PDF user space.
@@ -16,7 +16,7 @@ export function buildScanCleanupSourceMrcForegroundPdfMatrix(
     const matrix = metadata.forwardTransform!.matrix;
     const inputScaleX = metadata.inputWidthPx! / layers.foregroundWidth;
     const inputScaleY = metadata.inputHeightPx! / layers.foregroundHeight;
-    const {matchScaleX, matchScaleY, effectivePlacementOffsetXPx, effectivePlacementOffsetYPx} =
+    const { matchScaleX, matchScaleY, effectivePlacementOffsetXPx, effectivePlacementOffsetYPx } =
         resolveScanCleanupMatchedCanvasPlacement(metadata);
     const sourceToCanvas = {
         a: matrix[0]![0]! * inputScaleX * matchScaleX,

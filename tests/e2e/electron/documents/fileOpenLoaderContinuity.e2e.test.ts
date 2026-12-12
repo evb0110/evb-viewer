@@ -1,21 +1,21 @@
-import {mkdtempSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {collectDocumentOpenDiagnostics} from '@tests/e2e/electron/helpers/collectDocumentOpenDiagnostics';
-import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {activateMenuItemAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { collectDocumentOpenDiagnostics } from '@tests/e2e/electron/helpers/collectDocumentOpenDiagnostics';
+import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { activateMenuItemAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     installCommittedSurfaceSampler,
     selectClaimedOpenTrace,
     stopCommittedSurfaceSampler,
     waitForCommittedSurfaceSamples,
 } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
-import {triggerOpenPathInApp, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
+import { triggerOpenPathInApp, waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
 
 const OPEN_TIMEOUT_MS = 60_000;
 
@@ -32,7 +32,7 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
         while (tempDirs.length > 0) {
             const dir = tempDirs.pop();
             if (dir) {
-                await rm(dir, {recursive: true, force: true});
+                await rm(dir, { recursive: true, force: true });
             }
         }
     });
@@ -40,10 +40,10 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
     it('keeps a visible loading affordance from open trigger through first page paint without blank flashes', async () => {
         const fixturePath = await createMultiPageTextFixturePdf('file-open-loader-continuity.pdf', 3);
         const fixtureName = basename(fixturePath);
-        session = await startElectronE2ESession(`e2e-file-open-loader-${Date.now()}`, {clean: true});
-        const {page} = session;
+        session = await startElectronE2ESession(`e2e-file-open-loader-${Date.now()}`, { clean: true });
+        const { page } = session;
 
-        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
 
         const deferred = await evaluateInPage(
             page,
@@ -52,7 +52,7 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
         );
         expect(deferred).toBe(true);
 
-        await installCommittedSurfaceSampler(page, {sampleCanvasPixels: true});
+        await installCommittedSurfaceSampler(page, { sampleCanvasPixels: true });
         try {
             await triggerOpenPathInApp(page, fixturePath, OPEN_TIMEOUT_MS);
 
@@ -63,9 +63,9 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
                     async () => {
                         const diag = await collectDocumentOpenDiagnostics(page);
                         if ('diagnosticError' in diag) {
-                            return {ready: false, diag};
+                            return { ready: false, diag };
                         }
-                        const {openAffordances} = diag;
+                        const { openAffordances } = diag;
                         return {
                             ready:
                                 openAffordances.openingProgressVisible &&
@@ -74,9 +74,9 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
                             openAffordances,
                         };
                     },
-                    {timeout: 15_000},
+                    { timeout: 15_000 },
                 )
-                .toMatchObject({ready: true});
+                .toMatchObject({ ready: true });
 
             const released = await evaluateInPage(
                 page,
@@ -133,21 +133,21 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
 
         session = await startElectronE2ESession(`e2e-corrupt-file-open-${Date.now()}`, {
             clean: true,
-            extraEnv: {EVB_E2E_OPEN_DIALOG_PATH: corruptPath},
+            extraEnv: { EVB_E2E_OPEN_DIALOG_PATH: corruptPath },
         });
-        const {page} = session;
+        const { page } = session;
 
-        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
-        await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+O'});
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
+        await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+O' });
 
         await expect
             .poll(
                 async () => {
                     const diag = await collectDocumentOpenDiagnostics(page);
                     if ('diagnosticError' in diag) {
-                        return {settledWithError: false, diag};
+                        return { settledWithError: false, diag };
                     }
-                    const {openAffordances} = diag;
+                    const { openAffordances } = diag;
                     return {
                         settledWithError:
                             openAffordances.visibleErrorSurfaces.length > 0 &&
@@ -158,8 +158,8 @@ describe('Electron E2E - File-open loader continuity (AP-17a)', () => {
                         openAffordances,
                     };
                 },
-                {timeout: 25_000},
+                { timeout: 25_000 },
             )
-            .toMatchObject({settledWithError: true});
+            .toMatchObject({ settledWithError: true });
     });
 });

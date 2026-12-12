@@ -16,7 +16,7 @@
       </div>
       <div
         class="film-screen"
-        :style="{aspectRatio: `${film.width} / ${film.height}`}"
+        :style="{ aspectRatio: `${film.width} / ${film.height}` }"
       >
         <video
           v-if="mounted && variant"
@@ -83,7 +83,7 @@
       >
         <div
           class="film-fill"
-          :style="{width: `${(time / Math.max(duration, 0.001)) * 100}%`}"
+          :style="{ width: `${(time / Math.max(duration, 0.001)) * 100}%` }"
         />
       </div>
       <span class="film-time">{{ time.toFixed(1) }}s</span>
@@ -92,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import {useIntersectionObserver, usePreferredReducedMotion, useRafFn} from '@vueuse/core';
+import { useIntersectionObserver, usePreferredReducedMotion, useRafFn } from '@vueuse/core';
 import viewerFilm from '~/films/viewer.json';
 
 type TFilmTheme = 'light' | 'dark' | 'system';
@@ -113,7 +113,7 @@ interface IFilmIndex {
   >;
 }
 
-const {locale, theme} = defineProps<{
+const { locale, theme } = defineProps<{
   locale: string;
   theme: TFilmTheme;
   label: string;
@@ -180,7 +180,7 @@ useHead(() => {
         fetchpriority: 'high',
       });
     }
-    return {link: links};
+    return { link: links };
   }
 
   return {

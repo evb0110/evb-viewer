@@ -14,10 +14,10 @@ import type {
     TScanCleanupOutputMode,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@contracts/qpdfCommand';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import type { IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@contracts/qpdfCommand';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
 
 export type TScanCleanupLog = (level: 'debug' | 'warn' | 'error', message: string) => void;
 
@@ -279,7 +279,7 @@ export function buildScanCleanupPdfPageGeometry(
         heightPoints: page.heightPoints,
         rotation: page.rotation,
         sourceDpi,
-        ...(userUnit === 1 ? {} : {userUnit}),
+        ...(userUnit === 1 ? {} : { userUnit }),
     };
 }
 
@@ -311,7 +311,7 @@ export function scaleDetectedPageRasterForUserUnit(
     return {
         ...raster,
         dpi: scaleScanCleanupSourceDpiForUserUnit(raster.dpi, unit),
-        ...(raster.backgroundDpi === undefined ? {} : {backgroundDpi: scaleScanCleanupSourceDpiForUserUnit(raster.backgroundDpi, unit)}),
+        ...(raster.backgroundDpi === undefined ? {} : { backgroundDpi: scaleScanCleanupSourceDpiForUserUnit(raster.backgroundDpi, unit) }),
     };
 }
 
@@ -452,7 +452,7 @@ export type TScanCleanupRunQpdf = (
     options?: TScanCleanupRunQpdfOptions,
 ) => Promise<IScanCleanupProcessResult>;
 
-export type TScanCleanupGetPageCount = (pdfPath: string, options?: {signal?: AbortSignal}) => Promise<number>;
+export type TScanCleanupGetPageCount = (pdfPath: string, options?: { signal?: AbortSignal }) => Promise<number>;
 
 export interface IReadPdfPageSizesOptions {
     pdfPageOpsBinary: string;
@@ -931,7 +931,7 @@ export interface IScanCleanupOutputPageForSummary {
         | 'placementOffsetXPx'
         | 'placementOffsetYPx'
         | 'sourceRegion'
-    > & {dewarped: boolean};
+    > & { dewarped: boolean };
 }
 
 export interface IScanCleanupOutputMapping {

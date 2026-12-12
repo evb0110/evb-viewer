@@ -151,7 +151,7 @@ function redactNamedSecrets(value: string) {
 
 function redactHomePaths(value: string) {
     let redacted = value;
-    for (const {pattern, replacement} of HOME_PATH_REDACTION_PATTERNS) {
+    for (const { pattern, replacement } of HOME_PATH_REDACTION_PATTERNS) {
         redacted = redacted.replace(pattern, replacement);
     }
     return redacted;
@@ -159,7 +159,7 @@ function redactHomePaths(value: string) {
 
 function redactNonOpaqueText(value: string) {
     let redacted = redactNamedSecrets(value);
-    for (const {pattern, replacement} of NON_URL_REDACTION_PATTERNS) {
+    for (const { pattern, replacement } of NON_URL_REDACTION_PATTERNS) {
         redacted = redacted.replace(pattern, replacement);
     }
     return redactHomePaths(redacted);
@@ -232,7 +232,7 @@ function redactNonUrlText(value: string) {
 
     for (const match of value.matchAll(DATA_URL_PATTERN)) {
         const index = match.index;
-        const {redactedSpan, trailingText} = splitRedactableSpan(match[0], value[index - 1]);
+        const { redactedSpan, trailingText } = splitRedactableSpan(match[0], value[index - 1]);
         result += redactNonOpaqueText(value.slice(cursor, index));
         result += redactedSpan.length > 0 ? 'data:[redacted]' : '';
         result += redactNonOpaqueText(trailingText);
@@ -273,7 +273,7 @@ export function redactLogText(value: string) {
 
     for (const match of value.matchAll(HTTP_URL_PATTERN)) {
         const index = match.index;
-        const {redactedSpan, trailingText} = splitRedactableSpan(match[0], value[index - 1]);
+        const { redactedSpan, trailingText } = splitRedactableSpan(match[0], value[index - 1]);
         result += redactNonUrlText(value.slice(cursor, index));
         result += redactHttpUrl(redactedSpan);
         result += redactNonUrlText(trailingText);

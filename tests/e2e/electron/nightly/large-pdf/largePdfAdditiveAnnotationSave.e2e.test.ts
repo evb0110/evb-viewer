@@ -1,10 +1,10 @@
-import {afterAll, describe, expect, it} from 'vitest';
-import {constants, copyFileSync, mkdtempSync, realpathSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {Page} from 'puppeteer-core';
-import {resolveLargePdfFixtureAvailability, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { afterAll, describe, expect, it } from 'vitest';
+import { constants, copyFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Page } from 'puppeteer-core';
+import { resolveLargePdfFixtureAvailability, selectFixtureDescribe } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     openAnnotationsTab,
     openPdfInApp,
@@ -67,9 +67,9 @@ async function waitForSelectableTextSpanIndex(page: Page) {
             const index = Array.from(document.querySelectorAll<HTMLElement>(`.page_container[data-page="${pageNumber}"] .text-layer span`))
                 .filter((span) => (span.textContent ?? '').trim().length > 0)
                 .findIndex((span) => span.firstChild instanceof Text);
-            return index >= 0 ? {index} : null;
+            return index >= 0 ? { index } : null;
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
         PAGE_NUMBER,
     );
     const result = await match.jsonValue();
@@ -80,7 +80,7 @@ async function waitForSelectableTextSpanIndex(page: Page) {
 async function waitForNewEntity(page: Page, kind: string, before: readonly ICanonicalEntity[]) {
     const beforeIds = before.map((entity) => entity.id);
     await page.waitForFunction(
-        (input: {beforeIds: string[]; kind: string; pageNumber: number}) =>
+        (input: { beforeIds: string[]; kind: string; pageNumber: number }) =>
             Array.from(
                 document.querySelectorAll<HTMLElement>(
                     `.editor-pane.is-active .page_container[data-page="${input.pageNumber}"] .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind]`,
@@ -88,7 +88,7 @@ async function waitForNewEntity(page: Page, kind: string, before: readonly ICano
             ).some(
                 (entity) => entity.dataset.annotationKind === input.kind && !input.beforeIds.includes(entity.dataset.annotationId ?? ''),
             ),
-        {timeout: 20_000},
+        { timeout: 20_000 },
         {
             beforeIds,
             kind,
@@ -127,7 +127,7 @@ async function drawRectangle(page: Page) {
     }
     await page.mouse.move(box.left + box.width * 0.1, box.top + box.height * 0.4);
     await page.mouse.down();
-    await page.mouse.move(box.left + box.width * 0.25, box.top + box.height * 0.5, {steps: 6});
+    await page.mouse.move(box.left + box.width * 0.25, box.top + box.height * 0.5, { steps: 6 });
     await page.mouse.up();
     return waitForNewEntity(page, 'shape', before);
 }
@@ -143,7 +143,7 @@ function readPanelAnnotationCount(page: Page) {
 
 async function saveWithinBudget(page: Page, label: string) {
     const startedAt = Date.now();
-    await saveViaVisibleToolbarWithDeadline(page, LARGE_PDF_TIMEOUT_MS, undefined, {label});
+    await saveViaVisibleToolbarWithDeadline(page, LARGE_PDF_TIMEOUT_MS, undefined, { label });
     await expectCleanAnnotationHydration(page);
     return Date.now() - startedAt;
 }
@@ -186,7 +186,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             const documentPath = copyLargeFixture(directories, 'additive.pdf');
 
             const session = sessionFixture.getSession();
-            const {page} = session;
+            const { page } = session;
             await openPdfInApp(page, documentPath, LARGE_PDF_TIMEOUT_MS);
             await waitForPdfLoaded(page, LARGE_PDF_TIMEOUT_MS);
             await waitForViewerInteractive(page, LARGE_PDF_TIMEOUT_MS);
@@ -221,7 +221,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             const textBoxSaveMs = await saveWithinBudget(page, 'Text box save');
 
             const beforeNote = await readCanonicalEntities(page);
-            await createStickyNoteWithPointer(page, 'large PDF move witness', {x: 0.72, y: 0.24}, PAGE_NUMBER);
+            await createStickyNoteWithPointer(page, 'large PDF move witness', { x: 0.72, y: 0.24 }, PAGE_NUMBER);
             await clickLatestVisibleNoteWindowClose(page);
             await waitForNoOpenNoteWindows(page);
             const note = await waitForNewEntity(page, 'note', beforeNote);
@@ -230,7 +230,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             const noteSelector = `.editor-pane.is-active .pdf-annotation-editor-note[data-annotation-id="${note.id}"]`;
             const clearPoint = await page.$eval('.editor-pane.is-active .page_container[data-page="1"]', (element) => {
                 const rect = element.getBoundingClientRect();
-                return {x: rect.left + rect.width * 0.24, y: rect.top + rect.height * 0.76};
+                return { x: rect.left + rect.width * 0.24, y: rect.top + rect.height * 0.76 };
             });
             await page.mouse.click(clearPoint.x, clearPoint.y);
             await page.waitForFunction(
@@ -250,7 +250,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
             });
             await page.mouse.move(beforeMove.x, beforeMove.y);
             await page.mouse.down();
-            await page.mouse.move(beforeMove.x + 110, beforeMove.y + 70, {steps: 8});
+            await page.mouse.move(beforeMove.x + 110, beforeMove.y + 70, { steps: 8 });
             await page.mouse.up();
             await page.waitForFunction(
                 (selector, left) => (document.querySelector<HTMLElement>(selector)?.style.left ?? left) !== left,
@@ -306,7 +306,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
                 moved,
             );
             await openAnnotationsTab(restartedPage, 30_000);
-            await expect.poll(() => readPanelAnnotationCount(restartedPage), {timeout: 60_000}).toBe(savedCount);
+            await expect.poll(() => readPanelAnnotationCount(restartedPage), { timeout: 60_000 }).toBe(savedCount);
             await expect
                 .poll(
                     async () => {
@@ -320,7 +320,7 @@ largePdfDescribe('Electron E2E - Large PDF additive annotation saves', () => {
                             textBox: entities.some((entity) => entity.id === textBoxId && entity.text === text),
                         };
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toEqual({
                     highlight: true,

@@ -68,7 +68,7 @@ export function decodeOcrPageLayoutAnalysis(value: unknown): IOcrPageLayoutAnaly
             return null;
         }
     }
-    const parsed = v.safeParse(OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA, candidate, {abortEarly: true});
+    const parsed = v.safeParse(OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA, candidate, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
@@ -123,7 +123,7 @@ export function decodeOcrTableGridAnalysis(value: unknown): IOcrTableGridAnalysi
             return null;
         }
     }
-    const parsed = v.safeParse(OCR_TABLE_GRID_ANALYSIS_SCHEMA, candidate, {abortEarly: true});
+    const parsed = v.safeParse(OCR_TABLE_GRID_ANALYSIS_SCHEMA, candidate, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
@@ -152,6 +152,6 @@ export function decodeOcrOrientationPrediction(value: unknown): IOcrOrientationP
             return null;
         }
     }
-    const parsed = v.safeParse(OCR_ORIENTATION_PREDICTION_SCHEMA, candidate, {abortEarly: true});
+    const parsed = v.safeParse(OCR_ORIENTATION_PREDICTION_SCHEMA, candidate, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }

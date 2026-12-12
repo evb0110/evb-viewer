@@ -1,7 +1,7 @@
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
-import {checkoutIdentity, packWasmTransfer, restoreWasmTransfer} from './wasm-transfer.mjs';
+import { fileURLToPath } from 'node:url';
+import { stageBrowserWasmCohorts } from './stage-browser-wasm.mjs';
+import { checkoutIdentity, packWasmTransfer, restoreWasmTransfer } from './wasm-transfer.mjs';
 
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -17,7 +17,7 @@ const POSITIVE_INT_PATTERN = /^[1-9]\d*$/u;
  *
  * @param {{kind: 'browser' | 'release', commit: string, tree: string, tag: string | null, env?: NodeJS.ProcessEnv}} options
  */
-export function buildExpectedRestoreTransfer({kind, commit, tree, tag, env = process.env}) {
+export function buildExpectedRestoreTransfer({ kind, commit, tree, tag, env = process.env }) {
     const producerCommit = env.EVB_WASM_PRODUCER_COMMIT?.trim() || '';
     if (producerCommit && !SHA_PATTERN.test(producerCommit)) {
         throw new Error(`Invalid EVB_WASM_PRODUCER_COMMIT: ${producerCommit}`);
@@ -48,7 +48,7 @@ export function buildExpectedRestoreTransfer({kind, commit, tree, tag, env = pro
         tag,
         runId: producerRunId || currentRunId || undefined,
         attempt: env.EVB_WASM_PRODUCER_ATTEMPT ?? env.GITHUB_RUN_ATTEMPT,
-        ...(archiveSha256 ? {archiveSha256} : {}),
+        ...(archiveSha256 ? { archiveSha256 } : {}),
     };
 }
 
@@ -61,18 +61,18 @@ if (isDirectRun) {
         throw new Error('Usage: run-wasm-transfer.mjs <pack|restore> <browser|release> <archive> [release-tag]');
     }
     if (action === 'pack') {
-        const {assertWasmArtifactsCurrent} = /** @type {{assertWasmArtifactsCurrent: (root: string) => void}} */ (
+        const { assertWasmArtifactsCurrent } = /** @type {{assertWasmArtifactsCurrent: (root: string) => void}} */ (
             await import(new URL('./ensure-wasm-artifacts.mjs', import.meta.url).href)
         );
         assertWasmArtifactsCurrent(root);
         await packWasmTransfer(root, archive, kind, tag);
     } else if (action === 'restore') {
-        const {commit, tree} = checkoutIdentity(root);
+        const { commit, tree } = checkoutIdentity(root);
         await restoreWasmTransfer({
             archive,
             destination: root,
             desktop: true,
-            expected: buildExpectedRestoreTransfer({kind, commit, tree, tag: tag ?? null}),
+            expected: buildExpectedRestoreTransfer({ kind, commit, tree, tag: tag ?? null }),
         });
         stageBrowserWasmCohorts(root);
     } else {

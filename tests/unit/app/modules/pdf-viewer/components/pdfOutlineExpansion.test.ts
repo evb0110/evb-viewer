@@ -2,35 +2,35 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type PropType} from 'vue';
-import type {PDFDocumentProxy} from 'pdfjs-dist';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type PropType } from 'vue';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import {
     getDocumentBookmarkVisibleRows,
     type IDocumentBookmarkTreeItem,
     type TDocumentBookmarkDisplayMode,
 } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';
-import {cast} from '@tests/helpers/cast';
+import { cast } from '@tests/helpers/cast';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 let outlineEntries: IPdfBookmarkEntry[] = [];
-vi.mock('@app/utils/platformDocuments', () => ({getPageOpsCapability: () => ({readOutline: async () => outlineEntries})}));
-vi.mock('@app/components/AppSpinner.vue', () => ({default: defineComponent(() => () => h('div'))}));
-vi.mock('@app/components/document-viewer/DocumentPanelEmptyState.vue', () => ({default: defineComponent(() => () => h('div'))}));
-vi.mock('@app/modules/pdf-viewer/components/PdfOutlineContextMenu.vue', () => ({default: defineComponent(() => () => h('div'))}));
+vi.mock('@app/utils/platformDocuments', () => ({ getPageOpsCapability: () => ({ readOutline: async () => outlineEntries }) }));
+vi.mock('@app/components/AppSpinner.vue', () => ({ default: defineComponent(() => () => h('div')) }));
+vi.mock('@app/components/document-viewer/DocumentPanelEmptyState.vue', () => ({ default: defineComponent(() => () => h('div')) }));
+vi.mock('@app/modules/pdf-viewer/components/PdfOutlineContextMenu.vue', () => ({ default: defineComponent(() => () => h('div')) }));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => ({
     default: defineComponent({
         emits: ['set-display-mode'],
         setup:
-            (_props, {emit}) =>
+            (_props, { emit }) =>
             () =>
                 h('button', {
                     type: 'button',
@@ -66,13 +66,13 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', () => ({
         },
         emits: ['toggle-expand'],
         setup:
-            (props, {emit}) =>
+            (props, { emit }) =>
             () =>
                 h(
                     'ul',
-                    {'data-active-id': props.activeId ?? ''},
+                    { 'data-active-id': props.activeId ?? '' },
                     getDocumentBookmarkVisibleRows(props.items, props).map((row) =>
-                        h('li', {'data-row': row.item.title, 'data-row-id': row.item.id}, [
+                        h('li', { 'data-row': row.item.title, 'data-row-id': row.item.id }, [
                             h('button', {
                                 type: 'button',
                                 'data-toggle': row.item.title,
@@ -183,13 +183,13 @@ describe('PdfOutline branch expansion', () => {
         ];
         const getDestination = vi.fn(async (dest: string) => {
             if (dest === 'dest-intro') {
-                return [0, {name: 'Fit'}];
+                return [0, { name: 'Fit' }];
             }
             if (dest === 'dest-sec-5' || dest === 'dest-sec-5-open') {
-                return [4, {name: 'Fit'}];
+                return [4, { name: 'Fit' }];
             }
             if (dest === 'dest-sec-12') {
-                return [11, {name: 'Fit'}];
+                return [11, { name: 'Fit' }];
             }
             return null;
         });
