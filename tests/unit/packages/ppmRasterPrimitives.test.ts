@@ -8,11 +8,21 @@ import {
     parsePnmHeader,
     quarterTurnInverseAffine,
     readPnmSize,
+    reducePnmForReread,
     rotatePnmQuarterTurns,
     writePpmTile,
 } from '@ocr-core/ppmRaster';
 
 describe('ppmRaster shared header and row-packing primitives', () => {
+    it.each([1 as const, 3 as const])('reduces a %i-channel page without mutating the retained raster', (channels) => {
+        const ramp = (levels: number[]) => Uint8Array.from(levels.flatMap((level) => (channels === 1 ? [level] : [level, 255 - level, 0])));
+        const original = encodePnm(5, 1, channels, ramp([0, 40, 80, 120, 160]));
+        const source = original.slice();
+        expect(reducePnmForReread(source)).toEqual(encodePnm(4, 1, channels, ramp([5, 55, 105, 155])));
+        expect(source).toEqual(original);
+        expect(() => reducePnmForReread(source.subarray(0, -1))).toThrow('Invalid OCR reread raster');
+    });
+
     it.each([
         {format: 'P5', channels: 1 as const, bytes: [77, 149, 29]},
         {format: 'P6', channels: 3 as const, bytes: [255, 0, 0, 0, 255, 0, 0, 0, 255]},

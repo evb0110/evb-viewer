@@ -358,3 +358,38 @@ export function composeOcrAffines(
     const [a2, b2, c2, d2, e2, f2] = inner;
     return [a1 * a2 + c1 * b2, b1 * a2 + d1 * b2, a1 * c2 + c1 * d2, b1 * c2 + d1 * d2, a1 * e2 + c1 * f2 + e1, b1 * e2 + d1 * f2 + f1];
 }
+
+/** A four-fifths reread of the same page. Sample at pixel centres to retain thin strokes and dots. */
+export function reducePnmForReread(source: Uint8Array) {
+    const header = parsePnmHeader(source);
+    if (!header || header.expectedTotalBytes !== source.byteLength) {
+        throw new Error('Invalid OCR reread raster');
+    }
+    const {width, height, channels, headerBytes} = header;
+    const w = Math.max(1, Math.round(width * 0.8));
+    const h = Math.max(1, Math.round(height * 0.8));
+    const {image, offset} = createPpmRaster(w, h, channels);
+    const stride = width * channels;
+    let dest = offset;
+    for (let y = 0; y < h; y += 1) {
+        const v = ((y + 0.5) * height) / h - 0.5;
+        const top = Math.floor(v);
+        const fy = v - top;
+        const row = headerBytes + top * stride;
+        const next = top + 1 < height ? row + stride : row;
+        for (let x = 0; x < w; x += 1) {
+            const u = ((x + 0.5) * width) / w - 0.5;
+            const left = Math.floor(u);
+            const fx = u - left;
+            const right = Math.min(width - 1, left + 1);
+            for (let c = 0; c < channels; c += 1) {
+                const a = left * channels + c;
+                const b = right * channels + c;
+                const above = source[row + a]! * (1 - fx) + source[row + b]! * fx;
+                const below = source[next + a]! * (1 - fx) + source[next + b]! * fx;
+                image[dest++] = Math.round(above * (1 - fy) + below * fy);
+            }
+        }
+    }
+    return image;
+}

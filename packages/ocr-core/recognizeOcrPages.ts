@@ -28,6 +28,7 @@ import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingu
 import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
 import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
 import {composeOcrAffines, quarterTurnInverseAffine, type TQuarterTurnDegrees} from '@ocr-core/ppmRaster';
+import {applySyriacReread, needsSyriacReread} from '@ocr-core/syriacReread';
 import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
 import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
 
@@ -626,6 +627,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 const passPlans = plan.passes.map((pass) => enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options));
                 const passPages: IHocrPage[][] = Array.from({length: passPlans.length});
                 const executionOrder = planMultilingualPassExecutionOrder(passPlans, laneState);
+                let syriacReread: IHocrPage | undefined;
                 let upsampled = false;
                 for (let orderIndex = 0; orderIndex < executionOrder.length; orderIndex += 1) {
                     const passIndex = executionOrder[orderIndex]!;
@@ -667,6 +669,26 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                             break;
                         }
                     }
+                    // Reuse the hot Syriac model and the same oriented, preprocessed raster.
+                    const page = recognized[0];
+                    if (
+                        plan.passes[passIndex]!.script === 'syriac' &&
+                        plan.passes.length === 2 &&
+                        plan.passes.some((pass) => pass.script === 'latin') &&
+                        page &&
+                        needsSyriacReread(page)
+                    ) {
+                        try {
+                            const reduced = {...passPlan, runtime: {...passPlan.runtime, reducedRaster: true as const}};
+                            const reread = await input.runEngine({image: raster.image, passes: [reduced]}, laneSignal);
+                            throwIfAborted(laneSignal);
+                            syriacReread = readHocrPages(decodeHocr(reread.passes[0]!.outputs[0]))[0];
+                        } catch (error) {
+                            rethrowIfJobFatal(error);
+                            throwIfAborted(laneSignal);
+                            // The native reading is complete even when the optional reread fails.
+                        }
+                    }
                     passPages[passIndex] = recognized;
                 }
                 if (upsampled) {
@@ -703,6 +725,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                             pages: passPages[index] ?? [],
                         })),
                     );
+                    if (syriacReread && pages[0]) {
+                        applySyriacReread(pages[0], syriacReread);
+                    }
                 }
                 break;
             }
