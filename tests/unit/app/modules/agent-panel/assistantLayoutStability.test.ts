@@ -130,7 +130,8 @@ describe('UI-70 the picker rail keeps its footprint during search', () => {
                 {id: 'new', label: 'Alpha Plus'},
             ],
         });
-        const host = mount(AssistantModelPickerContent, () => ({instances: [provider], selection: null, onPick}));
+        const empty = createAssistantInstance({id: 'empty', models: []});
+        const host = mount(AssistantModelPickerContent, () => ({instances: [empty, provider], selection: null, onPick}));
         const labels = () => [...host.querySelectorAll('.row-name')].map((node) => node.textContent);
         const jump = (code: string) => window.dispatchEvent(new KeyboardEvent('keydown', {code, ctrlKey: true, cancelable: true}));
         await settle();

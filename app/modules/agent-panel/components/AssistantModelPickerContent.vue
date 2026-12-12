@@ -258,9 +258,7 @@ const chosenTab = ref<string | null>(null);
 const tab = computed(
     (): string =>
         chosenTab.value ??
-        (items.value.some((item) => item.isFavorite)
-            ? 'favorites'
-            : (selection?.instanceId ?? providers.value[0]?.instance.id ?? 'favorites')),
+        (items.value.some((item) => item.isFavorite) ? 'favorites' : (selection?.instanceId ?? items.value[0]?.instance.id ?? 'favorites')),
 );
 // Older models stay folded unless the selected model is one of them; each toggle flips that default.
 const toggledLegacy = ref(new Set<string>());
