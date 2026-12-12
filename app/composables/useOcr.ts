@@ -49,7 +49,7 @@ export const useOcr = () => {
     const toast = useToast();
     const { localizeOcrError } = useOcrErrorLocalizer();
 
-    const availableLanguages = ref<IOcrLanguage[]>([]);
+    const availableLanguages = shallowRef<IOcrLanguage[]>([]);
     const languageLoadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
     const settings = ref<IOcrSettings>({
         pageRange: 'all',
@@ -68,18 +68,18 @@ export const useOcr = () => {
         processedCount: 0,
         phaseProgress: null,
     });
-    const results = ref<IOcrResults>({
+    const results = shallowRef<IOcrResults>({
         pages: new Map(),
         languages: [],
         completedAt: null,
         searchablePdfResult: null,
     });
     const error = ref<string | null>(null);
-    const lastRunReport = ref<IOcrRunReport | null>(null);
+    const lastRunReport = shallowRef<IOcrRunReport | null>(null);
     const isExporting = ref(false);
 
-    const activeRunSettings = ref<IOcrSettings | null>(null);
-    const lastCompletedRunSettings = ref<IOcrSettings | null>(null);
+    const activeRunSettings = shallowRef<IOcrSettings | null>(null);
+    const lastCompletedRunSettings = shallowRef<IOcrSettings | null>(null);
 
     let activeRun: IJobRun<TOcrCompleteResult, IOcrCancelResult> | null = null;
     let pendingRunToken: symbol | null = null;

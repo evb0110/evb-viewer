@@ -44,6 +44,7 @@ import type {
     IDocumentPageSourceFeaturePackEmit,
     IDocumentPageSourceFeaturePackProps,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
+import type { IDocumentPageSourceSearchMatchEntry } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 import { useDocumentPageSourceRuntime } from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
 import { injectDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
@@ -89,6 +90,23 @@ const {
 });
 const viewerRuntime = injectDocumentViewerRuntime();
 const isPagePaintHidden = computed(() => (viewerRuntime?.livePagePaintMode.value ?? 'visible') !== 'visible');
+const EMPTY_SEARCH_MATCH_ENTRIES: readonly IDocumentPageSourceSearchMatchEntry[] = Object.freeze([]);
+const searchResultsByPageIndex = computed<ReadonlyMap<number, readonly IDocumentPageSourceSearchMatchEntry[]>>(() => {
+    const byPage = new Map<number, IDocumentPageSourceSearchMatchEntry[]>();
+    searchResults.forEach((result, resultIndex) => {
+        const entry: IDocumentPageSourceSearchMatchEntry = { result, resultIndex };
+        const existing = byPage.get(result.pageIndex);
+        if (existing) {
+            existing.push(entry);
+        } else {
+            byPage.set(result.pageIndex, [entry]);
+        }
+    });
+    return byPage;
+});
+const currentSearchResultPageIndex = computed(() =>
+    currentSearchResultIndex >= 0 ? (searchResults[currentSearchResultIndex]?.pageIndex ?? -1) : -1,
+);
 function shouldDeferSkeleton(pageNumber: number) {
     const visual = viewerRuntime?.openSurface.viewportSession.value.visual;
     return (
@@ -96,9 +114,10 @@ function shouldDeferSkeleton(pageNumber: number) {
     );
 }
 function getPageVisualProps(pageNumber: number, hostOwnsSkeleton = false) {
+    const pageIndex = pageNumber - 1;
     return {
-        contentHeight: pageLayouts.value[pageNumber - 1]?.height ?? 760,
-        currentSearchResultIndex,
+        contentHeight: pageLayouts.value[pageIndex]?.height ?? 760,
+        currentSearchResultIndex: currentSearchResultPageIndex.value === pageIndex ? currentSearchResultIndex : -1,
         deferSkeleton: shouldDeferSkeleton(pageNumber),
         documentLoadGeneration: loadGeneration.value,
         errorMessage: presentation.getVisualError(pageNumber),
@@ -110,7 +129,7 @@ function getPageVisualProps(pageNumber: number, hostOwnsSkeleton = false) {
         openSurfaceGeneration: activeOpenSurfaceGeneration.value,
         pageNumber,
         renderGeneration: presentation.getRenderGeneration(pageNumber),
-        searchResults,
+        searchResults: searchResultsByPageIndex.value.get(pageIndex) ?? EMPTY_SEARCH_MATCH_ENTRIES,
         surface: presentation.getSurface(pageNumber),
         visual: presentation.getVisual(pageNumber),
     };

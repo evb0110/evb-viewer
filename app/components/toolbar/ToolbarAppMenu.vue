@@ -465,7 +465,7 @@ const menuOpen = computed({
     set: (open: boolean) => emit('update:open', open),
 });
 const isCompactViewport = useMediaQuery('(max-width: 640px)');
-const activeSubmenuTrail = ref<string[]>([]);
+const activeSubmenuTrail = shallowRef<string[]>([]);
 
 watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
     if (!isOpen || !isCompact) {

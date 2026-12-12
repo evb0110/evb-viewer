@@ -58,7 +58,7 @@ const resolvedStyle = computed(() => {
 
 const { t } = useTypedI18n();
 const documentTarget = typeof document === 'undefined' ? undefined : document;
-const menuElement = ref<HTMLElement | null>(null);
+const menuElement = useTemplateRef<HTMLElement>('menuElement');
 let previouslyFocusedElement: HTMLElement | null = null;
 let pointerFocusPending = false;
 let lastInputWasKeyboard = false;

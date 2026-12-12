@@ -285,6 +285,33 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         return presented;
     }
 
+    // Claim the opening surface synchronously during setup when this view mounts
+    // onto an already-loaded document (for example, Split Right or a moved tab)
+    // so synchronously mounted viewer children see the view's reading anchor
+    // before their first placement instead of defaulting to page 1.
+    function claimPresentedSurface() {
+        if (isDisposed()) {
+            return;
+        }
+        const current = snapshot.value;
+        if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null || current.deferredRestore) {
+            return;
+        }
+        if (hasDocument.value && options.openSurface.snapshot.value.phase === 'idle') {
+            beginOpenSurfaceWithPageShape(
+                options.openSurface,
+                {
+                    documentId: String(current.identity.originalPath ?? current.identity.documentRef ?? current.sessionId),
+                    documentRevision: `open-intent:view:${view.tabId}`,
+                    provisional: true,
+                },
+                view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1,
+                null,
+            );
+        }
+    }
+    claimPresentedSurface();
+
     // A remounted view starts from its retained place through the same opening
     // initializer. An unloaded document restores in one transaction; nesting
     // another would supersede it and reopen its surface at page 1.
@@ -298,18 +325,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
             return;
         }
         if (hasDocument.value) {
-            if (options.openSurface.snapshot.value.phase === 'idle') {
-                beginOpenSurfaceWithPageShape(
-                    options.openSurface,
-                    {
-                        documentId: String(current.identity.originalPath ?? current.identity.documentRef ?? current.sessionId),
-                        documentRevision: `open-intent:view:${view.tabId}`,
-                        provisional: true,
-                    },
-                    view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1,
-                    null,
-                );
-            }
+            claimPresentedSurface();
         } else if (path && !(current.dirty && current.recoveryWorkingCopyPath)) {
             // Reloading a tab the session already held is not the reader
             // opening the file: Recent Files keeps their last open. A file the

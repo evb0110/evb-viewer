@@ -41,7 +41,7 @@
                 class="pdf-thumbnail-drop pdf-thumbnail-drop--after"
             />
             <span
-                v-if="isDragging && draggedPages.includes(pageNumber)"
+                v-if="isDragging && draggedPageSet.has(pageNumber)"
                 class="pdf-thumbnail-dragged"
                 hidden
             />
@@ -297,6 +297,7 @@ const {
             filePaths,
         }),
 });
+const draggedPageSet = computed(() => new Set(draggedPages.value));
 
 async function revealPage(page: number) {
     await list.value?.revealPage(page);

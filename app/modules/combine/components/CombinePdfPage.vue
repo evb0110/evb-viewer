@@ -206,12 +206,12 @@ const {
 
 const { t } = useTypedI18n();
 const listTitleId = useId();
-const fileInputRef = ref<HTMLInputElement | null>(null);
-const files = ref<ICombineFile[]>([]);
+const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef');
+const files = shallowRef<ICombineFile[]>([]);
 const matchImagePageWidths = ref(false);
 const reorderAnnouncement = ref('');
 const isDraggingOver = ref(false);
-const dragDepth = ref(0);
+let dragDepth = 0;
 const combineCapabilities = getCombinePdfCapabilities();
 const COMBINE_FILE_ACCEPT = combineCapabilities.supportedExtensions.join(',');
 
@@ -328,7 +328,7 @@ function handleFileInputChange(event: Event) {
 }
 
 function resetDragOverlay() {
-    dragDepth.value = 0;
+    dragDepth = 0;
     isDraggingOver.value = false;
 }
 
@@ -336,7 +336,7 @@ function handleDragEnter() {
     if (queueMutationLocked.value) {
         return;
     }
-    dragDepth.value += 1;
+    dragDepth += 1;
     isDraggingOver.value = true;
 }
 
@@ -353,8 +353,8 @@ function handleDragOver(event: DragEvent) {
 }
 
 function handleDragLeave() {
-    dragDepth.value = Math.max(0, dragDepth.value - 1);
-    if (dragDepth.value === 0) {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
         isDraggingOver.value = false;
     }
 }

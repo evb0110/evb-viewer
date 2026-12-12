@@ -5,7 +5,7 @@
             class="assistant-timeline app-scrollbar"
             role="log"
             :aria-label="t('assistant.conversation')"
-            @scroll="handleScroll"
+            @scroll.passive="handleScroll"
             @click="handleDisclosure"
         >
             <div
@@ -144,8 +144,8 @@ const emit = defineEmits<{
     'update:scroll': [state: IAssistantTimelineScrollState];
 }>();
 const { t } = useTypedI18n();
-const viewport = ref<HTMLElement | null>(null);
-const content = ref<HTMLElement | null>(null);
+const viewport = useTemplateRef<HTMLElement>('viewport');
+const content = useTemplateRef<HTMLElement>('content');
 const now = ref(Date.now());
 const elapsed = computed(() => Math.max(0, Math.floor((now.value - (turn?.startedAtMs ?? now.value)) / 1000)));
 const { pause, resume } = useIntervalFn(
@@ -225,16 +225,29 @@ function needsAnotherModel(item: IAssistantItem) {
 const END_BAND = 48;
 const follow = ref<'following' | 'released'>('following');
 let lastScrollTop = 0;
-const anchorId = ref<string | null>(null);
+let anchorId: string | null = null;
 const anchorSpace = ref(0);
+let lastEmittedFollow: IAssistantTimelineScrollState['follow'] | null = null;
+let lastEmittedScrollTop: number | null = null;
+function resetEmittedScrollState() {
+    lastEmittedFollow = null;
+    lastEmittedScrollTop = null;
+}
 function emitScrollState() {
     const element = viewport.value;
     if (!element) {
         return;
     }
+    const nextFollow = follow.value;
+    const nextScrollTop = element.scrollTop;
+    if (lastEmittedFollow === nextFollow && lastEmittedScrollTop === nextScrollTop) {
+        return;
+    }
+    lastEmittedFollow = nextFollow;
+    lastEmittedScrollTop = nextScrollTop;
     emit('update:scroll', {
-        follow: follow.value,
-        scrollTop: element.scrollTop,
+        follow: nextFollow,
+        scrollTop: nextScrollTop,
     });
 }
 function handleScroll() {
@@ -260,6 +273,7 @@ function scrollToEnd() {
     }
 }
 function restoreSavedScroll() {
+    resetEmittedScrollState();
     const element = viewport.value;
     if (!element) {
         return;
@@ -300,8 +314,8 @@ function measureAnchorSpace() {
     const element = viewport.value;
     const body = content.value;
     const anchor =
-        anchorId.value && body
-            ? [...body.querySelectorAll<HTMLElement>('[data-row-id]')].find((node) => node.dataset.rowId === anchorId.value)
+        anchorId && body
+            ? [...body.querySelectorAll<HTMLElement>('[data-row-id]')].find((node) => node.dataset.rowId === anchorId)
             : undefined;
     if (!element || !body || !anchor) {
         return 0;
@@ -353,14 +367,14 @@ watch(
         const resetSession = session !== previousSession;
         const user = userId && userId !== previousUserId ? latestUser.value : null;
         if (resetSession) {
-            anchorId.value = null;
+            anchorId = null;
             disclosurePending = false;
             cancelDisclosureFrame();
             restoreSavedScroll();
             return;
         }
         if (user && (user === items.at(-1) || (running && user.turnId === turn?.id))) {
-            anchorId.value = userId ?? null;
+            anchorId = userId ?? null;
             disclosurePending = false;
             cancelDisclosureFrame();
             follow.value = 'following';

@@ -393,7 +393,7 @@ onDeactivated(() => {
 });
 const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
-const startBusyTabIds = ref<ReadonlySet<string>>(new Set());
+const startBusyTabIds = shallowRef<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
 const { isBrowserRuntime, isDesktopRuntime } = useRuntimeEnvironment();
 const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint({
@@ -414,7 +414,7 @@ const isWorkspaceLayoutResizing = computed(
 const fullscreenSupported = ref(true);
 let zenModeRequestInFlight = false;
 const workspaceMemoryBudget = useWorkspaceMemoryPressureMonitor();
-const tabActivationOrder = ref<string[]>([]);
+const tabActivationOrder = shallowRef<string[]>([]);
 watch(
     [activeTabId, tabs],
     ([tabId, nextTabs], previous) => {

@@ -9,6 +9,7 @@ import {
     provide,
     readonly,
     ref,
+    shallowRef,
     type ComputedRef,
     type InjectionKey,
     type Ref,
@@ -153,13 +154,13 @@ function captureUpdateFailure(error: unknown, action: TUpdateFailureAction, mess
 }
 
 export function createAppUpdatesOwner(): IAppUpdatesOwner {
-    const status = ref<IAppUpdateStatus>({ ...DEFAULT_STATUS });
+    const status = shallowRef<IAppUpdateStatus>({ ...DEFAULT_STATUS });
     const dialogOpen = ref(false);
-    const initialized = ref(false);
+    let initialized = false;
     let statusUnsubscribe: (() => void) | null = null;
     let initializationPromise: Promise<boolean> | null = null;
     let ownerGeneration = 0;
-    const activeUpdateFailure = ref<TUpdateFailureCapture | null>(null);
+    const activeUpdateFailure = shallowRef<TUpdateFailureCapture | null>(null);
 
     function closeDialog() {
         dialogOpen.value = false;
@@ -230,7 +231,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     }
 
     async function ensureInitialized() {
-        if (initialized.value) {
+        if (initialized) {
             return true;
         }
         if (initializationPromise) {
@@ -248,7 +249,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             if (!isCurrentGeneration()) {
                 return;
             }
-            if (!initialized.value || currentState.requestedHere === true) {
+            if (!initialized || currentState.requestedHere === true) {
                 applyStatus(
                     currentState.phase === 'downloaded'
                         ? {
@@ -265,7 +266,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             if (!isCurrentGeneration()) {
                 return;
             }
-            initialized.value = true;
+            initialized = true;
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
             if ((nextStatus.reason === 'install-failed' || nextStatus.reason === 'update-applied') && nextStatus.requestedHere === false) {
                 void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update report', error));
@@ -282,7 +283,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
                 if (!isCurrentGeneration()) {
                     return false;
                 }
-                initialized.value = true;
+                initialized = true;
                 return true;
             } catch (error) {
                 if (!isCurrentGeneration()) {
@@ -290,7 +291,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
                 }
                 const message = toErrorMessage(error);
                 const failure = captureUpdateFailure(error, 'load', 'Failed to load update status');
-                if (initialized.value) {
+                if (initialized) {
                     return true;
                 }
 
@@ -310,7 +311,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
                 if (statusUnsubscribe === unsubscribe) {
                     statusUnsubscribe = null;
                 }
-                initialized.value = false;
+                initialized = false;
                 return false;
             } finally {
                 if (isCurrentGeneration()) {
@@ -438,7 +439,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             statusUnsubscribe = null;
         }
         initializationPromise = null;
-        initialized.value = false;
+        initialized = false;
         activeUpdateFailure.value = null;
         status.value = { ...DEFAULT_STATUS };
         closeDialog();
@@ -455,7 +456,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     return {
         status,
         dialogOpen: readonly(dialogOpen),
-        activeUpdateFailure: readonly(activeUpdateFailure),
+        activeUpdateFailure: shallowReadonly(activeUpdateFailure),
         dialogVersion,
         isCheckInProgress,
         isUpdateSupported,

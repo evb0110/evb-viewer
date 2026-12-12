@@ -81,8 +81,8 @@ const assistantTabStoreKey: InjectionKey<IAssistantTabStore> = Symbol('assistant
 export function createAssistantTabStore(options: { initialSelection?: IAssistantSelection | null } = {}): IAssistantTabStore {
     const supported = ref(true);
     const enabled = ref(true);
-    const instances = ref<IAssistantInstanceStatus[]>([]);
-    const defaultSelection = ref<IAssistantSelection | null>(options.initialSelection ? { ...options.initialSelection } : null);
+    const instances = shallowRef<IAssistantInstanceStatus[]>([]);
+    const defaultSelection = shallowRef<IAssistantSelection | null>(options.initialSelection ? { ...options.initialSelection } : null);
     const entriesByTabId = reactive<Record<string, ITabAssistantStoreEntry>>({});
 
     function ensureEntry(tabId: string, seedSelection?: IAssistantSelection | null): ITabAssistantStoreEntry {

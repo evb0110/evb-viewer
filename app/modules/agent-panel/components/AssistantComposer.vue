@@ -151,7 +151,7 @@ function handleKeydown(event: KeyboardEvent) {
 function focus() {
     input.value?.focus({ preventScroll: true });
 }
-const picker = ref<{ open: () => void } | null>(null);
+const picker = useTemplateRef<{ open: () => void }>('picker');
 onMounted(() => {
     if (hasDocument) {
         focus();

@@ -210,9 +210,9 @@ const emit = defineEmits<{
 }>();
 const { t } = useTypedI18n();
 const listId = useId();
-const search = ref<HTMLInputElement | null>(null);
-const list = ref<HTMLElement | null>(null);
-const rail = ref<HTMLElement | null>(null);
+const search = useTemplateRef<HTMLInputElement>('search');
+const list = useTemplateRef<HTMLElement>('list');
+const rail = useTemplateRef<HTMLElement>('rail');
 const query = ref('');
 const { favoriteKeys, toggleFavorite } = useAssistantModelFavorites();
 // Beside the rail, like T3 Code, so the list stays readable under the pointer.
@@ -261,7 +261,7 @@ const tab = computed(
         (items.value.some((item) => item.isFavorite) ? 'favorites' : (selection?.instanceId ?? items.value[0]?.instance.id ?? 'favorites')),
 );
 // Older models stay folded unless the selected model is one of them; each toggle flips that default.
-const toggledLegacy = ref(new Set<string>());
+const toggledLegacy = shallowRef(new Set<string>());
 const activeItem = computed(() => items.value.find((item) => item.key === activeKey.value));
 function isLegacyExpanded(instanceId: string) {
     const holdsActive =

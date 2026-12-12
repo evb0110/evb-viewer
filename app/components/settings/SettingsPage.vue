@@ -50,7 +50,7 @@ const { t } = useTypedI18n();
 const page = useTemplateRef<InstanceType<typeof AppToolPageShell>>('page');
 const content = useTemplateRef<HTMLElement>('content');
 const body = computed(() => page.value?.body);
-const openDisclosures = ref<TSettingsDisclosure[]>([]);
+const openDisclosures = shallowRef<TSettingsDisclosure[]>([]);
 let scrollToRestore: number | null = 0;
 watch(
     () => presentation,

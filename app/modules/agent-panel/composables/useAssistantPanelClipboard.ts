@@ -6,7 +6,7 @@ import { defaultDocument, tryOnScopeDispose, useClipboard, useTimeoutFn } from '
 
 export const useAssistantPanelClipboard = (options: { t: TTranslateFn }) => {
     const copiedMessageId = ref<string | null>(null);
-    const panelRef = ref<HTMLElement | null>(null);
+    const panelRef = shallowRef<HTMLElement | null>(null);
     const { reportRuntimeError } = useRuntimeErrorReports();
     const { copy } = useClipboard();
     const copiedReset = useTimeoutFn(

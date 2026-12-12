@@ -157,7 +157,7 @@ const emit = defineEmits<{
     'update:selected': [value: IScanCleanupZoneSelection | null];
 }>();
 const { t } = useTypedI18n();
-const editor = ref<HTMLElement | null>(null);
+const editor = useTemplateRef<HTMLElement>('editor');
 const draft = shallowRef<TZoneDrag | null>(null);
 const handles: readonly TScanCleanupZoneCorner[] = ['nw', 'ne', 'se', 'sw'];
 const frameStyle = computed<CSSProperties>(() => ({

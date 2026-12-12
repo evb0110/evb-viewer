@@ -93,7 +93,7 @@ const {
     discardPendingDiagnostics,
     resendPendingDiagnosticOnce,
 } = useRuntimeErrorReports();
-const diagnosticsConsentBusy = ref<string | null>(null);
+let diagnosticsConsentBusy: string | null = null;
 const { presentFailureToast } = useFailureToast();
 
 const settingsSaveFailurePresentation = computed<IFailurePresentation | null>(() => {
@@ -250,11 +250,11 @@ async function handleCopyFatalRuntimeDetail() {
 
 async function grantDiagnosticsConsent(report: IRuntimeErrorReport) {
     const lease = report.pendingDiagnostic;
-    if (diagnosticsConsentBusy.value !== null || !lease?.isLive || settings.value.clientDiagnosticsPreference !== 'unknown') {
+    if (diagnosticsConsentBusy !== null || !lease?.isLive || settings.value.clientDiagnosticsPreference !== 'unknown') {
         return;
     }
 
-    diagnosticsConsentBusy.value = report.id;
+    diagnosticsConsentBusy = report.id;
     const presentationRoute = route.fullPath;
     const previousPreference = settings.value.clientDiagnosticsPreference;
     updateSetting('clientDiagnosticsPreference', 'granted');
@@ -275,19 +275,19 @@ async function grantDiagnosticsConsent(report: IRuntimeErrorReport) {
             resendPendingDiagnosticOnce();
         }
     }
-    diagnosticsConsentBusy.value = null;
+    diagnosticsConsentBusy = null;
 }
 
 function denyDiagnosticsConsent(report: IRuntimeErrorReport) {
-    if (diagnosticsConsentBusy.value !== null) {
+    if (diagnosticsConsentBusy !== null) {
         return;
     }
 
-    diagnosticsConsentBusy.value = report.id;
+    diagnosticsConsentBusy = report.id;
     updateSetting('clientDiagnosticsPreference', 'denied');
     discardPendingDiagnostics();
     void saveSettings().finally(() => {
-        diagnosticsConsentBusy.value = null;
+        diagnosticsConsentBusy = null;
     });
 }
 

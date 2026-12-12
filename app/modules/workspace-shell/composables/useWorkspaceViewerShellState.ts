@@ -115,7 +115,7 @@ export const useWorkspaceViewerShellState = (
         }
         return boundedMirror.value;
     });
-    const thumbnailInvalidationRequest = ref<{
+    const thumbnailInvalidationRequest = shallowRef<{
         id: number;
         pages: number[];
         expectedDocumentRevision?: string;

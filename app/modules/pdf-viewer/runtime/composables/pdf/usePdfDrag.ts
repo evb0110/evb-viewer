@@ -2,20 +2,16 @@ import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/view
 
 export const usePdfDrag = (dragModeEnabled: () => boolean, viewportWritePort: IPdfViewportWritePort) => {
     const isDragging = ref(false);
-    const dragStart = ref({
-        x: 0,
-        y: 0,
-    });
+    let dragStartX = 0;
+    let dragStartY = 0;
 
     function startDrag(e: MouseEvent, container: HTMLElement | null) {
         if (!dragModeEnabled() || !container) {
             return;
         }
         isDragging.value = true;
-        dragStart.value = {
-            x: e.clientX,
-            y: e.clientY,
-        };
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
         e.preventDefault();
     }
 
@@ -23,8 +19,8 @@ export const usePdfDrag = (dragModeEnabled: () => boolean, viewportWritePort: IP
         if (!dragModeEnabled() || !isDragging.value || !container) {
             return;
         }
-        const dx = e.clientX - dragStart.value.x;
-        const dy = e.clientY - dragStart.value.y;
+        const dx = e.clientX - dragStartX;
+        const dy = e.clientY - dragStartY;
         const intentId = `pan-drag:${String(e.timeStamp)}`;
         viewportWritePort.apply(container, {
             intent: viewportWritePort.beginIntent(intentId),
@@ -32,10 +28,8 @@ export const usePdfDrag = (dragModeEnabled: () => boolean, viewportWritePort: IP
             left: container.scrollLeft - dx,
             top: container.scrollTop - dy,
         });
-        dragStart.value = {
-            x: e.clientX,
-            y: e.clientY,
-        };
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
     }
 
     function stopDrag() {

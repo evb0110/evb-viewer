@@ -81,9 +81,9 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         options.viewState.viewMode,
     ];
     const state = computed(() => session.value?.state ?? 'idle');
-    const selectionRect = ref<ILocalRect | null>(null);
-    const flashRect = ref<ILocalRect | null>(null);
-    const badgePosition = ref<IBadgePosition | null>(null);
+    const selectionRect = shallowRef<ILocalRect | null>(null);
+    const flashRect = shallowRef<ILocalRect | null>(null);
+    const badgePosition = shallowRef<IBadgePosition | null>(null);
     const isActive = computed(() => state.value !== 'idle' && state.value !== 'success');
     const isCleanPaint = computed(() => state.value === 'capturing');
     const { t } = useTypedI18n();

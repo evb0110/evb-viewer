@@ -9,6 +9,9 @@ export function useMenuFocusPreservation(isOpen: () => boolean, items: () => unk
     return watch(
         items,
         () => {
+            if (!isOpen()) {
+                return;
+            }
             // A submenu opens its own panel of the same kind, portalled apart from the root.
             const panels = [...document.querySelectorAll<HTMLElement>(panelSelector)];
             const focused = document.activeElement;

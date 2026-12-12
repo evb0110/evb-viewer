@@ -219,7 +219,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
     const captureFramePresentation = options.captureFramePresentation ?? (() => undefined as TPresentation);
     const frameIsSettled = options.frameIsSettled ?? (() => true);
     const presentationTransitionKey = options.presentationTransitionKey;
-    const rawPixelSwap = ref(createPreviewImageSwap());
+    const rawPixelSwap = shallowRef(createPreviewImageSwap());
     const rawPixelSwapCompletion = useTimeoutFn((url: string) => completeRawPixelSwap(url), SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS, {
         immediate: false,
     });
