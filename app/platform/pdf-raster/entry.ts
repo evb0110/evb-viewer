@@ -13,12 +13,8 @@ import {
     type TPdfRasterRendererToSinkMessage,
     type TPdfRasterSinkToRendererMessage,
 } from '@contracts/pdfRasterJob';
-import {
-    createBrowserPdfBoxRaster,
-    openRangePdfDocument,
-    streamBrowserPdfRasterTiles,
-    toTransferableUint8Array,
-} from '@app/platform/browser-api/public';
+import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+import {createBrowserPdfBoxRaster, openRangePdfDocument, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/public';
 import {AnnotationMode, type IPdfDocument, type IPdfPage} from '@app/types/pdfDocument';
 import {normalizePdfPageRotation} from '@pdf-core/popplerPageGeometry';
 
