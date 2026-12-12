@@ -88,7 +88,10 @@ const workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
 const recognitionPreset = process.env.EVB_OCR_QUALITY_OPTIONS ?? 'defaults';
 let recognitionOptions;
 let runEngine;
-let pageOpsAdapter;
+let cliAdapters;
+function loadCliAdapters() {
+    return (cliAdapters ??= tsImport('./scanCleanupCliAdapters.ts', import.meta.url));
+}
 
 function deterministicNoise(seed) {
     let state = seed >>> 0;
@@ -144,6 +147,7 @@ async function loadProductionRunner() {
         },
         stdin: {
             contents: `
+                export {setScanCleanupEngineLaneOpenerForTests} from './electron/features/scan-cleanup/engine/scanCleanupEngineClient.ts';
                 export {runProductionOcrQualityCase} from './electron/features/ocr/pipeline/runProductionOcrQualityCase.ts';
                 export {getScanCleanupEngineIdentity} from './electron/features/scan-cleanup/public/scanCleanupEngine.ts';
                 export {createTesseractEngine} from './packages/ocr-core/tesseractEngine.ts';
@@ -161,7 +165,14 @@ async function loadProductionRunner() {
         target: 'node22',
         tsconfig: join(repositoryRoot, 'tsconfig.base.json'),
     });
-    return import(`${pathToFileURL(bundlePath).href}?run=${Date.now()}`);
+    return loadOcrBundle(bundlePath);
+}
+
+/** Node has no Electron utility process. Share the CLI's real WASM host with both bundles. */
+async function loadOcrBundle(bundlePath) {
+    const bundle = await import(`${pathToFileURL(bundlePath).href}?run=${Date.now()}`);
+    bundle.setScanCleanupEngineLaneOpenerForTests((await loadCliAdapters()).openCliScanCleanupLane);
+    return bundle;
 }
 
 async function loadProductionPipeline() {
@@ -170,6 +181,7 @@ async function loadProductionPipeline() {
         bundle: true,
         stdin: {
             contents: `
+                export {setScanCleanupEngineLaneOpenerForTests} from './electron/features/scan-cleanup/engine/scanCleanupEngineClient.ts';
                 export {runOcrJob} from './electron/features/ocr/pipeline/runOcrJob.ts';
                 export {configureMainJobBroker} from './electron/resources/jobBroker.ts';
                 export {initializeHostResourceProfile} from './electron/resources/hostResourceProfile.ts';
@@ -187,7 +199,7 @@ async function loadProductionPipeline() {
         target: 'node22',
         tsconfig: join(repositoryRoot, 'tsconfig.base.json'),
     });
-    const pipeline = await import(`${pathToFileURL(bundlePath).href}?run=${Date.now()}`);
+    const pipeline = await loadOcrBundle(bundlePath);
     // The app configures these at startup; OCR page leases need them.
     pipeline.configureMainJobBroker(
         pipeline.initializeHostResourceProfile({
@@ -213,8 +225,7 @@ async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory
     if (result.layerPath === null) {
         return inputPath;
     }
-    pageOpsAdapter ??= tsImport('./scanCleanupCliAdapters.ts', import.meta.url);
-    const {runCliPageOps} = await pageOpsAdapter;
+    const {runCliPageOps} = await loadCliAdapters();
     await runCliPageOps(pdfPageOpsBinary, {
         kind: 'ocrTextLayer',
         inputPath,

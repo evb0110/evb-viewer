@@ -1,7 +1,7 @@
 import {describe, expect, it} from 'vitest';
 import {browserWasmCohorts} from '@scripts/stage-browser-wasm.mjs';
 import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
+import {batches, isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
 
 const ENGINE_MODULE = browserWasmPath('evb-tesseract.mjs').slice(1);
 const ENGINE_BINARY = browserWasmPath('evb-tesseract.wasm').slice(1);
@@ -111,5 +111,65 @@ describe('Yandex mirror public verification', () => {
             ),
         ).rejects.toThrow(`Public asset mismatch: ${ENGINE_MODULE}`);
         expect(published).toEqual([]);
+    });
+
+    it('runs sliding concurrency without chunk barriers, preserves output order, and stops dispatching after an error', async () => {
+        const gates = Array.from({length: 4}, () => Promise.withResolvers<number>());
+        const started: number[] = [];
+        let active = 0;
+        let maxActive = 0;
+
+        const run = batches(
+            [0, 1, 2, 3],
+            async (index) => {
+                started.push(index);
+                active += 1;
+                maxActive = Math.max(maxActive, active);
+                try {
+                    return await gates[index]!.promise;
+                } finally {
+                    active -= 1;
+                }
+            },
+            2,
+        );
+
+        await Promise.resolve();
+        expect(started).toEqual([0, 1]);
+        expect(maxActive).toBe(2);
+
+        // Resolving item 1 before item 0 must immediately dispatch item 2 (no chunk barrier).
+        gates[1]!.resolve(10);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(started).toEqual([0, 1, 2]);
+
+        gates[2]!.resolve(20);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(started).toEqual([0, 1, 2, 3]);
+
+        gates[0]!.resolve(0);
+        gates[3]!.resolve(30);
+        await expect(run).resolves.toEqual([0, 10, 20, 30]);
+        expect(maxActive).toBe(2);
+
+        // Errors stop dispatching remaining items and propagate the first rejection.
+        const dispatchedAfterError: number[] = [];
+        const errGate = Promise.withResolvers<void>();
+        const failing = batches(
+            [0, 1, 2, 3],
+            async (index) => {
+                dispatchedAfterError.push(index);
+                if (index === 0) {
+                    throw new Error('boom-0');
+                }
+                await errGate.promise;
+                return index;
+            },
+            2,
+        );
+        await new Promise((resolve) => setImmediate(resolve));
+        errGate.resolve();
+        await expect(failing).rejects.toThrow('boom-0');
+        expect(dispatchedAfterError).toEqual([0, 1]);
     });
 });

@@ -349,29 +349,6 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.gate.outputs.target_sha }}
 
-      - name: Configure Windows Defender build exclusions
-        if: runner.os == 'Windows'
-        shell: pwsh
-        # Exclude workspace and pnpm/Electron caches to avoid AV I/O overhead
-        # and file-lock retries during packaging, while leaving $RUNNER_TEMP
-        # ($installDir) scanned during installed NSIS verification.
-        run: |
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            $paths = @(
-              $env:GITHUB_WORKSPACE,
-              (Join-Path $env:LOCALAPPDATA 'pnpm'),
-              (Join-Path $env:USERPROFILE 'setup-pnpm'),
-              (Join-Path $env:USERPROFILE '.cache\electron')
-            ) | Where-Object { $_ }
-            foreach ($path in $paths) {
-              try {
-                Add-MpPreference -ExclusionPath $path
-              } catch {
-                Write-Host "Skipping Defender exclusion for ${path}: $($_.Exception.Message)"
-              }
-            }
-          }
-
       - name: Setup release environment
         uses: ./.github/actions/setup-release-env
         with:

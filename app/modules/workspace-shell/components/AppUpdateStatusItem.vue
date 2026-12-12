@@ -45,40 +45,34 @@
                 >
             </span>
         </AppTooltip>
-        <div
+        <AppTooltip
             v-else
-            class="update-status-idle"
+            key="check"
+            :text="checkForUpdatesLabel"
+            usefulness="always"
+            :delay-duration="400"
+            :content="{align: 'end'}"
         >
-            <AppTooltip
-                v-if="versionLabel"
-                key="version"
-                :text="versionTooltip"
-                usefulness="auto"
-                :delay-duration="400"
+            <button
+                ref="focusTarget"
+                type="button"
+                class="update-status-control update-status-check-button is-actionable"
+                :aria-label="checkForUpdatesLabel"
+                :aria-description="versionDescription"
+                @click="handleCheckClick"
             >
-                <span class="update-status-version">{{ versionLabel }}</span>
-            </AppTooltip>
-            <AppTooltip
-                key="check"
-                :text="checkForUpdatesLabel"
-                usefulness="always"
-                :delay-duration="400"
-            >
-                <button
-                    ref="focusTarget"
-                    type="button"
-                    class="update-status-check-button"
-                    :aria-label="checkForUpdatesLabel"
-                    @click="handleCheckClick"
+                <span
+                    v-if="versionLabel"
+                    class="update-status-version"
+                    >{{ versionLabel }}</span
                 >
-                    <UIcon
-                        name="i-ph-arrows-clockwise"
-                        class="update-status-icon"
-                        aria-hidden="true"
-                    />
-                </button>
-            </AppTooltip>
-        </div>
+                <UIcon
+                    name="i-ph-arrows-clockwise"
+                    class="update-status-icon"
+                    aria-hidden="true"
+                />
+            </button>
+        </AppTooltip>
         <!-- Announces stage changes, never each progress tick. -->
         <span
             class="sr-only"
@@ -108,7 +102,9 @@ const focusTarget = useTemplateRef<HTMLElement>('focusTarget');
 const presentation = computed(() => resolveUpdateStatusPresentation(status, t, locale));
 const normalizedAppVersion = computed(() => appVersion.trim());
 const versionLabel = computed(() => (normalizedAppVersion.value ? `v${normalizedAppVersion.value}` : ''));
-const versionTooltip = computed(() => (normalizedAppVersion.value ? t('about.version', {version: normalizedAppVersion.value}) : ''));
+const versionDescription = computed(() =>
+    normalizedAppVersion.value ? t('about.version', {version: normalizedAppVersion.value}) : undefined,
+);
 const checkForUpdatesLabel = computed(() => t('settings.checkForUpdates'));
 
 function handleCheckClick() {
@@ -148,60 +144,14 @@ watch(
     display: flex;
     align-items: center;
     flex: 0 0 auto;
-    inline-size: 34ch;
-    padding: var(--app-statusbar-padding);
+
+    /* Reserve progress text without moving the document metrics when a check starts. */
+    inline-size: 29ch;
+    justify-content: flex-end;
+    padding-inline-end: var(--app-statusbar-gap);
     border-top: 1px solid var(--ui-border);
-    border-inline-start: 1px solid var(--app-status-bar-divider);
     background: var(--app-status-bar-bg);
     font-size: var(--app-statusbar-font-size);
-}
-
-.update-status-idle {
-    display: flex;
-    align-items: center;
-    gap: var(--app-space-xs);
-    min-inline-size: 0;
-    max-inline-size: 100%;
-}
-
-.update-status-version {
-    min-inline-size: 0;
-    max-inline-size: 100%;
-    padding-inline: var(--app-space-sm);
-    border: 1px solid transparent;
-    color: var(--ui-text-dimmed);
-    font-variant-numeric: tabular-nums;
-    line-height: var(--app-line-height-snug);
-
-    @include app.truncate-single-line;
-}
-
-.update-status-check-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
-    width: var(--app-statusbar-action-size);
-    height: var(--app-statusbar-action-size);
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--app-statusbar-folder-radius);
-    background: transparent;
-    color: var(--ui-text-dimmed);
-    cursor: pointer;
-    outline: none;
-
-    @include transition-properties($ease-standard, color, background-color, border-color);
-}
-
-.update-status-check-button:hover {
-    color: var(--ui-text);
-    background: var(--app-status-folder-hover-bg);
-    border-color: var(--app-status-folder-hover-border);
-}
-
-.update-status-check-button:focus-visible {
-    @include app.focus-ring-inset;
 }
 
 .update-status-control {
@@ -210,10 +160,10 @@ watch(
     min-inline-size: 0;
     max-inline-size: 100%;
     gap: var(--app-statusbar-file-gap);
-    height: var(--app-statusbar-action-size);
+    height: var(--app-control-height-xs);
     padding-inline: var(--app-space-sm);
     border: 1px solid transparent;
-    border-radius: var(--app-statusbar-folder-radius);
+    border-radius: var(--app-radius-sm);
     background: transparent;
     color: var(--ui-text-dimmed);
     font-size: var(--app-statusbar-font-size);
@@ -225,7 +175,13 @@ watch(
 }
 
 .update-status-control:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--app-toolbar-focus-ring);
+    @include app.focus-ring-inset;
+}
+
+.update-status-check-button {
+    padding-inline: var(--app-space-3xl);
+    background: var(--app-status-folder-hover-bg);
+    font-variant-numeric: tabular-nums;
 }
 
 .update-status-control.is-actionable {
@@ -249,10 +205,11 @@ watch(
 
 .update-status-icon {
     flex: 0 0 auto;
-    width: var(--app-statusbar-folder-icon-size);
-    height: var(--app-statusbar-folder-icon-size);
+    width: var(--app-icon-size-sm);
+    height: var(--app-icon-size-sm);
 }
 
+.update-status-version,
 .update-status-label {
     @include app.truncate-single-line;
 }

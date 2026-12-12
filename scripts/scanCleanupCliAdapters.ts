@@ -43,7 +43,10 @@ import {
     resolveScanCleanupThreadsWasmPath,
     runScanCleanupEngineManifest as runElectronScanCleanupEngineManifest,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {setScanCleanupEngineLaneOpenerForTests} from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+import {
+    setScanCleanupEngineLaneOpenerForTests,
+    type TScanCleanupEngineLaneOpener,
+} from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
 import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     createDesktopEngineHostController,
@@ -213,9 +216,9 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
 
 let cliScanCleanupHostController: IDesktopEngineHostController | null = null;
 
-function ensureCliScanCleanupEngineLane(): void {
+function getCliScanCleanupHostController() {
     if (cliScanCleanupHostController !== null) {
-        return;
+        return cliScanCleanupHostController;
     }
     const bundleDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist-electron');
     const adapter = createScanCleanupEngineHostAdapter();
@@ -229,8 +232,12 @@ function ensureCliScanCleanupEngineLane(): void {
         },
     });
     cliScanCleanupHostController = controller;
-    setScanCleanupEngineLaneOpenerForTests((start, laneOptions) => controller.openLane(start, laneOptions));
+    return controller;
 }
+
+/** Also used by the standalone OCR quality runner, which bundles its own copy of the engine client. */
+export const openCliScanCleanupLane: TScanCleanupEngineLaneOpener = (start, options) =>
+    getCliScanCleanupHostController().openLane(start, options);
 
 /**
  * Node CLI wrapper for Scan Cleanup manifest execution. Explicitly installs an
@@ -238,7 +245,7 @@ function ensureCliScanCleanupEngineLane(): void {
  * `electron.utilityProcess`.
  */
 export const runScanCleanupEngineManifest: typeof runElectronScanCleanupEngineManifest = (...args) => {
-    ensureCliScanCleanupEngineLane();
+    setScanCleanupEngineLaneOpenerForTests(openCliScanCleanupLane);
     return runElectronScanCleanupEngineManifest(...args);
 };
 

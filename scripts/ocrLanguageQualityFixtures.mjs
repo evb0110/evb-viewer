@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {encode as encodePng} from 'fast-png';
 import {createCanvas, GlobalFonts, loadImage} from '@napi-rs/canvas';
+import {numericOcrTokens} from './ocrWordTokens.mjs';
 
 /** @typedef {Record<string, string[]>} TPassageSeeds */
 /** @typedef {{file: string, family: string, source: string}} IFontDefinition */
@@ -1194,11 +1195,6 @@ function isRtlScript(script) {
     return script === 'arabic' || script === 'hebrew' || script === 'syriac';
 }
 
-/** @param {string} text */
-function criticalTokensForText(text) {
-    return [...new Set(text.match(/\b\d(?:[\d./-]*\d)?\b/gu) ?? [])];
-}
-
 /**
  * @param {any} context
  * @param {any} page
@@ -1306,7 +1302,7 @@ function renderPage(page, loadedFonts, imageFormat = 'jpeg') {
     page.blocks = blocks;
     page.readingOrder = orderedLines;
     page.text = lines.map(/** @param {any} line */ (line) => line.text).join('\n');
-    page.criticalTokens = criticalTokensForText(page.text);
+    page.criticalTokens = numericOcrTokens(page.text);
     delete page.loadedFonts;
     const raster = imageFormat === 'png' ? encodeOcrQualityPng(canvas) : canvas.toBuffer('image/jpeg', 95);
     page.imageFormat = imageFormat;
