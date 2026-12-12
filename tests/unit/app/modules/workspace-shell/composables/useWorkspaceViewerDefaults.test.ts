@@ -230,6 +230,25 @@ describe('useWorkspaceViewerDefaults', () => {
         },
     );
 
+    it('steps out from a 13% fit and back through small manual scales without jumping to 25%', () => {
+        const setup = createDefaultsSetup();
+        try {
+            setup.setZoomState({kind: 'fit', axis: 'height'});
+            setup.runtimeZoom.value = 0.13;
+            setup.defaults.handleZoomOut();
+            expect(setup.zoomState.value).toEqual({kind: 'custom', scale: 0.1});
+
+            setup.setZoomState({kind: 'fit', axis: 'height'});
+            setup.defaults.handleZoomIn();
+            expect(setup.zoom.value).toBeGreaterThan(0.13);
+            expect(setup.zoom.value).toBeLessThan(0.2);
+            setup.defaults.handleZoomOut();
+            expect(setup.zoom.value).toBeCloseTo(0.13, 8);
+        } finally {
+            setup.stop();
+        }
+    });
+
     it('zooms from the renderer scale after requesting a fit mode', () => {
         const setup = createDefaultsSetup({defaultZoomPreset: '150'});
 

@@ -1,12 +1,11 @@
 import type {Ref} from 'vue';
-import {ZOOM} from '@app/constants/pdfLayout';
 import {clampPdfManualZoom} from '@app/modules/pdf-viewer/public';
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState} from '@contracts/shared';
 import type {IAnnotationSettings} from '@app/types/annotations';
 import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
 import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
-import {getPageRowBoundsForViewMode, resolveWholePageRowFit} from '@app/modules/document-viewer/public';
+import {getPageRowBoundsForViewMode, resolveWholePageRowFit, stepDocumentZoom} from '@app/modules/document-viewer/public';
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 type TSavedView = Pick<IWorkspaceCheckpointTab, 'zoom' | 'zoomMode' | 'continuousScroll' | 'viewMode' | 'viewRotation'>;
@@ -151,14 +150,17 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
         setCustomZoomFromDisplay(displayZoom);
     }
 
+    function stepZoom(direction: -1 | 1) {
+        const current = resolveDisplayZoom();
+        const next = stepDocumentZoom(current, direction);
+        if (next !== current) {
+            zoomAsReader(next);
+        }
+    }
+
     return {
-        handleZoomIn: () => zoomAsReader(resolveDisplayZoom() + ZOOM.STEP),
-        handleZoomOut: () => {
-            const displayZoom = resolveDisplayZoom();
-            if (displayZoom > ZOOM.MIN) {
-                zoomAsReader(displayZoom - ZOOM.STEP);
-            }
-        },
+        handleZoomIn: () => stepZoom(1),
+        handleZoomOut: () => stepZoom(-1),
         handleActualSize: () => zoomAsReader(1),
         setCustomZoomFromDisplay,
         applyView,

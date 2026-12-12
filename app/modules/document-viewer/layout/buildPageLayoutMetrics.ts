@@ -581,7 +581,7 @@ function buildPageLayoutBase(options: {
     return base;
 }
 
-const MIN_FIT_SCALE = ZOOM.FIT_MIN;
+const MIN_FIT_SCALE = ZOOM.MIN;
 const MAX_FIT_SCALE = ZOOM.MAX;
 
 function resolveScaledFitHeight(

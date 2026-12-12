@@ -22,7 +22,7 @@ const PopoverStub = defineComponent({
             h('div', {class: 'popover-stub'}, [slots.default?.(), props.open ? slots.content?.() : null]),
 });
 
-describe('PdfZoomDropdown equalize page widths toggle', () => {
+describe('PdfZoomDropdown', () => {
     let app: App | null = null;
     let host: HTMLElement | null = null;
 
@@ -33,10 +33,11 @@ describe('PdfZoomDropdown equalize page widths toggle', () => {
         host = null;
     });
 
-    function mountDropdown(options: {canEqualizePageWidths?: boolean; equalizePageWidths?: boolean} = {}) {
+    function mountDropdown(options: {initialZoom?: number; canEqualizePageWidths?: boolean; equalizePageWidths?: boolean} = {}) {
         const canEqualizePageWidths = ref(options.canEqualizePageWidths ?? false);
         const equalizePageWidths = ref(options.equalizePageWidths ?? false);
         const open = ref(true);
+        const effectiveZoom = ref(options.initialZoom ?? 1);
         const onUpdateEqualizePageWidths = vi.fn();
         const onUpdateOpen = vi.fn((nextOpen: boolean) => {
             open.value = nextOpen;
@@ -48,7 +49,10 @@ describe('PdfZoomDropdown equalize page widths toggle', () => {
             render: () =>
                 h(PdfZoomDropdown, {
                     zoom: 1,
-                    effectiveZoom: 1,
+                    effectiveZoom: effectiveZoom.value,
+                    'onUpdate:zoom': (level: number) => {
+                        effectiveZoom.value = level;
+                    },
                     zoomMode: 'fit-width',
                     fitMode: 'width',
                     viewMode: 'single',
@@ -83,6 +87,23 @@ describe('PdfZoomDropdown equalize page widths toggle', () => {
             onUpdateOpen,
         };
     }
+
+    it('allows minus at 13%, reverses a plus click and disables minus only at the floor', async () => {
+        const {host} = mountDropdown({initialZoom: 0.13});
+        const [minus, plus] = host.querySelectorAll<HTMLButtonElement>('.zoom-controls-item--step button');
+        const display = () => host.querySelector('.zoom-controls-display-value')?.textContent?.trim();
+        expect(minus!.disabled).toBe(false);
+        plus!.click();
+        await nextTick();
+        expect(display()).toBe('17%');
+        minus!.click();
+        await nextTick();
+        expect(display()).toBe('13%');
+        minus!.click();
+        await nextTick();
+        expect(display()).toBe('10%');
+        expect(minus!.disabled).toBe(true);
+    });
 
     it('hides the toggle when the viewer does not advertise the equalizePageWidths capability', () => {
         const {host} = mountDropdown({canEqualizePageWidths: false});

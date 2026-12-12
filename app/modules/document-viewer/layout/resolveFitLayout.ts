@@ -8,7 +8,7 @@ import {isSparsePageMetricCollection} from '@app/modules/document-viewer/layout/
 import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
 import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
 
-const MIN_FIT_SCALE = ZOOM.FIT_MIN;
+const MIN_FIT_SCALE = ZOOM.MIN;
 const MAX_FIT_SCALE = ZOOM.MAX;
 
 export interface IPdfFitHeightTrackOverflowSummary {
