@@ -1089,6 +1089,759 @@ const objectCurlySpacingRule = {
     },
 };
 
+function isFrontendVueSource(fileName) {
+    return (hasRepoPathPrefix(fileName, 'app') || hasRepoPathPrefix(fileName, 'landing/app')) && !isTestSource(fileName);
+}
+
+function walkAst(root, visitor, { skipNestedFunctions = false } = {}) {
+    if (!root || typeof root !== 'object') {
+        return;
+    }
+    if (Array.isArray(root)) {
+        for (const item of root) {
+            walkAst(item, visitor, { skipNestedFunctions });
+        }
+        return;
+    }
+    if (typeof root.type !== 'string') {
+        return;
+    }
+    if (root.type.startsWith('TS') && !TRANSPARENT_EXPRESSIONS.has(root.type)) {
+        return;
+    }
+    if (visitor(root) === false) {
+        return;
+    }
+    for (const [key, value] of Object.entries(root)) {
+        if (SKIPPED_AST_KEYS.has(key) || !value || typeof value !== 'object') {
+            continue;
+        }
+        if (skipNestedFunctions && NESTED_FUNCTION_TYPES.has(value.type)) {
+            continue;
+        }
+        if (root.type === 'MemberExpression' && key === 'property' && !root.computed && value.type === 'Identifier') {
+            continue;
+        }
+        if (root.type === 'Property' && key === 'key' && !root.computed && value.type === 'Identifier') {
+            continue;
+        }
+        walkAst(value, visitor, { skipNestedFunctions });
+    }
+}
+
+function collectPatternNames(pattern, out = new Set()) {
+    if (!pattern) {
+        return out;
+    }
+    if (pattern.type === 'Identifier') {
+        out.add(pattern.name);
+        return out;
+    }
+    if (pattern.type === 'AssignmentPattern') {
+        return collectPatternNames(pattern.left, out);
+    }
+    if (pattern.type === 'RestElement') {
+        return collectPatternNames(pattern.argument, out);
+    }
+    if (pattern.type === 'ArrayPattern') {
+        for (const element of pattern.elements) {
+            collectPatternNames(element, out);
+        }
+        return out;
+    }
+    if (pattern.type === 'ObjectPattern') {
+        for (const property of pattern.properties) {
+            collectPatternNames(property.type === 'Property' ? property.value : property, out);
+        }
+    }
+    return out;
+}
+
+function getRootIdentifier(node) {
+    let current = node;
+    while (current) {
+        if (TRANSPARENT_EXPRESSIONS.has(current.type)) {
+            current = current.expression;
+            continue;
+        }
+        if (current.type === 'MemberExpression') {
+            current = current.object;
+            continue;
+        }
+        if (current.type === 'Identifier') {
+            return current;
+        }
+        return null;
+    }
+    return null;
+}
+
+function isCallTo(node, name) {
+    return node?.type === 'CallExpression' && node.callee?.type === 'Identifier' && node.callee.name === name;
+}
+
+function getWatchFlushOption(optionsNode) {
+    if (optionsNode?.type !== 'ObjectExpression') {
+        return null;
+    }
+    for (const property of optionsNode.properties) {
+        if (property.type === 'Property' && getStaticPropertyName(property) === 'flush') {
+            return getLiteralValue(property.value);
+        }
+    }
+    return null;
+}
+
+const VUE_MUTATING_METHODS = new Set(['add', 'clear', 'delete', 'pop', 'push', 'reverse', 'set', 'shift', 'sort', 'splice', 'unshift']);
+const VUE_DOM_QUERY_METHODS = new Set([
+    'getElementById',
+    'getElementsByClassName',
+    'getElementsByTagName',
+    'querySelector',
+    'querySelectorAll',
+]);
+const VUE_HEAVY_REF_TYPE_NAMES = new Set([
+    'AbortController',
+    'ArrayBuffer',
+    'ILiveDiagnosticLease',
+    'IMountedDocumentViewer',
+    'IPdfImagePlacementDraft',
+    'IPdfViewerExpose',
+    'IntersectionObserver',
+    'MutationObserver',
+    'PDFDocumentProxy',
+    'PDFPageProxy',
+    'ResizeObserver',
+    'Uint8Array',
+    'Worker',
+]);
+const VUEUSE_EFFECT_COMPOSABLES = new Set([
+    'onClickOutside',
+    'useEventListener',
+    'useIntersectionObserver',
+    'useIntervalFn',
+    'useLocalStorage',
+    'useMutationObserver',
+    'useRafFn',
+    'useResizeObserver',
+    'useSessionStorage',
+    'useStorage',
+    'useTimeoutFn',
+]);
+const VUE_LIFECYCLE_HOOKS = new Set(['onBeforeMount', 'onBeforeUnmount', 'onBeforeUpdate', 'onMounted', 'onUnmounted', 'onUpdated']);
+const VUE_WATCH_CALLS = new Set(['watch', 'watchEffect', 'watchPostEffect', 'watchSyncEffect']);
+const VUE_UTILS_FORBIDDEN_CALLS = new Set([
+    'inject',
+    'onBeforeUnmount',
+    'onMounted',
+    'onScopeDispose',
+    'onUnmounted',
+    'provide',
+    'watch',
+    'watchEffect',
+    'watchPostEffect',
+    'watchSyncEffect',
+]);
+
+function getDefinePropsCall(init) {
+    const unwrapped = unwrapParenthesized(init);
+    if (isCallTo(unwrapped, 'defineProps')) {
+        return unwrapped;
+    }
+    if (isCallTo(unwrapped, 'withDefaults') && isCallTo(unwrapParenthesized(unwrapped.arguments[0]), 'defineProps')) {
+        return unwrapped;
+    }
+    return null;
+}
+
+function collectFunctionLocalNames(fnNode) {
+    const locals = new Set();
+    for (const param of fnNode.params ?? []) {
+        collectPatternNames(param, locals);
+    }
+    walkAst(
+        fnNode.body,
+        (node) => {
+            if (node.type === 'VariableDeclarator') {
+                collectPatternNames(node.id, locals);
+            } else if (node.type === 'FunctionDeclaration' && node.id?.type === 'Identifier') {
+                locals.add(node.id.name);
+            } else if (node.type === 'CatchClause' && node.param) {
+                collectPatternNames(node.param, locals);
+            }
+        },
+        { skipNestedFunctions: true },
+    );
+    return locals;
+}
+
+function collectTypeReferenceNames(typeNode, out = new Set()) {
+    if (!typeNode || typeof typeNode !== 'object') {
+        return out;
+    }
+    if (Array.isArray(typeNode)) {
+        for (const item of typeNode) {
+            collectTypeReferenceNames(item, out);
+        }
+        return out;
+    }
+    if (typeNode.type === 'TSTypeReference' && typeNode.typeName?.type === 'Identifier') {
+        out.add(typeNode.typeName.name);
+    }
+    for (const [key, value] of Object.entries(typeNode)) {
+        if (SKIPPED_AST_KEYS.has(key) || !value || typeof value !== 'object') {
+            continue;
+        }
+        collectTypeReferenceNames(value, out);
+    }
+    return out;
+}
+
+const vueSetupPropsIntegrityRule = makeArchitectureRule(
+    'Prevent Vue 3.5 defineProps destructuring and watch source pitfalls',
+    (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!isFrontendVueSource(fileName)) {
+            return {};
+        }
+
+        const destructuredProps = new Set();
+        const propsObjects = new Set();
+
+        function checkWatchSource(sourceNode) {
+            const unwrapped = unwrapParenthesized(sourceNode);
+            if (!unwrapped) {
+                return;
+            }
+            if (unwrapped.type === 'ArrayExpression') {
+                for (const element of unwrapped.elements) {
+                    if (element) {
+                        checkWatchSource(element);
+                    }
+                }
+                return;
+            }
+            if (unwrapped.type === 'Identifier' && destructuredProps.has(unwrapped.name)) {
+                context.report({
+                    node: unwrapped,
+                    message: `Wrap destructured prop "${unwrapped.name}" in a getter function () => ${unwrapped.name} when passing it to watch().`,
+                });
+                return;
+            }
+            if (unwrapped.type === 'MemberExpression') {
+                const root = getRootIdentifier(unwrapped);
+                if (root && propsObjects.has(root.name)) {
+                    context.report({
+                        node: unwrapped,
+                        message: 'Wrap prop property access in a getter function () => ... when passing it to watch().',
+                    });
+                }
+            }
+        }
+
+        function reportEagerPropRead(expr) {
+            walkAst(
+                expr,
+                (node) => {
+                    if (node.type === 'Identifier' && destructuredProps.has(node.name)) {
+                        context.report({
+                            node,
+                            message: `Avoid eagerly evaluating destructured prop "${node.name}" at top-level setup; wrap in computed() or a getter () => ${node.name}.`,
+                        });
+                    }
+                },
+                { skipNestedFunctions: true },
+            );
+        }
+
+        function isInsideNestedFunction(node) {
+            for (let current = node.parent; current; current = current.parent) {
+                if (NESTED_FUNCTION_TYPES.has(current.type)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        return {
+            VariableDeclarator(node) {
+                if (!getDefinePropsCall(node.init)) {
+                    return;
+                }
+                if (node.id.type === 'Identifier') {
+                    propsObjects.add(node.id.name);
+                    return;
+                }
+                if (node.id.type !== 'ObjectPattern') {
+                    return;
+                }
+
+                const siblingNames = collectPatternNames(node.id);
+                for (const name of siblingNames) {
+                    destructuredProps.add(name);
+                }
+
+                for (const property of node.id.properties) {
+                    if (property.type === 'Property' && property.value?.type === 'AssignmentPattern') {
+                        walkAst(property.value.right, (child) => {
+                            if (child.type === 'Identifier' && siblingNames.has(child.name)) {
+                                context.report({
+                                    node: child,
+                                    message: `Destructured defineProps default cannot reference sibling prop "${child.name}"; Vue hoists defaults out of setup().`,
+                                });
+                            }
+                        });
+                    }
+                }
+            },
+            CallExpression(node) {
+                if (isCallTo(node, 'watch') && node.arguments[0]) {
+                    checkWatchSource(node.arguments[0]);
+                }
+            },
+            IfStatement(node) {
+                if (destructuredProps.size > 0 && !isInsideNestedFunction(node)) {
+                    reportEagerPropRead(node.test);
+                }
+            },
+            ConditionalExpression(node) {
+                if (destructuredProps.size > 0 && !isInsideNestedFunction(node)) {
+                    reportEagerPropRead(node.test);
+                }
+            },
+            BinaryExpression(node) {
+                if (destructuredProps.size > 0 && !isInsideNestedFunction(node)) {
+                    reportEagerPropRead(node.left);
+                    reportEagerPropRead(node.right);
+                }
+            },
+            LogicalExpression(node) {
+                if (destructuredProps.size > 0 && !isInsideNestedFunction(node)) {
+                    reportEagerPropRead(node.left);
+                    reportEagerPropRead(node.right);
+                }
+            },
+        };
+    },
+);
+
+const vueComputedPurityRule = makeArchitectureRule('Keep Vue computed() getters pure and reactive', (context) => {
+    const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+    if (!isFrontendVueSource(fileName)) {
+        return {};
+    }
+
+    const nonReactiveBindings = new Set();
+
+    function checkGetterFunction(fnNode) {
+        if (!fnNode || (fnNode.type !== 'ArrowFunctionExpression' && fnNode.type !== 'FunctionExpression')) {
+            return;
+        }
+        const locals = collectFunctionLocalNames(fnNode);
+        walkAst(
+            fnNode.body,
+            (node) => {
+                if (node.type === 'Identifier' && nonReactiveBindings.has(node.name) && !locals.has(node.name)) {
+                    context.report({
+                        node,
+                        message:
+                            'useSlots() and useAttrs() are non-reactive; read them in the template or on render instead of inside computed().',
+                    });
+                    return;
+                }
+                if (node.type === 'AssignmentExpression' || node.type === 'UpdateExpression') {
+                    const target = node.type === 'AssignmentExpression' ? node.left : node.argument;
+                    const root = getRootIdentifier(target);
+                    if (root && !locals.has(root.name)) {
+                        context.report({
+                            node,
+                            message: 'computed() getters must be pure and must not mutate outer state.',
+                        });
+                    }
+                    return;
+                }
+                if (node.type === 'CallExpression') {
+                    const memberName = getMemberName(node.callee);
+                    if (memberName && VUE_MUTATING_METHODS.has(memberName)) {
+                        const root = getRootIdentifier(node.callee.object);
+                        if (root && !locals.has(root.name)) {
+                            context.report({
+                                node,
+                                message: `computed() getters must be pure; do not call mutating method .${memberName}() on non-local "${root.name}".`,
+                            });
+                        }
+                    }
+                    if (
+                        (node.callee.type === 'Identifier' && node.callee.name === 'getComputedStyle') ||
+                        (memberName && VUE_DOM_QUERY_METHODS.has(memberName) && getRootIdentifier(node.callee.object)?.name === 'document')
+                    ) {
+                        context.report({
+                            node,
+                            message: 'Do not query or measure the DOM inside computed(); DOM reads are not tracked by Vue reactivity.',
+                        });
+                    }
+                }
+            },
+            { skipNestedFunctions: true },
+        );
+    }
+
+    return {
+        VariableDeclarator(node) {
+            if (node.id.type === 'Identifier' && (isCallTo(node.init, 'useSlots') || isCallTo(node.init, 'useAttrs'))) {
+                nonReactiveBindings.add(node.id.name);
+            }
+        },
+        CallExpression(node) {
+            if (isCallTo(node, 'computed') && node.arguments[0]) {
+                const arg = unwrapParenthesized(node.arguments[0]);
+                if (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') {
+                    checkGetterFunction(arg);
+                } else if (arg?.type === 'ObjectExpression') {
+                    const getter = arg.properties.find(
+                        (property) => property.type === 'Property' && getStaticPropertyName(property) === 'get',
+                    );
+                    if (getter?.type === 'Property') {
+                        checkGetterFunction(unwrapParenthesized(getter.value));
+                    }
+                }
+            }
+            if (isCallTo(node, 'watch') && node.arguments[0] && nonReactiveBindings.size > 0) {
+                walkAst(node.arguments[0], (child) => {
+                    if (child.type === 'Identifier' && nonReactiveBindings.has(child.name)) {
+                        context.report({
+                            node: child,
+                            message: 'useSlots() and useAttrs() are non-reactive and cannot be watched.',
+                        });
+                    }
+                });
+            }
+        },
+    };
+});
+
+const vueReactivityIntegrityRule = makeArchitectureRule('Enforce Vue reactivity boundaries and typed injection keys', (context) => {
+    const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+    if (!isFrontendVueSource(fileName)) {
+        return {};
+    }
+
+    const shallowRefNames = new Set();
+    const computedNames = new Set();
+
+    function isInsideComputedOrWatch(node) {
+        for (let current = node.parent; current; current = current.parent) {
+            if (
+                current.type === 'CallExpression' &&
+                current.callee?.type === 'Identifier' &&
+                (current.callee.name === 'computed' || VUE_WATCH_CALLS.has(current.callee.name))
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return {
+        VariableDeclarator(node) {
+            if (node.id.type !== 'Identifier') {
+                return;
+            }
+            const init = unwrapParenthesized(node.init);
+            if (isCallTo(init, 'shallowRef')) {
+                shallowRefNames.add(node.id.name);
+            } else if (isCallTo(init, 'computed')) {
+                computedNames.add(node.id.name);
+            }
+        },
+        CallExpression(node) {
+            if (isCallTo(node, 'readonly') && node.arguments[0]) {
+                const arg = unwrapParenthesized(node.arguments[0]);
+                if (arg?.type === 'Identifier' && shallowRefNames.has(arg.name)) {
+                    context.report({
+                        node,
+                        message: 'Use shallowReadonly() instead of readonly() on a shallowRef to avoid deep proxying.',
+                    });
+                } else if (arg?.type === 'Identifier' && computedNames.has(arg.name)) {
+                    context.report({
+                        node,
+                        message: 'ComputedRef is already read-only; return it directly instead of wrapping it in deep readonly().',
+                    });
+                }
+            }
+
+            if (isCallTo(node, 'reactive') && node.arguments[0]) {
+                const arg = unwrapParenthesized(node.arguments[0]);
+                if (arg?.type === 'CallExpression' && arg.callee?.type === 'Identifier' && /^use[A-Z]/u.test(arg.callee.name)) {
+                    context.report({
+                        node,
+                        message:
+                            'Do not wrap a composable return object in reactive(); it deeply proxies non-reactive handles and ref wrappers.',
+                    });
+                }
+            }
+
+            if ((isCallTo(node, 'provide') || isCallTo(node, 'inject')) && node.arguments[0]) {
+                if (getLiteralValue(node.arguments[0]) !== null) {
+                    context.report({
+                        node: node.arguments[0],
+                        message: 'Use a typed Symbol InjectionKey<T> instead of a string literal for provide()/inject().',
+                    });
+                }
+            }
+
+            if (isCallTo(node, 'ref') && node.typeArguments?.params?.length) {
+                const typeNames = collectTypeReferenceNames(node.typeArguments.params);
+                for (const typeName of typeNames) {
+                    if (VUE_HEAVY_REF_TYPE_NAMES.has(typeName)) {
+                        context.report({
+                            node,
+                            message: `Use shallowRef() (or a plain non-reactive variable) instead of deep ref() for "${typeName}".`,
+                        });
+                        break;
+                    }
+                }
+            }
+
+            if (
+                isInsideComputedOrWatch(node) &&
+                (isCallTo(node, 'getScanCleanupPageOverrideDefaults') ||
+                    (isCallTo(node, 'getScanCleanupPageOverride') && node.arguments.length < 3))
+            ) {
+                context.report({
+                    node,
+                    message:
+                        'Pass explicit reactive pageOverrideDefaults to getScanCleanupPageOverride() inside computed()/watch() instead of relying on the non-reactive WeakMap fallback.',
+                });
+            }
+        },
+    };
+});
+
+const vueLifecycleAndScopeRule = makeArchitectureRule('Enforce Vue lifecycle, watcher cleanup, and effect-scope discipline', (context) => {
+    const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+    if (!isFrontendVueSource(fileName)) {
+        return {};
+    }
+
+    const isVueFile = fileName.endsWith('.vue');
+    const isUtilsFile = hasRepoPathPrefix(fileName, 'app/utils');
+    const isPluginFile = hasRepoPathPrefix(fileName, 'app/plugins');
+    const localAsyncFunctions = new Map();
+    let hotDisposeNode = null;
+    let hasVueAppOnUnmount = false;
+
+    function getEnclosingCallbackKind(node) {
+        let sawFunction = false;
+        for (let current = node.parent; current; current = current.parent) {
+            if (current.type === 'ArrowFunctionExpression' || current.type === 'FunctionExpression') {
+                sawFunction = true;
+                const parent = current.parent;
+                if (parent?.type === 'CallExpression' && parent.arguments.includes(current)) {
+                    const calleeName = getCalleeName(parent.callee);
+                    if (calleeName === 'run' && getCalleeName(parent.callee?.object) !== 'window') {
+                        return 'effect-scope';
+                    }
+                    if (calleeName && VUE_LIFECYCLE_HOOKS.has(calleeName)) {
+                        return `lifecycle:${calleeName}`;
+                    }
+                    if (calleeName && VUE_WATCH_CALLS.has(calleeName)) {
+                        return `watch:${calleeName}`;
+                    }
+                    if (calleeName === 'addEventListener') {
+                        return 'event-listener';
+                    }
+                }
+            } else if (current.type === 'FunctionDeclaration') {
+                sawFunction = true;
+            }
+        }
+        return sawFunction ? 'function' : 'module-top';
+    }
+
+    function hasSsrClientGuard(node) {
+        for (let current = node.parent; current; current = current.parent) {
+            if (current.type === 'IfStatement') {
+                const testText = context.sourceCode.getText(current.test);
+                if (/typeof\s+(?:window|document)|import\.meta\.client/u.test(testText)) {
+                    return true;
+                }
+            }
+            if (current.type === 'ConditionalExpression') {
+                const testText = context.sourceCode.getText(current.test);
+                if (/typeof\s+(?:window|document)|import\.meta\.client/u.test(testText)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    function callbackCallsOnWatcherCleanup(fnNode) {
+        let found = false;
+        walkAst(
+            fnNode.body,
+            (child) => {
+                if (isCallTo(child, 'onWatcherCleanup')) {
+                    found = true;
+                    return false;
+                }
+                return true;
+            },
+            { skipNestedFunctions: true },
+        );
+        return found;
+    }
+
+    function checkPostFlushNoNextTick(fnNode) {
+        if (!fnNode?.body) {
+            return;
+        }
+        walkAst(
+            fnNode.body,
+            (child) => {
+                if (isCallTo(child, 'nextTick')) {
+                    context.report({
+                        node: child,
+                        message:
+                            'Avoid calling nextTick() inside a {flush: "post"} watcher or watchPostEffect; post-flush callbacks already run after DOM updates.',
+                    });
+                }
+            },
+            { skipNestedFunctions: true },
+        );
+    }
+
+    function resolveWatchCallback(argNode) {
+        const unwrapped = unwrapParenthesized(argNode);
+        if (!unwrapped) {
+            return null;
+        }
+        if (unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression') {
+            return unwrapped;
+        }
+        if (unwrapped.type === 'Identifier') {
+            return localAsyncFunctions.get(unwrapped.name) ?? null;
+        }
+        return null;
+    }
+
+    return {
+        Program(programNode) {
+            for (const stmt of programNode.body) {
+                if (stmt.type === 'FunctionDeclaration' && stmt.async && stmt.id?.type === 'Identifier') {
+                    localAsyncFunctions.set(stmt.id.name, stmt);
+                } else if (stmt.type === 'VariableDeclaration') {
+                    for (const decl of stmt.declarations) {
+                        const init = unwrapParenthesized(decl.init);
+                        if (
+                            decl.id.type === 'Identifier' &&
+                            init &&
+                            (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') &&
+                            init.async
+                        ) {
+                            localAsyncFunctions.set(decl.id.name, init);
+                        }
+                    }
+                }
+            }
+        },
+        CallExpression(node) {
+            const calleeName = node.callee?.type === 'Identifier' ? node.callee.name : null;
+
+            if (isUtilsFile && calleeName && VUE_UTILS_FORBIDDEN_CALLS.has(calleeName)) {
+                context.report({
+                    node,
+                    message: `Keep Vue lifecycle/watcher call "${calleeName}()" out of app/utils/; move composable logic into app/composables/ with a use* name.`,
+                });
+            }
+
+            if (isPluginFile) {
+                if (getMemberName(node.callee) === 'onUnmount') {
+                    hasVueAppOnUnmount = true;
+                }
+                const disposeReceiver = node.callee?.type === 'MemberExpression' ? unwrapParenthesized(node.callee.object) : null;
+                if (
+                    getMemberName(node.callee) === 'dispose' &&
+                    disposeReceiver?.type === 'MemberExpression' &&
+                    getMemberName(disposeReceiver) === 'hot' &&
+                    disposeReceiver.object?.type === 'MetaProperty'
+                ) {
+                    hotDisposeNode = node;
+                }
+            }
+
+            if (calleeName && VUEUSE_EFFECT_COMPOSABLES.has(calleeName)) {
+                const enclosing = getEnclosingCallbackKind(node);
+                if (!isVueFile && enclosing === 'module-top') {
+                    context.report({
+                        node,
+                        message: `Do not call "${calleeName}()" at module top level outside an active EffectScope; wrap inside a composable or createSharedComposable().`,
+                    });
+                } else if (enclosing.startsWith('lifecycle:') || enclosing.startsWith('watch:') || enclosing === 'event-listener') {
+                    context.report({
+                        node,
+                        message: `Do not call VueUse composable "${calleeName}()" inside a lifecycle hook, watcher, or event listener; hoist to top-level setup or use native APIs with explicit cleanup.`,
+                    });
+                }
+            }
+
+            if (calleeName === 'useEventListener' && node.arguments[0]) {
+                const target = unwrapParenthesized(node.arguments[0]);
+                if (
+                    target?.type === 'Identifier' &&
+                    (target.name === 'window' || target.name === 'document') &&
+                    getEnclosingCallbackKind(node) !== 'event-listener' &&
+                    !hasSsrClientGuard(node)
+                ) {
+                    const replacement = target.name === 'window' ? 'defaultWindow (or omit target)' : 'defaultDocument';
+                    context.report({
+                        node: target,
+                        message: `Pass ${replacement} instead of bare "${target.name}" to useEventListener() for SSR safety.`,
+                    });
+                }
+            }
+
+            if (calleeName === 'watch') {
+                const cb = resolveWatchCallback(node.arguments[1]);
+                const flush = getWatchFlushOption(node.arguments[2]);
+                if (flush === 'post' && cb) {
+                    checkPostFlushNoNextTick(cb);
+                }
+                if (cb?.async && cb.params.length < 3 && !callbackCallsOnWatcherCleanup(cb)) {
+                    context.report({
+                        node: node.arguments[1],
+                        message:
+                            'Async watch() callbacks must register cancellation via the 3rd onCleanup parameter or onWatcherCleanup() to prevent stale races and post-unmount writes.',
+                    });
+                }
+            } else if (calleeName === 'watchEffect' || calleeName === 'watchPostEffect' || calleeName === 'watchSyncEffect') {
+                const cb = resolveWatchCallback(node.arguments[0]);
+                const flush = calleeName === 'watchPostEffect' ? 'post' : getWatchFlushOption(node.arguments[1]);
+                if (flush === 'post' && cb) {
+                    checkPostFlushNoNextTick(cb);
+                }
+                if (cb?.async && cb.params.length < 1 && !callbackCallsOnWatcherCleanup(cb)) {
+                    context.report({
+                        node: node.arguments[0],
+                        message:
+                            'Async watchEffect() callbacks must register cancellation via the onCleanup parameter or onWatcherCleanup().',
+                    });
+                }
+            }
+        },
+        'Program:exit'() {
+            if (isPluginFile && hotDisposeNode && !hasVueAppOnUnmount) {
+                context.report({
+                    node: hotDisposeNode,
+                    message:
+                        'Client plugins registering import.meta.hot.dispose() cleanup must also wire nuxtApp.vueApp.onUnmount() cleanup.',
+                });
+            }
+        },
+    };
+});
+
 export default {
     rules: {
         ...architectureRules,
@@ -1138,5 +1891,9 @@ export default {
         'no-raw-red-presentation': noRawRedPresentationRule,
         'no-useless-async': noUselessAsyncRule,
         'e2e-click-as-user': e2eClickAsUserRule,
+        'vue-setup-props-integrity': vueSetupPropsIntegrityRule,
+        'vue-computed-purity': vueComputedPurityRule,
+        'vue-reactivity-integrity': vueReactivityIntegrityRule,
+        'vue-lifecycle-and-scope': vueLifecycleAndScopeRule,
     },
 };

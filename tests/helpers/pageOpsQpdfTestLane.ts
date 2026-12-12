@@ -32,6 +32,7 @@ const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 const MAX_PASSWORD_FILE_BYTES = 64 * 1024;
 const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
+const VIEWER_DATA_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const NOFOLLOW_FLAG = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
 
 function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
@@ -413,6 +414,15 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             );
                             const appendExtent = appendOutcome.sealed === null ? {} : { appendExtent: appendOutcome.sealed };
                             let data: unknown = rawData;
+                            if (effectiveRequest.kind === 'readViewerData') {
+                                // Like pdfPageOpsWorker, send viewer data as bounded JSON text chunks.
+                                const serialized = JSON.stringify(rawData);
+                                const viewerDataJsonChunks: string[] = [];
+                                for (let offset = 0; offset < serialized.length; offset += VIEWER_DATA_JSON_CHUNK_MAX_CHARS) {
+                                    viewerDataJsonChunks.push(serialized.slice(offset, offset + VIEWER_DATA_JSON_CHUNK_MAX_CHARS));
+                                }
+                                data = { viewerDataJsonChunks };
+                            }
                             if (
                                 effectiveRequest.kind === 'textBoxAppearance' &&
                                 typeof wireHost.textBoxAppearanceOutputPath === 'string' &&

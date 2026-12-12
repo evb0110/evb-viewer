@@ -68,6 +68,7 @@ function mountNotes(viewer: Record<string, unknown> = {}) {
     const context = {
         annotations,
         file: { isDjvuMode: ref(false) },
+        metadata: { pageLabelState: { pageLabels: ref(null) } },
     };
     const viewContext = {
         pageOps: { isPageOperationInProgress: ref(false) },

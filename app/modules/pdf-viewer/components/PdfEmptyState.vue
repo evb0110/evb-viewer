@@ -199,7 +199,11 @@
 </template>
 
 <script lang="ts">
-import { ref, shallowRef } from 'vue';
+import { defineAsyncComponent, ref, shallowRef } from 'vue';
+
+// User-initiated surfaces: stay out of the startup chunk and load on first open,
+// matching the split policy documented in warmupDesktopViewerChunks.ts.
+const CombinePdfPage = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CombinePdfPage));
 
 type TSettingsPageComponent = typeof import('@app/components/settings/SettingsPage.vue').default;
 
@@ -346,10 +350,6 @@ import type { IRecentFile } from '@contracts/shared';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
-
-// User-initiated surfaces: stay out of the startup chunk and load on first open,
-// matching the split policy documented in warmupDesktopViewerChunks.ts.
-const CombinePdfPage = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CombinePdfPage));
 
 const {
     recentFiles,

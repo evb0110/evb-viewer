@@ -238,47 +238,58 @@ let capturedPointerId: number | null = null;
 // The text the current selection drag selected, which canceling it takes back.
 let hasGestureSelectedText = false;
 let capturedClickAnnotationId: AnnotationId | null = null;
-let unregisterPageInteraction: (() => void) | null = null;
+
+const stopPageInteractionWatch = watch(
+    [editorReady, () => pageIndex],
+    ([ready, currentPageIndex], _previous, onCleanup) => {
+        if (!ready) {
+            return;
+        }
+        onCleanup(
+            surface.registerPageInteraction(currentPageIndex, {
+                commitTextDraft: commitActiveTextBoxDraftForSave,
+                get pendingTextCompletion() {
+                    return editingId.value === null ? null : (textBoxRefs.get(editingId.value)?.pendingCompletion ?? null);
+                },
+                cancelTextDraft: () => {
+                    if (editingId.value !== null) {
+                        void commitTextBox(editingId.value).catch((error) =>
+                            BrowserLogger.debug('annotations', 'Text draft cancellation refused', error),
+                        );
+                    }
+                },
+                cancelPointerGesture: cancelPointerGesture,
+                focus: focusLayer,
+                getTextBoxDraftRect: (annotationId) => textBoxRefs.get(annotationId)?.getDraftRect() ?? null,
+                getPaintInput: (entity) =>
+                    entity.kind === 'shape'
+                        ? shapeForRender(entity)
+                        : entity.kind === 'text-markup'
+                          ? (textMarkupEntities.value.find((entry) => entry.identity.id === entity.identity.id) ?? entity)
+                          : {
+                                ...entity,
+                                ...(entity.kind === 'note'
+                                    ? { position: displayRectFor(entity) ?? entity.position }
+                                    : { rect: displayRectFor(entity) ?? entity.rect }),
+                                ...(entity.kind === 'text-box' ? { fontSize: displayFontSizeFor(entity) ?? entity.fontSize } : {}),
+                            },
+                fitTextBox: (entity) => {
+                    const fit = textBoxRefs.get(entity.identity.id)?.fitRectToContent;
+                    return fit ? fit(entity.rect, undefined, entity.fontSize) : entity.rect;
+                },
+            }),
+        );
+    },
+    { flush: 'sync' },
+);
 
 onMounted(() => {
     editorReady.value = true;
-    unregisterPageInteraction = surface.registerPageInteraction(pageIndex, {
-        commitTextDraft: commitActiveTextBoxDraftForSave,
-        get pendingTextCompletion() {
-            return editingId.value === null ? null : (textBoxRefs.get(editingId.value)?.pendingCompletion ?? null);
-        },
-        cancelTextDraft: () => {
-            if (editingId.value !== null) {
-                void commitTextBox(editingId.value).catch((error) =>
-                    BrowserLogger.debug('annotations', 'Text draft cancellation refused', error),
-                );
-            }
-        },
-        cancelPointerGesture: cancelPointerGesture,
-        focus: focusLayer,
-        getTextBoxDraftRect: (annotationId) => textBoxRefs.get(annotationId)?.getDraftRect() ?? null,
-        getPaintInput: (entity) =>
-            entity.kind === 'shape'
-                ? shapeForRender(entity)
-                : entity.kind === 'text-markup'
-                  ? (textMarkupEntities.value.find((entry) => entry.identity.id === entity.identity.id) ?? entity)
-                  : {
-                        ...entity,
-                        ...(entity.kind === 'note'
-                            ? { position: displayRectFor(entity) ?? entity.position }
-                            : { rect: displayRectFor(entity) ?? entity.rect }),
-                        ...(entity.kind === 'text-box' ? { fontSize: displayFontSizeFor(entity) ?? entity.fontSize } : {}),
-                    },
-        fitTextBox: (entity) => {
-            const fit = textBoxRefs.get(entity.identity.id)?.fitRectToContent;
-            return fit ? fit(entity.rect, undefined, entity.fontSize) : entity.rect;
-        },
-    });
 });
 
 const pointerGesture = useAnnotationPointerGesture({
     surface,
-    pageIndex: pageIndex,
+    pageIndex: () => pageIndex,
 });
 const isCreating = computed(() => pointerGesture.isActive.value && pointerGesture.mode.value === 'create');
 const draggedAnnotationId = computed(() => pointerGesture.entity?.identity.id ?? null);
@@ -291,7 +302,6 @@ function isSecondTouch(event: PointerEvent) {
 // A second finger makes the touch a pinch, which belongs to the document
 // wherever that finger lands, so the edit the first finger began is dropped.
 useEventListener(
-    window,
     'pointerdown',
     (event: PointerEvent) => {
         if (isSecondTouch(event) && (pointerGesture.isActive.value || pointerGesture.isTextSelecting.value)) {
@@ -1317,8 +1327,7 @@ async function commitTextBox(
 }
 
 onBeforeUnmount(() => {
-    unregisterPageInteraction?.();
-    unregisterPageInteraction = null;
+    stopPageInteractionWatch();
     pointerGesture.cancel();
     endShapeDrawing();
 });

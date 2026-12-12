@@ -1,3 +1,4 @@
+import { markRaw, toRaw } from 'vue';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import type { ILiveDiagnosticLease } from '@app/utils/failureReporter';
 import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
@@ -23,14 +24,15 @@ export const useRuntimeErrorReports = () => {
     }
 
     function createRetainedReport(report: IRuntimeErrorReport, existing: IRuntimeErrorReport | undefined) {
-        let pendingDiagnostic = report.pendingDiagnostic;
-        if (existing?.pendingDiagnostic?.isLive) {
-            if (pendingDiagnostic && pendingDiagnostic !== existing.pendingDiagnostic) {
+        let pendingDiagnostic = report.pendingDiagnostic ? markRaw(toRaw(report.pendingDiagnostic)) : undefined;
+        const existingLease = existing?.pendingDiagnostic ? toRaw(existing.pendingDiagnostic) : undefined;
+        if (existingLease?.isLive) {
+            if (pendingDiagnostic && pendingDiagnostic !== existingLease) {
                 discardLease(pendingDiagnostic);
             }
-            pendingDiagnostic = existing.pendingDiagnostic;
-        } else if (existing?.pendingDiagnostic) {
-            discardLease(existing.pendingDiagnostic);
+            pendingDiagnostic = markRaw(existingLease);
+        } else if (existingLease) {
+            discardLease(existingLease);
         }
 
         if (pendingDiagnostic && reports.value.some((candidate) => candidate.id !== existing?.id && candidate.pendingDiagnostic?.isLive)) {

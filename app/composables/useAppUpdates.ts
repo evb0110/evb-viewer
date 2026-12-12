@@ -9,6 +9,7 @@ import {
     provide,
     readonly,
     ref,
+    shallowReadonly,
     shallowRef,
     type ComputedRef,
     type InjectionKey,
@@ -456,7 +457,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
     return {
         status,
         dialogOpen: readonly(dialogOpen),
-        activeUpdateFailure: readonly(activeUpdateFailure),
+        activeUpdateFailure: shallowReadonly(activeUpdateFailure),
         dialogVersion,
         isCheckInProgress,
         isUpdateSupported,

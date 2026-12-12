@@ -17,6 +17,8 @@ export type TDocumentOpenOutcome =
     | {
           status: 'failed';
           error: string;
+          /** The open found no file, or no stored copy, to read. */
+          missing?: true;
       }
     | {
           status: 'stale';

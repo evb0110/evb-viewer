@@ -1,4 +1,4 @@
-import { readonly, shallowRef, type ShallowRef } from 'vue';
+import { shallowReadonly, shallowRef, type ShallowRef } from 'vue';
 import {
     BROWSER_EXTENSION_LAUNCHED_DOCUMENT_STATE_KEY,
     BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE,
@@ -340,7 +340,7 @@ export function createBrowserExtensionLaunchSession(options?: {
     }
 
     const session: IBrowserExtensionLaunchSession = {
-        snapshot: readonly(snapshotState),
+        snapshot: shallowReadonly(snapshotState),
         document: deferred.promise,
         abortSignal: controller.signal,
         sourceUrl: documentUrl,

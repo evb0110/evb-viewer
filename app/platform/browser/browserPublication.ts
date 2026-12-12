@@ -114,6 +114,30 @@ export async function readPickedFile(key: string, handle: FileSystemFileHandle, 
 }
 
 /**
+ * Whether the picked file `key` names is gone: the browser lets this site read it and reports it missing. A file it may
+ * not read is not known to be gone; `ask` requests the access an open of it would request, unless its copy stands in.
+ * Any other failure to read it, such as a busy or unplugged disk, is not absence either.
+ */
+export async function isPickedFileGone(key: string, handle: FileSystemFileHandle, options: { ask?: boolean } = {}) {
+    try {
+        if (!(await canRead(handle))) {
+            const { requestPermission } = handle as TReadPermissionHandle;
+            if (
+                !options.ask ||
+                (await readPickedFileCopy(key, handle.name)) ||
+                (await requestPermission?.call(handle, { mode: 'read' })) !== 'granted'
+            ) {
+                return false;
+            }
+        }
+        await handle.getFile();
+        return false;
+    } catch (error) {
+        return isRecord(error) && error.name === 'NotFoundError';
+    }
+}
+
+/**
  * Asks to read the picked file a document without bytes of its own saves to, where its copy stands in for it: what is
  * built on that file, as a Save As is, then builds on it as it is now. Refused, it builds on the copy shown.
  */

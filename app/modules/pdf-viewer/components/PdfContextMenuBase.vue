@@ -21,6 +21,8 @@
 <script setup lang="ts">
 import { useEventListener, useTimeoutFn } from '@vueuse/core';
 
+import '@app/assets/css/pdf-context-menu.scss';
+
 type TVariant = 'grid' | 'panel';
 
 interface IProps {
@@ -206,40 +208,37 @@ function restoreFocus() {
     }
 }
 
-watch(
-    () => visible,
-    (isVisible) => {
-        if (!isVisible) {
-            removeFocusListeners();
-            restoreFocus();
-            return;
-        }
+function syncMenuFocus(isVisible: boolean) {
+    if (!isVisible) {
+        removeFocusListeners();
+        restoreFocus();
+        return;
+    }
 
-        if (typeof document !== 'undefined') {
-            const activeElement = document.activeElement;
-            if (activeElement instanceof HTMLElement && activeElement !== menuElement.value) {
-                previouslyFocusedElement = activeElement;
-            }
-            document.addEventListener('focusin', containMenuFocus);
-            document.addEventListener('pointerdown', markPointerFocus, true);
+    if (typeof document !== 'undefined') {
+        const activeElement = document.activeElement;
+        if (activeElement instanceof HTMLElement && activeElement !== menuElement.value) {
+            previouslyFocusedElement = activeElement;
         }
-        void nextTick(focusMenuEntry);
-    },
-    {
-        flush: 'post',
-        immediate: true,
-    },
-);
+        document.addEventListener('focusin', containMenuFocus);
+        document.addEventListener('pointerdown', markPointerFocus, true);
+    }
+    focusMenuEntry();
+}
+
+onMounted(() => {
+    if (visible) {
+        syncMenuFocus(true);
+    }
+});
+
+watch(() => visible, syncMenuFocus, { flush: 'post' });
 
 onBeforeUnmount(() => {
     removeFocusListeners();
     restoreFocus();
 });
 </script>
-
-<style lang="scss">
-@use '@app/assets/css/pdf-context-menu';
-</style>
 
 <style scoped>
 .pdf-context-menu-base {

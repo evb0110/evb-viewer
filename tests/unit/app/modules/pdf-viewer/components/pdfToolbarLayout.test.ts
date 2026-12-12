@@ -132,6 +132,6 @@ it('reserves time before actions in both Start recent-file layouts', () => {
 
 it('bounds the compact app menu panel independently of the current submenu content', () => {
     const source = readFileSync('app/components/toolbar/ToolbarAppMenu.vue', 'utf8');
-    expect(source).toMatch(/@media \(width <= 640px\) \{\s*\.app-menu\.toolbar-menu-panel \{\s*inline-size: min\([^;]+;/u);
-    expect(source).toMatch(/\.app-menu \.app-menu-label \{\s*@include app\.truncate-single-line;/u);
+    expect(source).toMatch(/@media \(width <= 640px\) \{\s*(?::global\()?\.app-menu\.toolbar-menu-panel\)? \{\s*inline-size: min\([^;]+;/u);
+    expect(source).toMatch(/(?::global\()?\.app-menu \.app-menu-label\)? \{\s*@include app\.truncate-single-line;/u);
 });

@@ -6,7 +6,7 @@
         type="button"
         :style="style"
         :aria-label="label"
-        aria-describedby="scan-cleanup-cutter-hint"
+        :aria-describedby="cutterHintId"
         @pointerdown="emit('start', $event)"
         @pointermove="emit('move', $event)"
         @pointerup="emit('finish', $event)"
@@ -36,7 +36,7 @@
         </span>
     </button>
     <span
-        id="scan-cleanup-cutter-hint"
+        :id="cutterHintId"
         class="sr-only"
         >{{ hint }}</span
     >
@@ -44,6 +44,8 @@
 
 <script setup lang="ts">
 import type { CSSProperties } from 'vue';
+
+const cutterHintId = useId();
 
 defineProps<{
     hint: string;

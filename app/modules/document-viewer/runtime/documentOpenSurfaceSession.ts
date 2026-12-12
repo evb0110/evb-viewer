@@ -664,7 +664,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
             );
             return true;
         },
-        snapshot: readonly(snapshot),
+        snapshot,
         viewportSession,
         getDiagnosticHistory: diagnostics.getHistory,
         begin(identity, openingPageGeometry = null, initialPage) {

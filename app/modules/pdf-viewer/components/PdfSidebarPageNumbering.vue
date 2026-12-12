@@ -32,7 +32,7 @@
                         <div class="pdf-sidebar-pages-field flex flex-col gap-1">
                             <URadioGroup
                                 v-model="numberingScope"
-                                name="page-label-scope"
+                                :name="scopeRadioName"
                                 :legend="t('pageNumbering.applyTo')"
                                 :items="numberingScopeOptions"
                                 value-key="value"
@@ -206,6 +206,7 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 const { presentNoticeToast } = useFailureToast();
+const scopeRadioName = `page-label-scope-${useId()}`;
 
 const isExpanded = ref(false);
 const target = shallowRef<INumberingTarget>({

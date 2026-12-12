@@ -1,6 +1,6 @@
 import type { ComputedRef, Ref } from 'vue';
-import { until } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
@@ -73,6 +73,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     // sent meanwhile wait for the open as they do once it has claimed the tab.
     let checkingOpenSource = false;
     const recent = useRecentFiles();
+    const { isDisposed, trackCleanup } = useScopedConditionWait();
 
     // A page operation owns its reload failure, and an open the failure of
     // its document; any other failure is told here.
@@ -82,45 +83,81 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         }
     });
 
+    function readPresentOutcome(transactionId: string): TWorkspaceOpenFinish | null {
+        const failure = options.readOpenFailure();
+        if (activeOpen.value?.id !== transactionId) {
+            return { status: 'superseded' };
+        }
+        if (failure) {
+            return { status: 'failed', failure };
+        }
+        return options.documentOpenSettled.value ? { status: 'presented' } : null;
+    }
+
     // An open presents when its first page is on screen in this view, told by
     // the view's open surface: after a PDF's source job presented, and for a
     // page source, whose open job does not reach the document's DjVu activation.
-    function presentInView(transactionId: string) {
-        return until(
-            computed((): TWorkspaceOpenFinish | null => {
-                const failure = options.readOpenFailure();
-                if (activeOpen.value?.id !== transactionId) {
-                    return { status: 'superseded' };
+    function presentInView(transactionId: string): Promise<TWorkspaceOpenFinish> {
+        if (isDisposed()) {
+            return Promise.resolve({ status: 'cancelled' });
+        }
+        const immediate = readPresentOutcome(transactionId);
+        if (immediate !== null) {
+            return Promise.resolve(immediate);
+        }
+        return new Promise<TWorkspaceOpenFinish>((resolve) => {
+            let settled = false;
+            const settle = (outcome: TWorkspaceOpenFinish) => {
+                if (settled) {
+                    return;
                 }
-                if (failure) {
-                    return { status: 'failed', failure };
+                settled = true;
+                release();
+                resolve(outcome);
+            };
+            const stop = watch(
+                () => readPresentOutcome(transactionId),
+                (outcome) => {
+                    if (outcome !== null) {
+                        settle(outcome);
+                    }
+                },
+                { flush: 'sync' },
+            );
+            const release = trackCleanup(() => {
+                stop();
+                if (!settled) {
+                    settled = true;
+                    resolve({ status: 'cancelled' });
                 }
-                return options.documentOpenSettled.value ? { status: 'presented' } : null;
-            }),
-        ).not.toBeNull();
+            });
+        });
     }
 
     async function runOpen(request: IWorkspaceOpenRequest, run: () => Promise<TDocumentOpenOutcome>) {
         // A gone Recent file is told, and the place in the document this open
         // replaces is remembered, before the open claims the tab; a tab its
         // caller already claimed (a drop's new tab) and other files open at once.
-        const opensNew = request.kind === 'open' && !activeOpen.value;
-        const sourcePath = opensNew ? request.target?.originalPath : null;
+        // A claim for this same file is the tab's own, made before its workspace
+        // mounted, which ends with this open.
+        const targetPath = request.target?.originalPath ?? null;
+        const opensNew =
+            request.kind === 'open' && (!activeOpen.value || (targetPath !== null && activeOpen.value.target?.originalPath === targetPath));
+        const sourcePath = opensNew ? targetPath : null;
+        const tabClaim = opensNew ? (activeOpen.value?.id ?? null) : null;
+        const recentSource = sourcePath && recent.recentFiles.value.some((file) => file.originalPath === sourcePath) ? sourcePath : null;
         if (opensNew) {
             checkingOpenSource = true;
             const gone = await rememberReadingView(session, view.tabId)
-                .then(async () =>
-                    Boolean(
-                        sourcePath &&
-                        recent.recentFiles.value.some((file) => file.originalPath === sourcePath) &&
-                        (await recent.forgetRecentFileIfMissing(sourcePath)),
-                    ),
-                )
+                .then(async () => Boolean(recentSource && (await recent.forgetRecentFileIfMissing(recentSource))))
                 .finally(() => {
                     checkingOpenSource = false;
                 });
             if (gone) {
                 pendingPage = null;
+                if (tabClaim) {
+                    session.cancelOpen(tabClaim);
+                }
                 return false;
             }
         }
@@ -134,6 +171,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         let transactionId = null as string | null;
         let stopMeasuredFit = () => {};
         let finish: TWorkspaceOpenFinish = { status: 'cancelled' };
+        let vanished = false;
         try {
             finish = await session.runOpen(
                 {
@@ -156,20 +194,22 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                             },
                             request.pageShapeSource ?? null,
                         );
-                    if (fit) {
+                    if (fit && !isDisposed()) {
                         seedFit(fit);
                         // The rows the renderer measures, before it paints them
                         // behind the page that made the document, correct a
                         // guess from the preflight shape or from none.
-                        stopMeasuredFit = watch(
-                            options.measuredWholePageFit,
-                            (measured) => {
-                                if (measured && measured !== fit) {
-                                    fit = measured;
-                                    seedFit(measured);
-                                }
-                            },
-                            { flush: 'sync' },
+                        stopMeasuredFit = trackCleanup(
+                            watch(
+                                options.measuredWholePageFit,
+                                (measured) => {
+                                    if (measured && measured !== fit) {
+                                        fit = measured;
+                                        seedFit(measured);
+                                    }
+                                },
+                                { flush: 'sync' },
+                            ),
                         );
                     }
                     const surface = options.openSurface.snapshot.value;
@@ -195,9 +235,19 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                             pendingPage = null;
                         }
                     }
-                    const admission = admitOpenedDocument(await run(), options.readOpenFailure);
+                    const outcome = await run();
+                    const admission = admitOpenedDocument(outcome, options.readOpenFailure);
+                    // A Recent file gone after the check above, before its open read it, is told as gone too.
+                    vanished =
+                        !admission &&
+                        outcome.status === 'failed' &&
+                        outcome.missing === true &&
+                        !hadDocument &&
+                        recentSource !== null &&
+                        activeOpen.value?.id === id &&
+                        (await recent.forgetRecentFileIfMissing(recentSource));
                     if (!admission && activeOpen.value?.id === id) {
-                        session.markFailed(options.readOpenFailure());
+                        session.markFailed(vanished ? null : options.readOpenFailure());
                     }
                     // A generated or recovered document needs no paint, only its
                     // source job's load, unless it is staged to be shown painted.
@@ -233,11 +283,12 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         } else {
             presentWhenShown();
         }
-        // An open that fails on an empty tab gives the tab back to Start,
-        // which then says why the file did not open. A generated result
-        // belongs to the page that made it, which reports its own failure and
-        // keeps an adopted working copy for Retry and Save As.
-        if (!presented && request.kind === 'open' && !hadDocument && snapshot.value.phase === 'failed') {
+        // An open that fails on an empty tab, or finds its Recent file gone,
+        // gives the tab back to Start, which then says why the file did not
+        // open. A generated result belongs to the page that made it, which
+        // reports its own failure and keeps an adopted working copy for Retry
+        // and Save As.
+        if (!presented && request.kind === 'open' && !hadDocument && (snapshot.value.phase === 'failed' || vanished)) {
             const generated = request.acceptDocumentWithoutVisual === true;
             if (!generated || !options.hasWorkingCopy()) {
                 await options.closeFailedDocument();
@@ -249,28 +300,47 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         return presented;
     }
 
+    // Claim the opening surface synchronously during setup when this view mounts
+    // onto an already-loaded document (for example, Split Right or a moved tab)
+    // so synchronously mounted viewer children see the view's reading anchor
+    // before their first placement instead of defaulting to page 1.
+    function claimPresentedSurface() {
+        if (isDisposed()) {
+            return;
+        }
+        const current = snapshot.value;
+        if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null || current.deferredRestore) {
+            return;
+        }
+        if (hasDocument.value && options.openSurface.snapshot.value.phase === 'idle') {
+            beginOpenSurfaceWithPageShape(
+                options.openSurface,
+                {
+                    documentId: String(current.identity.originalPath ?? current.identity.documentRef ?? current.sessionId),
+                    documentRevision: `open-intent:view:${view.tabId}`,
+                    provisional: true,
+                },
+                view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1,
+                null,
+            );
+        }
+    }
+    claimPresentedSurface();
+
     // A remounted view starts from its retained place through the same opening
     // initializer. An unloaded document restores in one transaction; nesting
     // another would supersede it and reopen its surface at page 1.
     function presentWhenShown() {
+        if (isDisposed()) {
+            return;
+        }
         const current = snapshot.value;
         const path = current.identity.originalPath;
         if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null || current.deferredRestore) {
             return;
         }
         if (hasDocument.value) {
-            if (options.openSurface.snapshot.value.phase === 'idle') {
-                beginOpenSurfaceWithPageShape(
-                    options.openSurface,
-                    {
-                        documentId: String(current.identity.originalPath ?? current.identity.documentRef ?? current.sessionId),
-                        documentRevision: `open-intent:view:${view.tabId}`,
-                        provisional: true,
-                    },
-                    view.readingAnchor.value ?? view.viewState.value.currentPage ?? 1,
-                    null,
-                );
-            }
+            claimPresentedSurface();
         } else if (path && !(current.dirty && current.recoveryWorkingCopyPath)) {
             // Reloading a tab the session already held is not the reader
             // opening the file: Recent Files keeps their last open. A file the

@@ -2,7 +2,7 @@ import type { TPdfViewRotation, TPdfViewMode } from '@contracts/shared';
 import { getErrorMessage } from '@app/utils/error';
 import { pageNumberToPageIndex, requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
-import type * as Vue from 'vue';
+import type { ComputedRef, Ref } from 'vue';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
@@ -99,20 +99,20 @@ export interface ICreatePdfRenderingSessionOptions {
     chassisAuthority: IDocumentViewerRuntime | null;
     openSurfaceRenderOwner: IDocumentOpenSurfaceRenderOwner | undefined;
     performancePolicy: IPdfRenderPerformancePolicy;
-    viewerContainer: Vue.Ref<HTMLElement | null>;
-    isActive: Vue.ComputedRef<boolean>;
-    isResizing: Vue.ComputedRef<boolean>;
-    viewMode: Vue.ComputedRef<TPdfViewMode>;
-    viewRotation?: Vue.ComputedRef<TPdfViewRotation>;
-    equalizePageWidths?: Vue.ComputedRef<boolean>;
-    outputScale: Vue.Ref<number>;
-    rasterDisplayProfile: Vue.ComputedRef<TPdfRasterDisplayProfile | null>;
-    bufferPages: Vue.ComputedRef<number>;
-    searchPageMatches: Vue.ComputedRef<Map<number, PdfUi.IPdfPageMatches>>;
-    currentSearchMatch: Vue.ComputedRef<PdfUi.IPdfSearchMatch | null>;
-    currentSearchMatchNavigationId: Vue.ComputedRef<number>;
-    workingCopyPath: Vue.ComputedRef<TDocumentRef | null>;
-    documentRevisionToken: Vue.ComputedRef<TDocumentRevisionToken | null>;
+    viewerContainer: Ref<HTMLElement | null>;
+    isActive: ComputedRef<boolean>;
+    isResizing: ComputedRef<boolean>;
+    viewMode: ComputedRef<TPdfViewMode>;
+    viewRotation?: ComputedRef<TPdfViewRotation>;
+    equalizePageWidths?: ComputedRef<boolean>;
+    outputScale: Ref<number>;
+    rasterDisplayProfile: ComputedRef<TPdfRasterDisplayProfile | null>;
+    bufferPages: ComputedRef<number>;
+    searchPageMatches: ComputedRef<Map<number, PdfUi.IPdfPageMatches>>;
+    currentSearchMatch: ComputedRef<PdfUi.IPdfSearchMatch | null>;
+    currentSearchMatchNavigationId: ComputedRef<number>;
+    workingCopyPath: ComputedRef<TDocumentRef | null>;
+    documentRevisionToken: ComputedRef<TDocumentRevisionToken | null>;
     maxBufferCanvasPixels: number;
     emitInitialVisualReady: (payload: { pageNumber: TPageNumber }) => void;
     emitLoadError: (error: unknown) => void;
@@ -1889,30 +1889,60 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         viewerContainer: options.viewerContainer,
         summarizeViewerMetricsForLog: viewport.summarizeViewerMetricsForLog,
     });
+    const pendingLoadedDocumentWaits = new Set<() => void>();
     function waitForLoadedDocument(signal: AbortSignal) {
         const isLoaded = () => documentSession.pdfDocument.value !== null && !documentSession.isLoading.value;
         if (isLoaded()) {
             return Promise.resolve();
         }
+        if (disposed) {
+            return Promise.reject(new DOMException('The PDF document closed', 'AbortError'));
+        }
+        if (signal.aborted) {
+            return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+        }
         return new Promise<void>((resolve, reject) => {
-            const stop = watch(isLoaded, (loaded) => {
-                if (loaded) {
-                    stop();
-                    signal.removeEventListener('abort', abort);
+            let settled = false;
+            let stop: (() => void) | null = null;
+            const cleanup = () => {
+                settled = true;
+                pendingLoadedDocumentWaits.delete(disposeWait);
+                signal.removeEventListener('abort', abort);
+                stop?.();
+                stop = null;
+            };
+            const abort = () => {
+                if (settled) {
+                    return;
+                }
+                cleanup();
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            const disposeWait = () => {
+                if (settled) {
+                    return;
+                }
+                cleanup();
+                reject(new DOMException('The PDF document closed', 'AbortError'));
+            };
+            pendingLoadedDocumentWaits.add(disposeWait);
+            signal.addEventListener('abort', abort, { once: true });
+            stop = watch(isLoaded, (loaded) => {
+                if (loaded && !settled) {
+                    cleanup();
                     resolve();
                 }
             });
-            function abort() {
-                stop();
-                reject(signal.reason);
+            if (isLoaded() && !settled) {
+                cleanup();
+                resolve();
             }
-            signal.addEventListener('abort', abort, { once: true });
         });
     }
     // The chassis page source. A reload of the same document keeps the bound
     // source until its successor is ready, so the rail keeps its thumbnails
     // through a save.
-    watch(
+    const stopPageSourceWatch = watch(
         [documentSession.pdfDocument, documentSession.acceptedSource, options.workingCopyPath],
         ([document, source, documentRef], _previous, onCleanup) => {
             const authority = options.chassisAuthority;
@@ -2038,6 +2068,8 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         stopOpenSurfaceResidentAdoptionWatch();
         stopRevisionReauthorizationWatch();
         stopAnnotationPaintWatch();
+        stopPageSourceWatch();
+        [...pendingLoadedDocumentWaits].forEach((giveUp) => giveUp());
         if (frameId !== null) {
             window.cancelAnimationFrame(frameId);
         }
