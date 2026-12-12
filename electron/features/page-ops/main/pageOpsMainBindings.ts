@@ -56,7 +56,7 @@ import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNat
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
 import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
-import {allowOpenPath, allowOpenPaths, requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import {allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
 import {
     formatPageRange,
     validatePageDeleteRanges,
@@ -699,7 +699,7 @@ async function handlePageOpsInsertFile(
 async function commitPageInsert(
     context: IPageOpsOperationContext,
     {ref, totalPages, afterPage}: Awaited<ReturnType<typeof resolveInsertTarget>>,
-    trustedSourcePaths: string[],
+    trustedSourcePaths: TOpenPath[],
     token: TDocumentRevisionToken | null,
     options: IPageOpsMutationOptions | undefined,
     requestId?: TRequestId | null,
