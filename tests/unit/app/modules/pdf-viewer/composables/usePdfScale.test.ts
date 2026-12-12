@@ -221,7 +221,7 @@ describe('usePdfScale', () => {
         expect(scale.effectiveScale.value).toBe(1);
     });
 
-    it('resolves BHS-like fit-height below the manual minimum zoom', () => {
+    it('preserves the BHS fit-height scale when switching to manual zoom', () => {
         const {scale} = createScaleComposable({
             width: 4_766.9,
             height: 6_355.86,
@@ -232,8 +232,16 @@ describe('usePdfScale', () => {
         scale.computeFitWidthScale(container);
 
         const expectedScale = (820 - 40) / 6_355.86;
-        expect(expectedScale).toBeGreaterThan(ZOOM.FIT_MIN);
-        expect(expectedScale).toBeLessThan(ZOOM.MIN);
+        expect(expectedScale).toBeGreaterThan(ZOOM.MIN);
+        const manual = createScaleComposable({
+            width: 4_766.9,
+            height: 6_355.86,
+            mode: 'height',
+            zoomMode: 'custom',
+            zoom: expectedScale,
+        });
+        manual.scale.computeFitWidthScale(container);
+        expect(manual.scale.effectiveScale.value).toBeCloseTo(expectedScale, 6);
         expect(scale.fitWidthScale.value).toBeCloseTo(expectedScale, 6);
         expect(scale.effectiveScale.value).toBeCloseTo(expectedScale, 6);
     });
@@ -248,8 +256,7 @@ describe('usePdfScale', () => {
 
         scale.computeFitWidthScale(container);
 
-        expect(scale.fitWidthScale.value).toBe(ZOOM.FIT_MIN);
-        expect(scale.fitWidthScale.value).toBeLessThan(ZOOM.MIN);
+        expect(scale.fitWidthScale.value).toBe(ZOOM.MIN);
         expect(scale.isFitWidthScaleCurrent(container)).toBe(true);
     });
 
@@ -311,7 +318,7 @@ describe('usePdfScale', () => {
         // Only the cover has usable content width in an extremely narrow pane.
         const narrowContainer = createContainer(50, 900);
         expect(scale.computeFitWidthScale(narrowContainer)).toBe(true);
-        expect(scale.effectiveScale.value).toBe(ZOOM.FIT_MIN);
+        expect(scale.effectiveScale.value).toBe(ZOOM.MIN);
         expect(scale.isFitWidthScaleCurrent(narrowContainer)).toBe(true);
     });
 
