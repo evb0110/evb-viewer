@@ -2,14 +2,20 @@ import type {IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions} from
 import type {TPdfSource} from '@app/types/pdfUi';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
+import type {TPdfPageDisplayList, TPdfPageImageCommand} from '@contracts/pdfPageDisplayList';
 import type {IPdfAnnotationRenderInput} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {isPathPdfSource} from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
 import {readPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {isAbortError} from '@contracts/isAbortError';
 import {paintPdfDisplayList} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
+import {
+    acquirePdfPageImage,
+    storePdfPageImage,
+    type IPdfPageImageLease,
+} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageImageBitmapCache';
 
 interface IPdfPaintSource {
     document: IPdfDocument | null;
@@ -24,6 +30,11 @@ export type TPdfPagePainter = (page: IPdfPage, options: TPdfPageRenderOptions, a
 // thousands of pages. Never share an in-flight read or its cancellation.
 const displayLists = new WeakMap<IPdfDocument, Map<number, TPdfPageDisplayList | null>>();
 const MAX_CACHED_PAGES = 8;
+
+// Resource names are local to a page's resource dictionary.
+function imageKey(pageNumber: number, {resource, width, height}: TPdfPageImageCommand) {
+    return `${String(pageNumber)}:${resource}:${String(width)}x${String(height)}`;
+}
 
 function resolveSource({document, source, path, revision}: IPdfPaintSource) {
     if (!document || !source || !path || !revision || readPdfDocumentLoadedRevision(document) !== revision) {
@@ -95,11 +106,25 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
 
         // Decode all resources before touching the visible canvas. The page
         // remains eligible for a single fallback if any codec declines.
-        async function prepareImages(commands: TPdfPageDisplayList, images: Map<string, ImageBitmap>) {
+        async function prepareImages(commands: TPdfPageDisplayList, leases: IPdfPageImageLease[]) {
+            const teardown = readPdfPageDocumentTeardownSignal(page);
+            const images = new Map<string, ImageBitmap>();
+            const missing: TPdfPageImageCommand[] = [];
+            const seen = new Set<string>();
             for (const item of commands) {
-                if (item.op !== 'image' || images.has(item.resource)) {
+                if (item.op !== 'image' || seen.has(item.resource)) {
                     continue;
                 }
+                seen.add(item.resource);
+                const cached = acquirePdfPageImage(document, teardown, imageKey(pageNumber, item));
+                if (cached) {
+                    leases.push(cached);
+                    images.set(item.resource, cached.bitmap);
+                } else {
+                    missing.push(item);
+                }
+            }
+            for (const item of missing) {
                 const {resource, width, height} = item;
                 const {pixels} = await awaitWithAbort(
                     getDocumentFilesCapability().getPdfPageImage(path, {
@@ -111,16 +136,18 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                 );
                 signal.throwIfAborted();
                 if (!pixels || pixels.byteLength !== width * height * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
-                    return false;
+                    return null;
                 }
                 const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
                 // This conversion cannot be cancelled. Take ownership before
-                // checking cancellation so the bitmap is also closed on abort.
+                // checking cancellation so the bitmap is also released on abort.
                 const bitmap = await createImageBitmap(new ImageData(rgba, width, height));
-                images.set(resource, bitmap);
+                const decoded = storePdfPageImage(document, teardown, imageKey(pageNumber, item), bitmap);
+                leases.push(decoded);
+                images.set(resource, decoded.bitmap);
                 signal.throwIfAborted();
             }
-            return true;
+            return images;
         }
 
         async function run(canvas: CanvasRenderingContext2D) {
@@ -137,9 +164,10 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                         await awaitWithAbort(new Promise<void>((resume) => onContinue!(resume)), signal);
                         signal.throwIfAborted();
                     }
-                    const images = new Map<string, ImageBitmap>();
+                    const leases: IPdfPageImageLease[] = [];
                     try {
-                        if (isCurrent() && (await prepareImages(commands, images)) && isCurrent()) {
+                        const images = isCurrent() ? await prepareImages(commands, leases) : null;
+                        if (images && isCurrent()) {
                             signal.throwIfAborted();
                             paintPdfDisplayList(canvas, commands, options.viewport.transform, options.transform, images);
                             return;
@@ -151,8 +179,8 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                         // Unsupported browser canvas resources and temporary
                         // image worker failures may succeed on a later paint.
                     } finally {
-                        for (const image of images.values()) {
-                            image.close();
+                        for (const lease of leases) {
+                            lease.release();
                         }
                     }
                 }

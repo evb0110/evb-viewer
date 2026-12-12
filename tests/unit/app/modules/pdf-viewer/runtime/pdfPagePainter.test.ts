@@ -6,6 +6,8 @@ import type {IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions} from
 import {recordPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {createPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import {createPdfDocumentPageCache} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import {PDF_PAGE_IMAGE_CACHE_BYTES} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageImageBitmapCache';
 import {cast} from '@tests/helpers/cast';
 
 const read = vi.hoisted(() => vi.fn());
@@ -216,5 +218,168 @@ describe('PDF page painting on a scheduler lease', () => {
         settled.reject(new Error('render cancelled'));
         await expect(task.promise).rejects.toThrow('render cancelled');
         expect(task.separateAnnots).toBe(true);
+    });
+});
+
+describe('decoded page images across repaints', () => {
+    const bitmaps: Array<{width: number; height: number; close: ReturnType<typeof vi.fn>}> = [];
+
+    beforeEach(() => {
+        bitmaps.length = 0;
+        render.mockClear();
+        read.mockReset().mockImplementation((_path, {pageNumber}: {pageNumber: number}) =>
+            Promise.resolve({commands: imagePage(pageNumber === 9 ? 'Im9' : 'Im0')}),
+        );
+        readImage
+            .mockReset()
+            .mockImplementation((_path, {request}: {request: {width: number; height: number}}) =>
+                Promise.resolve({pixels: new Uint8Array(request.width * request.height * 4)}),
+            );
+        vi.stubGlobal(
+            'ImageData',
+            class {
+                constructor(
+                    readonly data: Uint8ClampedArray,
+                    readonly width: number,
+                    readonly height: number,
+                ) {}
+            },
+        );
+        vi.stubGlobal('OffscreenCanvas', class {});
+        vi.stubGlobal('createImageBitmap', ({width, height}: {width: number; height: number}) => {
+            const bitmap = {width, height, close: vi.fn()};
+            bitmaps.push(bitmap);
+            return Promise.resolve(bitmap);
+        });
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    // 2048 x 2048 RGBA is 16 MiB: four fill the budget.
+    const SIDE = 2048;
+    function imagePage(resource: string): TPdfPageDisplayList {
+        return [{op: 'image', resource, width: SIDE, height: SIDE, matrix: [10, 0, 0, 10, 0, 0]}];
+    }
+
+    function openDocument(name: string) {
+        const document = cast<IPdfDocument>({
+            numPages: 20,
+            getPage: (pageNumber: number) => Promise.resolve(cast<IPdfPage>({pageNumber, cleanup: vi.fn(), render})),
+        });
+        const documentRevision = requireDocumentRevisionToken(name);
+        recordPdfDocumentLoadedRevision(document, documentRevision);
+        const pages = createPdfDocumentPageCache({getDocument: () => document, getRenderVersion: () => 1, maxCachedPages: 20});
+        return {document, revision: documentRevision, pages};
+    }
+
+    const fallback: IPdfRenderTask = {promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: false};
+    const render = vi.fn(() => fallback);
+
+    function createView(initial: ReturnType<typeof openDocument>, canvas = {width: 1200, height: 900}) {
+        let shown = initial;
+        const context = {
+            canvas,
+            transform: vi.fn(),
+            save: vi.fn(),
+            restore: vi.fn(),
+            fillRect: vi.fn(),
+            beginPath: vi.fn(),
+            drawImage: vi.fn(),
+            scale: vi.fn(),
+            setTransform: vi.fn(),
+            getTransform() {
+                const identity = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => identity};
+                return identity;
+            },
+        };
+        const paint = createPdfPagePainter(() => ({
+            document: shown.document,
+            source: new Blob(['PDF']),
+            path,
+            revision: shown.revision,
+        }));
+        return {
+            show(next: ReturnType<typeof openDocument>) {
+                shown = next;
+            },
+            async paint(pageNumber: number, scale = 1) {
+                const page = await shown.pages.getPage(pageNumber);
+                await paint(page, {
+                    canvas: cast(context.canvas),
+                    canvasContext: cast(context),
+                    viewport: createPdfPageViewport({viewBox: [0, 0, 200, 100], scale, rotation: 0}),
+                }).promise;
+            },
+            context,
+        };
+    }
+
+    it('decodes an image once across zoom levels and linked views, and releases it when the document closes', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        const linked = createView(opened);
+        for (const scale of [1, 1.5, 2, 4]) {
+            await view.paint(1, scale);
+        }
+        await linked.paint(1, 3);
+        expect(readImage).toHaveBeenCalledTimes(1);
+        expect(view.context.drawImage).toHaveBeenCalledTimes(4);
+        expect(linked.context.drawImage).toHaveBeenCalledTimes(1);
+        expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+
+        opened.pages.cleanupAll();
+        expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
+        // A page leased after the teardown starts empty instead of painting a closed bitmap.
+        await view.paint(1, 2);
+        expect(readImage).toHaveBeenCalledTimes(2);
+        expect(bitmaps).toHaveLength(2);
+    });
+
+    it('never serves an image decoded from another revision of the same path', async () => {
+        const first = openDocument('revision-a');
+        const view = createView(first);
+        await view.paint(1);
+        const second = openDocument('revision-b');
+        view.show(second);
+        await view.paint(1);
+        expect(readImage).toHaveBeenCalledTimes(2);
+        expect(readImage.mock.calls.map(([, options]) => options.expectedDocumentRevisionToken)).toEqual([first.revision, second.revision]);
+        first.pages.cleanupAll();
+        expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
+        expect(bitmaps[1]!.close).not.toHaveBeenCalled();
+        second.pages.cleanupAll();
+    });
+
+    it('keeps decoded images within one byte budget and closes the oldest first', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        const pagesWithinBudget = PDF_PAGE_IMAGE_CACHE_BYTES / (SIDE * SIDE * 4);
+        for (let pageNumber = 1; pageNumber <= pagesWithinBudget + 1; pageNumber += 1) {
+            await view.paint(pageNumber);
+        }
+        expect(bitmaps.map((bitmap) => bitmap.close.mock.calls.length)).toEqual([1, ...Array<number>(pagesWithinBudget).fill(0)]);
+        // The newest pages repaint from the cache; the evicted one decodes again.
+        await view.paint(pagesWithinBudget + 1);
+        await view.paint(2);
+        expect(readImage).toHaveBeenCalledTimes(pagesWithinBudget + 1);
+        await view.paint(1);
+        expect(readImage).toHaveBeenCalledTimes(pagesWithinBudget + 2);
+        opened.pages.cleanupAll();
+        expect(bitmaps.every((bitmap) => bitmap.close.mock.calls.length === 1)).toBe(true);
+    });
+
+    it('keeps an image a running paint still uses until that paint releases it', async () => {
+        const opened = openDocument('revision-a');
+        const view = createView(opened);
+        await view.paint(1);
+        view.context.drawImage.mockImplementationOnce(() => {
+            // The document closes while this paint holds the cached bitmap.
+            opened.pages.cleanupAll();
+            expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+        });
+        await view.paint(1);
+        expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
     });
 });
