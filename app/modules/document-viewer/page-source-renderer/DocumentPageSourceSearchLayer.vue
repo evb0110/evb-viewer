@@ -21,23 +21,23 @@
 </template>
 
 <script setup lang="ts">
-import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 import {
-    resolveDocumentPageSourceSearchHighlights,
+    resolveDocumentPageSourceSearchHighlightsForEntries,
     type IDocumentPageSourceSearchHighlight,
+    type IDocumentPageSourceSearchMatchEntry,
 } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 
-const { currentResultIndex, pageNumber, results } = defineProps<{
+const { currentResultIndex, entries, pageNumber } = defineProps<{
     currentResultIndex: number;
+    entries: readonly IDocumentPageSourceSearchMatchEntry[];
     pageNumber: number;
-    results: readonly IDocumentSearchMatch[];
 }>();
 
 const highlights = computed(() =>
-    resolveDocumentPageSourceSearchHighlights({
+    resolveDocumentPageSourceSearchHighlightsForEntries({
         currentResultIndex,
+        entries,
         pageNumber,
-        results,
     }),
 );
 

@@ -105,9 +105,9 @@ const emit = defineEmits<{
     'drag-end': [];
     'toggle-expand': [id: string];
 }>();
-const treeRef = ref<HTMLElement | null>(null);
+const treeRef = useTemplateRef<HTMLElement>('treeRef');
 
-const rowMeasureRef = ref<HTMLElement | null>(null);
+const rowMeasureRef = useTemplateRef<HTMLElement>('rowMeasureRef');
 const { height: measuredRowHeight } = useElementSize(rowMeasureRef);
 const rowHeight = computed(() => measuredRowHeight.value || 42);
 
@@ -118,6 +118,7 @@ const visibleRows = computed(() =>
         activePathIds,
     }),
 );
+const visibleRowIndexById = computed(() => new Map(visibleRows.value.map((row, index) => [row.item.id, index])));
 
 const {
     list: virtualRows,
@@ -160,9 +161,9 @@ const mountedRows = computed<IMountedBookmarkRow[]>(() => {
         if (!id || rows.some((row) => row.data.item.id === id)) {
             continue;
         }
-        const index = visibleRows.value.findIndex((row) => row.item.id === id);
-        const data = visibleRows.value[index];
-        if (data) {
+        const index = visibleRowIndexById.value.get(id);
+        const data = index === undefined ? undefined : visibleRows.value[index];
+        if (data && index !== undefined) {
             rows.push({
                 data,
                 index,
@@ -307,9 +308,10 @@ async function handleKeydown(event: KeyboardEvent) {
     if (!currentRow) {
         return;
     }
-    const index = visibleRows.value.findIndex((row) => row.item.id === currentRow.dataset.bookmarkId);
-    const current = visibleRows.value[index];
-    if (!current) {
+    const bookmarkId = currentRow.dataset.bookmarkId;
+    const index = bookmarkId === undefined ? undefined : visibleRowIndexById.value.get(bookmarkId);
+    const current = index === undefined ? undefined : visibleRows.value[index];
+    if (!current || index === undefined) {
         return;
     }
     if (event.key === 'Tab') {
@@ -355,8 +357,8 @@ function revealRow(rowId: string) {
         containerProps.onScroll();
         return;
     }
-    const rowIndex = visibleRows.value.findIndex((row) => row.item.id === rowId);
-    if (rowIndex >= 0) {
+    const rowIndex = visibleRowIndexById.value.get(rowId);
+    if (rowIndex !== undefined) {
         scrollToRow(rowIndex, { behavior: 'instant' });
     }
 }

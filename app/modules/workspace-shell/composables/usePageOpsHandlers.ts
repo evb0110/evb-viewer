@@ -215,7 +215,7 @@ export const usePageOpsHandlers = (deps: IPageOpsHandlersDeps) => {
         },
     });
 
-    const pageOperationPresentation = ref<IPageOperationPresentation | null>(null);
+    const pageOperationPresentation = shallowRef<IPageOperationPresentation | null>(null);
 
     async function runTrackedPageOperation<TResult>(
         kind: TPageOperationPresentationKind,

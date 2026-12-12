@@ -597,7 +597,7 @@ interface IUseScanCleanupZoneEditorOptions {
 }
 
 const useScanCleanupZoneEditor = (options: IUseScanCleanupZoneEditorOptions) => {
-    const selectedZone = ref<IScanCleanupZoneSelection | null>(null);
+    const selectedZone = shallowRef<IScanCleanupZoneSelection | null>(null);
     const zoneKind = ref<TScanCleanupZoneKind>('picture');
     const zoneCount = computed(
         () => (toValue(options.manualZones)?.picture.length ?? 0) + (toValue(options.manualZones)?.fill.length ?? 0),
@@ -790,8 +790,8 @@ const { t } = useTypedI18n();
 const sizeReviewNotice = computed(() =>
     sizeReviewJump === null ? null : { page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump) },
 );
-const previewSurface = ref<HTMLElement | null>(null);
-const cutterStage = ref<HTMLElement | null>(null);
+const previewSurface = useTemplateRef<HTMLElement>('previewSurface');
+const cutterStage = useTemplateRef<HTMLElement>('cutterStage');
 const dragTransaction = useScanCleanupDragTransaction<TScanCleanupDragGeometry>();
 const contentHandles: readonly TScanCleanupContentHandle[] = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'];
 // The unscaled cutter stage, positioned in the preview surface; its width and
@@ -1125,7 +1125,7 @@ const rawLiveStage = computed<TLiveStageKey | null>(() => {
 // Hold each displayed label for a calm minimum dwell within the same step,
 // then settle onto the latest active stage; step transitions and idle update
 // immediately. Keep only the stage key so locale switches translate on render.
-const settledLiveStage = ref<TLiveStageKey | null>(null);
+const settledLiveStage = shallowRef<TLiveStageKey | null>(null);
 const liveStageDwellDelayMs = ref(LIVE_STAGE_MIN_DWELL_MS);
 let liveStageShownAtMs = 0;
 const liveStageDwellTimer = useTimeoutFn(
@@ -1226,7 +1226,7 @@ const viewModes = computed(() => [
         attrs: { 'aria-describedby': comparisonHintId },
     },
 ]);
-const dragOutputSnapshot = ref<IRenderedScanCleanupOutput[] | null>(null);
+const dragOutputSnapshot = shallowRef<IRenderedScanCleanupOutput[] | null>(null);
 
 const { selectedPictureLayer, selectedZone, updateSelectedPictureLayer, zoneCount, zoneKind } = useScanCleanupZoneEditor({
     editing: () => zoneEditing,
@@ -1862,9 +1862,9 @@ function nudgePlacement(event: KeyboardEvent, output: IRenderedScanCleanupOutput
 // closed, so both follow and focus lands on the half's content box, a Tab
 // from its handles. A page still being drawn has no box yet, so the request
 // waits for its editable frame; turning the page drops it.
-const pendingContentBoxFocus = ref<TScanCleanupOutputHalf | null>(null);
+let pendingContentBoxFocus: TScanCleanupOutputHalf | null = null;
 async function focusPendingContentBox() {
-    const half = pendingContentBoxFocus.value;
+    const half = pendingContentBoxFocus;
     if (half === null) {
         return;
     }
@@ -1872,8 +1872,8 @@ async function focusPendingContentBox() {
     const boxes = [...(previewSurface.value?.querySelectorAll<HTMLElement>('.content-overlay') ?? [])];
     const label = contentGroupLabels.value[half];
     const target = boxes.find((box) => box.getAttribute('aria-label') === label) ?? boxes[0];
-    if (target && previewEditsEnabled.value && pendingContentBoxFocus.value === half) {
-        pendingContentBoxFocus.value = null;
+    if (target && previewEditsEnabled.value && pendingContentBoxFocus === half) {
+        pendingContentBoxFocus = null;
         target.focus();
     }
 }
@@ -1882,7 +1882,7 @@ function focusContentBox(half: TScanCleanupOutputHalf) {
         emit('update:viewMode', 'cleaned');
     }
     emit('update:zoneEditing', false);
-    pendingContentBoxFocus.value = half;
+    pendingContentBoxFocus = half;
     void focusPendingContentBox();
 }
 
@@ -2037,9 +2037,10 @@ watch(
         const scaleChanged = scale !== previousScale;
         const pageChanged = currentPageNumber !== previousPageNumber;
         void nextTick(() => {
-            updateOverlayGeometry();
             if (scaleChanged) {
                 updateOutputFitAreaSizes();
+            } else {
+                updateOverlayGeometry();
             }
             if (pageChanged) {
                 clampPreviewPan();
@@ -2243,7 +2244,7 @@ watch([previewEditsEnabled, cleanedLayerVisible, contentOverlayOutputs], () => v
 watch(
     () => pageNumber,
     () => {
-        pendingContentBoxFocus.value = null;
+        pendingContentBoxFocus = null;
     },
 );
 </script>

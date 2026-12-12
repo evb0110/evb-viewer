@@ -613,12 +613,12 @@ const MAX_PREVIEW_PAGES = 500;
 
 const draftRequested = ref(false);
 const preset = ref<TPdfOptimizePreset>('lossless');
-const settings = ref<IPdfOptimizeSettings>({ ...PDF_OPTIMIZE_PRESET_SETTINGS.lossless });
-const userSelectedPreset = ref(false);
+const settings = shallowRef<IPdfOptimizeSettings>({ ...PDF_OPTIMIZE_PRESET_SETTINGS.lossless });
+let userSelectedPreset = false;
 const customDpiChosen = ref(false);
 const customOpen = ref(false);
 const inspectSampleOpen = ref(false);
-const presetResults = ref<Partial<Record<TNamedPreset, string>>>({});
+const presetResults = shallowRef<Partial<Record<TNamedPreset, string>>>({});
 
 const radioGroupUi = {
     fieldset: 'gap-y-2',
@@ -637,7 +637,7 @@ const presetSelection = computed({
     get: () => preset.value,
     set: (value: TPdfOptimizePreset) => {
         if (value !== 'custom') {
-            userSelectedPreset.value = true;
+            userSelectedPreset = true;
             applyPreset(value);
         }
     },
@@ -684,7 +684,7 @@ function switchAndRunPreset(value: TNamedPreset) {
     if (isRunning || isSaving || isIneligible.value) {
         return;
     }
-    userSelectedPreset.value = true;
+    userSelectedPreset = true;
     applyPreset(value);
     emit('submit', { preset: value });
 }
@@ -727,7 +727,7 @@ const nextStrongerPreset = computed<TNamedPreset | null>(() => {
 });
 
 function updateSetting<TKey extends keyof IPdfOptimizeSettings>(key: TKey, value: IPdfOptimizeSettings[TKey]) {
-    userSelectedPreset.value = true;
+    userSelectedPreset = true;
     settings.value = {
         ...settings.value,
         [key]: value,
@@ -934,7 +934,7 @@ const noticeAction = computed(() => {
 function applySuggestion(suggestion: NonNullable<IOptimizeDialogNotice['suggestion']>) {
     switch (suggestion) {
         case 'switchToHighQuality':
-            userSelectedPreset.value = true;
+            userSelectedPreset = true;
             applyPreset('highQuality');
             handleSubmit();
             return;
@@ -1102,7 +1102,7 @@ function syncCandidateState(next: Extract<IPdfOptimizeCandidateResult, { outcome
 watch(
     () => session,
     () => {
-        userSelectedPreset.value = false;
+        userSelectedPreset = false;
         presetResults.value = {};
         applyPreset(recommendedPreset.value ?? 'lossless');
         customOpen.value = false;
@@ -1112,7 +1112,7 @@ watch(
 watch(
     recommendedPreset,
     (recommended) => {
-        if (open.value && recommended && !userSelectedPreset.value && !candidate && !isRunning) {
+        if (open.value && recommended && !userSelectedPreset && !candidate && !isRunning) {
             applyPreset(recommended);
         }
     },

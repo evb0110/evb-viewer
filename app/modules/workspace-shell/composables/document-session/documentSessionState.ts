@@ -74,13 +74,13 @@ export function createDocumentSessionState(deps: {
     const pdfSrc = shallowRef<TPdfSource | null>(null);
     const pdfReloadSrc = shallowRef<TPdfSource | null>(null);
     const pdfData = shallowRef<Uint8Array | null>(null);
-    const pdfRasterDisplayProfile = ref<TPdfRasterDisplayProfile | null>(null);
+    const pdfRasterDisplayProfile = shallowRef<TPdfRasterDisplayProfile | null>(null);
     const openedWorkingCopyPath = ref<TDocumentRef | null>(null);
     const error = ref<string | null>(null);
     const failurePresentation = shallowRef<IFailurePresentation | null>(null);
     const isDirty = ref(false);
     const pdfConformanceAnalysisState = ref<TPdfConformanceAnalysisState>('none');
-    const pdfConformanceProfile = ref<IPdfConformanceProfile | null>(null);
+    const pdfConformanceProfile = shallowRef<IPdfConformanceProfile | null>(null);
     const lastSaveMode = ref<TPdfSaveMode>('rewrite');
     const requiresSaveAsOnFirstSave = ref(false);
     const recoveryDirtyBaseline = ref(false);

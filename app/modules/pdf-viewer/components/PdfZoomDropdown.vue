@@ -249,7 +249,7 @@ const isOpen = computed({
     set: (value: boolean) => emit('update:open', value),
 });
 const customZoomValue = ref(formatZoomValue(zoom));
-const customInputRef = ref<HTMLInputElement | null>(null);
+const customInputRef = useTemplateRef<HTMLInputElement>('customInputRef');
 
 const shortcutLabels = useShortcutLabels();
 

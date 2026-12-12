@@ -34,7 +34,7 @@ interface IUseScanCleanupPreviewZoomOptions {
     /** The unscaled stage: its width and height are the stage size. */
     overlayBounds: IScanCleanupDragRect;
     result: () => Pick<IScanCleanupPreviewResult, 'rawWidthPx' | 'rawHeightPx'> | null;
-    surface: Ref<HTMLElement | null>;
+    surface: Readonly<Ref<HTMLElement | null>>;
     updateGeometry: () => void;
 }
 
@@ -112,9 +112,9 @@ export const useScanCleanupPreviewZoom = (options: IUseScanCleanupPreviewZoomOpt
         previewCustomZoom.value = normalizedZoom;
         previewZoomMode.value = 'custom';
         const nextScale = previewTransformScale.value;
-        previewPan.x = anchorX - ((anchorX - previousPanX) * nextScale) / previousScale;
-        previewPan.y = anchorY - ((anchorY - previousPanY) * nextScale) / previousScale;
-        clampPreviewPan();
+        const bounds = previewPanBounds(nextScale);
+        previewPan.x = clamp(anchorX - ((anchorX - previousPanX) * nextScale) / previousScale, -bounds.x, bounds.x);
+        previewPan.y = clamp(anchorY - ((anchorY - previousPanY) * nextScale) / previousScale, -bounds.y, bounds.y);
     }
 
     function fitPreview() {
@@ -215,9 +215,9 @@ export const useScanCleanupPreviewZoom = (options: IUseScanCleanupPreviewZoomOpt
         if (!gesture || gesture.pointerId !== event.pointerId) {
             return;
         }
-        previewPan.x = gesture.panX + event.clientX - gesture.pointerX;
-        previewPan.y = gesture.panY + event.clientY - gesture.pointerY;
-        clampPreviewPan();
+        const bounds = previewPanBounds();
+        previewPan.x = clamp(gesture.panX + event.clientX - gesture.pointerX, -bounds.x, bounds.x);
+        previewPan.y = clamp(gesture.panY + event.clientY - gesture.pointerY, -bounds.y, bounds.y);
         event.preventDefault();
     }
 

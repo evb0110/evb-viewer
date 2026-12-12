@@ -46,7 +46,7 @@ export const usePageLabelState = (deps: {
         readPageLabelRanges,
     } = deps;
 
-    const pageLabels = ref<string[] | null>(null);
+    const pageLabels = shallowRef<string[] | null>(null);
     // The accepted ranges with the page count they were accepted for; a
     // loading view's transient count never resizes them. The ranges are
     // replaced wholesale, never mutated in place, and posted to the

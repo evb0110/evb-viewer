@@ -198,7 +198,7 @@ const { panelRef, copiedMessageId, copyMessageIcon, copyMessageTooltip, handleCo
     useAssistantPanelClipboard({ t });
 // Presets render once, as icon chips, in the empty state and above the composer alike.
 const [DefinePresets, ReusePresets] = createReusableTemplate();
-const composer = ref<{ openPicker: () => void } | null>(null);
+const composer = useTemplateRef<{ openPicker: () => void }>('composer');
 const panelStyle = computed(() => ({
     '--assistant-panel-width': props.width ? `${props.width}px` : undefined,
 }));
