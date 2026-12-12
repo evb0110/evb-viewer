@@ -1,5 +1,7 @@
+import {EventEmitter} from 'node:events';
 import {describe, expect, it} from 'vitest';
 import {
+    buildTargetEnv,
     parsePublishWebAndExtensionArgs,
     runPublishWebAndExtension,
     vercelMutatesProjectRoot,
@@ -54,11 +56,21 @@ describe('publish-web-and-extension', () => {
         expect(logs.join('')).toContain('Chrome extension: OK');
     });
 
-    it('serializes Chrome extension after both deploys when SENTRY_BROWSER_DSN forces a local Vercel build', async () => {
+    it('serializes Chrome extension after both deploys and strips Sentry env vars when SENTRY_BROWSER_DSN is set', async () => {
+        const sentryEnv = {
+            PATH: '/usr/bin',
+            SENTRY_AUTH_TOKEN: 'sntrys_secret',
+            SENTRY_BROWSER_DSN: 'https://key@sentry.invalid/1',
+            SENTRY_ORG: 'evb',
+            SENTRY_PROJECT: 'evb-viewer',
+        };
         expect(vercelMutatesProjectRoot({})).toBe(false);
-        expect(vercelMutatesProjectRoot({SENTRY_BROWSER_DSN: 'https://key@sentry.invalid/1'})).toBe(true);
+        expect(vercelMutatesProjectRoot(sentryEnv)).toBe(true);
+        expect(buildTargetEnv('vercel', sentryEnv)).toMatchObject({SENTRY_AUTH_TOKEN: 'sntrys_secret'});
+        expect(buildTargetEnv('extension', sentryEnv)).toEqual({PATH: '/usr/bin'});
 
         const events: string[] = [];
+        const receivedEnvs: Record<string, NodeJS.ProcessEnv> = {};
         const gates = {
             extension: Promise.withResolvers<void>(),
             vercel: Promise.withResolvers<void>(),
@@ -67,9 +79,10 @@ describe('publish-web-and-extension', () => {
 
         const run = runPublishWebAndExtension({
             argv: [],
-            env: {SENTRY_BROWSER_DSN: 'https://key@sentry.invalid/1'},
-            runTarget: async (target: IStubTarget) => {
+            env: sentryEnv,
+            runTarget: async (target: IStubTarget, options: {env: NodeJS.ProcessEnv}) => {
                 events.push(`start:${target.id}`);
+                receivedEnvs[target.id] = options.env;
                 await gates[target.id].promise;
                 events.push(`done:${target.id}`);
                 return {
@@ -97,6 +110,9 @@ describe('publish-web-and-extension', () => {
 
         gates.extension.resolve();
         await run;
+        expect(receivedEnvs.vercel?.SENTRY_AUTH_TOKEN).toBe('sntrys_secret');
+        expect(receivedEnvs.extension?.SENTRY_AUTH_TOKEN).toBeUndefined();
+        expect(receivedEnvs.extension?.SENTRY_BROWSER_DSN).toBeUndefined();
     });
 
     it('waits for Vercel before starting Chrome extension if Yandex fails early, and reports all failures', async () => {
@@ -138,6 +154,51 @@ describe('publish-web-and-extension', () => {
         vercelGate.resolve();
         await expect(run).rejects.toThrow('Yandex mirror deploy: Yandex auth failed');
         expect(events).toEqual(['start:vercel', 'start:yandex', 'done:vercel', 'start:extension', 'done:extension']);
+    });
+
+    it('propagates SIGTERM cancellation, skips unstarted downstream targets, and detaches signal listeners', async () => {
+        const fakeProcess = new EventEmitter();
+        const events: string[] = [];
+        const aborted: string[] = [];
+
+        const run = runPublishWebAndExtension({
+            argv: [],
+            env: {},
+            runTarget: async (target: IStubTarget, options: {signal: AbortSignal}) => {
+                events.push(`start:${target.id}`);
+                await new Promise<void>((resolve) => {
+                    if (options.signal.aborted) {
+                        resolve();
+                        return;
+                    }
+                    options.signal.addEventListener('abort', () => {
+                        aborted.push(target.id);
+                        resolve();
+                    });
+                });
+                return {
+                    durationMs: 10,
+                    error: new Error(`${target.label} exited with signal SIGTERM`),
+                    exitCode: 1,
+                    id: target.id,
+                    label: target.label,
+                };
+            },
+            signalTarget: fakeProcess,
+            stderr: {write: () => {}},
+            stdout: {write: () => {}},
+        });
+
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(events).toEqual(['start:vercel', 'start:yandex']);
+        expect(fakeProcess.listenerCount('SIGTERM')).toBe(1);
+
+        fakeProcess.emit('SIGTERM');
+        await expect(run).rejects.toThrow('Post-release publish cancelled by SIGTERM');
+        expect(aborted.sort()).toEqual(['vercel', 'yandex']);
+        expect(events).toEqual(['start:vercel', 'start:yandex']);
+        expect(fakeProcess.listenerCount('SIGTERM')).toBe(0);
+        expect(fakeProcess.listenerCount('SIGINT')).toBe(0);
     });
 
     it('rejects unknown CLI flags', () => {

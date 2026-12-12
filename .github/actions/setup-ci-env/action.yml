@@ -169,21 +169,22 @@ runs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\nplaywright=${playwright}\n`);
         '
 
-    # Pin npm_config_store_dir outside ~/setup-pnpm and ~/evb-toolchain so
-    # toolchain-v1 cache hits and misses resolve the exact same store path
-    # (actions/cache hashes `path:` into the cache version).
+    # Pin npm_config_store_dir on Linux/macOS outside ~/setup-pnpm and
+    # ~/evb-toolchain so toolchain-v1 cache hits and misses resolve the exact
+    # same store path (actions/cache hashes `path:` into the cache version).
+    # On Windows, pnpm/action-setup runs on every job and pnpm's default
+    # drive-local store (e.g. D:\.pnpm-store\v10) stays on the workspace volume
+    # so packages hardlink instead of copying across C: and D:.
     - name: Locate the pnpm store
       if: inputs.install-dependencies == 'true'
       id: pnpm-store
       shell: bash
       run: |
-        if [ "$RUNNER_OS" = Windows ]; then
-          store_root="$(cygpath -aw "${LOCALAPPDATA:-$HOME}/evb-pnpm-store")"
-        else
+        if [ "$RUNNER_OS" != Windows ]; then
           store_root="$HOME/.local/share/evb-pnpm-store"
+          printf 'npm_config_store_dir=%s\n' "$store_root" >> "$GITHUB_ENV"
+          export npm_config_store_dir="$store_root"
         fi
-        printf 'npm_config_store_dir=%s\n' "$store_root" >> "$GITHUB_ENV"
-        export npm_config_store_dir="$store_root"
         store_path=$(pnpm store path --silent | tr -d '\r')
         arch=$(node -p process.arch)
         printf 'path=%s\narch=%s\n' "$store_path" "$arch" >> "$GITHUB_OUTPUT"
@@ -299,8 +300,12 @@ runs:
         path: .cache/runtime-binaries
         key: ${{ steps.runtime-binaries-cache.outputs.cache-primary-key }}
 
+    # Only prune on Linux (ext4 hardlinks on the same volume as the workspace).
+    # On macOS (APFS clonefile) and Windows (copied stores), installed files can
+    # have nlink === 1, causing `pnpm store prune` to evict referenced packages
+    # and poison main's cache with an empty 0 MB store.
     - name: Prune unreferenced packages from the pnpm store on main
-      if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-cache.outputs.cache-matched-key != ''
+      if: inputs.install-dependencies == 'true' && runner.os == 'Linux' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-cache.outputs.cache-matched-key != ''
       shell: bash
       run: pnpm store prune
 
@@ -313,8 +318,22 @@ runs:
       run: |
         node -e '
           const fs = require("node:fs");
+          const path = require("node:path");
           const storePath = process.env.STORE_PATH;
-          const populated = Boolean(storePath && fs.existsSync(storePath) && fs.readdirSync(storePath).length > 0);
+          const filesDir = storePath ? path.join(storePath, "files") : "";
+          const hasRegularFile = (dir) => {
+            if (!dir || !fs.existsSync(dir)) return false;
+            const stack = [dir];
+            while (stack.length > 0) {
+              const current = stack.pop();
+              for (const entry of fs.readdirSync(current, {withFileTypes: true})) {
+                if (entry.isFile()) return true;
+                if (entry.isDirectory()) stack.push(path.join(current, entry.name));
+              }
+            }
+            return false;
+          };
+          const populated = hasRegularFile(filesDir);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `populated=${populated}\n`);
         '
 

@@ -709,13 +709,16 @@ describe('release policy', () => {
         const saveToolchainIndex = steps.findIndex((step) => step.name === 'Save the pinned pnpm installation on main');
         const locateStoreStep = steps.find((step) => step.id === 'pnpm-store');
         const restoreStoreIndex = steps.findIndex((step) => step.id === 'pnpm-store-cache');
+        const pruneStoreStep = steps.find((step) => step.name === 'Prune unreferenced packages from the pnpm store on main');
         const storeReadyStep = steps.find((step) => step.id === 'pnpm-store-ready');
         const saveStoreStep = steps.find((step) => step.name === 'Save the pnpm store on main');
         expect(saveToolchainIndex).toBeGreaterThan(-1);
         expect(restoreStoreIndex).toBeGreaterThan(saveToolchainIndex);
+        expect(locateStoreStep?.run).toContain('if [ "$RUNNER_OS" != Windows ]; then');
         expect(locateStoreStep?.run).toContain('npm_config_store_dir=');
         expect(steps[restoreStoreIndex]?.with?.key).toContain('pnpm-store-v2-');
-        expect(storeReadyStep?.run).toContain('populated=');
+        expect(pruneStoreStep?.if).toContain("runner.os == 'Linux'");
+        expect(storeReadyStep?.run).toContain('hasRegularFile(filesDir)');
         expect(saveStoreStep?.if).toContain("steps.pnpm-store-ready.outputs.populated == 'true'");
     });
 
