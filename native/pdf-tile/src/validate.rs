@@ -1162,12 +1162,15 @@ fn measure_lzw_bounded(
     let mut prev_len: u32 = 0;
     let mut total_out = 0usize;
 
-    let mut bit_pos: usize = 0;
-    let total_bits = data.len().saturating_mul(8);
+    // MSB-first bit reader refilled a byte at a time: codes are at most 12 bits,
+    // so the accumulator never holds more than 19 bits.
+    let mut bytes = data.iter();
+    let mut bit_buf: u32 = 0;
+    let mut bits_in_buf: u32 = 0;
     let adjust = usize::from(early_change);
 
     loop {
-        let code_bits = if next_code + adjust < 512 {
+        let code_bits: u32 = if next_code + adjust < 512 {
             9
         } else if next_code + adjust < 1024 {
             10
@@ -1177,17 +1180,19 @@ fn measure_lzw_bounded(
             12
         };
 
-        if bit_pos.saturating_add(code_bits) > total_bits {
+        while bits_in_buf < code_bits {
+            let Some(&byte) = bytes.next() else {
+                break;
+            };
+            bit_buf = (bit_buf << 8) | u32::from(byte);
+            bits_in_buf += 8;
+        }
+        if bits_in_buf < code_bits {
             break;
         }
-
-        let mut code = 0usize;
-        for _ in 0..code_bits {
-            let byte = data[bit_pos >> 3];
-            let bit = (byte >> (7 - (bit_pos & 7))) & 1;
-            code = (code << 1) | usize::from(bit);
-            bit_pos += 1;
-        }
+        bits_in_buf -= code_bits;
+        let code = ((bit_buf >> bits_in_buf) & ((1 << code_bits) - 1)) as usize;
+        bit_buf &= (1 << bits_in_buf) - 1;
 
         if code == EOD {
             break;
@@ -1307,4 +1312,132 @@ fn decode_ascii85(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, NativeError>
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use hayro::hayro_syntax::object::{ObjectIdentifier, Stream};
+    use hayro::hayro_syntax::Pdf;
+
+    use super::measure_lzw_bounded;
+
+    /// PDF `LZWDecode` encoder: MSB-first codes, 9 to 12 bits, `ClearTable` when full.
+    fn lzw_encode(data: &[u8], early_change: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut acc: u64 = 0;
+        let mut bits = 0u32;
+        let mut emit = |code: usize, width: u32, out: &mut Vec<u8>| {
+            acc = (acc << width) | code as u64;
+            bits += width;
+            while bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        };
+        // The decoder adds each entry one code later than the encoder.
+        let width = |next: usize| {
+            let decoder_next = next - 1 + usize::from(early_change);
+            match decoder_next {
+                0..=511 => 9,
+                512..=1023 => 10,
+                1024..=2047 => 11,
+                _ => 12,
+            }
+        };
+        let mut table = std::collections::HashMap::<Vec<u8>, usize>::new();
+        let mut next = 258;
+        emit(256, 9, &mut out);
+        let mut current: Vec<u8> = Vec::new();
+        for &byte in data {
+            let mut candidate = current.clone();
+            candidate.push(byte);
+            if candidate.len() == 1 || table.contains_key(&candidate) {
+                current = candidate;
+                continue;
+            }
+            let code = if current.len() == 1 {
+                usize::from(current[0])
+            } else {
+                table[&current]
+            };
+            emit(code, width(next), &mut out);
+            table.insert(candidate, next);
+            next += 1;
+            if next >= 4093 {
+                emit(256, width(next), &mut out);
+                table.clear();
+                next = 258;
+            }
+            current = vec![byte];
+        }
+        let code = if current.len() == 1 {
+            usize::from(current[0])
+        } else {
+            table[&current]
+        };
+        emit(code, width(next), &mut out);
+        emit(257, width(next + 1), &mut out);
+        if bits > 0 {
+            out.push((acc << (8 - bits)) as u8);
+        }
+        out
+    }
+
+    /// Decode through hayro, the decoder the renderer uses, to check the test encoder.
+    fn hayro_lzw_decode(encoded: &[u8], early_change: bool) -> Vec<u8> {
+        let mut pdf = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Length {} /Filter /LZWDecode /DecodeParms << /EarlyChange {} >> >>\nstream\n",
+            encoded.len(),
+            u8::from(early_change)
+        )
+        .into_bytes();
+        pdf.extend_from_slice(encoded);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        let catalog = pdf.len();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n");
+        let pages = pdf.len();
+        pdf.extend_from_slice(b"3 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n{catalog:010} 00000 n \n\
+                 {pages:010} 00000 n \ntrailer\n<< /Size 4 /Root 2 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let pdf = Pdf::new(pdf).unwrap();
+        let stream = pdf
+            .xref()
+            .get::<Stream<'_>>(ObjectIdentifier::new(1, 0))
+            .unwrap();
+        stream.decoded().unwrap().into_owned()
+    }
+
+    #[test]
+    fn lzw_measurement_counts_every_decoded_byte_across_code_widths_and_clears() {
+        // Enough varied data to grow codes from 9 to 12 bits and clear the table several times.
+        let mut seed = 0x9e37_79b9u32;
+        let data: Vec<u8> = (0..300_000u32)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                ((i / 97) as u8).wrapping_add((seed & 3) as u8)
+            })
+            .collect();
+        for early_change in [true, false] {
+            let encoded = lzw_encode(&data, early_change);
+            assert_eq!(
+                hayro_lzw_decode(&encoded, early_change),
+                data,
+                "test encoder"
+            );
+            assert_eq!(
+                measure_lzw_bounded(&encoded, early_change, usize::MAX).unwrap(),
+                data.len(),
+                "EarlyChange {early_change}"
+            );
+            assert!(measure_lzw_bounded(&encoded, early_change, data.len() - 1).is_err());
+        }
+    }
 }
